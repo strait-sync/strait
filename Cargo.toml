@@ -1,0 +1,12 @@
+[package]
+name = "strait"
+version = "0.0.1"
+edition = "2024"
+description = "Continuous synchronization between Git forges (GitHub, GitLab, Forgejo...)"
+license = "AGPL-3.0-only"
+repository = "https://github.com/strait-sync/strait"
+readme = "README.md"
+keywords = ["git", "forge", "sync", "github", "gitlab"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
