@@ -31,6 +31,11 @@ struct World {
 
 impl World {
     async fn new() -> World {
+        World::with_destination("").await
+    }
+
+    /// A world whose destination section ends with `extra` TOML.
+    async fn with_destination(extra: &str) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         for sub in ["github/acme", "forgejo/replicas", "data"] {
@@ -90,6 +95,7 @@ impl World {
                 [syncs.main.destinations.home]
                 credential = "fj"
                 org = "replicas"
+                {extra}
                 "#,
                 token_file = root.join("gh-token").display(),
             ),
@@ -426,4 +432,28 @@ async fn a_path_a_native_repository_holds_is_not_provisioned_and_left_alone() {
             .all(|r| r.method == "POST" && r.path == "/api/v1/orgs/replicas/repos"),
         "only the create was tried"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_destination_with_every_protection_off_gets_no_settings_write() {
+    let world = World::with_destination(
+        "[syncs.main.destinations.home.protections]
+         signposting = false
+         features_off = false",
+    )
+    .await;
+    let output = world.run_once().await;
+    assert_success(&output);
+    let api: Vec<_> = world
+        .forgejo
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with("/api/"))
+        .map(|r| format!("{} {}", r.method, r.path))
+        .collect();
+    assert_eq!(api, ["POST /api/v1/orgs/replicas/repos"]);
+    let source = branches_and_tags(&world.source());
+    let mut replica = refs(&world.replica());
+    assert!(replica.remove("refs/strait/replica").is_some());
+    assert_eq!(replica, source);
 }

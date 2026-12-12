@@ -311,3 +311,28 @@ async fn an_undecodable_response_never_quotes_the_forge() {
     };
     assert!(!detail.contains("forge words"), "{detail}");
 }
+
+#[test]
+fn with_features_left_on_only_the_website_is_written() {
+    let endpoints = crate::endpoints::Endpoints::for_instance(
+        &url::Url::parse("https://forgejo.example").unwrap(),
+    );
+    let request = crate::write::settings_request(
+        &endpoints,
+        &RepositoryPath {
+            owner: "replicas".into(),
+            name: "widgets".into(),
+        },
+        &ReplicaSettings {
+            features_off: false,
+            signpost: Some(url::Url::parse("https://github.com/acme/widgets").unwrap()),
+        },
+    );
+    let option: EditRepoOption = serde_json::from_slice(request.body()).unwrap();
+    assert_eq!(option.has_actions, None);
+    assert_eq!(option.has_wiki, None);
+    assert_eq!(
+        option.website.as_deref(),
+        Some("https://github.com/acme/widgets")
+    );
+}

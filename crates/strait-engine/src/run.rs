@@ -18,7 +18,7 @@ use strait_sdk::protocol::{
 };
 use strait_sdk::{Connector, ConnectorContext};
 
-use crate::config::Config;
+use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
 use crate::registry::Registry;
 use crate::store::{Authority, ConfigKeys, DestinationId, Refs, Replica, Sqlite, Store};
@@ -122,6 +122,7 @@ impl Connected {
 struct Destination {
     id: DestinationId,
     organization: String,
+    protections: Protections,
     connected: Connected,
 }
 
@@ -188,6 +189,7 @@ impl Run<'_> {
                         destination: name.clone(),
                     },
                     organization: destination.org.clone(),
+                    protections: destination.protections.clone(),
                     connected: self.connect(&destination.credential)?,
                 })
             })
@@ -439,17 +441,19 @@ impl Run<'_> {
         swept: &Swept,
         replica: &Replica,
     ) -> Result<(), Error> {
-        let signpost = source
-            .connector
-            .url_of(&swept.repository)
-            .map_err(|outcome| outcome_error("url_of", &outcome))?;
+        let Some(settings) = replica_settings(&destination.protections, || {
+            source
+                .connector
+                .url_of(&swept.repository)
+                .map_err(|outcome| outcome_error("url_of", &outcome))
+        })?
+        else {
+            return Ok(());
+        };
         let item = WriteItem {
             action: Action::Update,
             replica: Some(replica.key.clone()),
-            object: ReplicaObject::ReplicaSettings(ReplicaSettings {
-                features_off: true,
-                signpost: Some(signpost),
-            }),
+            object: ReplicaObject::ReplicaSettings(settings),
         };
         write_one(&destination.connected, item)
             .await
@@ -524,6 +528,25 @@ impl Run<'_> {
             .push(cache, &remote.url, auth.as_ref(), updates)
             .await
     }
+}
+
+/// The replica settings a destination's protections call for, or none when every one is
+/// switched off (ENG-67).
+fn replica_settings(
+    protections: &Protections,
+    signpost: impl FnOnce() -> Result<url::Url, Error>,
+) -> Result<Option<ReplicaSettings>, Error> {
+    if !protections.features_off && !protections.signposting {
+        return Ok(None);
+    }
+    Ok(Some(ReplicaSettings {
+        features_off: protections.features_off,
+        signpost: if protections.signposting {
+            Some(signpost()?)
+        } else {
+            None
+        },
+    }))
 }
 
 /// The refs to push to bring a replica from `pushed` to `source`, derived and never stored
@@ -625,6 +648,35 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn replica_settings_follow_the_destinations_protections() {
+        let source = || Ok(url::Url::parse("https://github.com/acme/widgets").unwrap());
+        let on = Protections::default();
+        assert_eq!(
+            replica_settings(&on, source).unwrap(),
+            Some(ReplicaSettings {
+                features_off: true,
+                signpost: Some(source().unwrap()),
+            })
+        );
+        let no_signpost = Protections {
+            signposting: false,
+            ..Protections::default()
+        };
+        assert_eq!(
+            replica_settings(&no_signpost, || panic!("no signpost asked for")).unwrap(),
+            Some(ReplicaSettings {
+                features_off: true,
+                signpost: None,
+            })
+        );
+        let off = Protections {
+            signposting: false,
+            features_off: false,
+        };
+        assert_eq!(replica_settings(&off, source).unwrap(), None);
     }
 
     #[test]

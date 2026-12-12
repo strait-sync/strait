@@ -55,15 +55,48 @@ pub struct Credential {
 pub struct Sync {
     pub source: Endpoint,
     #[serde(default)]
-    pub destinations: BTreeMap<String, Endpoint>,
+    pub destinations: BTreeMap<String, Destination>,
 }
 
-/// A source or a destination: an organization on a forge, reached with a credential.
+/// A source: an organization on a forge, reached with a credential.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
     pub credential: String,
     pub org: String,
+}
+
+/// A destination: an organization on a forge, reached with a credential, and how Strait
+/// protects the replicas it creates there (CLI-9).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Destination {
+    pub credential: String,
+    pub org: String,
+    #[serde(default)]
+    pub protections: Protections,
+}
+
+/// The protections of the replicas Strait creates, each on unless switched off for the
+/// destination (ENG-67, CLI-9). These are the ones a Forgejo replica of a repository gets;
+/// `lock_issues`, `forking_off`, `branch_protection` and `create_private` come with the
+/// objects and destinations they protect.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Protections {
+    /// The source's URL where the replica shows a link: Forgejo's website field.
+    pub signposting: bool,
+    /// CI, packages, the wiki and pull requests off.
+    pub features_off: bool,
+}
+
+impl Default for Protections {
+    fn default() -> Self {
+        Protections {
+            signposting: true,
+            features_off: true,
+        }
+    }
 }
 
 impl Config {
@@ -101,16 +134,19 @@ impl Config {
                 .map_err(|error| Error::Config(format!("instances.{key}.origins: {error}")))?;
         }
         for (key, sync) in &self.syncs {
-            let endpoints = std::iter::once((format!("syncs.{key}.source"), &sync.source)).chain(
-                sync.destinations
-                    .iter()
-                    .map(|(name, endpoint)| (format!("syncs.{key}.destinations.{name}"), endpoint)),
-            );
-            for (path, endpoint) in endpoints {
-                if !self.credentials.contains_key(&endpoint.credential) {
+            let credentials =
+                std::iter::once((format!("syncs.{key}.source"), &sync.source.credential)).chain(
+                    sync.destinations.iter().map(|(name, destination)| {
+                        (
+                            format!("syncs.{key}.destinations.{name}"),
+                            &destination.credential,
+                        )
+                    }),
+                );
+            for (path, credential) in credentials {
+                if !self.credentials.contains_key(credential) {
                     return Err(Error::Config(format!(
-                        "{path}: no credential {:?}",
-                        endpoint.credential
+                        "{path}: no credential {credential:?}"
                     )));
                 }
             }
@@ -230,11 +266,33 @@ mod tests {
     "#;
 
     #[test]
+    fn a_protection_is_switched_off_per_destination() {
+        let text =
+            format!("{VALID}\n[syncs.main.destinations.home.protections]\nfeatures_off = false\n");
+        let config = Config::parse(&text).unwrap();
+        let protections = &config.syncs["main"].destinations["home"].protections;
+        assert!(!protections.features_off);
+        assert!(protections.signposting, "the others stay on");
+
+        let text = format!("{VALID}\n[syncs.main.destinations.home.protections]\nlocks = false\n");
+        let error = Config::parse(&text).unwrap_err().to_string();
+        assert!(error.contains("unknown field `locks`"), "{error}");
+    }
+
+    #[test]
     fn a_valid_file_parses() {
         let config = Config::parse(VALID).unwrap();
         let sync = &config.syncs["main"];
         assert_eq!(sync.source.org, "acme");
         assert_eq!(sync.destinations["home"].org, "acme-replicas");
+        assert_eq!(
+            sync.destinations["home"].protections,
+            Protections {
+                signposting: true,
+                features_off: true,
+            },
+            "every protection is on by default"
+        );
         let (id, instance, _) = config.instance_of("fj");
         assert_eq!(id, "home");
         assert_eq!(instance.kind, "forgejo");
