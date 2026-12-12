@@ -54,7 +54,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --locked
       - name: The strait binary runs
-        run: cargo run --locked -p strait
+        run: cargo run --locked -p strait -- --version
 
   # Every commit of the pull request carries a Signed-off-by matching its author or
   # committer (ADR 0001). Merge commits without one pass, and so do well-known bots
