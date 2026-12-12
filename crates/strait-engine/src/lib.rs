@@ -14,6 +14,7 @@ mod data_dir;
 pub mod paths;
 mod secret;
 mod store;
+mod transport;
 
 pub use data_dir::DataDir;
 
