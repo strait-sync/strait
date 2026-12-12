@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! octocrab on the engine's transport (GH-1, GH-2).
+//!
+//! octocrab gets the engine's service and none of its own middleware: no retry, so a `429`
+//! is retried by nobody but the engine (GH-2); no cache, so a `304` reaches the connector as
+//! a `304`; no credential, which the engine presents. Relative URIs, octocrab's own and
+//! those of relative `Link` headers, are resolved against the instance's API root.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use http::{HeaderValue, Request, Response, Uri};
+use http_body_util::{BodyExt, Full};
+use octocrab::OctoBody;
+use octocrab::{AuthState, Octocrab, OctocrabBuilder};
+use strait_sdk::transport::{Bucket, HttpService};
+use tower::{BoxError, Service, ServiceExt};
+use url::Url;
+
+/// GitHub's REST `core` bucket.
+pub const REST: Bucket = Bucket("rest");
+/// GitHub's GraphQL bucket.
+pub const GRAPHQL: Bucket = Bucket("graphql");
+
+/// The REST API version the connector is written against.
+const API_VERSION: HeaderValue = HeaderValue::from_static("2022-11-28");
+
+pub(crate) struct Client {
+    pub(crate) octocrab: Octocrab,
+}
+
+impl Client {
+    pub(crate) fn new(transport: HttpService, api: Url) -> Self {
+        let service = EngineService { transport, api };
+        let octocrab = OctocrabBuilder::new_empty()
+            .with_service(service)
+            .with_auth(AuthState::None)
+            .build()
+            .expect("building octocrab on a custom service can't fail");
+        Client { octocrab }
+    }
+}
+
+/// The engine's transport as octocrab's service.
+#[derive(Clone)]
+struct EngineService {
+    transport: HttpService,
+    api: Url,
+}
+
+impl EngineService {
+    /// An absolute URI as is; a relative one against the API root, unless it already
+    /// starts with the root's path.
+    fn resolve(&self, uri: &Uri) -> Result<Uri, BoxError> {
+        if uri.scheme().is_some() {
+            return Ok(uri.clone());
+        }
+        let relative = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+        let root = self.api.path().trim_end_matches('/');
+        let path = relative.strip_prefix(root).unwrap_or(relative);
+        let joined = format!(
+            "{}{}",
+            self.api.as_str().trim_end_matches('/'),
+            if path.starts_with('/') {
+                path.to_string()
+            } else {
+                format!("/{path}")
+            }
+        );
+        Ok(joined.parse()?)
+    }
+}
+
+impl Service<Request<OctoBody>> for EngineService {
+    type Response = Response<Full<Bytes>>;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, BoxError>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: Request<OctoBody>) -> Self::Future {
+        let transport = self.transport.clone();
+        let (mut parts, body) = request.into_parts();
+        let resolved = self.resolve(&parts.uri);
+        Box::pin(async move {
+            parts.uri = resolved?;
+            if parts.extensions.get::<Bucket>().is_none() {
+                let bucket = if parts.uri.path().ends_with("/graphql") {
+                    GRAPHQL
+                } else {
+                    REST
+                };
+                parts.extensions.insert(bucket);
+            }
+            if !parts.headers.contains_key(http::header::ACCEPT) {
+                parts.headers.insert(
+                    http::header::ACCEPT,
+                    HeaderValue::from_static("application/vnd.github+json"),
+                );
+            }
+            parts.headers.insert("x-github-api-version", API_VERSION);
+            let body = body.collect().await?.to_bytes();
+            let response = transport.oneshot(Request::from_parts(parts, body)).await?;
+            Ok(response.map(Full::new))
+        })
+    }
+}
