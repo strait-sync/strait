@@ -119,7 +119,11 @@ pub mod types {
         ///The cursor to pass to the next `detect`, once the engine has recorded what this one reported.
         pub cursor: Cursor,
         ///Every repository the sweep read, with its snapshot.
-        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
         pub repositories: ::std::vec::Vec<Swept>,
     }
     ///The source's repository features.
@@ -151,7 +155,11 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct Known {
         ///Object counts per repository and kind.
-        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
         pub counts: ::std::vec::Vec<KnownCount>,
     }
     ///How many objects of one kind the engine knows in one repository.
@@ -168,9 +176,17 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct Manifest {
         ///The budget buckets its requests name.
-        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
         pub buckets: ::std::vec::Vec<::std::string::String>,
-        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
         pub credential_kinds: ::std::vec::Vec<CredentialKind>,
         ///The `kind` of the instances it serves.
         pub id: ::std::string::String,
@@ -413,7 +429,11 @@ pub mod types {
         ///The login of the organization that owns it.
         pub owner: ::std::string::String,
         pub template: bool,
-        #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
         pub topics: ::std::vec::Vec<::std::string::String>,
         pub visibility: Visibility,
     }

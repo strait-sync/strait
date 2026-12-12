@@ -11,14 +11,16 @@
 //! Each surface is a module with its own version (PROTO-4): [`model`], [`protocol`] and
 //! [`control`].
 //!
-//! Absent and null read the same for every optional field, and absent and empty for every
-//! list: nothing may depend on telling them apart (PROTO-9). The schema itself accepts
-//! neither `null` for an optional field nor `null` for a list.
+//! Absent and null read the same for every optional field, and for a list so does empty:
+//! nothing may depend on telling them apart (PROTO-9). The schema accepts `null` for an
+//! optional list, never for another field, and the types never write `null`: an empty
+//! list and a field with no value are written as absent.
 
 #[rustfmt::skip]
 mod generated;
 mod methods;
 mod outcome;
+mod values;
 
 pub use generated::{control, model, protocol, round_trip};
 

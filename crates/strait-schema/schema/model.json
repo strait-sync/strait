@@ -81,7 +81,9 @@
         "archived": { "type": "boolean" },
         "template": { "type": "boolean" },
         "fork_of": { "$ref": "model.json#/$defs/Origin" },
-        "topics": { "type": "array", "items": { "type": "string" } },
+        "topics": {
+          "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }]
+        },
         "description": { "type": "string" },
         "homepage": { "type": "string" },
         "features": { "$ref": "model.json#/$defs/Features" },

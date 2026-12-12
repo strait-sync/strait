@@ -1,0 +1,10 @@
+{
+  "type": "Detection",
+  "about": "null for the repositories, which reads as none",
+  "value": {
+    "repositories": null,
+    "cursor": "opaque"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

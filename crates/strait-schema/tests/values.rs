@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Absent and null read the same for every optional field, and absent and empty for every
-//! list; the types write each of them as absent (PROTO-9, ADR 0012).
+//! Absent and null read the same for every optional field, and for a list so does empty;
+//! the types write each of them as absent, never as null (PROTO-9, ADR 0012).
 
 use serde_json::{Value, json};
 use strait_schema::model::Repository;
-use strait_schema::protocol::{Known, WriteItem};
+use strait_schema::protocol::{Detection, Known, Manifest, WriteItem};
 
 fn repository(extra: Value) -> Value {
     let mut value = json!({
@@ -40,8 +40,10 @@ fn a_null_an_absent_field_and_an_empty_list_read_the_same() {
         "homepage": null
     })));
     let empty: Repository = read(repository(json!({ "topics": [] })));
+    let null_list: Repository = read(repository(json!({ "topics": null })));
     assert_eq!(nulls, absent);
     assert_eq!(empty, absent);
+    assert_eq!(null_list, absent);
     assert_eq!(absent.description, None);
     assert!(absent.topics.is_empty());
 
@@ -55,17 +57,28 @@ fn a_null_an_absent_field_and_an_empty_list_read_the_same() {
     with_null["replica"] = Value::Null;
     assert_eq!(read::<WriteItem>(with_null), read::<WriteItem>(item));
 
-    assert_eq!(
-        read::<Known>(json!({ "counts": [] })),
-        read::<Known>(json!({}))
-    );
+    for counts in [json!([]), Value::Null] {
+        assert_eq!(
+            read::<Known>(json!({ "counts": counts })),
+            read::<Known>(json!({}))
+        );
+    }
+    let detection = |repositories: Option<Value>| {
+        let mut value = json!({ "cursor": "opaque" });
+        if let Some(repositories) = repositories {
+            value["repositories"] = repositories;
+        }
+        read::<Detection>(value)
+    };
+    assert_eq!(detection(Some(Value::Null)), detection(None));
+    assert_eq!(detection(Some(json!([]))), detection(None));
 }
 
 #[test]
-fn no_value_is_written_as_absent() {
+fn no_value_is_written_as_absent_never_as_null() {
     let repository: Repository = read(repository(json!({
         "description": null,
-        "topics": []
+        "topics": null
     })));
     let written = serde_json::to_value(&repository).unwrap();
     let written = written.as_object().unwrap();
@@ -79,4 +92,20 @@ fn no_value_is_written_as_absent() {
         assert!(!written.contains_key(key), "{key} is written: {written:?}");
     }
     assert_eq!(serde_json::to_value(Known::default()).unwrap(), json!({}));
+    let manifest: Manifest = read(json!({
+        "id": "org.example.forge",
+        "roles": ["source"],
+        "credential_kinds": null,
+        "buckets": null
+    }));
+    assert_eq!(
+        serde_json::to_value(&manifest).unwrap(),
+        json!({ "id": "org.example.forge", "roles": ["source"] })
+    );
+}
+
+#[test]
+fn a_required_list_is_never_null() {
+    let manifest = json!({ "id": "github", "roles": null });
+    assert!(serde_json::from_value::<Manifest>(manifest).is_err());
 }

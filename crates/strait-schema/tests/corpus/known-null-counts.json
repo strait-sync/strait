@@ -1,0 +1,9 @@
+{
+  "type": "Known",
+  "about": "null for the counts, which reads as none",
+  "value": {
+    "counts": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

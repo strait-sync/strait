@@ -62,13 +62,14 @@
           "uniqueItems": true
         },
         "credential_kinds": {
-          "type": "array",
-          "items": { "$ref": "protocol.json#/$defs/CredentialKind" }
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/CredentialKind" } },
+            { "type": "null" }
+          ]
         },
         "buckets": {
           "description": "The budget buckets its requests name.",
-          "type": "array",
-          "items": { "type": "string" }
+          "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }]
         }
       }
     },
@@ -97,8 +98,10 @@
       "properties": {
         "counts": {
           "description": "Object counts per repository and kind.",
-          "type": "array",
-          "items": { "$ref": "protocol.json#/$defs/KnownCount" }
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/KnownCount" } },
+            { "type": "null" }
+          ]
         }
       }
     },
@@ -124,8 +127,10 @@
       "properties": {
         "repositories": {
           "description": "Every repository the sweep read, with its snapshot.",
-          "type": "array",
-          "items": { "$ref": "protocol.json#/$defs/Swept" }
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Swept" } },
+            { "type": "null" }
+          ]
         },
         "cursor": {
           "description": "The cursor to pass to the next `detect`, once the engine has recorded what this one reported.",

@@ -44,11 +44,18 @@
           "description": "The cursor to pass to the next `detect`, once the engine has recorded what this one reported."
         },
         "repositories": {
-          "description": "Every repository the sweep read, with its snapshot.",
-          "items": {
-            "$ref": "#/$defs/Swept"
-          },
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Swept"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Every repository the sweep read, with its snapshot."
         }
       },
       "required": [
@@ -104,11 +111,18 @@
       "description": "What the engine knows of an organization, passed into `detect`, since a connector never reads the sync state (ENG-16).",
       "properties": {
         "counts": {
-          "description": "Object counts per repository and kind.",
-          "items": {
-            "$ref": "#/$defs/KnownCount"
-          },
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/KnownCount"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Object counts per repository and kind."
         }
       },
       "type": "object"
@@ -141,17 +155,31 @@
       "description": "What a connector declares it can ever do (PROTO-30). Static.",
       "properties": {
         "buckets": {
-          "description": "The budget buckets its requests name.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The budget buckets its requests name."
         },
         "credential_kinds": {
-          "items": {
-            "$ref": "#/$defs/CredentialKind"
-          },
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CredentialKind"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "id": {
           "description": "The `kind` of the instances it serves.",
@@ -577,10 +605,17 @@
           "type": "boolean"
         },
         "topics": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "visibility": {
           "$ref": "#/$defs/Visibility"
