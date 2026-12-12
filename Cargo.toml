@@ -1,9 +1,9 @@
 [package]
 name = "strait"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 description = "Continuous synchronization between Git forges (GitHub, GitLab, Forgejo...)"
-license = "AGPL-3.0-only"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/strait-sync/strait"
 readme = "README.md"
 keywords = ["git", "forge", "sync", "github", "gitlab"]

@@ -4,7 +4,7 @@
 
 Strait keeps your repositories, issues, pull requests and releases in sync across GitHub, GitLab, Forgejo, Gitea and other forges. Not a one-time migration: once two forges are linked, they stay in sync. A repository created on one appears on the others, an issue opened on one is mirrored to the others.
 
-> **Status: early design phase.** Nothing is usable yet. This repository currently holds the project's vision and design decisions. Code will follow.
+> **Status: coding the first milestone.** Nothing is usable yet. The milestone's design decisions are in [`docs/adr/`](docs/adr/), its spec in [`docs/spec/`](docs/spec/), and the project's vocabulary in [`CONTEXT.md`](CONTEXT.md).
 
 ## Why
 
@@ -25,8 +25,8 @@ Adding support for a new forge means writing one connector, not a translation fo
 
 ## Roadmap
 
-- **Now:** GitHub to GitLab (repositories, code, releases), then issues and pull requests.
-- **Next:** Forgejo, Gitea and Bitbucket connectors, N-to-N and two-way sync, web interface.
+- **Now:** GitHub to GitLab and Forgejo at once, across a whole organization: repository lifecycle, code, releases, and issues with their comments, labels and milestones. This is the first milestone, specified in [`docs/spec/`](docs/spec/).
+- **Next:** pull requests to merge requests; Gitea, Bitbucket and other forges, and GitLab and Forgejo as sources; then N-to-N and two-way sync, and a web interface.
 - **Later:** interconnecting multiple forges with topologies and policies, bridging with federated forges (ForgeFed), point-in-time backups.
 
 ## Installation
@@ -39,11 +39,17 @@ The published crate is a placeholder for now.
 
 ## Contributing
 
-The project is in its design phase, which is the best time to weigh in. Design decisions are recorded as ADRs in this repository: feedback on them is welcome through issues and discussions.
+Design decisions are recorded as ADRs in [`docs/adr/`](docs/adr/), and the first milestone's spec in [`docs/spec/`](docs/spec/). Feedback on them is welcome through issues and discussions; a change to a decision is a pull request that amends its ADR.
 
 Contributions are accepted under the [Developer Certificate of Origin](https://developercertificate.org/): sign off your commits with `git commit -s`.
 
 ## License
 
-- The sync engine, server and command-line tool are licensed under [AGPL-3.0-only](LICENSE).
-- The connector SDK, canonical model and official connectors will be licensed under Apache-2.0, so that anyone can write a connector for their own forge.
+Licences are assigned by role ([ADR 0001](docs/adr/0001-licence-split-and-dco.md)):
+
+- What performs sync, the engine, the core connectors, the server and any command-line tool that embeds the engine, is licensed under the [GNU Affero General Public License v3.0](LICENSE) or (at your option) any later version (`AGPL-3.0-or-later`).
+- What a third party needs to build a connector or to talk to Strait, the canonical model, the connector protocol, the SDK, the conformance kit and the example connector, will be licensed under Apache-2.0, so that anyone can write a connector for their own forge.
+
+### End-user licence
+
+Strait's licence is its end-user licence agreement. It is solely between you and Strait's authors. GitLab is not a party to it and does not endorse Strait, and your use of GitLab's APIs remains subject to [GitLab's API Terms](https://handbook.gitlab.com/handbook/legal/api-terms/).
