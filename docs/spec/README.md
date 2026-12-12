@@ -1,6 +1,6 @@
 # First milestone
 
-Strait's first public milestone: continuous one-way sync of a whole GitHub organization to a GitLab group and a Forgejo organization, covering the repository lifecycle, Git, releases, and issues with their comments, labels and milestones (rollout step 1). This spec says what to build. The ADRs in [`../adr/`](../adr/) say why. The spec decides only what an ADR delegates to it, and every other line cites the ADR that decides it. Where the spec and an ADR disagree, the ADR is right and the spec has a bug. Research notes and prototypes were written before publication and stay private ([ADR 0001](../adr/0001-licence-split-and-dco.md#publication-of-design-documents)); citations marked (private) point to them.
+Strait's first public milestone: continuous one-way sync of a whole GitHub namespace, an organization or a personal account, to a GitLab group and to a Forgejo organization or personal namespace, covering the repository lifecycle, Git, releases, and issues with their comments, labels and milestones (rollout step 1). This spec says what to build. The ADRs in [`../adr/`](../adr/) say why. The spec decides only what an ADR delegates to it, and every other line cites the ADR that decides it. Where the spec and an ADR disagree, the ADR is right and the spec has a bug. Research notes and prototypes were written before publication and stay private ([ADR 0001](../adr/0001-licence-split-and-dco.md#publication-of-design-documents)); citations marked (private) point to them.
 
 What the ADRs delegate to the spec:
 
@@ -8,8 +8,8 @@ What the ADRs delegate to the spec:
 - **The milestone's object list** ([ADR 0004](../adr/0004-canonical-model.md#objects)): SCOPE-12 to SCOPE-23 below.
 - **The full destination-only syntax lists, and each destination's techniques with the kit** ([ADR 0007](../adr/0007-rendering-text-on-replicas.md#neutralisation)), in [`neutralisation.md`](neutralisation.md).
 - **The plugin configuration keys** ([ADR 0011](../adr/0011-connector-protocol.md#running-plugins)), in [`protocol-and-sdk.md`](protocol-and-sdk.md).
-- **The test organization, its tokens and the nightly runner** ([ADR 0011](../adr/0011-connector-protocol.md#conformance-kit)): requirements only, in [`conformance-kit.md`](conformance-kit.md).
-- **Names the ADRs leave unnamed**, because they are part of a versioned surface: the `ref purge` sync-log kind (ST-25), the `git` budget bucket for Git over HTTPS (GH-7), GitLab's `api`, `git` and `uploads` buckets (GL-5), Forgejo's `api` and `git` buckets (FJ-4), and the configuration keys the ADRs describe without naming: `cycle`, `attribution_bound`, `relation_probe_interval`, `collection_listing_interval`, `rejected_retry_interval`, `expiry_warning`, `log_retention`, `log_content_retention` (CLI-5); `origins`, `repeated_listings`, `reserve`, `budgets` with `windows` and `serial`, `backoff` with `initial` and `max`, `scratch_namespace`, `settings` (CLI-6); the `github-app` credential kind with `app_id`, `installation_id` and `private_key_file` (CLI-7); `lfs_allowance` (CLI-8); `include`, `exclude`, `paths`, `keep_overwritten_tips`, `keep_rewritten_tips`, `archive_orphaned`, and `protections` with `lock_issues`, `signposting`, `features_off`, `forking_off`, `branch_protection` and `create_private` (CLI-9); and the plugin keys (PROTO-15).
+- **The test organization and test users, their tokens and the nightly runner** ([ADR 0011](../adr/0011-connector-protocol.md#conformance-kit)): requirements only, in [`conformance-kit.md`](conformance-kit.md).
+- **Names the ADRs leave unnamed**, because they are part of a versioned surface: the `ref purge` and `handover` sync-log kinds (ST-25), the namespace events `namespace_renamed`, `namespace_deleted`, `namespace_unresolved` and `namespace_reused` (GH-43), the `git` budget bucket for Git over HTTPS (GH-7), GitLab's `api`, `git` and `uploads` buckets (GL-5), Forgejo's `api` and `git` buckets (FJ-4), and the configuration keys the ADRs describe without naming: `cycle`, `attribution_bound`, `relation_probe_interval`, `collection_listing_interval`, `rejected_retry_interval`, `expiry_warning`, `log_retention`, `log_content_retention` (CLI-5); `origins`, `repeated_listings`, `reserve`, `budgets` with `windows` and `serial`, `backoff` with `initial` and `max`, `scratch_namespace`, `settings` (CLI-6); the `github-app` credential kind with `app_id`, `installation_id` and `private_key_file` (CLI-7); `lfs_allowance` (CLI-8); `include`, `exclude`, `paths`, `keep_overwritten_tips`, `keep_rewritten_tips`, `archive_orphaned`, and `protections` with `lock_issues`, `signposting`, `features_off`, `forking_off`, `branch_protection` and `create_private` (CLI-9); and the plugin keys (PROTO-15).
 
 Terms follow the glossary in [`CONTEXT.md`](../../CONTEXT.md).
 
@@ -35,17 +35,24 @@ Terms follow the glossary in [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Forges and roles
 
-- **SCOPE-1.** The only source is GitHub.com, read with a GitHub App the self-hoster registers or a fine-grained PAT. Classic PATs and OAuth flows are not supported ([ADR 0010](../adr/0010-running-strait.md#what-each-forge-supports-in-the-milestone)).
-- **SCOPE-2.** The destinations are GitLab, on GitLab.com and self-managed, and Forgejo, self-hosted or Codeberg. Codeberg is a destination supported with caveats ([ADR 0009](../adr/0009-organization-lifecycle.md#open-questions-and-known-risks)):
+- **SCOPE-1.** The only source is GitHub.com, read with a GitHub App the self-hoster registers or a fine-grained PAT. Classic PATs and OAuth flows are not supported ([ADR 0010](../adr/0010-running-strait.md#what-each-forge-supports-in-the-milestone)). The source is one namespace, an organization or a user (SCOPE-25).
+- **SCOPE-2.** The destinations are GitLab groups, on GitLab.com and self-managed, and Forgejo organizations and personal namespaces, self-hosted or Codeberg. Codeberg is a destination supported with caveats ([ADR 0009](../adr/0009-organization-lifecycle.md#open-questions-and-known-risks)):
   - config validation refuses a Codeberg destination without an explicit `ceiling = "public"` ([ADR 0009](../adr/0009-organization-lifecycle.md#the-ceiling));
   - its default selection is public repositories only, since Codeberg takes public FLOSS repositories ([ADR 0009](../adr/0009-organization-lifecycle.md#selection), [ADR 0009](../adr/0009-organization-lifecycle.md#the-ceiling));
-  - Codeberg may remove inactive replica-only repositories and organizations, so the docs advise an organization with real activity there, and a removed replica lands in `missing`, which never reprovisions by itself ([ADR 0009](../adr/0009-organization-lifecycle.md#open-questions-and-known-risks)).
-- **SCOPE-3.** A GitLab destination needs Owner, or Maintainer under a `private` ceiling, and is refused below Maintainer. A Forgejo destination needs an account that can create repositories in the organization, Owner in the docs' setup, and is refused below Write on its replicas; without Owner, `strait replica delete` is refused by the forge ([ADR 0010](../adr/0010-running-strait.md#gitlab-destinations-without-owner), [ADR 0010](../adr/0010-running-strait.md#forgejo-destinations), [ADR 0015](../adr/0015-rejected-objects.md#amendments-to-earlier-adrs)).
-- **SCOPE-4.** A deployment holds one or more syncs; each sync has exactly one source organization and any number of destinations ([ADR 0010](../adr/0010-running-strait.md#deployment)).
+  - Codeberg may remove inactive replica-only repositories and namespaces, so the docs advise a namespace with real activity there, a personal account's included, and a removed replica lands in `missing`, which never reprovisions by itself ([ADR 0009](../adr/0009-organization-lifecycle.md#open-questions-and-known-risks));
+  - Codeberg caps a namespace at 100 repositories: a repository past the cap is not provisioned (`namespace_full`, ENG-65), and `plan` warns ahead (CLI-34) ([ADR 0017](../adr/0017-personal-namespaces.md#a-destination-namespace-that-is-full)).
+- **SCOPE-3.** A GitLab destination needs Owner, or Maintainer under a `private` ceiling, and is refused below Maintainer. A Forgejo destination needs an account that can create repositories in the organization, Owner in the docs' setup, and is refused below Write on its replicas; without Owner, `strait replica delete` is refused by the forge ([ADR 0010](../adr/0010-running-strait.md#gitlab-destinations-without-owner), [ADR 0010](../adr/0010-running-strait.md#forgejo-destinations), [ADR 0015](../adr/0015-rejected-objects.md#amendments-to-earlier-adrs)). A personal Forgejo destination is written with its owner's own token and refused with any other account's (FJ-6) ([ADR 0017](../adr/0017-personal-namespaces.md#the-credential)).
+- **SCOPE-4.** A deployment holds one or more syncs; each sync has exactly one source namespace and any number of destinations, and several syncs may share a destination namespace (ENG-89) ([ADR 0010](../adr/0010-running-strait.md#deployment)).
 - **SCOPE-5.** Every authority state ships except `cut over` ([ADR 0002](../adr/0002-destinations-are-replicas.md#authority)), with `halted` ([ADR 0006](../adr/0006-sync-state.md#halted-amends-adr-0002)) and `orphaned` ([ADR 0009](../adr/0009-organization-lifecycle.md#orphaned)).
 - **SCOPE-6.** No drift check runs in the milestone, scheduled or on demand; `strait verify` is reserved ([ADR 0002](../adr/0002-destinations-are-replicas.md#detecting-drift), [ADR 0010](../adr/0010-running-strait.md#commands)). Drift is found by read before write and the push lease alone.
 - **SCOPE-7.** Polling only: no webhook or other hint source ships ([ADR 0008](../adr/0008-change-detection.md#polling-and-hints)).
 - **SCOPE-8.** Account links and the redaction command are designed and not built; `strait redact` is reserved ([ADR 0005](../adr/0005-attribution-as-text.md#account-links), [ADR 0010](../adr/0010-running-strait.md#what-the-configuration-does-not-hold)). Nothing built may block them.
+- **SCOPE-25.** Personal namespaces ([ADR 0017](../adr/0017-personal-namespaces.md)):
+  - a source and a destination each declare their namespace with `org` or `user` (CLI-8, CLI-9). Besides organization to organization or group, the milestone pairs a GitHub user with a Forgejo user or organization, and a GitHub organization with a Forgejo user;
+  - a personal source holds only the repositories the user owns, read with that user's own fine-grained PAT or an App installed on their account (GH-9, GH-10);
+  - a GitLab personal namespace as a destination waits for [Test: a GitLab personal namespace as a destination](https://github.com/strait-sync/strait/issues/68), and `config check` refuses a `user` on a GitLab destination until it lands. If the test finds real complications, it moves after the milestone;
+  - every namespace is known by its id: a rename stops its sync or destination until the file names the new login, and a reused login is refused (ENG-91);
+  - a repository moving between two syncs of a deployment is handed over on the destination namespaces they share (ENG-90).
 
 ## Versions
 
@@ -81,7 +88,7 @@ Each bound holds while the source is reachable and the default budget fits. A mi
 | SCOPE-22 | Attribution | A renamed or ghosted Actor re-rendered on every object crediting it | Detected within 15 minutes; re-rendered within 1 hour from a shared budget of about 500 objects an hour | [ADR 0005](../adr/0005-attribution-as-text.md#attribution), [ADR 0008](../adr/0008-change-detection.md#bounds) |
 
 - **SCOPE-23.** Not synced in the milestone: pull requests (rollout step 2), organization metadata ([ADR 0004](../adr/0004-canonical-model.md#organization)), timeline events and system notes ([ADR 0004](../adr/0004-canonical-model.md#comment)), branch protections ([ADR 0004](../adr/0004-canonical-model.md#branch-and-tag)), members and roles ([ADR 0002](../adr/0002-destinations-are-replicas.md#protecting-the-replicas-strait-creates)), GitHub's issue `status` ([ADR 0014](../adr/0014-destination-rules.md#amendments-to-earlier-adrs)), and drafts ([ADR 0004](../adr/0004-canonical-model.md#release)).
-- **SCOPE-24.** The README opens with the demo decided in the README demo prototype (private): `docker compose up` against a local Forgejo copying a static `strait-demo` organization, then `strait plan` on the reader's own organization. It promises only what the ADRs decide.
+- **SCOPE-24.** The README opens with the demo decided in the README demo prototype (private): `docker compose up` against a local Forgejo copying a static `strait-demo` organization, then `strait plan` on the reader's own organization or personal account. It promises only what the ADRs decide.
 
 ## Known limits
 
@@ -93,6 +100,11 @@ The milestone ships with these.
 - **GitLab release assets over 100 MiB aren't copied.** GitLab's project uploads cap a file at 100 MiB, so larger assets are degraded per object, which will be common for binaries (ADR 0014, ADR 0009).
 - **A token can't download a release asset from a private GitLab replica.** GitLab's upload URLs don't accept tokens; a person signed in who can view the project can. Inferred from the docs; the kit checks it (ADR 0014).
 - **A GitHub label containing `::` doesn't filter as a scope on GitLab.** Strait writes it with a zero-width space so Premium never makes it exclusive, so filtering by `priority::high` on a replica finds nothing (ADR 0014).
+- **A personal destination's owner isn't bound by the protections.** The owner can push to replicas, comment on locked issues and turn CI back on; their edits are drift, corrected and logged (ADR 0017).
+- **Every copy in a personal destination is posted as its owner,** and shows in their heatmap and public activity, credited to its author by the header. The docs and `plan` recommend Forgejo's "Hide activity from profile page"; Strait never changes account settings (ADR 0017).
+- **A personal Forgejo destination needs a whole-account token** (`write:user`), which the connector uses only on its closed route list (FJ-41) (ADR 0017).
+- **A fine-grained PAT's resource owner can't be read.** A user's PAT whose resource owner is one of their organizations sees only the user's public repositories; `plan` shows how many private ones it sees (ADR 0017).
+- **Leaving GitHub isn't automated.** Removing the sync from the file before deleting the account keeps the replicas as they are; issues are unlocked and signposting cleared by hand until `cut over` (ADR 0017).
 
 ## After the milestone
 
@@ -110,6 +122,8 @@ Found while designing the milestone; nothing in its code waits on them.
 - GitHub's issue `status` (public preview): a minor model version admits it as `status: { name, category }` once GitHub makes it generally available (ADR 0014, ADR 0012).
 - A metrics endpoint (ADR 0016): a free-edition feature, decided; `status --json` and its exit code are the milestone's integration surface. A listener amends ADR 0010's "nothing listens on TCP in H1".
 - GitHub Enterprise Server as a source: which versions, and what differs (API and uploads paths), and whether its versions have sub-issues, issue dependencies and their events (ADR 0008's relation probe).
+- [`cut over` for a namespace leaving its source](https://github.com/strait-sync/strait/issues/69): unlock every copy, clear signposting and forget the sync, for a person leaving GitHub (ADR 0017).
+- A per-destination prefix for the repositories of several syncs sharing one namespace, if clashes turn out common (ADR 0017).
 
 ## Out of scope
 

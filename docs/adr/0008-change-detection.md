@@ -85,6 +85,7 @@ organization(login: $org) {
 - **The page size adapts:** it starts at 25. The scheduler aims for under 5 seconds per call, halves the page after a timeout, and grows it back while calls stay well under the aim. **A timed-out call appears to spend points:** about 13 to 14 each, against 4 for the same call when it succeeds. GitHub's two interleaved counters make this indicative only.
 - **Repository `updatedAt` is not read.** No ref, release, asset or label change moved it (measured).
 - **Every GraphQL call sends `X-Github-Next-Global-ID: 1`,** so ids always come back in one format.
+- _Added by [ADR 0017](0017-personal-namespaces.md): the sweep runs over `organization(login:)` or `user(login:)`, by the kind the configuration declares, with `ownerAffiliations: [OWNER]` on both, since `repositories` otherwise includes repositories the namespace only collaborates on. It reads the namespace's id every cycle; a login that resolves to another id is refused, and a namespace that no longer resolves is looked up by its recorded node id._
 
 ### Issues and comments
 

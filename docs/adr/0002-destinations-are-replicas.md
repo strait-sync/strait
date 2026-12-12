@@ -52,7 +52,7 @@ Each protection is on by default and can be switched off per destination:
 - **Turn off forking on GitLab**, so strangers can't open merge requests.
 - **Signposting:** the website field points to the source repository. On GitLab, a custom issue tracker link points to the source's issues. The description stays as the source has it.
 
-**Not enforced: roles.** Strait doesn't manage members in the first milestone. The docs recommend that humans get Reporter or below on GitLab, and read-only on Forgejo. With those roles, nobody but Strait can push.
+**Not enforced: roles.** Strait doesn't manage members in the first milestone. The docs recommend that humans get Reporter or below on GitLab, and read-only on Forgejo. With those roles, nobody but Strait can push. _Amended by [ADR 0017](0017-personal-namespaces.md): in a personal namespace the human is the owner, so protections bind everyone but them; the owner's edits are drift, corrected and recorded like anyone's._
 
 ## Sync log
 

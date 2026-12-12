@@ -51,13 +51,14 @@ org = "acme-replicas"
 ceiling = "private"
 ```
 
-Illustrative: the schema is the contract. Selection, `auto_join`, opt-ins, retention, budget overrides and path overrides (ADR 0002, 0008, 0009) sit on the destination or the instance they configure.
+Illustrative: the schema is the contract. _Amended by [ADR 0017](0017-personal-namespaces.md): a source and a destination take exactly one of `org` and `user`, the kind of their namespace, which the probe checks._ Selection, `auto_join`, opt-ins, retention, budget overrides and path overrides (ADR 0002, 0008, 0009) sit on the destination or the instance they configure.
 
 ### Keys the state knows
 
 - **An instance's config key is its instance id.** ADR 0006's origin markers embed the instance id, and the glossary says a base URL can change. `config check` refuses renaming or removing an id the state knows, and allows changing its URL.
 - **A destination's key follows the same rule.** Renaming it would turn every replica into a native repository blocking its own path. Changing the organization or group under a known destination key is refused as well.
 - **A sync's key follows the same rule.** Changing a sync's source organization under a known key is refused: that is a new sync, under a new key.
+- _Added by [ADR 0017](0017-personal-namespaces.md): each namespace's id is recorded beside its login. A login edit under a known key is allowed when it resolves to the recorded id; a renamed namespace stops its sync or destination until the file names the new login._
 - **A base URL pointed at a different instance** is caught by the account check (Credentials, below): the account a credential resolves to isn't the one recorded.
 - **Removing a destination or a whole sync** from the file puts its replicas in `stopped` and keeps their state, as leaving the selection does (ADR 0009). Dropping that state takes `strait forget-sync <key>`, never an edit.
 
@@ -93,6 +94,7 @@ Illustrative: the schema is the contract. Selection, `auto_join`, opt-ins, reten
 | Forgejo (destination) | Access token of a dedicated user | The same |
 
 - **Classic GitHub PATs are not supported.** Their scopes reach every organization the user belongs to.
+- _Added by [ADR 0017](0017-personal-namespaces.md): a personal source is read only with that user's own fine-grained PAT or an App installed on their account, and the docs lead with the PAT there. A personal Forgejo destination is written only with its owner's own token, since nobody else can create repositories in a user namespace; the probe refuses any other account._
 - **No OAuth flows in the milestone.** OAuth is how a hosted offer gets tokens, and GitLab's API Terms (1.3.2) forbid handing tokens to third parties (legal research note, private).
 - **A GitHub App's installation tokens** last one hour. Strait mints them itself from the App's private key (an RS256 JWT, then `POST /app/installations/{id}/access_tokens`). _Amended by [ADR 0011](0011-connector-protocol.md): the engine signs the JWT with claims it sets, sends it only to the instance's origin, and never gives a connector the key or the token._
 - **Why the App leads for organizations:** its budget is its own and larger (12,500 requests an hour for a 500-repository installation, against a PAT's 5,000, ADR 0008), and it doesn't belong to a person who may leave. An installation token can't call `GET /orgs/{org}/issues?filter=all` (`404`), but ADR 0008's sweep doesn't use it. It reads an issue's `body_html`, whose signed attachment URLs download without a token (ADR 0008). Measured on 2026-12-10.
@@ -186,7 +188,7 @@ _Added after [the milestone spec](../spec/README.md)._ ADR 0015 sets Write on th
 | `status [<repo>] [--sync <s>] [--destination <d>] [--all] [--json]` | The status output: conditions by tier, exit code 0 to 3 | ADR 0016 |
 | `log [<repo>] [--kind <k>]… [--since <T>] [--follow] [--json]` | Lists sync-log entries, never their overwritten content | ADR 0016 |
 | `log show <entry-id>` | Prints one entry, its overwritten content included | ADR 0016 |
-| `plan` | Read-only: what a first run would provision, at which visibility, which repositories would not be provisioned and why, estimated duration, Git and LFS volume against the LFS allowance | |
+| `plan` | Read-only: what a first run would provision, at which visibility, which repositories would not be provisioned and why, estimated duration, Git and LFS volume against the LFS allowance. _Amended by [ADR 0017](0017-personal-namespaces.md): and each budget's estimated share, the forks it excludes, cross-sync path clashes, and a Codeberg selection over 100 repositories_ | |
 | `resume <repo> --destination <d>` | Leaves `halted` or `missing` | ADR 0006, ADR 0009 |
 | `resync <repo> [--destination <d>]` | Reads a repository from its source again in full, and clears its rejection records | ADR 0008, ADR 0015 |
 | `retry [<repo>] [--destination <d>] [--object <origin>]` | Deletes the rejection records in scope, so those copies are retried at the next drain; reads nothing by itself | ADR 0015 |
@@ -273,7 +275,7 @@ It finds what Strait did on each destination after T, without reading every repl
 ## Git LFS
 
 - **On by default.** Whole-organization backup is the promise.
-- **An LFS allowance per source organization and billing month,** because GitHub bills LFS downloads to the repository's owner, whoever downloads them. Developers' clones draw on the same quota. On GitHub Free, going over without a payment method disables LFS for the organization until next month. The default is 5 GiB, half the Free quota, and can be configured.
+- _Amended by [ADR 0017](0017-personal-namespaces.md): per source namespace, a personal account's included._ **An LFS allowance per source organization and billing month,** because GitHub bills LFS downloads to the repository's owner, whoever downloads them. Developers' clones draw on the same quota. On GitHub Free, going over without a payment method disables LFS for the organization until next month. The default is 5 GiB, half the Free quota, and can be configured.
 - **Counted by Strait,** from the sizes in the pointer files, which it knows before downloading. Where the credential can read the organization's billing usage (the "Administration: read" permission), Strait also reads the actual figure and uses whichever leaves less. That is optional and stays out of the quick start.
 - **When the allowance is spent,** a repository whose new refs need LFS objects not yet copied keeps those refs, and the releases on their tags, waiting until the next month, and this is reported. Its other forge objects keep syncing. Pushing pointer-only refs isn't an option: GitLab rejects a push whose LFS objects aren't uploaded.
 - **A repository being provisioned doesn't wait whole** (amends ADR 0009's provisioning order, which puts LFS before refs and issues). Steps 3 to 6 go on: labels, milestones, issues with their comments and relations, attachments. Refs and releases wait, and so does the final widening of visibility, so the replica stays at its creation visibility and in `provisioning` until they land.
