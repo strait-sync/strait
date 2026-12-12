@@ -9,3 +9,10 @@ version = 1
 path = ["*.md", "docs/**/*.md", "scripts/**/*.md", "Cargo.lock"]
 SPDX-FileCopyrightText = "The Strait contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# Forge responses for the tests, written by hand in the forge's response shape, which JSON
+# can't annotate. Each takes its crate's licence: these crates are AGPL-3.0-or-later.
+[[annotations]]
+path = ["crates/strait/tests/fixtures/**", "crates/strait-github/tests/fixtures/**"]
+SPDX-FileCopyrightText = "The Strait contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

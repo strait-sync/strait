@@ -2,3 +2,105 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Strait's GitHub source connector, a core connector.
+//!
+//! It reads a GitHub organization through `octocrab`, running on the engine's transport
+//! (GH-1): the engine presents the credential, sets the User-Agent and counts every
+//! request; the connector builds requests and reads responses.
+
+mod client;
+mod cursor;
+mod endpoints;
+mod outcome;
+mod sweep;
+
+use async_trait::async_trait;
+use strait_sdk::model::Repository;
+use strait_sdk::protocol::{
+    CredentialKind, Cursor, Detection, GitRemote, Known, Manifest, Outcome, Presentation,
+    RepositoryPath, Role, Side,
+};
+use strait_sdk::{Connector, ConnectorContext};
+use url::Url;
+
+pub use client::{GRAPHQL, REST};
+
+use endpoints::Endpoints;
+
+/// The `kind` of a GitHub instance.
+pub const KIND: &str = "github";
+
+/// What the GitHub connector declares it can ever do.
+pub fn manifest() -> Manifest {
+    Manifest {
+        id: KIND,
+        roles: vec![Role::Source],
+        credential_kinds: vec![CredentialKind {
+            name: "github-pat",
+            presentation: Presentation::Bearer,
+        }],
+        buckets: vec![REST.0, GRAPHQL.0],
+    }
+}
+
+/// The GitHub connector for one instance and credential.
+pub struct GitHub {
+    instance: String,
+    endpoints: Endpoints,
+    client: client::Client,
+}
+
+impl GitHub {
+    /// Starts the connector. Needs a Tokio runtime: octocrab spawns its request buffer.
+    pub fn new(context: ConnectorContext) -> Self {
+        let endpoints = Endpoints::for_instance(&context.url);
+        let client = client::Client::new(context.transport, endpoints.api.clone());
+        GitHub {
+            instance: context.instance,
+            endpoints,
+            client,
+        }
+    }
+}
+
+#[async_trait]
+impl Connector for GitHub {
+    fn manifest(&self) -> Manifest {
+        manifest()
+    }
+
+    async fn detect(
+        &self,
+        organization: &str,
+        cursor: Option<&Cursor>,
+        _known: &Known,
+    ) -> Result<Detection, Outcome> {
+        let previous = cursor::GitHubCursor::decode(cursor)?;
+        let swept =
+            sweep::sweep(&self.client, &self.endpoints, &self.instance, organization).await?;
+        Ok(previous.detection(swept))
+    }
+
+    fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
+        if side != Side::Source {
+            return Err(Outcome::Refused {
+                lacking: "the destination role".into(),
+            });
+        }
+        Ok(GitRemote {
+            url: self.endpoints.git_remote(repository),
+            presentation: Presentation::Basic {
+                username: "x-access-token".into(),
+            },
+        })
+    }
+
+    fn url_of(&self, repository: &Repository) -> Result<Url, Outcome> {
+        Ok(self.endpoints.repository_page(&RepositoryPath {
+            owner: repository.owner.clone(),
+            name: repository.name.clone(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests;

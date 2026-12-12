@@ -1,0 +1,57 @@
+{
+  "data": {
+    "organization": {
+      "repositories": {
+        "pageInfo": { "hasNextPage": false, "endCursor": "Y3Vyc29yOjI=" },
+        "nodes": [
+          {
+            "databaseId": 4343,
+            "name": "gadgets",
+            "owner": { "login": "acme" },
+            "isArchived": true,
+            "visibility": "INTERNAL",
+            "pushedAt": null,
+            "createdAt": "2025-01-02T03:04:05Z",
+            "defaultBranchRef": null,
+            "description": null,
+            "homepageUrl": "https://gadgets.example",
+            "isFork": true,
+            "isTemplate": true,
+            "parent": { "databaseId": 99 },
+            "hasIssuesEnabled": false,
+            "hasWikiEnabled": true,
+            "hasProjectsEnabled": false,
+            "hasDiscussionsEnabled": true,
+            "repositoryTopics": { "nodes": [] },
+            "issues": { "totalCount": 0, "nodes": [] },
+            "milestones": { "totalCount": 0, "nodes": [] },
+            "labels": { "totalCount": 0, "nodes": [] }
+          },
+          {
+            "databaseId": 4444,
+            "name": "mystery",
+            "owner": { "login": "acme" },
+            "isArchived": false,
+            "visibility": "SECRET_NEW_VISIBILITY",
+            "pushedAt": "2026-12-01T10:00:00Z",
+            "createdAt": "2025-01-02T03:04:05Z",
+            "defaultBranchRef": null,
+            "description": null,
+            "homepageUrl": null,
+            "isFork": false,
+            "isTemplate": false,
+            "parent": null,
+            "hasIssuesEnabled": false,
+            "hasWikiEnabled": false,
+            "hasProjectsEnabled": false,
+            "hasDiscussionsEnabled": false,
+            "repositoryTopics": { "nodes": [] },
+            "issues": { "totalCount": 0, "nodes": [] },
+            "milestones": { "totalCount": 0, "nodes": [] },
+            "labels": { "totalCount": 0, "nodes": [] }
+          }
+        ]
+      }
+    }
+  }
+}
