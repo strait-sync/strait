@@ -6,19 +6,20 @@
 //! The first tracer: `run_once` sweeps each sync's source organization, provisions a
 //! replica for each repository with none, and replicates branches and tags.
 
-// Until `run_once`, in a later commit, uses them.
-#![allow(dead_code, unused_imports)]
-
 pub mod config;
 mod data_dir;
 mod git;
 mod marker;
 pub mod paths;
+mod registry;
+mod run;
 mod secret;
 mod store;
 mod transport;
 
 pub use data_dir::DataDir;
+pub use registry::{Registry, Start};
+pub use run::{Report, run_once};
 
 /// The User-Agent of every request Strait sends, which identifies no deployment (CLI-18).
 pub const USER_AGENT: &str = concat!(
@@ -38,6 +39,8 @@ pub enum Error {
     AlreadyRunning(std::path::PathBuf),
     #[error("the sync state: {0}")]
     Store(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Connector(String),
     #[error("git: {0}")]
     Git(String),
     #[error("{context}: {source}")]

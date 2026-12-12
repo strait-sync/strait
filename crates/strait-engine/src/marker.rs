@@ -22,7 +22,9 @@ pub(crate) fn encode(origin: &Origin) -> String {
     )
 }
 
-/// The origin a marker holds, if `text` is exactly one.
+/// The origin a marker holds, if `text` is exactly one. Adoption reads markers back
+/// (ST-33); until it is built, only the tests do.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn decode(text: &str) -> Option<Origin> {
     let rest = text.trim().strip_prefix(PREFIX)?.strip_prefix(' ')?;
     let mut words = rest.split(' ');
@@ -41,6 +43,7 @@ fn base32(text: &str) -> String {
     BASE32_NOPAD.encode(text.as_bytes()).to_ascii_lowercase()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn unbase32(word: &str) -> Option<String> {
     if word.bytes().any(|byte| byte.is_ascii_uppercase()) {
         return None;

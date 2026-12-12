@@ -15,7 +15,6 @@ use std::process::Stdio;
 
 use jiff::Timestamp;
 use strait_sdk::model::ObjectFormat;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use url::Url;
 
