@@ -275,6 +275,10 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
         "exactly the source's branches and tags: {events:?}"
     );
 
+    // Two pushes in all: the marker alone, then every branch and tag in one (GIT-32).
+    let pushes = std::fs::read_to_string(world.dir.join("events.pushes")).unwrap();
+    assert_eq!(pushes.lines().count(), 2, "{pushes}");
+
     // The replica holds exactly the source's branches and tags, and the marker.
     let source = branches_and_tags(&world.source());
     assert_eq!(source.len(), 4);
@@ -354,6 +358,15 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     assert!(
         logged.contains("a ref push was refused by the destination"),
         "{logged}"
+    );
+    // Only the refused ref is refused, though the destination's hook sees the whole push.
+    assert!(
+        logged.contains("refs_pushed=2 refs_deleted=2 refs_refused=1"),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("ref=refs/heads/blocked"),
+        "the refused ref is named: {logged}"
     );
 
     let source = branches_and_tags(&world.source());

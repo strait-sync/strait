@@ -269,7 +269,8 @@ impl Git {
     }
 
     /// Pushes each update with its own lease, never `--atomic`: each ref lands or is
-    /// refused on its own (GIT-9).
+    /// refused on its own (GIT-9), even when the destination refuses whole pushes
+    /// (GIT-32). Without a refusal, one push per chunk.
     pub(crate) async fn push(
         &self,
         cache: &Path,
@@ -279,43 +280,72 @@ impl Git {
     ) -> Result<BTreeMap<String, Pushed>, Error> {
         let mut results = BTreeMap::new();
         for chunk in updates.chunks(PUSH_CHUNK) {
-            let mut command = self.command(auth);
-            command
-                .arg("-C")
-                .arg(cache)
-                .args(["push", "--porcelain", "--no-verify"])
-                .arg(remote.as_str());
-            for update in chunk {
-                command.arg(format!(
-                    "--force-with-lease={}:{}",
-                    update.name,
-                    update.lease.as_deref().unwrap_or("")
-                ));
-            }
-            for update in chunk {
-                command.arg(format!(
-                    "{}:{}",
-                    update.new.as_deref().unwrap_or(""),
-                    update.name
-                ));
-            }
-            let output = command
-                .output()
-                .await
-                .map_err(Error::io("running git to push"))?;
-            let reported = parse_push(&String::from_utf8_lossy(&output.stdout));
-            if reported.is_empty() {
-                return Err(Error::Git(format!("push: {}", complaint(&output.stderr))));
-            }
-            for update in chunk {
-                let result = reported
-                    .get(&update.name)
-                    .cloned()
-                    .unwrap_or_else(|| Pushed::Refused("not reported by git".into()));
-                results.insert(update.name.clone(), result);
+            // A hook that sees the whole push, such as Forgejo's `pre-receive` enforcing
+            // branch protection, rejects every ref in it when one fails. While a push gets
+            // more than one ref rejected by the remote, those refs go again in halves, so
+            // that only a ref refused on its own is reported refused (GIT-32).
+            let mut batches = vec![chunk.to_vec()];
+            while let Some(batch) = batches.pop() {
+                let reported = self.push_once(cache, remote, auth, &batch).await?;
+                let (mut rejected, mut settled): (Vec<RefUpdate>, Vec<RefUpdate>) = batch
+                    .into_iter()
+                    .partition(|update| reported.get(&update.name).is_some_and(rejected_by_remote));
+                if rejected.len() > 1 {
+                    let second = rejected.split_off(rejected.len() / 2);
+                    batches.push(second);
+                    batches.push(rejected);
+                } else {
+                    settled.append(&mut rejected);
+                }
+                for update in settled {
+                    let result = reported
+                        .get(&update.name)
+                        .cloned()
+                        .unwrap_or_else(|| Pushed::Refused("not reported by git".into()));
+                    results.insert(update.name, result);
+                }
             }
         }
         Ok(results)
+    }
+
+    /// One `git push` of `updates`, each under its lease, and what Git reported per ref.
+    async fn push_once(
+        &self,
+        cache: &Path,
+        remote: &Url,
+        auth: Option<&GitAuth>,
+        updates: &[RefUpdate],
+    ) -> Result<BTreeMap<String, Pushed>, Error> {
+        let mut command = self.command(auth);
+        command
+            .arg("-C")
+            .arg(cache)
+            .args(["push", "--porcelain", "--no-verify"])
+            .arg(remote.as_str());
+        for update in updates {
+            command.arg(format!(
+                "--force-with-lease={}:{}",
+                update.name,
+                update.lease.as_deref().unwrap_or("")
+            ));
+        }
+        for update in updates {
+            command.arg(format!(
+                "{}:{}",
+                update.new.as_deref().unwrap_or(""),
+                update.name
+            ));
+        }
+        let output = command
+            .output()
+            .await
+            .map_err(Error::io("running git to push"))?;
+        let reported = parse_push(&String::from_utf8_lossy(&output.stdout));
+        if reported.is_empty() {
+            return Err(Error::Git(format!("push: {}", complaint(&output.stderr))));
+        }
+        Ok(reported)
     }
 }
 
@@ -370,6 +400,12 @@ fn parse_refs(output: &str, separator: char, filter: bool) -> Refs {
 }
 
 /// `git push --porcelain`'s ref lines: `<flag>\t<from>:<to>\t<summary>`.
+/// Whether the destination refused the ref, rather than its lease: only such a refusal can
+/// be a whole push refused for another ref.
+fn rejected_by_remote(result: &Pushed) -> bool {
+    matches!(result, Pushed::Refused(why) if why.starts_with("[remote rejected]"))
+}
+
 fn parse_push(output: &str) -> BTreeMap<String, Pushed> {
     output
         .lines()
@@ -621,6 +657,74 @@ mod tests {
             "{results:?}"
         );
         assert_eq!(fixture.refs("destination.git"), second);
+    }
+
+    /// A `pre-receive` hook refusing the whole push when it holds a protected ref, as
+    /// Forgejo's branch protection does, and counting the pushes it sees.
+    fn protect(fixture: &Fixture, protected: &[&str]) {
+        let tests: Vec<String> = protected
+            .iter()
+            .map(|name| format!("[ \"$ref\" = {name} ] && refused=1"))
+            .collect();
+        fixture.sh(&format!(
+            "cat > destination.git/hooks/pre-receive <<'HOOK'
+#!/bin/sh
+echo push >> pushes
+while read old new ref; do
+  {}
+done
+[ -z \"$refused\" ]
+HOOK
+             chmod +x destination.git/hooks/pre-receive",
+            tests.join("\n  ")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_whole_push_refused_for_some_refs_lands_every_other_ref() {
+        let fixture = Fixture::new();
+        let source = fixture.source();
+        let destination = fixture.destination();
+        let cache = cache(&fixture, &source).await;
+        let git = Git::new();
+        let refs = git.local_refs(&cache).await.unwrap();
+        protect(&fixture, &["refs/heads/feature", "refs/tags/v0"]);
+
+        let results = git
+            .push(&cache, &destination, None, &full_queue(&refs))
+            .await
+            .unwrap();
+        for refused in ["refs/heads/feature", "refs/tags/v0"] {
+            assert!(
+                matches!(&results[refused], Pushed::Refused(why) if why.starts_with("[remote rejected]")),
+                "{results:?}"
+            );
+        }
+        assert_eq!(results["refs/heads/main"], Pushed::Done, "{results:?}");
+        assert_eq!(results["refs/tags/v1"], Pushed::Done, "{results:?}");
+        let landed: Vec<_> = fixture.refs("destination.git").into_keys().collect();
+        assert_eq!(landed, ["refs/heads/main", "refs/tags/v1"]);
+    }
+
+    #[tokio::test]
+    async fn without_a_refusal_the_refs_go_in_one_push() {
+        let fixture = Fixture::new();
+        let source = fixture.source();
+        let destination = fixture.destination();
+        let cache = cache(&fixture, &source).await;
+        let git = Git::new();
+        let refs = git.local_refs(&cache).await.unwrap();
+        protect(&fixture, &["refs/heads/nothing-pushed"]);
+
+        let results = git
+            .push(&cache, &destination, None, &full_queue(&refs))
+            .await
+            .unwrap();
+        assert!(
+            results.values().all(|result| *result == Pushed::Done),
+            "{results:?}"
+        );
+        assert_eq!(fixture.sh("cat destination.git/pushes"), "push\n");
     }
 
     #[tokio::test]

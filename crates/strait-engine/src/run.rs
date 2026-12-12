@@ -507,9 +507,11 @@ impl Run<'_> {
                     }
                 }
                 Pushed::Refused(why) => {
+                    // A ref name is the organization's, never a person's text (ADR 0016).
                     tracing::warn!(
                         repository = %origin.key,
                         destination = %destination.id.destination,
+                        r#ref = %update.name,
                         "a ref push was refused by the destination: {}",
                         summary(why)
                     );

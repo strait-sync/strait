@@ -215,13 +215,23 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
                 &mock.root,
                 &format!(
                     "git init -q --bare --object-format={format} {org}/{name}.git
+                     cat > {org}/{name}.git/hooks/pre-receive <<'HOOK'
+#!/bin/sh
+# Like Forgejo's branch protection: one hook sees the whole push, and one protected
+# ref refuses all of it.
+echo push >> {pushes}
+while read old new ref; do
+  [ \"$ref\" = refs/heads/blocked ] && refused=1
+done
+[ -z \"$refused\" ]
+HOOK
                      cat > {org}/{name}.git/hooks/update <<'HOOK'
 #!/bin/sh
-[ \"$1\" = refs/heads/blocked ] && exit 1
 echo \"ref $1 $3\" >> {events}
 HOOK
-                     chmod +x {org}/{name}.git/hooks/update",
-                    events = mock.events.display()
+                     chmod +x {org}/{name}.git/hooks/pre-receive {org}/{name}.git/hooks/update",
+                    events = mock.events.display(),
+                    pushes = mock.events.with_extension("pushes").display(),
                 ),
             );
             json(
