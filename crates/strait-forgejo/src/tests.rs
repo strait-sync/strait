@@ -13,7 +13,7 @@ use http::{Request, Response, StatusCode};
 use strait_sdk::model::ObjectFormat;
 use strait_sdk::protocol::{
     Action, Outcome, Presentation, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
-    RepositoryPath, Side, WriteItem,
+    RepositoryPath, Side, Unreadable, WriteItem,
 };
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
@@ -298,18 +298,42 @@ fn the_manifest_names_the_token_kind_and_both_buckets() {
 }
 
 #[tokio::test]
-async fn an_undecodable_response_never_quotes_the_forge() {
-    let replay = Replay::new([respond(
-        StatusCode::CREATED,
-        serde_json::json!({ "id": "forge words" }),
-    )]);
-    let results = forgejo(&replay)
-        .write(vec![create("replicas", "widgets")])
-        .await;
-    let [Err(Outcome::ProtocolError { detail })] = results.as_slice() else {
-        panic!("a protocol error: {results:?}");
-    };
-    assert!(!detail.contains("forge words"), "{detail}");
+async fn a_response_it_cant_read_is_unreadable_never_a_protocol_error() {
+    let cases = [
+        (
+            respond(
+                StatusCode::CREATED,
+                serde_json::json!({ "id": "forge words" }),
+            ),
+            Unreadable::Body {
+                line: 1,
+                column: 19,
+            },
+        ),
+        (
+            respond(
+                StatusCode::CREATED,
+                serde_json::json!({ "name": "widgets" }),
+            ),
+            Unreadable::MissingField { field: "id" },
+        ),
+        (
+            respond(StatusCode::IM_A_TEAPOT, serde_json::json!({})),
+            Unreadable::Status { status: 418 },
+        ),
+    ];
+    for (response, expected) in cases {
+        let replay = Replay::new([response]);
+        let results = forgejo(&replay)
+            .write(vec![create("replicas", "widgets")])
+            .await;
+        assert_eq!(
+            results,
+            [Err(Outcome::UnreadableResponse(expected.clone()))],
+            "{expected}"
+        );
+        assert!(!format!("{results:?}").contains("forge words"));
+    }
 }
 
 #[test]

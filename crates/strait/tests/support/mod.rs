@@ -54,6 +54,9 @@ pub struct Mock {
     pub requests: Mutex<Vec<Recorded>>,
     /// The GraphQL sweep GitHub answers.
     pub sweep: Mutex<serde_json::Value>,
+    /// Forgejo answers the next repository create with a proxy's HTML page, creating
+    /// nothing.
+    pub html_once: std::sync::atomic::AtomicBool,
     token: &'static str,
 }
 
@@ -137,6 +140,7 @@ pub async fn github(
         events,
         requests: Mutex::default(),
         sweep: Mutex::new(sweep),
+        html_once: Default::default(),
         token: GITHUB_TOKEN,
     });
     let app = Router::new()
@@ -165,6 +169,7 @@ pub async fn forgejo(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
         events,
         requests: Mutex::default(),
         sweep: Mutex::new(serde_json::Value::Null),
+        html_once: Default::default(),
         token: FORGEJO_TOKEN,
     });
     let app = Router::new()
@@ -181,6 +186,19 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
     let path = recorded.path.split('?').next().unwrap_or_default();
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match (&recorded.method, segments.as_slice()) {
+        (&Method::POST, ["api", "v1", "orgs", _, "repos"])
+            if mock
+                .html_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst) =>
+        {
+            let mut response = Response::new(Body::from(
+                "<html><body>forge words: a proxy page</body></html>",
+            ));
+            response
+                .headers_mut()
+                .insert("content-type", "text/html".parse().unwrap());
+            response
+        }
         (&Method::POST, ["api", "v1", "orgs", org, "repos"]) => {
             let option: serde_json::Value = serde_json::from_slice(&recorded.body).unwrap();
             let name = option["name"].as_str().unwrap().to_string();

@@ -457,3 +457,44 @@ async fn a_destination_with_every_protection_off_gets_no_settings_write() {
     assert!(replica.remove("refs/strait/replica").is_some());
     assert_eq!(replica, source);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_response_forgejo_cant_be_read_from_is_unavailable_until_one_reads() {
+    let world = World::new().await;
+    let state = world.dir.join("data/state.sqlite");
+    let since = || -> Option<String> {
+        let connection = rusqlite::Connection::open(&state).unwrap();
+        connection
+            .query_row(
+                "SELECT since FROM unreadable_responses WHERE instance = 'home'",
+                [],
+                |row| row.get(0),
+            )
+            .ok()
+    };
+
+    world
+        .forgejo
+        .html_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let output = world.run_once().await;
+    assert!(!output.status.success(), "the repository failed this run");
+    let logged = logs(&output);
+    assert!(
+        logged.contains("a response the connector can't read, treated as unavailable"),
+        "{logged}"
+    );
+    assert!(!logged.contains("forge words"), "no forge text in the log");
+    assert!(
+        since().is_some(),
+        "the run of unreadable responses is recorded"
+    );
+    assert!(!world.replica().exists());
+
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_eq!(since(), None, "a success ends the run");
+    let mut replica = refs(&world.replica());
+    replica.remove("refs/strait/replica");
+    assert_eq!(replica, branches_and_tags(&world.source()));
+}

@@ -192,10 +192,33 @@ pub enum Outcome {
     /// The role the account lacks, or an operation outside the connector's roles.
     #[error("refused: {lacking} lacking")]
     Refused { lacking: String },
-    /// Only the engine assigns it.
+    /// A forge response the connector can't read (PROTO-36). The engine records it as
+    /// `unavailable`.
+    #[error("unreadable response: {0}")]
+    UnreadableResponse(Unreadable),
+    /// Only the engine assigns it: a protocol message the types can't read. Never a forge
+    /// response (PROTO-36).
     #[error("protocol error: {detail}")]
     ProtocolError { detail: String },
     /// Only the engine assigns it: a `5xx`, a timeout or a network error.
     #[error("unavailable")]
     Unavailable,
+}
+
+/// What a connector couldn't read in a forge's response, typed so that it can't carry the
+/// forge's text (PROTO-36, ADR 0016).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unreadable {
+    /// The body doesn't decode into the forge's types; where decoding stopped.
+    #[error("the body doesn't decode (line {line}, column {column})")]
+    Body { line: usize, column: usize },
+    /// The body couldn't be read whole.
+    #[error("the body couldn't be read whole")]
+    Truncated,
+    /// A field the connector needs is missing.
+    #[error("the field {field} is missing")]
+    MissingField { field: &'static str },
+    /// A status the connector gives no meaning.
+    #[error("the status {status} means nothing to the connector")]
+    Status { status: u16 },
 }

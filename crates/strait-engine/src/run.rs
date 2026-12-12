@@ -200,11 +200,17 @@ impl Run<'_> {
         let cursor = self
             .store
             .cursor(&source.instance, organization, ObjectKind::Repository)?;
-        let detection = source
+        let detected = source
             .connector
             .detect(organization, cursor.as_ref(), &Known::default())
-            .await
-            .map_err(|outcome| outcome_error("detect", &outcome))?;
+            .await;
+        let detection = settle(
+            &mut self.store,
+            &source.instance,
+            detected,
+            Timestamp::now(),
+        )?
+        .map_err(|outcome| outcome_error("detect", &outcome))?;
         self.report.repositories += detection.repositories.len();
 
         // Read the source's refs. The cursor advances only once every repository it covers
@@ -367,7 +373,9 @@ impl Run<'_> {
                 default_branch: repository.default_branch.clone(),
             }),
         };
-        let written = match write_one(&destination.connected, item).await {
+        let written = write_one(&destination.connected, item).await;
+        let instance = &destination.connected.instance;
+        let written = match settle(&mut self.store, instance, written, Timestamp::now())? {
             Ok(written) => written,
             Err(Outcome::PathTaken) => {
                 tracing::warn!(
@@ -455,8 +463,9 @@ impl Run<'_> {
             replica: Some(replica.key.clone()),
             object: ReplicaObject::ReplicaSettings(settings),
         };
-        write_one(&destination.connected, item)
-            .await
+        let written = write_one(&destination.connected, item).await;
+        let instance = &destination.connected.instance;
+        settle(&mut self.store, instance, written, Timestamp::now())?
             .map(drop)
             .map_err(|outcome| outcome_error("write", &outcome))
     }
@@ -597,6 +606,34 @@ async fn write_one(connected: &Connected, item: WriteItem) -> Result<Written, Ou
         }))
 }
 
+/// What the engine makes of a connector's result (ENG-88). A response the connector can't
+/// read is logged by what it couldn't read, recorded in the instance's run of unreadable
+/// responses, and becomes `unavailable`; a success ends that run.
+fn settle<T>(
+    store: &mut impl Store,
+    instance: &str,
+    result: Result<T, Outcome>,
+    now: Timestamp,
+) -> Result<Result<T, Outcome>, Error> {
+    match result {
+        Ok(value) => {
+            store.clear_unreadable(instance)?;
+            Ok(Ok(value))
+        }
+        Err(Outcome::UnreadableResponse(what)) => {
+            store.record_unreadable(instance, now)?;
+            let since = store.unreadable_since(instance)?.unwrap_or(now);
+            tracing::warn!(
+                instance,
+                %since,
+                "a response the connector can't read, treated as unavailable: {what}"
+            );
+            Ok(Err(Outcome::Unavailable))
+        }
+        Err(outcome) => Ok(Err(outcome)),
+    }
+}
+
 fn outcome_error(operation: &str, outcome: &Outcome) -> Error {
     Error::Connector(format!("{operation}: {outcome}"))
 }
@@ -677,6 +714,34 @@ mod tests {
             features_off: false,
         };
         assert_eq!(replica_settings(&off, source).unwrap(), None);
+    }
+
+    #[test]
+    fn an_unreadable_response_is_unavailable_and_its_run_kept_until_a_success() {
+        use strait_sdk::protocol::Unreadable;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Sqlite::open(&dir.path().join("state.sqlite")).unwrap();
+        let first = Timestamp::from_second(1_000).unwrap();
+        let later = Timestamp::from_second(2_000).unwrap();
+        let unreadable = || -> Result<(), Outcome> {
+            Err(Outcome::UnreadableResponse(Unreadable::Status {
+                status: 418,
+            }))
+        };
+
+        let settled = settle(&mut store, "home", unreadable(), first).unwrap();
+        assert_eq!(settled, Err(Outcome::Unavailable));
+        let settled = settle(&mut store, "home", unreadable(), later).unwrap();
+        assert_eq!(settled, Err(Outcome::Unavailable));
+        assert_eq!(store.unreadable_since("home").unwrap(), Some(first));
+
+        // Another outcome passes through, and neither starts nor ends the run.
+        let settled = settle::<()>(&mut store, "home", Err(Outcome::NotFound), later).unwrap();
+        assert_eq!(settled, Err(Outcome::NotFound));
+        assert_eq!(store.unreadable_since("home").unwrap(), Some(first));
+
+        assert_eq!(settle(&mut store, "home", Ok(7), later).unwrap(), Ok(7));
+        assert_eq!(store.unreadable_since("home").unwrap(), None);
     }
 
     #[test]

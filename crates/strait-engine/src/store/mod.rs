@@ -135,4 +135,12 @@ pub(crate) trait Store {
         name: &str,
         value: Option<&str>,
     ) -> Result<()>;
+
+    /// When the instance's current run of responses its connector can't read started, if
+    /// one is going on (ENG-88).
+    fn unreadable_since(&self, instance: &str) -> Result<Option<Timestamp>>;
+    /// Records an unreadable response: it starts a run, or continues the current one.
+    fn record_unreadable(&mut self, instance: &str, at: Timestamp) -> Result<()>;
+    /// Ends the instance's run of unreadable responses: an operation on it succeeded.
+    fn clear_unreadable(&mut self, instance: &str) -> Result<()>;
 }

@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
 use strait_sdk::model::{Features, ObjectFormat, ObjectKind, Origin, Repository, Visibility};
-use strait_sdk::protocol::Outcome;
+use strait_sdk::protocol::{Outcome, Unreadable};
 
 use crate::client::{self, Client, GRAPHQL};
 use crate::endpoints::Endpoints;
@@ -132,25 +132,20 @@ async fn page(
     let body = body
         .collect()
         .await
-        .map_err(|_| Outcome::ProtocolError {
-            detail: "a sweep response's body can't be read".into(),
-        })?
+        .map_err(|_| Outcome::UnreadableResponse(Unreadable::Truncated))?
         .to_bytes();
     parse_page(&body)
 }
 
 /// One sweep page's response.
 pub(crate) fn parse_page(body: &[u8]) -> Result<OrganizationData, Outcome> {
-    let envelope: Envelope =
-        serde_json::from_slice(body).map_err(|error| Outcome::ProtocolError {
-            // Where, never serde's message, which quotes the forge's values (ADR 0016).
-            detail: format!(
-                "a sweep response doesn't decode ({:?} at line {}, column {})",
-                error.classify(),
-                error.line(),
-                error.column()
-            ),
-        })?;
+    let envelope: Envelope = serde_json::from_slice(body).map_err(|error| {
+        // Where, never serde's message, which quotes the forge's values (ADR 0016).
+        Outcome::UnreadableResponse(Unreadable::Body {
+            line: error.line(),
+            column: error.column(),
+        })
+    })?;
     if envelope
         .errors
         .iter()

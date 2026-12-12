@@ -1938,6 +1938,7 @@ dependencies = [
  "bytes",
  "clap",
  "fs4",
+ "rusqlite",
  "serde_json",
  "strait-engine",
  "strait-forgejo",

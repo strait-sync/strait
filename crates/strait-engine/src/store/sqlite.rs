@@ -91,6 +91,11 @@ CREATE TABLE pushed_refs (
     value TEXT NOT NULL,
     PRIMARY KEY (instance, repository, sync, destination, name)
 );
+CREATE TABLE unreadable_responses (
+    instance TEXT PRIMARY KEY,
+    since TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+);
 ";
 
 pub(crate) struct Sqlite {
@@ -413,6 +418,33 @@ impl Store for Sqlite {
         };
         Ok(())
     }
+
+    fn unreadable_since(&self, instance: &str) -> Result<Option<Timestamp>> {
+        self.connection
+            .query_row(
+                "SELECT since FROM unreadable_responses WHERE instance = ?1",
+                params![instance],
+                |row| parse_time(row.get(0)?),
+            )
+            .optional()
+    }
+
+    fn record_unreadable(&mut self, instance: &str, at: Timestamp) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO unreadable_responses (instance, since, last_seen) VALUES (?1, ?2, ?2)
+             ON CONFLICT (instance) DO UPDATE SET last_seen = excluded.last_seen",
+            params![instance, time(at)],
+        )?;
+        Ok(())
+    }
+
+    fn clear_unreadable(&mut self, instance: &str) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM unreadable_responses WHERE instance = ?1",
+            params![instance],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -436,6 +468,23 @@ mod tests {
 
     fn open(dir: &tempfile::TempDir) -> Sqlite {
         Sqlite::open(&dir.path().join("state.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn a_run_of_unreadable_responses_keeps_its_start_until_a_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let first = Timestamp::from_second(1_000).unwrap();
+        let second = Timestamp::from_second(2_000).unwrap();
+        assert_eq!(store.unreadable_since("home").unwrap(), None);
+        store.record_unreadable("home", first).unwrap();
+        store.record_unreadable("home", second).unwrap();
+        assert_eq!(store.unreadable_since("home").unwrap(), Some(first));
+        assert_eq!(store.unreadable_since("github").unwrap(), None);
+        store.clear_unreadable("home").unwrap();
+        assert_eq!(store.unreadable_since("home").unwrap(), None);
+        store.record_unreadable("home", second).unwrap();
+        assert_eq!(store.unreadable_since("home").unwrap(), Some(second));
     }
 
     #[test]

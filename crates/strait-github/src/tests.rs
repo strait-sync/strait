@@ -10,7 +10,9 @@ use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use strait_sdk::model::{ObjectFormat, Visibility};
-use strait_sdk::protocol::{Cursor, Known, Outcome, Presentation, RepositoryPath, Side};
+use strait_sdk::protocol::{
+    Cursor, Known, Outcome, Presentation, RepositoryPath, Side, Unreadable,
+};
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
@@ -412,10 +414,29 @@ fn the_manifest_names_its_buckets_and_the_pat() {
 }
 
 #[test]
-fn an_undecodable_sweep_never_quotes_the_forge() {
+fn an_undecodable_sweep_is_unreadable_and_never_quotes_the_forge() {
     let body = br#"{"data":{"organization":{"repositories":{"pageInfo":"forge words"}}}}"#;
-    let Err(Outcome::ProtocolError { detail }) = crate::sweep::parse_page(body) else {
-        panic!("a protocol error");
+    let Err(outcome) = crate::sweep::parse_page(body) else {
+        panic!("an outcome");
     };
-    assert!(!detail.contains("forge words"), "{detail}");
+    assert!(
+        matches!(
+            outcome,
+            Outcome::UnreadableResponse(Unreadable::Body { line: 1, .. })
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_status_it_has_no_meaning_for_is_unreadable() {
+    let replay = Replay::new([status(StatusCode::IM_A_TEAPOT)]);
+    let outcome = connector(&replay, "https://github.com")
+        .detect("acme", None, &Known::default())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        outcome,
+        Outcome::UnreadableResponse(Unreadable::Status { status: 418 })
+    );
 }

@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use http::{HeaderMap, StatusCode};
-use strait_sdk::protocol::Outcome;
+use strait_sdk::protocol::{Outcome, Unreadable};
 
 /// The outcome a non-2xx response stands for. A `5xx` never reaches the connector: the
 /// engine assigns it `unavailable` (PROTO-27).
@@ -27,8 +27,8 @@ pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .map(Duration::from_secs),
         },
-        status => Outcome::ProtocolError {
-            detail: format!("unexpected status {}", status.as_u16()),
-        },
+        status => Outcome::UnreadableResponse(Unreadable::Status {
+            status: status.as_u16(),
+        }),
     }
 }
