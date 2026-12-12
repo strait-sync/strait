@@ -118,17 +118,15 @@ impl Git {
         command
     }
 
-    /// Runs `command` and returns its stdout, or an error naming `what` with Git's stderr.
+    /// Runs `command` and returns its stdout, or an error naming `what` with Git's own
+    /// complaint (see `complaint`).
     async fn run(&self, mut command: Command, what: &str) -> Result<String, Error> {
         let output = command
             .output()
             .await
             .map_err(Error::io(format!("running git to {what}")))?;
         if !output.status.success() {
-            return Err(Error::Git(format!(
-                "{what}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
+            return Err(Error::Git(format!("{what}: {}", complaint(&output.stderr))));
         }
         String::from_utf8(output.stdout)
             .map_err(|_| Error::Git(format!("{what}: the output isn't UTF-8")))
@@ -307,10 +305,7 @@ impl Git {
                 .map_err(Error::io("running git to push"))?;
             let reported = parse_push(&String::from_utf8_lossy(&output.stdout));
             if reported.is_empty() {
-                return Err(Error::Git(format!(
-                    "push: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )));
+                return Err(Error::Git(format!("push: {}", complaint(&output.stderr))));
             }
             for update in chunk {
                 let result = reported
@@ -326,6 +321,35 @@ impl Git {
 
 /// The ref Strait pushes first to every replica (GIT-20).
 pub(crate) const MARKER_REF: &str = "refs/strait/replica";
+
+/// Git's own `fatal:` and `error:` lines, with each URL cut to its origin. A process log
+/// never carries the forge's words (its `remote:` lines) or a path, which names an owner
+/// (ADR 0016).
+fn complaint(stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    let lines: Vec<String> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("fatal:") || line.starts_with("error:"))
+        .map(|line| {
+            line.split(' ')
+                .map(|word| {
+                    let quote = |c: char| c == '\'' || c == '"';
+                    match Url::parse(word.trim_matches(quote)) {
+                        Ok(url) if url.has_host() => url.origin().ascii_serialization(),
+                        _ => word.to_string(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    if lines.is_empty() {
+        "git failed".to_string()
+    } else {
+        lines.join("; ")
+    }
+}
 
 fn parse_version(output: &str) -> Option<(u32, u32)> {
     let version = output.trim().strip_prefix("git version ")?;
@@ -369,6 +393,20 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn a_complaint_holds_gits_words_only() {
+        let stderr = b"remote: secret words from the forge\n\
+            fatal: repository 'https://forge.example/ada/private.git/' not found\n\
+            hint: something\n\
+            error: failed to push some refs to https://forge.example/ada/private.git\n";
+        assert_eq!(
+            complaint(stderr),
+            "fatal: repository https://forge.example not found; \
+             error: failed to push some refs to https://forge.example"
+        );
+        assert_eq!(complaint(b"remote: only the forge\n"), "git failed");
+    }
 
     #[test]
     fn versions_parse() {

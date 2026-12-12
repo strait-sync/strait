@@ -153,7 +153,13 @@ async fn call(transport: &HttpService, request: Request<Bytes>) -> Result<Bytes,
 
 fn decode<T: serde::de::DeserializeOwned>(body: Bytes) -> Result<T, Outcome> {
     serde_json::from_slice(&body).map_err(|error| Outcome::ProtocolError {
-        detail: format!("a Forgejo response doesn't decode: {error}"),
+        // Where, never serde's message, which quotes the forge's values (ADR 0016).
+        detail: format!(
+            "a Forgejo response doesn't decode ({:?} at line {}, column {})",
+            error.classify(),
+            error.line(),
+            error.column()
+        ),
     })
 }
 

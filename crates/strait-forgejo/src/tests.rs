@@ -296,3 +296,18 @@ fn the_manifest_names_the_token_kind_and_both_buckets() {
         Presentation::Bearer
     );
 }
+
+#[tokio::test]
+async fn an_undecodable_response_never_quotes_the_forge() {
+    let replay = Replay::new([respond(
+        StatusCode::CREATED,
+        serde_json::json!({ "id": "forge words" }),
+    )]);
+    let results = forgejo(&replay)
+        .write(vec![create("mirror", "widgets")])
+        .await;
+    let [Err(Outcome::ProtocolError { detail })] = results.as_slice() else {
+        panic!("a protocol error: {results:?}");
+    };
+    assert!(!detail.contains("forge words"), "{detail}");
+}

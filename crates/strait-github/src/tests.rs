@@ -410,3 +410,12 @@ fn the_manifest_names_its_buckets_and_the_pat() {
         Presentation::Bearer
     );
 }
+
+#[test]
+fn an_undecodable_sweep_never_quotes_the_forge() {
+    let body = br#"{"data":{"organization":{"repositories":{"pageInfo":"forge words"}}}}"#;
+    let Err(Outcome::ProtocolError { detail }) = crate::sweep::parse_page(body) else {
+        panic!("a protocol error");
+    };
+    assert!(!detail.contains("forge words"), "{detail}");
+}

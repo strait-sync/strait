@@ -144,7 +144,13 @@ async fn page(
 pub(crate) fn parse_page(body: &[u8]) -> Result<OrganizationData, Outcome> {
     let envelope: Envelope =
         serde_json::from_slice(body).map_err(|error| Outcome::ProtocolError {
-            detail: format!("a sweep response doesn't decode: {error}"),
+            // Where, never serde's message, which quotes the forge's values (ADR 0016).
+            detail: format!(
+                "a sweep response doesn't decode ({:?} at line {}, column {})",
+                error.classify(),
+                error.line(),
+                error.column()
+            ),
         })?;
     if envelope
         .errors
