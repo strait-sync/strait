@@ -125,7 +125,7 @@ The engine schedules every read and write, holds every budget, renders every rep
 
   | Class | Outcomes | What waits |
   | --- | --- | --- |
-  | Transient | `unavailable`, `rate_limited` | the instance origin (ENG-13) |
+  | Transient | `unavailable` (an `unreadable_response` included, ENG-88), `rate_limited` | the instance origin (ENG-13) |
   | Rejected | `validation`; `refused` while the probe reports the role present; `path_taken` on an object; `protocol_error`; `incomplete` on a destination read | that copy on that destination |
   | Capability | `refused` for a role the account lacks | the capability, for its scope (ENG-37) |
   | Repository | `no_access` or `not_found` on the parent repository after the access check; `path_taken` on provisioning | that repository on that destination |
@@ -136,6 +136,8 @@ The engine schedules every read and write, holds every budget, renders every rep
 - **ENG-80.** Dependents wait or go without, and are never rejected themselves: comments wait for a rejected issue or a rejection stub; a release waits for a refused tag; an issue using a rejected label or milestone is written without it, recorded once in the label's or milestone's entry; a reference to a rejected object takes the link form [ADR 0015](../adr/0015-rejected-objects.md#dependents).
 - **ENG-81.** Issue numbers around a rejected create: on Forgejo, and on GitLab without Owner, a "Not available on this replica" stub is created in its place before the next create; on GitLab with Owner the gap stays, and a retry creates the issue at its own number, or stays rejected if Owner was lost [ADR 0015](../adr/0015-rejected-objects.md#issues).
 - **ENG-82.** A rejected write that would tighten a fail-closed field removes the copy by its kind's rule; if the removal is refused too, the repository goes to `halted` [ADR 0015](../adr/0015-rejected-objects.md#fail-closed-restrictions-a-destination-refuses-amends-adr-0013).
+
+- **ENG-88.** The engine records a connector's `unreadable_response` as `unavailable`, logging what the connector couldn't read and none of the forge's text. It keeps, per instance, when the current run of unreadable responses started; an operation on that instance that succeeds ends the run. A run that has lasted one cycle is a degraded condition naming the instance and its connector, escalating like a backoff [ADR 0011](../adr/0011-connector-protocol.md#unreadable-responses-amendment) [ADR 0016](../adr/0016-observability.md#conditions).
 
 ## Crash safety
 
@@ -176,3 +178,4 @@ Engine tests run against the fake-forge example connector, with a fake clock and
 - **ENG-A18** (ENG-77 to ENG-82). Each outcome lands in its class; a rejected copy is skipped until exactly one of its triggers changes; a rejected label leaves its issues written without it; Forgejo numbering keeps later numbers with a rejection stub.
 - **ENG-A19** (ENG-83 to ENG-86). Killing the process before and after each write, for creates, updates, uploads and ref pushes, never yields a duplicate on the destination, and every drift it logs is marked "after a crash".
 - **ENG-A20** (ENG-87). The origin (`github`, repository, `4242`) encodes to exactly `strait origin m5uxi2dvmi repository gqzdimq`; markers round-trip for instance ids and keys holding `-`, `_`, `/`, `:`, `#`, spaces and non-ASCII, and hold letters, digits and spaces only; a marker with a word missing or added, a double space, an uppercase letter, padding or a key that isn't UTF-8 decodes to no origin.
+- **ENG-A21** (ENG-88). A destination answering a create with a body its connector can't read fails that item as `unavailable`, its log line holding none of the body; the state records when the run of unreadable responses started, a second one keeps that start, and the next operation on the instance that succeeds clears it.

@@ -89,10 +89,18 @@ Each `read`, `write` item and `find` returns a result or one outcome from a clos
 - `validation` (field when known): includes Forgejo's `403` on an out-of-range date, which is not lost access.
 - `rate_limited` (retry after), `cursor_unusable` (a resync per ADR 0008, which waits for confirmation where repeated listings are forbidden).
 - `path_taken` (what holds the path), `refused` (the role it lacks, such as Owner to delete a replica).
-- `protocol_error`, which only the engine assigns: a message the schema accepts but the generated types can't read (ADR 0012).
+- `protocol_error`, which only the engine assigns: a message the schema accepts but the generated types can't read (ADR 0012). _Amended below (Unreadable responses): never for a forge response a connector can't read._
 - _Added by [ADR 0015](0015-rejected-objects.md):_ `unavailable`, which only the engine assigns: every `5xx`, timeout and network error. A connector may reclassify a `5xx` as `validation` only where the kit pins that the forge answers it for a refused body. The engine sorts every outcome into a class (transient, rejected, capability, repository).
 
 Any 2xx is success (Forgejo answers some `PATCH`es with `201`).
+
+### Unreadable responses (amendment)
+
+- **A forge response a connector can't read is not a `protocol_error`.** `protocol_error` stays about the protocol: a message between the engine and a connector that the generated types can't read. A body that doesn't decode into the forge's types, a field the connector needs that is missing, or a status it gives no meaning comes from the forge: an upgrade the connector doesn't know, a proxy's error page. It says nothing about the object being read or written.
+- **The connector returns `unreadable_response`,** typed: where decoding stopped, the missing field, or the status. Never the forge's text (ADR 0016).
+- **The engine records it as `unavailable`:** transient, the instance origin backs off (ADR 0015), and no cursor moves past it. Not a rejection: the next object would fail the same way, and a rejection record per copy would bury one forge-wide cause under hundreds of records.
+- **A persistent one is a condition.** The engine keeps, per instance, when its current run of unreadable responses started, and an operation on that instance that succeeds ends the run. A run that has lasted one cycle is a degraded `status` condition naming the instance and its connector, escalating like a backoff (ADR 0016). It usually needs a new connector version, not more waiting, so it isn't folded into the backoff condition.
+- **A minor protocol version,** like `unavailable`: no connector on an older minor sends it.
 
 ## Writes
 
