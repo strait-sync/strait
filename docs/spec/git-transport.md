@@ -35,7 +35,7 @@ The engine moves Git data itself with the `git` CLI, between a bare cache of eac
 - **GIT-17.** Rewritten tips, `refs/strait/rewritten/<ref>/<timestamp>`, keep what a source force push or ref deletion replaced. Opt-in per destination, off by default, 90 days when on. When off, nothing is kept anywhere: the cache fetches with `--prune` and Git's garbage collection drops the objects [ADR 0009](../adr/0009-organization-lifecycle.md#kept-tips).
 - **GIT-18.** Expired tips are deleted in the daily `ls-remote` pass. Before a push would take a replica past the destination's size limit, the oldest kept tips are pruned first, and this is reported [ADR 0009](../adr/0009-organization-lifecycle.md#kept-tips).
 - **GIT-19.** `strait refs purge <repo> (--ref <ref> | --commit <sha>)` deletes every matching `refs/strait/*` ref on destinations and in the cache, never `refs/strait/replica`, and records a `ref purge` entry (ST-25). The destination keeps the unreachable objects until its own garbage collection, a stated limit [ADR 0009](../adr/0009-organization-lifecycle.md#kept-tips) [ADR 0010](../adr/0010-running-strait.md#commands).
-- **GIT-20.** Right after creating a replica, before its settings and any other ref, the engine pushes `refs/strait/replica`: an empty orphan commit whose message carries the repository's origin marker in ADR 0006's encoding (ENG-50) [ADR 0010](../adr/0010-running-strait.md#the-repository-marker).
+- **GIT-20.** Right after creating a replica, before its settings and any other ref, the engine pushes `refs/strait/replica`: an empty orphan commit whose message is the repository's origin marker in ADR 0006's encoding (ENG-87) [ADR 0010](../adr/0010-running-strait.md#the-repository-marker).
 
 ## LFS
 

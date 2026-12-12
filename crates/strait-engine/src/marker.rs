@@ -5,8 +5,8 @@
 //! forge's full-text search can find it (ADR 0006, ENG-50).
 //!
 //! `strait origin <instance> <kind> <key>`, the instance id and the native key each in
-//! lowercase base32 without padding (RFC 4648). Instance ids are configuration keys and may
-//! hold punctuation too, so they are encoded like keys.
+//! lowercase base32 without padding (RFC 4648), as ENG-87 sets. Instance ids are
+//! configuration keys and may hold punctuation too, so they are encoded like keys.
 
 use data_encoding::BASE32_NOPAD;
 use strait_sdk::model::{ObjectKind, Origin};
@@ -71,6 +71,7 @@ mod tests {
         for (instance, key) in [
             ("github", "4242"),
             ("gh-com_2", "release/x v1.2.0"),
+            ("gh-com_2", "release/x: v1.2.0#"),
             ("é", "ü"),
         ] {
             let origin = origin(instance, key);
@@ -102,6 +103,10 @@ mod tests {
             "strait origin m5uxi2dvmi issue gqzdimq",
             "strait origin M5UXI2DVMI repository gqzdimq",
             "strait origin m5uxi2dvmi repository gqzdimq extra",
+            "strait origin m5uxi2dvmi repository gqzdimq=",
+            "strait  origin m5uxi2dvmi repository gqzdimq",
+            // A key whose bytes aren't UTF-8.
+            "strait origin m5uxi2dvmi repository 74",
         ] {
             assert_eq!(decode(text), None, "{text:?}");
         }
