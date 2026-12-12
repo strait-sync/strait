@@ -35,7 +35,7 @@ The versioned messages a connector and the engine exchange, the same whether the
 _Avoid_: API, plugin interface
 
 **Manifest**:
-What a connector declares it can ever do: its roles, the object kinds and credential kinds it handles, the versions it speaks, the namespaces it owns.
+What a connector declares it can ever do: its roles, the object kinds and credential kinds it handles, the versions it speaks, the field namespaces it owns (see Namespaced field).
 _Avoid_: Capabilities (those are what the engine plans on), descriptor
 
 **Probe**:
@@ -60,12 +60,20 @@ _Avoid_: Link (reserved for account links), pipeline, job
 What Strait authenticates with on one forge instance, as one account or one app installation. Declared once in a deployment and referenced by its syncs.
 _Avoid_: Token (one kind of credential), connection, auth
 
+**Namespace**:
+What holds repositories on a forge: an organization, a GitLab group, or a user's personal namespace. Strait identifies one by its id; its login is an attribute that can change, and a deleted one can be claimed by another account. Not a field namespace (see Namespaced field).
+_Avoid_: Owner (kept out of the glossary, see Origin), account (an Actor, or the account behind a credential), org (one kind of namespace)
+
+**Personal namespace**:
+The namespace of one user account, as opposed to an organization or group. Its owner is a person, who can't be kept out of the replicas in it.
+_Avoid_: User account (that is an Actor), personal org
+
 **Source**:
-The organization on a forge that Strait reads repositories and forge objects from. In H1 a sync has exactly one source.
+The namespace on a forge that Strait reads repositories and forge objects from: an organization, or a personal namespace read with its own account's credential. Only the repositories the namespace owns. In H1 a sync has exactly one source.
 _Avoid_: Upstream, primary, origin (reserved for objects)
 
 **Destination**:
-An organization or group on a forge where Strait keeps replicas of a source's repositories.
+A namespace on a forge (an organization, a group or a personal namespace) where Strait keeps replicas of a source's repositories. Several syncs may share one.
 _Avoid_: Target, downstream, mirror
 
 **Replica**:
@@ -86,19 +94,23 @@ _Avoid_: Default visibility, maximum visibility
 
 **Origin**:
 The home of one object: the forge instance it belongs to and its native key there. Every synced object carries one. In H1 it is always on the source.
-_Avoid_: Owner, source (a source is an organization, an origin belongs to one object)
+_Avoid_: Owner, source (a source is a namespace, an origin belongs to one object)
 
 **Authority state**:
 Who holds authority over one repository on one destination, and how far its replica has progressed, at a given moment.
 _Avoid_: Sync status, mode
 
 **Orphaned**:
-The authority state of a replica whose source repository is gone from the organization, deleted or transferred out. The replica is kept until the source returns or a person decides its fate.
+The authority state of a replica whose source repository is gone from its source namespace, deleted or transferred out, or whose source namespace itself was deleted. The replica is kept until the source returns or a person decides its fate.
 _Avoid_: Source gone, abandoned, stale
 
 **Not provisioned**:
-Said of a selected repository that a destination can't host yet (its object format, its size, its path). It has no authority state on that destination until the reason clears.
+Said of a selected repository that a destination can't host yet (its object format, its size, its path, a full namespace). It has no authority state on that destination until the reason clears.
 _Avoid_: Skipped, excluded (exclusion is the selection's doing), failed
+
+**Handover**:
+A repository that leaves one sync of a deployment for another, such as a project its owner moved into their organization, and keeps its replica on each destination namespace both syncs share.
+_Avoid_: Transfer (the forge's own move of a repository), migration, recovery (the same id coming back into the same sync)
 
 **Drift**:
 A difference between a replica and what Strait last wrote to it, caused by something other than Strait.
@@ -117,7 +129,7 @@ Text in one of Strait's blocks that stands in for a field a destination doesn't 
 _Avoid_: Fallback, degradation
 
 **Capability scope**:
-The container a capability varies at: a forge instance, an organization or top-level group, or a repository. A capability is learned, downgraded and recorded per scope.
+The container a capability varies at: a forge instance, a namespace (an organization, a top-level group or a personal namespace), or a repository. A capability is learned, downgraded and recorded per scope.
 _Avoid_: Probe scope, tier
 
 **Strait block**:
@@ -197,7 +209,7 @@ What Strait may spend against one bucket (a set of rate-limit windows) of one fo
 _Avoid_: Quota (the forge's limit, not Strait's share of it), rate limit
 
 **LFS allowance**:
-How many bytes of Git LFS objects Strait may download from one source organization in one billing month, kept below the forge's quota, which the organization's own developers also draw on.
+How many bytes of Git LFS objects Strait may download from one source namespace in one billing month, kept below the forge's quota, which the namespace's own developers also draw on.
 _Avoid_: Budget (reserved for rate limits), quota (the forge's limit)
 
 **Overwritten tip**:
@@ -227,7 +239,7 @@ The text Strait renders on a destination to credit the Actor behind a copied obj
 _Avoid_: Signature, byline
 
 **Account link**:
-A set of Actors, at most one per forge instance, that the organization states belong to the same person. Strait never infers one.
+A set of Actors, at most one per forge instance, that the people running a sync state belong to the same person. Strait never infers one, not even between a personal source and a personal destination.
 _Avoid_: Identity mapping, person, identity
 
 ### Roadmap
@@ -237,5 +249,5 @@ One of three stages of the project's ambition (H1 one-way sync, H2 N-to-N and tw
 _Avoid_: Phase, milestone (a milestone is a release target, not a horizon)
 
 **Rollout step**:
-One of the five planned stages of Strait's reach, in order: (1) GitHub to GitLab and Forgejo at once, across a whole organization: repository lifecycle, Git, releases, and issues with their comments, labels and milestones, the first milestone; (2) the same direction, pull requests to merge requests; (3) Gitea and other forges, and GitLab and Forgejo as sources; (4) N-to-N, including two-way sync; (5) several forges interconnected as a single whole. Steps 1 to 3 are H1, step 4 is H2, step 5 is H3.
+One of the five planned stages of Strait's reach, in order: (1) GitHub to GitLab and Forgejo at once, across a whole organization or personal namespace: repository lifecycle, Git, releases, and issues with their comments, labels and milestones, the first milestone; (2) the same direction, pull requests to merge requests; (3) Gitea and other forges, and GitLab and Forgejo as sources; (4) N-to-N, including two-way sync; (5) several forges interconnected as a single whole. Steps 1 to 3 are H1, step 4 is H2, step 5 is H3.
 _Avoid_: Phase, milestone (a milestone is a release target within a step)

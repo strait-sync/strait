@@ -26,7 +26,9 @@ status: accepted
 | `missing` (ADR 0002) | repository on a destination | action needed | | `strait resume` |
 | `orphaned` past its 90-day window (ADR 0009) | repository on a destination | action needed | | `replica keep\|delete`, or the source returns |
 | A replica its destination can't hold after narrowing (ADR 0009) | repository on a destination | action needed | | `replica keep\|delete` |
-| Not provisioned: path taken by a native repository (ADR 0009), or an unmarked replica blocking its own path (ADR 0010) | repository on a destination | action needed | | the path is freed, or a path override |
+| Not provisioned: path taken by a native repository (ADR 0009), or an unmarked replica blocking its own path (ADR 0010); _added by ADR 0017:_ a path clash between two syncs, a path another sync's replica holds, a full namespace | repository on a destination | action needed | | the path is freed, a path override, or space in the namespace |
+| _Added by ADR 0017:_ a namespace renamed or unresolved, waiting for the file to name its new login | sync, or destination | action needed | | the file names it, or the namespace resolves again |
+| _Added by ADR 0017:_ a configured login that resolves to another namespace's id | sync, or destination | action needed | | the file names the recorded namespace again |
 | A candidate replica `reconcile --adopt` reports for a person to confirm (ADR 0010) | repository on a destination | action needed | | confirmed or refused |
 | A ref the destination rejects: a protection, a push rule (ADR 0009) | repository on a destination | action needed | | the push succeeds |
 | A replica past the destination's size limit, its refs falling behind (ADR 0009) | repository on a destination | action needed | | the push succeeds |
