@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "strait-schema"
+description = "Strait's schema: the canonical model, the connector protocol and the control messages"
+license = "Apache-2.0"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 import re,sys
 FILES={'engine.md':'ENG','sync-state.md':'ST','neutralisation.md':'NEU','git-transport.md':'GIT','github-source.md':'GH','gitlab-destination.md':'GL','forgejo-destination.md':'FJ','protocol-and-sdk.md':'PROTO','cli-and-configuration.md':'CLI','conformance-kit.md':'KIT'}
 def check(path,pre):
