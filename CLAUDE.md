@@ -1,0 +1,23 @@
+# Strait
+
+## Repo rules
+
+- Commits follow Conventional Commits and are signed off for the DCO: `git commit -s` ([ADR 0001](docs/adr/0001-licence-split-and-dco.md)).
+- Every source file starts with an SPDX licence header matching its crate's licence. Crates take `Apache-2.0` or `AGPL-3.0-or-later` by role ([spec README](docs/spec/README.md), [ADR 0001](docs/adr/0001-licence-split-and-dco.md#the-rule)).
+- Where the spec and an ADR disagree, the ADR is right. Stop and flag the conflict; don't pick one silently.
+- Tickets, commits and PRs cite the spec requirement ids they implement (for example `ENG-12`).
+- English everywhere: code, comments, docs, tickets, commits and PRs.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for `strait-sync/strait`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Uses the default label names: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one glossary (`CONTEXT.md`) and one ADR set (`docs/adr/`) at the repo root, plus the milestone spec in `docs/spec/`. See `docs/agents/domain.md`.
