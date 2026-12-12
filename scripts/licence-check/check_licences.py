@@ -29,6 +29,7 @@ CRATE_ROLES = {
     "strait-github": PERFORMING_SYNC,  # core connector
     "strait-forgejo": PERFORMING_SYNC,  # core connector
     "strait": PERFORMING_SYNC,  # the CLI, which embeds the engine
+    "xtask": BUILDING_CONNECTORS,  # generates the schema's types, which anyone may regenerate
 }
 
 

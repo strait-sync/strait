@@ -1,0 +1,11 @@
+{
+  "type": "Outcome",
+  "about": "7.0 for an integer",
+  "value": {
+    "kind": "rate_limited",
+    "retry_after": 7.0
+  },
+  "validator": "accept",
+  "serde": "reject",
+  "disagreement": "7.0 is an integer to JSON Schema and not to serde: the engine answers protocol_error, naming the field (PROTO-7)"
+}

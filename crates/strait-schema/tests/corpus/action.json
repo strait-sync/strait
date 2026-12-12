@@ -1,0 +1,7 @@
+{
+  "type": "Action",
+  "about": "an update",
+  "value": "update",
+  "validator": "accept",
+  "serde": "accept"
+}

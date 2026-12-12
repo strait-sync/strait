@@ -1,0 +1,10 @@
+{
+  "type": "ReplicaObject",
+  "about": "a replica object the protocol doesn't have",
+  "value": {
+    "tag": "issue",
+    "data": {}
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

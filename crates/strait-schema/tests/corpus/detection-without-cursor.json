@@ -1,0 +1,9 @@
+{
+  "type": "Detection",
+  "about": "a detection always carries the cursor after it",
+  "value": {
+    "repositories": []
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,10 @@
+{
+  "type": "RepositoryPath",
+  "about": "a repository by its path",
+  "value": {
+    "owner": "acme",
+    "name": "widgets"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

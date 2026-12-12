@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Strait's control messages",
+  "description": "What control clients and the daemon exchange over the control socket (PROTO-6). None yet: the commands and the status output come with the control socket.",
+  "$defs": {}
+}

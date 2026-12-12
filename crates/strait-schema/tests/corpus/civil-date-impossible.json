@@ -1,0 +1,7 @@
+{
+  "type": "CivilDate",
+  "about": "a date that doesn't exist",
+  "value": "2023-02-29",
+  "validator": "reject",
+  "serde": "reject"
+}

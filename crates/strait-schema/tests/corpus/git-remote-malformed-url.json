@@ -1,0 +1,13 @@
+{
+  "type": "GitRemote",
+  "about": "a remote that isn't a URI",
+  "value": {
+    "url": "not a url",
+    "presentation": {
+      "kind": "bearer"
+    }
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "a URI is a string to the types; only the validator asserts format: uri (PROTO-1)"
+}

@@ -1,0 +1,9 @@
+{
+  "type": "Presentation",
+  "about": "a presentation outside the closed set",
+  "value": {
+    "kind": "digest"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,7 @@
+{
+  "type": "Timestamp",
+  "about": "an RFC 3339 instant with an offset and fractional seconds",
+  "value": "2024-01-02T03:04:05.123+02:00",
+  "validator": "accept",
+  "serde": "accept"
+}

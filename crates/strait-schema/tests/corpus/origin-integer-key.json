@@ -1,0 +1,11 @@
+{
+  "type": "Origin",
+  "about": "a key is a string, even when the forge's id is a number",
+  "value": {
+    "instance": "github",
+    "kind": "repository",
+    "key": 123456
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

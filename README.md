@@ -41,6 +41,8 @@ The published crate is a placeholder for now.
 
 Design decisions are recorded as ADRs in [`docs/adr/`](docs/adr/), and the first milestone's spec in [`docs/spec/`](docs/spec/). Feedback on them is welcome through issues and discussions; a change to a decision is a pull request that amends its ADR.
 
+The canonical model, the connector protocol and the control messages are JSON Schema files in [`crates/strait-schema/schema/`](crates/strait-schema/schema/). Their Rust types are generated and checked in: after changing a schema file, run `cargo xtask schema` and commit the result. CI fails when the checked-in Rust differs from what the schema generates.
+
 Contributions are accepted under the [Developer Certificate of Origin](https://developercertificate.org/): sign off your commits with `git commit -s`.
 
 ## License

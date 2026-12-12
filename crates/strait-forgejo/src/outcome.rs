@@ -4,8 +4,6 @@
 //! What a Forgejo response's status means. Any 2xx is success, since Forgejo answers some
 //! `PATCH`es with `201` (FJ-5).
 
-use std::time::Duration;
-
 use http::{HeaderMap, StatusCode};
 use strait_sdk::protocol::{Outcome, Unreadable};
 
@@ -24,10 +22,9 @@ pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
             retry_after: headers
                 .get(http::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .map(Duration::from_secs),
+                .and_then(|value| value.trim().parse::<u64>().ok()),
         },
-        status => Outcome::UnreadableResponse(Unreadable::Status {
+        status => Outcome::from(Unreadable::Status {
             status: status.as_u16(),
         }),
     }

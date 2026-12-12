@@ -1,0 +1,11 @@
+{
+  "type": "Manifest",
+  "about": "an empty list where the schema asks for one item at least",
+  "value": {
+    "id": "github",
+    "roles": []
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "generated Rust doesn't enforce minItems; the validator does (PROTO-2)"
+}

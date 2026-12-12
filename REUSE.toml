@@ -16,6 +16,17 @@ path = ["Cargo.lock"]
 SPDX-FileCopyrightText = "The Strait contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+# The schema source, its bundle and the fixture corpus, which JSON can't annotate. The
+# schema is Apache-2.0 (ADR 0001, PROTO-33).
+[[annotations]]
+path = [
+  "crates/strait-schema/schema/*.json",
+  "crates/strait-schema/src/bundle.json",
+  "crates/strait-schema/tests/corpus/**",
+]
+SPDX-FileCopyrightText = "The Strait contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # Forge responses for the tests, written by hand in the forge's response shape, which JSON
 # can't annotate. Each takes its crate's licence: these crates are AGPL-3.0-or-later.
 [[annotations]]

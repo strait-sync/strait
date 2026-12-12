@@ -1,0 +1,10 @@
+{
+  "type": "Unreadable",
+  "about": "a status no HTTP response has",
+  "value": {
+    "kind": "status",
+    "status": 70000
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

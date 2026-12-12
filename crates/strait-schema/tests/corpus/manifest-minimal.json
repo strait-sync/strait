@@ -1,0 +1,13 @@
+{
+  "type": "Manifest",
+  "about": "a manifest with its lists absent",
+  "value": {
+    "id": "org.example.forge",
+    "roles": [
+      "source",
+      "destination"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

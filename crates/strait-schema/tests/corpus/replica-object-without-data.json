@@ -1,0 +1,9 @@
+{
+  "type": "ReplicaObject",
+  "about": "a tag with no data",
+  "value": {
+    "tag": "repository"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

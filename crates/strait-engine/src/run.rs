@@ -17,6 +17,7 @@ use strait_sdk::protocol::{
     Side, Swept, WriteItem, Written,
 };
 use strait_sdk::{Connector, ConnectorContext};
+use url::Url;
 
 use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
@@ -109,12 +110,26 @@ struct Connected {
 }
 
 impl Connected {
-    /// The `Authorization` git sends to `remote`, if it is one of the instance's origins.
-    fn git_auth(&self, remote: &strait_sdk::protocol::GitRemote) -> Option<GitAuth> {
-        let value = self
+    /// A repository's Git remote on the connector's forge, and the `Authorization` git
+    /// sends to it, if the remote is one of the instance's origins.
+    fn git_remote(
+        &self,
+        repository: &RepositoryPath,
+        side: Side,
+    ) -> Result<(Url, Option<GitAuth>), Error> {
+        let remote = self
+            .connector
+            .git_remote(repository, side)
+            .map_err(|outcome| outcome_error("git_remote", &outcome))?;
+        let url = Url::parse(&remote.url).map_err(|_| {
+            let detail = "the remote isn't a URL".to_string();
+            outcome_error("git_remote", &Outcome::ProtocolError { detail })
+        })?;
+        let auth = self
             .credential
-            .authorization(&remote.url, &remote.presentation)?;
-        Some(GitAuth::new(&remote.url, value.to_str().ok()?))
+            .authorization(&url, &remote.presentation)
+            .and_then(|value| Some(GitAuth::new(&url, value.to_str().ok()?)));
+        Ok((url, auth))
     }
 }
 
@@ -289,12 +304,8 @@ impl Run<'_> {
         if !due {
             return Ok(());
         }
-        let remote = source
-            .connector
-            .git_remote(&path_of(repository), Side::Source)
-            .map_err(|outcome| outcome_error("git_remote", &outcome))?;
-        let auth = source.git_auth(&remote);
-        let listed = self.git.ls_remote(&remote.url, auth.as_ref()).await?;
+        let (remote, auth) = source.git_remote(&path_of(repository), Side::Source)?;
+        let listed = self.git.ls_remote(&remote, auth.as_ref()).await?;
         if cache_exists
             && recorded
                 .as_ref()
@@ -310,7 +321,7 @@ impl Run<'_> {
             }
             self.git.init_bare(&cache, repository.object_format).await?;
         }
-        self.git.fetch(&cache, &remote.url, auth.as_ref()).await?;
+        self.git.fetch(&cache, &remote, auth.as_ref()).await?;
         let fetched = self.git.local_refs(&cache).await?;
         self.store
             .set_source_refs(&repository.origin, &fetched, now)?;
@@ -529,15 +540,10 @@ impl Run<'_> {
         replica: &Replica,
         updates: &[RefUpdate],
     ) -> Result<std::collections::BTreeMap<String, Pushed>, Error> {
-        let remote = destination
+        let (remote, auth) = destination
             .connected
-            .connector
-            .git_remote(&replica.key.path, Side::Destination)
-            .map_err(|outcome| outcome_error("git_remote", &outcome))?;
-        let auth = destination.connected.git_auth(&remote);
-        self.git
-            .push(cache, &remote.url, auth.as_ref(), updates)
-            .await
+            .git_remote(&replica.key.path, Side::Destination)?;
+        self.git.push(cache, &remote, auth.as_ref(), updates).await
     }
 }
 
@@ -553,7 +559,7 @@ fn replica_settings(
     Ok(Some(ReplicaSettings {
         features_off: protections.features_off,
         signpost: if protections.signposting {
-            Some(signpost()?)
+            Some(signpost()?.to_string())
         } else {
             None
         },
@@ -622,7 +628,7 @@ fn settle<T>(
             store.clear_unreadable(instance)?;
             Ok(Ok(value))
         }
-        Err(Outcome::UnreadableResponse(what)) => {
+        Err(Outcome::UnreadableResponse { unreadable: what }) => {
             store.record_unreadable(instance, now)?;
             let since = store.unreadable_since(instance)?.unwrap_or(now);
             tracing::warn!(
@@ -697,7 +703,7 @@ mod tests {
             replica_settings(&on, source).unwrap(),
             Some(ReplicaSettings {
                 features_off: true,
-                signpost: Some(source().unwrap()),
+                signpost: Some(source().unwrap().to_string()),
             })
         );
         let no_signpost = Protections {
@@ -725,11 +731,8 @@ mod tests {
         let mut store = Sqlite::open(&dir.path().join("state.sqlite")).unwrap();
         let first = Timestamp::from_second(1_000).unwrap();
         let later = Timestamp::from_second(2_000).unwrap();
-        let unreadable = || -> Result<(), Outcome> {
-            Err(Outcome::UnreadableResponse(Unreadable::Status {
-                status: 418,
-            }))
-        };
+        let unreadable =
+            || -> Result<(), Outcome> { Err(Outcome::from(Unreadable::Status { status: 418 })) };
 
         let settled = settle(&mut store, "home", unreadable(), first).unwrap();
         assert_eq!(settled, Err(Outcome::Unavailable));

@@ -1,0 +1,7 @@
+{
+  "type": "Timestamp",
+  "about": "a civil time with no offset is no instant",
+  "value": "2024-01-02T03:04:05",
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -33,13 +33,13 @@ pub const GIT: Bucket = Bucket("git");
 /// of a dedicated user, in the `Authorization` header (FJ-3).
 pub fn manifest() -> Manifest {
     Manifest {
-        id: KIND,
+        id: KIND.to_string(),
         roles: vec![Role::Destination],
         credential_kinds: vec![CredentialKind {
-            name: "token",
+            name: "token".to_string(),
             presentation: Presentation::Bearer,
         }],
-        buckets: vec![API.0, GIT.0],
+        buckets: vec![API.0.to_string(), GIT.0.to_string()],
     }
 }
 
@@ -81,10 +81,8 @@ impl Connector for Forgejo {
             });
         }
         Ok(GitRemote {
-            url: self.endpoints.git_remote(repository),
-            presentation: Presentation::Basic {
-                username: "strait".into(),
-            },
+            url: self.endpoints.git_remote(repository).to_string(),
+            presentation: Presentation::Basic("strait".into()),
         })
     }
 }

@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[alias]
+# `cargo xtask schema` regenerates the schema's Rust; `--check` only compares (PROTO-3).
+xtask = "run --quiet --package xtask --"

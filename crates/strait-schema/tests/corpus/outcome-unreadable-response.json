@@ -1,0 +1,14 @@
+{
+  "type": "Outcome",
+  "about": "an unreadable response, with where decoding stopped",
+  "value": {
+    "kind": "unreadable_response",
+    "unreadable": {
+      "kind": "body",
+      "line": 1,
+      "column": 17
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

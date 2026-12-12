@@ -1,0 +1,9 @@
+{
+  "type": "Presentation",
+  "about": "a bearer token",
+  "value": {
+    "kind": "bearer"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

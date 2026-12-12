@@ -1,0 +1,10 @@
+{
+  "type": "Outcome",
+  "about": "a protocol error",
+  "value": {
+    "kind": "protocol_error",
+    "detail": "a write item the connector doesn't take"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

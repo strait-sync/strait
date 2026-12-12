@@ -167,10 +167,19 @@ impl Store for Sqlite {
             .query_row(
                 "SELECT blob FROM cursors WHERE instance = ?1 AND scope = ?2 AND kind = ?3",
                 params![instance, scope, kind.as_str()],
-                |row| row.get::<_, Vec<u8>>(0),
+                |row| {
+                    // Kept as a blob of the cursor's UTF-8 bytes.
+                    let blob = row.get::<_, Vec<u8>>(0)?;
+                    String::from_utf8(blob).map(Cursor).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Blob,
+                            Box::new(error),
+                        )
+                    })
+                },
             )
             .optional()
-            .map(|blob| blob.map(Cursor))
     }
 
     fn set_cursor(
@@ -183,7 +192,7 @@ impl Store for Sqlite {
         self.connection.execute(
             "INSERT INTO cursors (instance, scope, kind, blob) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (instance, scope, kind) DO UPDATE SET blob = excluded.blob",
-            params![instance, scope, kind.as_str(), cursor.0],
+            params![instance, scope, kind.as_str(), cursor.0.as_bytes()],
         )?;
         Ok(())
     }
@@ -499,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cursor_round_trips_byte_for_byte() {
+    fn a_cursor_round_trips_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         assert_eq!(
@@ -508,7 +517,7 @@ mod tests {
                 .unwrap(),
             None
         );
-        let blob = Cursor((0..=255u8).collect());
+        let blob = Cursor("{\"version\":1}\n\u{0}é\u{10FFFF}".to_string());
         store
             .set_cursor("github", "acme", ObjectKind::Repository, &blob)
             .unwrap();

@@ -1,0 +1,7 @@
+{
+  "type": "Role",
+  "about": "a source",
+  "value": "source",
+  "validator": "accept",
+  "serde": "accept"
+}

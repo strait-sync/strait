@@ -1,0 +1,7 @@
+{
+  "type": "Cursor",
+  "about": "a cursor is a string",
+  "value": 7,
+  "validator": "reject",
+  "serde": "reject"
+}

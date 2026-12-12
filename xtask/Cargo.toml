@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "xtask"
+description = "Strait's development tasks: the schema's profile check and its generated Rust"
+license = "Apache-2.0"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+# The generator and the printer are pinned to exact versions, since their output is checked
+# in: a release that changes it blocks regeneration, never a build (PROTO-3). Bump them on
+# purpose, regenerate, and review the diff.
+[dependencies]
+prettyplease = "=0.2.37"
+proc-macro2 = "1"
+quote = "1"
+schemars = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+syn = { version = "2", features = ["full"] }
+toml.workspace = true
+typify = "=0.10.2"

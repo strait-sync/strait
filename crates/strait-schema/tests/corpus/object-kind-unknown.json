@@ -1,0 +1,7 @@
+{
+  "type": "ObjectKind",
+  "about": "a kind the model doesn't have",
+  "value": "wiki_page",
+  "validator": "reject",
+  "serde": "reject"
+}

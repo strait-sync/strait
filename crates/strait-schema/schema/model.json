@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Strait's canonical model",
+  "description": "The forge-independent objects every connector translates to and from (ADR 0004). Only repositories so far.",
+  "$defs": {
+    "Timestamp": {
+      "description": "An instant, in RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "CivilDate": {
+      "description": "A calendar date with no time zone, as `YYYY-MM-DD`.",
+      "type": "string",
+      "format": "date"
+    },
+    "ObjectKind": {
+      "description": "The kinds of objects Strait syncs.",
+      "type": "string",
+      "enum": ["repository"]
+    },
+    "Origin": {
+      "description": "The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instance", "kind", "key"],
+      "properties": {
+        "instance": {
+          "description": "The Strait-assigned instance id: the instance's key in the configuration.",
+          "type": "string"
+        },
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "key": { "type": "string" }
+      }
+    },
+    "Visibility": {
+      "description": "A repository's visibility on its own forge.",
+      "type": "string",
+      "enum": ["public", "internal", "private"]
+    },
+    "ObjectFormat": {
+      "description": "A Git object format. Commit ids are identical on every side, so a replica always takes its source's (GIT-25).",
+      "type": "string",
+      "enum": ["sha1", "sha256"]
+    },
+    "Features": {
+      "description": "The source's repository features.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issues", "wiki", "projects", "discussions"],
+      "properties": {
+        "issues": { "type": "boolean" },
+        "wiki": { "type": "boolean" },
+        "projects": { "type": "boolean" },
+        "discussions": { "type": "boolean" }
+      }
+    },
+    "Repository": {
+      "description": "A source repository as a canonical snapshot (GH-35).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "owner",
+        "name",
+        "visibility",
+        "archived",
+        "template",
+        "features",
+        "object_format",
+        "created_at"
+      ],
+      "properties": {
+        "origin": { "$ref": "model.json#/$defs/Origin" },
+        "owner": {
+          "description": "The login of the organization that owns it.",
+          "type": "string"
+        },
+        "name": { "type": "string" },
+        "visibility": { "$ref": "model.json#/$defs/Visibility" },
+        "default_branch": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "template": { "type": "boolean" },
+        "fork_of": { "$ref": "model.json#/$defs/Origin" },
+        "topics": { "type": "array", "items": { "type": "string" } },
+        "description": { "type": "string" },
+        "homepage": { "type": "string" },
+        "features": { "$ref": "model.json#/$defs/Features" },
+        "object_format": { "$ref": "model.json#/$defs/ObjectFormat" },
+        "created_at": { "$ref": "model.json#/$defs/Timestamp" }
+      }
+    }
+  }
+}

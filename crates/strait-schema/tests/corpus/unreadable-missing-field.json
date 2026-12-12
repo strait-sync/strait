@@ -1,0 +1,10 @@
+{
+  "type": "Unreadable",
+  "about": "a missing field",
+  "value": {
+    "kind": "missing_field",
+    "field": "id"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

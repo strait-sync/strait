@@ -1,0 +1,12 @@
+{
+  "type": "ReplicaObject",
+  "about": "replica settings, tagged",
+  "value": {
+    "tag": "replica_settings",
+    "data": {
+      "features_off": false
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

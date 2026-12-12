@@ -1,0 +1,9 @@
+{
+  "type": "Unreadable",
+  "about": "a body that couldn't be read whole",
+  "value": {
+    "kind": "truncated"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,9 @@
+{
+  "type": "Presentation",
+  "about": "basic auth needs its username",
+  "value": {
+    "kind": "basic"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

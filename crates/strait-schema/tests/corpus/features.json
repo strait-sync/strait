@@ -1,0 +1,12 @@
+{
+  "type": "Features",
+  "about": "every feature, on or off",
+  "value": {
+    "issues": true,
+    "wiki": false,
+    "projects": false,
+    "discussions": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,783 @@
+{
+  "$defs": {
+    "Action": {
+      "description": "What a write does to its object.",
+      "enum": [
+        "create",
+        "update"
+      ],
+      "type": "string"
+    },
+    "CivilDate": {
+      "description": "A calendar date with no time zone, as `YYYY-MM-DD`.",
+      "format": "date",
+      "type": "string"
+    },
+    "CredentialKind": {
+      "additionalProperties": false,
+      "description": "One credential kind a connector accepts, and how its API requests present it.",
+      "properties": {
+        "name": {
+          "description": "The `kind` of a `[credentials.<key>]` table.",
+          "type": "string"
+        },
+        "presentation": {
+          "$ref": "#/$defs/Presentation"
+        }
+      },
+      "required": [
+        "name",
+        "presentation"
+      ],
+      "type": "object"
+    },
+    "Cursor": {
+      "description": "A source connector's cursor: opaque, versioned, and read only by the connector. The engine stores it and passes it back (ST-14).",
+      "type": "string"
+    },
+    "Detection": {
+      "additionalProperties": false,
+      "description": "What `detect` found in one organization.",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/Cursor",
+          "description": "The cursor to pass to the next `detect`, once the engine has recorded what this one reported."
+        },
+        "repositories": {
+          "description": "Every repository the sweep read, with its snapshot.",
+          "items": {
+            "$ref": "#/$defs/Swept"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cursor"
+      ],
+      "type": "object"
+    },
+    "Features": {
+      "additionalProperties": false,
+      "description": "The source's repository features.",
+      "properties": {
+        "discussions": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "boolean"
+        },
+        "projects": {
+          "type": "boolean"
+        },
+        "wiki": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "issues",
+        "wiki",
+        "projects",
+        "discussions"
+      ],
+      "type": "object"
+    },
+    "GitRemote": {
+      "additionalProperties": false,
+      "description": "A Git remote and how to present the credential to it (GIT-3).",
+      "properties": {
+        "presentation": {
+          "$ref": "#/$defs/Presentation"
+        },
+        "url": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "presentation"
+      ],
+      "type": "object"
+    },
+    "Known": {
+      "additionalProperties": false,
+      "description": "What the engine knows of an organization, passed into `detect`, since a connector never reads the sync state (ENG-16).",
+      "properties": {
+        "counts": {
+          "description": "Object counts per repository and kind.",
+          "items": {
+            "$ref": "#/$defs/KnownCount"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "KnownCount": {
+      "additionalProperties": false,
+      "description": "How many objects of one kind the engine knows in one repository.",
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        },
+        "repository": {
+          "description": "The repository's native key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "kind",
+        "count"
+      ],
+      "type": "object"
+    },
+    "Manifest": {
+      "additionalProperties": false,
+      "description": "What a connector declares it can ever do (PROTO-30). Static.",
+      "properties": {
+        "buckets": {
+          "description": "The budget buckets its requests name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "credential_kinds": {
+          "items": {
+            "$ref": "#/$defs/CredentialKind"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "The `kind` of the instances it serves.",
+          "type": "string"
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/Role"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "roles"
+      ],
+      "type": "object"
+    },
+    "ObjectFormat": {
+      "description": "A Git object format. Commit ids are identical on every side, so a replica always takes its source's (GIT-25).",
+      "enum": [
+        "sha1",
+        "sha256"
+      ],
+      "type": "string"
+    },
+    "ObjectKind": {
+      "description": "The kinds of objects Strait syncs.",
+      "enum": [
+        "repository"
+      ],
+      "type": "string"
+    },
+    "Origin": {
+      "additionalProperties": false,
+      "description": "The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).",
+      "properties": {
+        "instance": {
+          "description": "The Strait-assigned instance id: the instance's key in the configuration.",
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        }
+      },
+      "required": [
+        "instance",
+        "kind",
+        "key"
+      ],
+      "type": "object"
+    },
+    "Outcome": {
+      "description": "The closed set of outcomes a read, a write item or a find returns instead of a result (PROTO-27). None of them carries a forge's text.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "not_found"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "no_access"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "moved"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "deleted"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "incomplete"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "validation"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "rate_limited"
+            },
+            "retry_after": {
+              "description": "Seconds to wait, from the response's `Retry-After`.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cursor_unusable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "path_taken"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The role the account lacks, or an operation outside the connector's roles.",
+          "properties": {
+            "kind": {
+              "const": "refused"
+            },
+            "lacking": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "lacking"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A forge response the connector can't read (PROTO-36). The engine records it as `unavailable`.",
+          "properties": {
+            "kind": {
+              "const": "unreadable_response"
+            },
+            "unreadable": {
+              "$ref": "#/$defs/Unreadable"
+            }
+          },
+          "required": [
+            "kind",
+            "unreadable"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Only the engine assigns it: a protocol message the types can't read. Never a forge response (PROTO-36).",
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "protocol_error"
+            }
+          },
+          "required": [
+            "kind",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Only the engine assigns it: a `5xx`, a timeout or a network error.",
+          "properties": {
+            "kind": {
+              "const": "unavailable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Presentation": {
+      "description": "How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`Authorization: Bearer <token>`.",
+          "properties": {
+            "kind": {
+              "const": "bearer"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Basic auth with a fixed username and the token as the password.",
+          "properties": {
+            "kind": {
+              "const": "basic"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "username"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ReplicaKey": {
+      "additionalProperties": false,
+      "description": "A replica already on the destination, by its native key and its path.",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/$defs/RepositoryPath"
+        }
+      },
+      "required": [
+        "key",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ReplicaObject": {
+      "description": "A replica object: what the engine writes to one destination.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ReplicaRepository"
+            },
+            "tag": {
+              "const": "repository"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ReplicaSettings"
+            },
+            "tag": {
+              "const": "replica_settings"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ReplicaRepository": {
+      "additionalProperties": false,
+      "description": "A replica repository, as Strait creates it (FJ-14, GIT-25).",
+      "properties": {
+        "default_branch": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "object_format": {
+          "$ref": "#/$defs/ObjectFormat"
+        },
+        "organization": {
+          "description": "The destination organization.",
+          "type": "string"
+        },
+        "private": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "organization",
+        "name",
+        "private",
+        "object_format"
+      ],
+      "type": "object"
+    },
+    "ReplicaSettings": {
+      "additionalProperties": false,
+      "description": "Replica administration, computed by the engine from policy (ENG-67). The connector picks the calls that reach it.",
+      "properties": {
+        "features_off": {
+          "description": "CI, Pages, packages, the container registry, the wiki and merge or pull requests turned off.",
+          "type": "boolean"
+        },
+        "signpost": {
+          "description": "The source's URL, written where the destination shows a link (the website field).",
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "features_off"
+      ],
+      "type": "object"
+    },
+    "Repository": {
+      "additionalProperties": false,
+      "description": "A source repository as a canonical snapshot (GH-35).",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "default_branch": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "features": {
+          "$ref": "#/$defs/Features"
+        },
+        "fork_of": {
+          "$ref": "#/$defs/Origin"
+        },
+        "homepage": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "object_format": {
+          "$ref": "#/$defs/ObjectFormat"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "owner": {
+          "description": "The login of the organization that owns it.",
+          "type": "string"
+        },
+        "template": {
+          "type": "boolean"
+        },
+        "topics": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "visibility": {
+          "$ref": "#/$defs/Visibility"
+        }
+      },
+      "required": [
+        "origin",
+        "owner",
+        "name",
+        "visibility",
+        "archived",
+        "template",
+        "features",
+        "object_format",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "RepositoryPath": {
+      "additionalProperties": false,
+      "description": "A repository by its path on its forge, for Git remotes.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "name"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "description": "A connector's role.",
+      "enum": [
+        "source",
+        "destination"
+      ],
+      "type": "string"
+    },
+    "Side": {
+      "description": "The side of a sync a repository is on.",
+      "enum": [
+        "source",
+        "destination"
+      ],
+      "type": "string"
+    },
+    "Swept": {
+      "additionalProperties": false,
+      "description": "One repository as the sweep saw it, with the facts outside the model the engine needs (GH-12).",
+      "properties": {
+        "pushed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "refs_moved": {
+          "description": "Whether the repository's refs may have moved since the cursor: a moved `pushedAt`, or a repository the cursor doesn't know (GH-17, GIT-6).",
+          "type": "boolean"
+        },
+        "repository": {
+          "$ref": "#/$defs/Repository"
+        }
+      },
+      "required": [
+        "repository",
+        "refs_moved"
+      ],
+      "type": "object"
+    },
+    "Timestamp": {
+      "description": "An instant, in RFC 3339.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "Unreadable": {
+      "description": "What a connector couldn't read in a forge's response, typed so that it can't carry the forge's text (PROTO-36, ADR 0016).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The body doesn't decode into the forge's types; where decoding stopped.",
+          "properties": {
+            "column": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "body"
+            },
+            "line": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "line",
+            "column"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The body couldn't be read whole.",
+          "properties": {
+            "kind": {
+              "const": "truncated"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A field the connector needs is missing.",
+          "properties": {
+            "field": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "missing_field"
+            }
+          },
+          "required": [
+            "kind",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A status the connector gives no meaning.",
+          "properties": {
+            "kind": {
+              "const": "status"
+            },
+            "status": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Visibility": {
+      "description": "A repository's visibility on its own forge.",
+      "enum": [
+        "public",
+        "internal",
+        "private"
+      ],
+      "type": "string"
+    },
+    "WriteItem": {
+      "additionalProperties": false,
+      "description": "One item of a write batch.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/Action"
+        },
+        "object": {
+          "$ref": "#/$defs/ReplicaObject"
+        },
+        "replica": {
+          "$ref": "#/$defs/ReplicaKey",
+          "description": "The replica the item writes to; absent only for a repository create."
+        }
+      },
+      "required": [
+        "action",
+        "object"
+      ],
+      "type": "object"
+    },
+    "Written": {
+      "additionalProperties": false,
+      "description": "What a successful write item returns.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ReplicaKey"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

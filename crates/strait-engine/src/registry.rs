@@ -23,7 +23,7 @@ pub(crate) struct Entry {
 /// The connectors linked into this binary.
 #[derive(Clone, Default)]
 pub struct Registry {
-    entries: BTreeMap<&'static str, Entry>,
+    entries: BTreeMap<String, Entry>,
 }
 
 impl Registry {

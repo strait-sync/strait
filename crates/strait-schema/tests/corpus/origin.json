@@ -1,0 +1,11 @@
+{
+  "type": "Origin",
+  "about": "a GitHub repository's origin",
+  "value": {
+    "instance": "github",
+    "kind": "repository",
+    "key": "123456"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

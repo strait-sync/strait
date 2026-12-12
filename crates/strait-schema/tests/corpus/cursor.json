@@ -1,0 +1,7 @@
+{
+  "type": "Cursor",
+  "about": "an opaque cursor",
+  "value": "{\"version\":1,\"repositories\":{}}",
+  "validator": "accept",
+  "serde": "accept"
+}

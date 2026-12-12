@@ -1,0 +1,10 @@
+{
+  "type": "Outcome",
+  "about": "rate limited, with how long to wait",
+  "value": {
+    "kind": "rate_limited",
+    "retry_after": 60
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

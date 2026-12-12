@@ -1,0 +1,14 @@
+{
+  "type": "Manifest",
+  "about": "a duplicate in a list whose items are unique",
+  "value": {
+    "id": "github",
+    "roles": [
+      "source",
+      "source"
+    ]
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "generated Rust doesn't enforce uniqueItems; the validator does (PROTO-2)"
+}

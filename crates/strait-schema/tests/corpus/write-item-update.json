@@ -1,0 +1,23 @@
+{
+  "type": "WriteItem",
+  "about": "a settings update on a replica",
+  "value": {
+    "action": "update",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "acme",
+        "name": "widgets"
+      }
+    },
+    "object": {
+      "tag": "replica_settings",
+      "data": {
+        "features_off": true,
+        "signpost": "https://github.com/acme/widgets"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

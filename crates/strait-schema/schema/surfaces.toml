@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# The three versioned surfaces (PROTO-4). They share this source tree, not a version: each
+# has its own semver, so a change to one never breaks the clients of another. Every schema
+# file belongs to exactly one surface. A minor version adds, a major version breaks.
+
+[model]
+version = "0.1.0"
+files = ["model.json"]
+
+[protocol]
+version = "0.1.0"
+files = ["protocol.json"]
+
+[control]
+version = "0.1.0"
+files = ["control.json"]

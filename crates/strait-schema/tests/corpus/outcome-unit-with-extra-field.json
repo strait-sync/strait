@@ -1,0 +1,11 @@
+{
+  "type": "Outcome",
+  "about": "an extra field on a variant that has none",
+  "value": {
+    "kind": "not_found",
+    "detail": "the forge said so"
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "serde ignores extra fields on an internally tagged unit variant"
+}

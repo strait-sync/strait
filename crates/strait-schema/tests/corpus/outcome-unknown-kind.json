@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "an outcome outside the closed set",
+  "value": {
+    "kind": "exploded"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

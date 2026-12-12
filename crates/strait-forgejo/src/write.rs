@@ -154,13 +154,15 @@ async fn call(transport: &HttpService, request: Request<Bytes>) -> Result<Bytes,
 fn decode<T: serde::de::DeserializeOwned>(body: Bytes) -> Result<T, Outcome> {
     serde_json::from_slice(&body).map_err(|error| {
         // Where, never serde's message, which quotes the forge's values (ADR 0016).
-        Outcome::UnreadableResponse(Unreadable::Body {
-            line: error.line(),
-            column: error.column(),
+        Outcome::from(Unreadable::Body {
+            line: error.line() as u64,
+            column: error.column() as u64,
         })
     })
 }
 
 fn missing(field: &'static str) -> Outcome {
-    Outcome::UnreadableResponse(Unreadable::MissingField { field })
+    Outcome::from(Unreadable::MissingField {
+        field: field.to_string(),
+    })
 }

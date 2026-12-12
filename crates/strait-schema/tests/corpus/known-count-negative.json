@@ -1,0 +1,11 @@
+{
+  "type": "KnownCount",
+  "about": "a count below zero",
+  "value": {
+    "repository": "123456",
+    "kind": "repository",
+    "count": -1
+  },
+  "validator": "reject",
+  "serde": "reject"
+}
