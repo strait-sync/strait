@@ -226,7 +226,7 @@ mod tests {
 
         [syncs.main.destinations.home]
         credential = "fj"
-        org = "acme-mirror"
+        org = "acme-replicas"
     "#;
 
     #[test]
@@ -234,7 +234,7 @@ mod tests {
         let config = Config::parse(VALID).unwrap();
         let sync = &config.syncs["main"];
         assert_eq!(sync.source.org, "acme");
-        assert_eq!(sync.destinations["home"].org, "acme-mirror");
+        assert_eq!(sync.destinations["home"].org, "acme-replicas");
         let (id, instance, _) = config.instance_of("fj");
         assert_eq!(id, "home");
         assert_eq!(instance.kind, "forgejo");

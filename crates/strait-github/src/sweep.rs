@@ -34,7 +34,6 @@ const QUERY: &str = r#"query Sweep($org: String!, $first: Int!, $after: String) 
         visibility
         pushedAt
         createdAt
-        diskUsage
         defaultBranchRef { name }
         description
         homepageUrl

@@ -513,7 +513,7 @@ mod tests {
         let key = ReplicaKey {
             key: "17".into(),
             path: RepositoryPath {
-                owner: "mirror".into(),
+                owner: "replicas".into(),
                 name: "widgets".into(),
             },
         };
@@ -568,7 +568,7 @@ mod tests {
         let keys = ConfigKeys {
             instances: vec![("github".into(), "github".into())],
             syncs: vec![("main".into(), "github".into(), "acme".into())],
-            destinations: vec![(destination(), "home".into(), "mirror".into())],
+            destinations: vec![(destination(), "home".into(), "replicas".into())],
         };
         store.record_config_keys(&keys).unwrap();
         store.record_config_keys(&keys).unwrap();

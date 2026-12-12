@@ -125,22 +125,22 @@ fn settings(owner: &str, name: &str) -> WriteItem {
 async fn a_replica_is_created_empty_and_private_in_the_source_object_format() {
     let replay = Replay::new([respond(
         StatusCode::CREATED,
-        repository_json(17, "mirror", "widgets"),
+        repository_json(17, "replicas", "widgets"),
     )]);
     let results = forgejo(&replay)
-        .write(vec![create("mirror", "widgets")])
+        .write(vec![create("replicas", "widgets")])
         .await;
 
     let written = results.into_iter().next().unwrap().unwrap();
     assert_eq!(written.key.key, "17");
-    assert_eq!(written.key.path.owner, "mirror");
+    assert_eq!(written.key.path.owner, "replicas");
     assert_eq!(written.key.path.name, "widgets");
 
     let request = replay.request(0);
     assert_eq!(request.method(), "POST");
     assert_eq!(
         request.uri(),
-        "https://forgejo.example/api/v1/orgs/mirror/repos"
+        "https://forgejo.example/api/v1/orgs/replicas/repos"
     );
     assert_eq!(request.extensions().get::<Bucket>(), Some(&API));
     assert!(!request.headers().contains_key("authorization"));
@@ -183,7 +183,7 @@ async fn a_taken_path_is_path_taken() {
         serde_json::json!({ "message": "The repository with the same name already exists." }),
     )]);
     let results = forgejo(&replay)
-        .write(vec![create("mirror", "widgets")])
+        .write(vec![create("replicas", "widgets")])
         .await;
     assert_eq!(results, [Err(Outcome::PathTaken)]);
 }
@@ -192,10 +192,10 @@ async fn a_taken_path_is_path_taken() {
 async fn replica_settings_turn_every_feature_off_and_set_the_website() {
     let replay = Replay::new([respond(
         StatusCode::OK,
-        repository_json(17, "mirror", "widgets"),
+        repository_json(17, "replicas", "widgets"),
     )]);
     let results = forgejo(&replay)
-        .write(vec![settings("mirror", "widgets")])
+        .write(vec![settings("replicas", "widgets")])
         .await;
     assert!(results[0].is_ok());
 
@@ -203,7 +203,7 @@ async fn replica_settings_turn_every_feature_off_and_set_the_website() {
     assert_eq!(request.method(), "PATCH");
     assert_eq!(
         request.uri(),
-        "https://forgejo.example/api/v1/repos/mirror/widgets"
+        "https://forgejo.example/api/v1/repos/replicas/widgets"
     );
     let option: EditRepoOption = serde_json::from_slice(request.body()).unwrap();
     assert_eq!(option.has_actions, Some(false));
@@ -224,10 +224,10 @@ async fn replica_settings_turn_every_feature_off_and_set_the_website() {
 async fn a_201_on_a_patch_is_success() {
     let replay = Replay::new([respond(
         StatusCode::CREATED,
-        repository_json(17, "mirror", "widgets"),
+        repository_json(17, "replicas", "widgets"),
     )]);
     let results = forgejo(&replay)
-        .write(vec![settings("mirror", "widgets")])
+        .write(vec![settings("replicas", "widgets")])
         .await;
     assert_eq!(results[0].as_ref().unwrap().key.key, "17");
 }
@@ -245,7 +245,7 @@ async fn statuses_map_to_outcomes() {
     for (status, expected) in cases {
         let replay = Replay::new([respond(status, serde_json::json!({}))]);
         let results = forgejo(&replay)
-            .write(vec![settings("mirror", "widgets")])
+            .write(vec![settings("replicas", "widgets")])
             .await;
         assert_eq!(results, [Err(expected)], "{status}");
     }
@@ -256,14 +256,14 @@ async fn a_batch_answers_one_result_per_item_in_order() {
     let replay = Replay::new([
         respond(
             StatusCode::CREATED,
-            repository_json(17, "mirror", "widgets"),
+            repository_json(17, "replicas", "widgets"),
         ),
         respond(StatusCode::FORBIDDEN, serde_json::json!({})),
     ]);
     let results = forgejo(&replay)
         .write(vec![
-            create("mirror", "widgets"),
-            settings("mirror", "widgets"),
+            create("replicas", "widgets"),
+            settings("replicas", "widgets"),
         ])
         .await;
     assert!(results[0].is_ok());
@@ -274,13 +274,13 @@ async fn a_batch_answers_one_result_per_item_in_order() {
 async fn the_git_remote_takes_the_token_as_basic_auth() {
     let forgejo = forgejo(&Replay::new([]));
     let path = RepositoryPath {
-        owner: "mirror".into(),
+        owner: "replicas".into(),
         name: "wid gets".into(),
     };
     let remote = forgejo.git_remote(&path, Side::Destination).unwrap();
     assert_eq!(
         remote.url.as_str(),
-        "https://forgejo.example/mirror/wid%20gets.git"
+        "https://forgejo.example/replicas/wid%20gets.git"
     );
     assert!(matches!(remote.presentation, Presentation::Basic { .. }));
     assert!(forgejo.git_remote(&path, Side::Source).is_err());
@@ -304,7 +304,7 @@ async fn an_undecodable_response_never_quotes_the_forge() {
         serde_json::json!({ "id": "forge words" }),
     )]);
     let results = forgejo(&replay)
-        .write(vec![create("mirror", "widgets")])
+        .write(vec![create("replicas", "widgets")])
         .await;
     let [Err(Outcome::ProtocolError { detail })] = results.as_slice() else {
         panic!("a protocol error: {results:?}");

@@ -33,7 +33,7 @@ impl World {
     async fn new() -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
-        for sub in ["github/acme", "forgejo/mirror", "data"] {
+        for sub in ["github/acme", "forgejo/replicas", "data"] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
         let events = root.join("events");
@@ -89,7 +89,7 @@ impl World {
 
                 [syncs.main.destinations.home]
                 credential = "fj"
-                org = "mirror"
+                org = "replicas"
                 "#,
                 token_file = root.join("gh-token").display(),
             ),
@@ -123,7 +123,7 @@ impl World {
     }
 
     fn replica(&self) -> PathBuf {
-        self.dir.join("forgejo/mirror/widgets.git")
+        self.dir.join("forgejo/replicas/widgets.git")
     }
 
     fn cache(&self) -> PathBuf {
@@ -210,7 +210,7 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
         .forgejo
         .requests()
         .into_iter()
-        .filter(|r| r.path == "/api/v1/orgs/mirror/repos")
+        .filter(|r| r.path == "/api/v1/orgs/replicas/repos")
         .collect();
     assert_eq!(creates.len(), 1);
     let option: serde_json::Value = serde_json::from_slice(&creates[0].body).unwrap();
@@ -224,7 +224,7 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
         .forgejo
         .requests()
         .into_iter()
-        .filter(|r| r.path == "/api/v1/repos/mirror/widgets")
+        .filter(|r| r.path == "/api/v1/repos/replicas/widgets")
         .collect();
     assert_eq!(edits.len(), 1);
     let option: serde_json::Value = serde_json::from_slice(&edits[0].body).unwrap();
@@ -253,12 +253,12 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
 
     // The order: create, the marker first of all refs, the settings, then the refs.
     let events = world.events();
-    assert_eq!(events[0], "api create mirror/widgets");
+    assert_eq!(events[0], "api create replicas/widgets");
     assert!(
         events[1].starts_with("ref refs/strait/replica "),
         "{events:?}"
     );
-    assert_eq!(events[2], "api edit mirror/widgets");
+    assert_eq!(events[2], "api edit replicas/widgets");
     let pushed: Vec<_> = events[3..]
         .iter()
         .map(|line| line.split(' ').nth(1).unwrap())
@@ -333,7 +333,7 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
          git push -q ../github/acme/widgets.git new blocked
          git -C ../github/acme/widgets.git branch -D feature
          git -C ../github/acme/widgets.git tag -d v0
-         git -C ../forgejo/mirror/widgets.git branch native refs/heads/main",
+         git -C ../forgejo/replicas/widgets.git branch native refs/heads/main",
     );
     let native = refs(&world.replica())["refs/heads/native"].clone();
     world.move_pushed_at("2026-12-02T08:00:00Z");
@@ -400,8 +400,8 @@ async fn a_path_a_native_repository_holds_is_not_provisioned_and_left_alone() {
     let world = World::new().await;
     sh(
         &world.dir,
-        "git init -q --bare forgejo/mirror/widgets.git
-         git -C work push -q ../forgejo/mirror/widgets.git main:refs/heads/native",
+        "git init -q --bare forgejo/replicas/widgets.git
+         git -C work push -q ../forgejo/replicas/widgets.git main:refs/heads/native",
     );
     let before = refs(&world.replica());
 
@@ -423,7 +423,7 @@ async fn a_path_a_native_repository_holds_is_not_provisioned_and_left_alone() {
             .forgejo
             .requests()
             .iter()
-            .all(|r| r.method == "POST" && r.path == "/api/v1/orgs/mirror/repos"),
+            .all(|r| r.method == "POST" && r.path == "/api/v1/orgs/replicas/repos"),
         "only the create was tried"
     );
 }
