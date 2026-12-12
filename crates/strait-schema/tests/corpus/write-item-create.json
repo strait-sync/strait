@@ -1,0 +1,18 @@
+{
+  "type": "WriteItem",
+  "about": "a repository create, which has no replica yet",
+  "value": {
+    "action": "create",
+    "object": {
+      "tag": "repository",
+      "data": {
+        "organization": "acme-mirror",
+        "name": "widgets",
+        "private": true,
+        "object_format": "sha1"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

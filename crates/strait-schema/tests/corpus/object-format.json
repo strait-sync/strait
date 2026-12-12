@@ -1,0 +1,7 @@
+{
+  "type": "ObjectFormat",
+  "about": "a SHA-256 repository",
+  "value": "sha256",
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,7 @@
+{
+  "type": "Known",
+  "about": "nothing known: the list absent",
+  "value": {},
+  "validator": "accept",
+  "serde": "accept"
+}

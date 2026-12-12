@@ -7,8 +7,8 @@
 //! engine sends them through the [`transport::HttpService`] it hands the connector
 //! (PROTO-22). A connector never holds a token (PROTO-23).
 //!
-//! The types here are hand-written for the first tracer; they move into the schema, and
-//! become generated, with the schema-first protocol (PROTO-1 to PROTO-3).
+//! The model and protocol types are generated from the schema in `strait-schema`
+//! (PROTO-1 to PROTO-3) and re-exported here.
 
 mod connector;
 pub mod model;

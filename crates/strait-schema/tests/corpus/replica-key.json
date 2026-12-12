@@ -1,0 +1,13 @@
+{
+  "type": "ReplicaKey",
+  "about": "a replica by its key and path",
+  "value": {
+    "key": "17",
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,10 @@
+{
+  "type": "Presentation",
+  "about": "basic auth with a fixed username",
+  "value": {
+    "kind": "basic",
+    "username": "x-access-token"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,7 @@
+{
+  "type": "ObjectKind",
+  "about": "a repository",
+  "value": "repository",
+  "validator": "accept",
+  "serde": "accept"
+}

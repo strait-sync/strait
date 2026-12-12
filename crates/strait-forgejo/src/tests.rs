@@ -116,7 +116,7 @@ fn settings(owner: &str, name: &str) -> WriteItem {
         }),
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off: true,
-            signpost: Some(Url::parse("https://github.com/acme/widgets").unwrap()),
+            signpost: Some("https://github.com/acme/widgets".to_string()),
         }),
     }
 }
@@ -282,7 +282,7 @@ async fn the_git_remote_takes_the_token_as_basic_auth() {
         remote.url.as_str(),
         "https://forgejo.example/replicas/wid%20gets.git"
     );
-    assert!(matches!(remote.presentation, Presentation::Basic { .. }));
+    assert!(matches!(remote.presentation, Presentation::Basic(_)));
     assert!(forgejo.git_remote(&path, Side::Source).is_err());
 }
 
@@ -315,7 +315,9 @@ async fn a_response_it_cant_read_is_unreadable_never_a_protocol_error() {
                 StatusCode::CREATED,
                 serde_json::json!({ "name": "widgets" }),
             ),
-            Unreadable::MissingField { field: "id" },
+            Unreadable::MissingField {
+                field: "id".to_string(),
+            },
         ),
         (
             respond(StatusCode::IM_A_TEAPOT, serde_json::json!({})),
@@ -329,7 +331,7 @@ async fn a_response_it_cant_read_is_unreadable_never_a_protocol_error() {
             .await;
         assert_eq!(
             results,
-            [Err(Outcome::UnreadableResponse(expected.clone()))],
+            [Err(Outcome::from(expected.clone()))],
             "{expected}"
         );
         assert!(!format!("{results:?}").contains("forge words"));
@@ -349,7 +351,7 @@ fn with_features_left_on_only_the_website_is_written() {
         },
         &ReplicaSettings {
             features_off: false,
-            signpost: Some(url::Url::parse("https://github.com/acme/widgets").unwrap()),
+            signpost: Some("https://github.com/acme/widgets".to_string()),
         },
     );
     let option: EditRepoOption = serde_json::from_slice(request.body()).unwrap();

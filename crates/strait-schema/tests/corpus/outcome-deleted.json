@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the deleted outcome",
+  "value": {
+    "kind": "deleted"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

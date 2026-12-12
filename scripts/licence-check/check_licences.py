@@ -14,11 +14,15 @@ from pathlib import Path
 
 BUILDING_CONNECTORS = "building a connector, or talking to Strait"
 PERFORMING_SYNC = "performing sync"
+# Not one of ADR 0001's two roles: tooling that lives in the repository and is never
+# published, which ADR 0001 ("Documentation") keeps AGPL-3.0-or-later like `scripts/`.
+REPOSITORY_TOOLING = "in-repository tooling, never published"
 
 # ADR 0001, "The rule".
 ROLE_LICENCES = {
     BUILDING_CONNECTORS: "Apache-2.0",
     PERFORMING_SYNC: "AGPL-3.0-or-later",
+    REPOSITORY_TOOLING: "AGPL-3.0-or-later",
 }
 
 # Every workspace crate and its role. A new crate gets its line here, in review.
@@ -29,6 +33,7 @@ CRATE_ROLES = {
     "strait-github": PERFORMING_SYNC,  # core connector
     "strait-forgejo": PERFORMING_SYNC,  # core connector
     "strait": PERFORMING_SYNC,  # the CLI, which embeds the engine
+    "xtask": REPOSITORY_TOOLING,  # its output, the schema's generated types, is Apache-2.0
 }
 
 

@@ -1,0 +1,15 @@
+{
+  "type": "Known",
+  "about": "what the engine knows of an organization",
+  "value": {
+    "counts": [
+      {
+        "repository": "123456",
+        "kind": "repository",
+        "count": 1
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

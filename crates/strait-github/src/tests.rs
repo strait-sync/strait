@@ -211,7 +211,7 @@ async fn the_cursor_holds_positions_only() {
         .detect("acme", None, &Known::default())
         .await
         .unwrap();
-    let blob = String::from_utf8(detection.cursor.0).unwrap();
+    let blob = detection.cursor.0;
     for text in ["acme", "widgets", "gadgets", "Widgets for everyone", "rust"] {
         assert!(!blob.contains(text), "the cursor holds {text:?}: {blob}");
     }
@@ -221,7 +221,7 @@ async fn the_cursor_holds_positions_only() {
 async fn an_unknown_cursor_version_is_cursor_unusable() {
     let replay = Replay::new([]);
     let github = connector(&replay, "https://github.com");
-    let cursor = Cursor(br#"{"version":99,"repositories":{}}"#.to_vec());
+    let cursor = Cursor(r#"{"version":99,"repositories":{}}"#.to_string());
     let outcome = github
         .detect("acme", Some(&cursor), &Known::default())
         .await
@@ -257,7 +257,7 @@ async fn a_429_is_sent_once_and_reported_rate_limited() {
     assert_eq!(
         outcome,
         Outcome::RateLimited {
-            retry_after: Some(std::time::Duration::from_secs(30))
+            retry_after: Some(30)
         }
     );
     assert_eq!(replay.requests().len(), 1, "nobody but the engine retries");
@@ -366,9 +366,7 @@ async fn the_git_remote_presents_basic_auth_as_x_access_token() {
     assert_eq!(remote.url.as_str(), "https://github.com/acme/widgets.git");
     assert_eq!(
         remote.presentation,
-        Presentation::Basic {
-            username: "x-access-token".into()
-        }
+        Presentation::Basic("x-access-token".into())
     );
     assert!(github.git_remote(&path, Side::Destination).is_err());
 }
@@ -422,7 +420,9 @@ fn an_undecodable_sweep_is_unreadable_and_never_quotes_the_forge() {
     assert!(
         matches!(
             outcome,
-            Outcome::UnreadableResponse(Unreadable::Body { line: 1, .. })
+            Outcome::UnreadableResponse {
+                unreadable: Unreadable::Body { line: 1, .. }
+            }
         ),
         "{outcome:?}"
     );
@@ -435,8 +435,5 @@ async fn a_status_it_has_no_meaning_for_is_unreadable() {
         .detect("acme", None, &Known::default())
         .await
         .unwrap_err();
-    assert_eq!(
-        outcome,
-        Outcome::UnreadableResponse(Unreadable::Status { status: 418 })
-    );
+    assert_eq!(outcome, Outcome::from(Unreadable::Status { status: 418 }));
 }

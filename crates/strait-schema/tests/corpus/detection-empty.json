@@ -1,0 +1,9 @@
+{
+  "type": "Detection",
+  "about": "an organization with no repository",
+  "value": {
+    "cursor": "opaque"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

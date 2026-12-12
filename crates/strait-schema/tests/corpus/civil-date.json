@@ -1,0 +1,7 @@
+{
+  "type": "CivilDate",
+  "about": "a calendar date",
+  "value": "2024-02-29",
+  "validator": "accept",
+  "serde": "accept"
+}

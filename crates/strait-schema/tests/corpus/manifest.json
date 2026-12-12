@@ -1,0 +1,24 @@
+{
+  "type": "Manifest",
+  "about": "the GitHub connector's manifest",
+  "value": {
+    "id": "github",
+    "roles": [
+      "source"
+    ],
+    "credential_kinds": [
+      {
+        "name": "github-pat",
+        "presentation": {
+          "kind": "bearer"
+        }
+      }
+    ],
+    "buckets": [
+      "rest",
+      "graphql"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

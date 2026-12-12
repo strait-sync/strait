@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the moved outcome",
+  "value": {
+    "kind": "moved"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

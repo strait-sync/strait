@@ -1,0 +1,14 @@
+{
+  "type": "Manifest",
+  "about": "null for every optional list, as a Go plugin writes a nil slice",
+  "value": {
+    "id": "org.example.forge",
+    "roles": [
+      "source"
+    ],
+    "credential_kinds": null,
+    "buckets": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

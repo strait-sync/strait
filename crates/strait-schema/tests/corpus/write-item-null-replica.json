@@ -1,0 +1,20 @@
+{
+  "type": "WriteItem",
+  "about": "null for an optional object",
+  "value": {
+    "action": "create",
+    "replica": null,
+    "object": {
+      "tag": "repository",
+      "data": {
+        "organization": "acme-mirror",
+        "name": "widgets",
+        "private": true,
+        "object_format": "sha1"
+      }
+    }
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "serde reads null as absent, which the schema says it is, without accepting it (PROTO-9); the engine validates first (PROTO-7)"
+}

@@ -1,0 +1,7 @@
+{
+  "type": "Side",
+  "about": "a destination",
+  "value": "destination",
+  "validator": "accept",
+  "serde": "accept"
+}

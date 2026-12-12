@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the no_access outcome",
+  "value": {
+    "kind": "no_access"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

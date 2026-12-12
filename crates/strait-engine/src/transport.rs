@@ -47,7 +47,7 @@ impl Credential {
         }
         let text = match presentation {
             Presentation::Bearer => format!("Bearer {}", self.secret.expose()),
-            Presentation::Basic { username } => format!(
+            Presentation::Basic(username) => format!(
                 "Basic {}",
                 base64::engine::general_purpose::STANDARD
                     .encode(format!("{username}:{}", self.secret.expose()))
@@ -80,7 +80,7 @@ pub(crate) struct Transport {
     client: reqwest::Client,
     credential: Arc<Credential>,
     presentation: Presentation,
-    buckets: Arc<[&'static str]>,
+    buckets: Arc<[String]>,
     counts: Counts,
 }
 
@@ -89,7 +89,7 @@ impl Transport {
         client: reqwest::Client,
         credential: Credential,
         presentation: Presentation,
-        buckets: &[&'static str],
+        buckets: &[String],
         counts: Counts,
     ) -> Self {
         Transport {
@@ -137,7 +137,7 @@ impl Transport {
             .extensions()
             .get::<Bucket>()
             .ok_or(TransportError::NoBucket)?;
-        if !self.buckets.contains(&bucket.0) {
+        if !self.buckets.iter().any(|name| name == bucket.0) {
             return Err(TransportError::Invalid(format!(
                 "the bucket {:?} isn't in the connector's manifest",
                 bucket.0
@@ -243,7 +243,7 @@ mod tests {
                 secret: Secret::new("tok3n"),
             },
             presentation,
-            &["api"],
+            &["api".to_string()],
             counts,
         )
         .service()
@@ -287,9 +287,7 @@ mod tests {
         let (url, seen) = server().await;
         let service = transport(
             &url,
-            Presentation::Basic {
-                username: "x-access-token".into(),
-            },
+            Presentation::Basic("x-access-token".into()),
             Counts::default(),
         );
         send(&service, request(&url, Some(Bucket("api"))))

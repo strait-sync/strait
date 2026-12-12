@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Strait's connector protocol",
+  "description": "The arguments and results of the operations connectors serve (ADR 0011). Only those the first tracer uses so far.",
+  "$defs": {
+    "Role": {
+      "description": "A connector's role.",
+      "type": "string",
+      "enum": ["source", "destination"]
+    },
+    "Presentation": {
+      "description": "How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.",
+      "oneOf": [
+        {
+          "description": "`Authorization: Bearer <token>`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "bearer" }
+          }
+        },
+        {
+          "description": "Basic auth with a fixed username and the token as the password.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "username"],
+          "properties": {
+            "kind": { "const": "basic" },
+            "username": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "CredentialKind": {
+      "description": "One credential kind a connector accepts, and how its API requests present it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "presentation"],
+      "properties": {
+        "name": {
+          "description": "The `kind` of a `[credentials.<key>]` table.",
+          "type": "string"
+        },
+        "presentation": { "$ref": "protocol.json#/$defs/Presentation" }
+      }
+    },
+    "Manifest": {
+      "description": "What a connector declares it can ever do (PROTO-30). Static.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "roles"],
+      "properties": {
+        "id": {
+          "description": "The `kind` of the instances it serves.",
+          "type": "string"
+        },
+        "roles": {
+          "type": "array",
+          "items": { "$ref": "protocol.json#/$defs/Role" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "credential_kinds": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/CredentialKind" } },
+            { "type": "null" }
+          ]
+        },
+        "buckets": {
+          "description": "The budget buckets its requests name.",
+          "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }]
+        }
+      }
+    },
+    "Cursor": {
+      "description": "A source connector's cursor: opaque, versioned, and read only by the connector. The engine stores it and passes it back (ST-14).",
+      "type": "string"
+    },
+    "KnownCount": {
+      "description": "How many objects of one kind the engine knows in one repository.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "kind", "count"],
+      "properties": {
+        "repository": {
+          "description": "The repository's native key.",
+          "type": "string"
+        },
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "Known": {
+      "description": "What the engine knows of an organization, passed into `detect`, since a connector never reads the sync state (ENG-16).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "counts": {
+          "description": "Object counts per repository and kind.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/KnownCount" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "Swept": {
+      "description": "One repository as the sweep saw it, with the facts outside the model the engine needs (GH-12).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "refs_moved"],
+      "properties": {
+        "repository": { "$ref": "model.json#/$defs/Repository" },
+        "pushed_at": { "$ref": "model.json#/$defs/Timestamp" },
+        "refs_moved": {
+          "description": "Whether the repository's refs may have moved since the cursor: a moved `pushedAt`, or a repository the cursor doesn't know (GH-17, GIT-6).",
+          "type": "boolean"
+        }
+      }
+    },
+    "Detection": {
+      "description": "What `detect` found in one organization.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cursor"],
+      "properties": {
+        "repositories": {
+          "description": "Every repository the sweep read, with its snapshot.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Swept" } },
+            { "type": "null" }
+          ]
+        },
+        "cursor": {
+          "description": "The cursor to pass to the next `detect`, once the engine has recorded what this one reported.",
+          "$ref": "protocol.json#/$defs/Cursor"
+        }
+      }
+    },
+    "Side": {
+      "description": "The side of a sync a repository is on.",
+      "type": "string",
+      "enum": ["source", "destination"]
+    },
+    "RepositoryPath": {
+      "description": "A repository by its path on its forge, for Git remotes.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner", "name"],
+      "properties": {
+        "owner": { "type": "string" },
+        "name": { "type": "string" }
+      }
+    },
+    "GitRemote": {
+      "description": "A Git remote and how to present the credential to it (GIT-3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "presentation"],
+      "properties": {
+        "url": { "type": "string", "format": "uri" },
+        "presentation": { "$ref": "protocol.json#/$defs/Presentation" }
+      }
+    },
+    "Action": {
+      "description": "What a write does to its object.",
+      "type": "string",
+      "enum": ["create", "update"]
+    },
+    "ReplicaRepository": {
+      "description": "A replica repository, as Strait creates it (FJ-14, GIT-25).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["organization", "name", "private", "object_format"],
+      "properties": {
+        "organization": {
+          "description": "The destination organization.",
+          "type": "string"
+        },
+        "name": { "type": "string" },
+        "private": { "type": "boolean" },
+        "object_format": { "$ref": "model.json#/$defs/ObjectFormat" },
+        "default_branch": { "type": "string" }
+      }
+    },
+    "ReplicaSettings": {
+      "description": "Replica administration, computed by the engine from policy (ENG-67). The connector picks the calls that reach it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["features_off"],
+      "properties": {
+        "features_off": {
+          "description": "CI, Pages, packages, the container registry, the wiki and merge or pull requests turned off.",
+          "type": "boolean"
+        },
+        "signpost": {
+          "description": "The source's URL, written where the destination shows a link (the website field).",
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "ReplicaObject": {
+      "description": "A replica object: what the engine writes to one destination.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "repository" },
+            "data": { "$ref": "protocol.json#/$defs/ReplicaRepository" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "replica_settings" },
+            "data": { "$ref": "protocol.json#/$defs/ReplicaSettings" }
+          }
+        }
+      ]
+    },
+    "ReplicaKey": {
+      "description": "A replica already on the destination, by its native key and its path.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "path"],
+      "properties": {
+        "key": { "type": "string" },
+        "path": { "$ref": "protocol.json#/$defs/RepositoryPath" }
+      }
+    },
+    "WriteItem": {
+      "description": "One item of a write batch.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "object"],
+      "properties": {
+        "action": { "$ref": "protocol.json#/$defs/Action" },
+        "replica": {
+          "description": "The replica the item writes to; absent only for a repository create.",
+          "$ref": "protocol.json#/$defs/ReplicaKey"
+        },
+        "object": { "$ref": "protocol.json#/$defs/ReplicaObject" }
+      }
+    },
+    "Written": {
+      "description": "What a successful write item returns.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": { "$ref": "protocol.json#/$defs/ReplicaKey" }
+      }
+    },
+    "Outcome": {
+      "description": "The closed set of outcomes a read, a write item or a find returns instead of a result (PROTO-27). None of them carries a forge's text.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "not_found" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "no_access" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "moved" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "deleted" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "reason"],
+          "properties": {
+            "kind": { "const": "incomplete" },
+            "reason": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "validation" },
+            "field": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "rate_limited" },
+            "retry_after": {
+              "description": "Seconds to wait, from the response's `Retry-After`.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "cursor_unusable" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "path_taken" } }
+        },
+        {
+          "description": "The role the account lacks, or an operation outside the connector's roles.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "lacking"],
+          "properties": {
+            "kind": { "const": "refused" },
+            "lacking": { "type": "string" }
+          }
+        },
+        {
+          "description": "A forge response the connector can't read (PROTO-36). The engine records it as `unavailable`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "unreadable"],
+          "properties": {
+            "kind": { "const": "unreadable_response" },
+            "unreadable": { "$ref": "protocol.json#/$defs/Unreadable" }
+          }
+        },
+        {
+          "description": "Only the engine assigns it: a protocol message the types can't read. Never a forge response (PROTO-36).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "detail"],
+          "properties": {
+            "kind": { "const": "protocol_error" },
+            "detail": { "type": "string" }
+          }
+        },
+        {
+          "description": "Only the engine assigns it: a `5xx`, a timeout or a network error.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "unavailable" } }
+        }
+      ]
+    },
+    "Unreadable": {
+      "description": "What a connector couldn't read in a forge's response, typed so that it can't carry the forge's text (PROTO-36, ADR 0016).",
+      "oneOf": [
+        {
+          "description": "The body doesn't decode into the forge's types; where decoding stopped.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "line", "column"],
+          "properties": {
+            "kind": { "const": "body" },
+            "line": { "type": "integer", "minimum": 0 },
+            "column": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "The body couldn't be read whole.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "truncated" } }
+        },
+        {
+          "description": "A field the connector needs is missing.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "field"],
+          "properties": {
+            "kind": { "const": "missing_field" },
+            "field": { "type": "string" }
+          }
+        },
+        {
+          "description": "A status the connector gives no meaning.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "status"],
+          "properties": {
+            "kind": { "const": "status" },
+            "status": { "type": "integer", "minimum": 0, "maximum": 65535 }
+          }
+        }
+      ]
+    }
+  }
+}

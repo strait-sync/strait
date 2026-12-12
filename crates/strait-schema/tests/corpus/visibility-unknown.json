@@ -1,0 +1,7 @@
+{
+  "type": "Visibility",
+  "about": "a visibility the model doesn't have",
+  "value": "secret",
+  "validator": "reject",
+  "serde": "reject"
+}

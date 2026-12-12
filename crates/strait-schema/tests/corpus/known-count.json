@@ -1,0 +1,11 @@
+{
+  "type": "KnownCount",
+  "about": "one count",
+  "value": {
+    "repository": "123456",
+    "kind": "repository",
+    "count": 0
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

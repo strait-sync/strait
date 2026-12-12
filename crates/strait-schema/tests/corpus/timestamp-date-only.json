@@ -1,0 +1,7 @@
+{
+  "type": "Timestamp",
+  "about": "a date is no instant",
+  "value": "2024-01-02",
+  "validator": "reject",
+  "serde": "reject"
+}

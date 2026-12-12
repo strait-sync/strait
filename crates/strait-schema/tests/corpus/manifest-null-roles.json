@@ -1,0 +1,10 @@
+{
+  "type": "Manifest",
+  "about": "null for a required list",
+  "value": {
+    "id": "github",
+    "roles": null
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

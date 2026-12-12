@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "refused names what is lacking",
+  "value": {
+    "kind": "refused"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

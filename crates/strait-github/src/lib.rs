@@ -32,13 +32,13 @@ pub const KIND: &str = "github";
 /// What the GitHub connector declares it can ever do.
 pub fn manifest() -> Manifest {
     Manifest {
-        id: KIND,
+        id: KIND.to_string(),
         roles: vec![Role::Source],
         credential_kinds: vec![CredentialKind {
-            name: "github-pat",
+            name: "github-pat".to_string(),
             presentation: Presentation::Bearer,
         }],
-        buckets: vec![REST.0, GRAPHQL.0],
+        buckets: vec![REST.0.to_string(), GRAPHQL.0.to_string()],
     }
 }
 
@@ -87,10 +87,8 @@ impl Connector for GitHub {
             });
         }
         Ok(GitRemote {
-            url: self.endpoints.git_remote(repository),
-            presentation: Presentation::Basic {
-                username: "x-access-token".into(),
-            },
+            url: self.endpoints.git_remote(repository).to_string(),
+            presentation: Presentation::Basic("x-access-token".into()),
         })
     }
 

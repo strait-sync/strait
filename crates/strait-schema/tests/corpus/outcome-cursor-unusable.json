@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the cursor_unusable outcome",
+  "value": {
+    "kind": "cursor_unusable"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

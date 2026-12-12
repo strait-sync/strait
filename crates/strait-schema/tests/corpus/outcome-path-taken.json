@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the path_taken outcome",
+  "value": {
+    "kind": "path_taken"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

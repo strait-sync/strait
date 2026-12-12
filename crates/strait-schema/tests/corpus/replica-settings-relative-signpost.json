@@ -1,0 +1,11 @@
+{
+  "type": "ReplicaSettings",
+  "about": "a signpost that is a relative reference, not a URI",
+  "value": {
+    "features_off": true,
+    "signpost": "/acme/widgets"
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "a URI is a string to the types; only the validator asserts format: uri (PROTO-1)"
+}

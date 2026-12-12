@@ -1,0 +1,10 @@
+{
+  "type": "Outcome",
+  "about": "an incomplete read, with its reason",
+  "value": {
+    "kind": "incomplete",
+    "reason": "a sweep page has a next page and no cursor"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

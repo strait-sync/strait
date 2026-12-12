@@ -1,0 +1,11 @@
+{
+  "type": "Features",
+  "about": "a feature left out isn't read as off",
+  "value": {
+    "issues": true,
+    "wiki": false,
+    "projects": false
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

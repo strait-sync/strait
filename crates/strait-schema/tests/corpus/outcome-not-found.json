@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the not_found outcome",
+  "value": {
+    "kind": "not_found"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

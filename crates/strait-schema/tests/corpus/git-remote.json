@@ -1,0 +1,13 @@
+{
+  "type": "GitRemote",
+  "about": "an HTTPS remote with basic auth",
+  "value": {
+    "url": "https://github.com/acme/widgets.git",
+    "presentation": {
+      "kind": "basic",
+      "username": "x-access-token"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

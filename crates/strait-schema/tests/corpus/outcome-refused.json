@@ -1,0 +1,10 @@
+{
+  "type": "Outcome",
+  "about": "refused, with what the account lacks",
+  "value": {
+    "kind": "refused",
+    "lacking": "the admin role"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

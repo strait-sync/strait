@@ -1,0 +1,15 @@
+{
+  "type": "Written",
+  "about": "a written item's replica",
+  "value": {
+    "key": {
+      "key": "17",
+      "path": {
+        "owner": "acme",
+        "name": "widgets"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

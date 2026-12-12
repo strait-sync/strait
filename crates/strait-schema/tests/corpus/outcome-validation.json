@@ -1,0 +1,10 @@
+{
+  "type": "Outcome",
+  "about": "a validation failure on a field",
+  "value": {
+    "kind": "validation",
+    "field": "name"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

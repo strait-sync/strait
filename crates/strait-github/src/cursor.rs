@@ -29,20 +29,20 @@ impl GitHubCursor {
     /// The cursor a blob holds. No blob is the first sweep; an unknown version is
     /// `cursor_unusable` (GH-42).
     pub(crate) fn decode(blob: Option<&Cursor>) -> Result<Self, Outcome> {
-        let Some(Cursor(bytes)) = blob else {
+        let Some(Cursor(text)) = blob else {
             return Ok(GitHubCursor {
                 version: VERSION,
                 ..Default::default()
             });
         };
-        match serde_json::from_slice::<GitHubCursor>(bytes) {
+        match serde_json::from_str::<GitHubCursor>(text) {
             Ok(cursor) if cursor.version == VERSION => Ok(cursor),
             _ => Err(Outcome::CursorUnusable),
         }
     }
 
     fn encode(&self) -> Cursor {
-        Cursor(serde_json::to_vec(self).expect("a cursor always serializes"))
+        Cursor(serde_json::to_string(self).expect("a cursor always serializes"))
     }
 
     /// What a sweep found against this cursor, and the cursor after it: a repository whose

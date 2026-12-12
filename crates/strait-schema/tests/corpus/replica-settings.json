@@ -1,0 +1,10 @@
+{
+  "type": "ReplicaSettings",
+  "about": "features off, the source's URL as signposting",
+  "value": {
+    "features_off": true,
+    "signpost": "https://github.com/acme/widgets"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

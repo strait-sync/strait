@@ -1,0 +1,7 @@
+{
+  "type": "Visibility",
+  "about": "an internal repository",
+  "value": "internal",
+  "validator": "accept",
+  "serde": "accept"
+}

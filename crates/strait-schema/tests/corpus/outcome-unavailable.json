@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the unavailable outcome",
+  "value": {
+    "kind": "unavailable"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

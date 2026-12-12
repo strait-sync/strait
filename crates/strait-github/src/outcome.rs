@@ -3,8 +3,6 @@
 
 //! What a GitHub response's status means, as an outcome.
 
-use std::time::Duration;
-
 use http::{HeaderMap, StatusCode};
 use strait_sdk::protocol::{Outcome, Unreadable};
 
@@ -14,8 +12,7 @@ pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
     let retry_after = headers
         .get(http::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(Duration::from_secs);
+        .and_then(|value| value.trim().parse::<u64>().ok());
     let exhausted = headers
         .get("x-ratelimit-remaining")
         .is_some_and(|value| value.as_bytes() == b"0");
@@ -26,7 +23,7 @@ pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Outcome::NoAccess,
         StatusCode::NOT_FOUND | StatusCode::GONE => Outcome::NotFound,
-        status => Outcome::UnreadableResponse(Unreadable::Status {
+        status => Outcome::from(Unreadable::Status {
             status: status.as_u16(),
         }),
     }
