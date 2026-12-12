@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The sync state, behind an engine-internal interface outside the connector protocol, so
+//! that it can change without a protocol version (ST-1). It holds ids, keys, ref names
+//! and commit ids, and no one's text.
+
+mod sqlite;
+
+use std::collections::BTreeMap;
+
+use jiff::Timestamp;
+use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::protocol::{Cursor, ReplicaKey};
+
+pub(crate) use sqlite::Sqlite;
+
+pub(crate) type Result<T> = std::result::Result<T, rusqlite::Error>;
+
+/// Ref names and the commit or tag object each points at.
+pub(crate) type Refs = BTreeMap<String, String>;
+
+/// A destination, by its sync's key and its own (ST-20).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct DestinationId {
+    pub(crate) sync: String,
+    pub(crate) destination: String,
+}
+
+/// The configuration keys the state knows (ST-20).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ConfigKeys {
+    /// Instance id and kind.
+    pub(crate) instances: Vec<(String, String)>,
+    /// Sync key, source instance and source organization.
+    pub(crate) syncs: Vec<(String, String, String)>,
+    /// Destination, its instance and its organization.
+    pub(crate) destinations: Vec<(DestinationId, String, String)>,
+}
+
+/// Who holds authority over a repository on a destination (ADR 0002). Only the states the
+/// first tracer reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Authority {
+    /// Created, and not every provisioning step has landed yet (GIT-28).
+    Provisioning,
+    Replicating,
+}
+
+impl Authority {
+    fn as_str(self) -> &'static str {
+        match self {
+            Authority::Provisioning => "provisioning",
+            Authority::Replicating => "replicating",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "provisioning" => Some(Authority::Provisioning),
+            "replicating" => Some(Authority::Replicating),
+            _ => None,
+        }
+    }
+}
+
+/// A repository's replica on one destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Replica {
+    pub(crate) key: ReplicaKey,
+    pub(crate) authority: Authority,
+}
+
+/// The source's branches and tags as Strait last fetched them, and when it last listed
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceRefs {
+    pub(crate) refs: Refs,
+    pub(crate) checked_at: Timestamp,
+}
+
+pub(crate) trait Store {
+    fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()>;
+
+    /// A source connector's cursor, one per (source instance, scope, object kind) (ST-14).
+    fn cursor(&self, instance: &str, scope: &str, kind: ObjectKind) -> Result<Option<Cursor>>;
+    fn set_cursor(
+        &mut self,
+        instance: &str,
+        scope: &str,
+        kind: ObjectKind,
+        cursor: &Cursor,
+    ) -> Result<()>;
+
+    /// Records an object the source reported, if the state doesn't know it yet.
+    fn record_object(&mut self, origin: &Origin, detected_at: Timestamp) -> Result<()>;
+
+    /// The source refs of a repository, `None` if they were never fetched.
+    fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>>;
+    /// Replaces a repository's source refs with what the cache holds after a fetch.
+    fn set_source_refs(
+        &mut self,
+        repository: &Origin,
+        refs: &Refs,
+        checked_at: Timestamp,
+    ) -> Result<()>;
+    /// Records an `ls-remote` that found the refs unchanged.
+    fn mark_source_checked(&mut self, repository: &Origin, checked_at: Timestamp) -> Result<()>;
+
+    fn replica(&self, repository: &Origin, destination: &DestinationId) -> Result<Option<Replica>>;
+    /// Records a replica just created, `provisioning`.
+    fn record_replica(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        instance: &str,
+        key: &ReplicaKey,
+        since: Timestamp,
+    ) -> Result<()>;
+    fn set_authority(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        authority: Authority,
+        since: Timestamp,
+    ) -> Result<()>;
+
+    /// The value of each ref Strait last pushed to a replica, which its lease names.
+    fn pushed_refs(&self, repository: &Origin, destination: &DestinationId) -> Result<Refs>;
+    /// Records a push: the ref's new value, or `None` for a deletion.
+    fn set_pushed_ref(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<()>;
+}
