@@ -15,7 +15,7 @@ use super::profile::{DRAFT, parse_reference};
 pub fn bundle(sources: &[Source]) -> Value {
     let mut defs = Map::new();
     for source in sources {
-        if let Some(own) = source.document.get("$defs").and_then(Value::as_object) {
+        if let Some(own) = source.defs() {
             for (name, schema) in own {
                 defs.insert(name.clone(), local(schema));
             }

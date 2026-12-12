@@ -22,6 +22,13 @@ pub struct Source {
     pub document: Value,
 }
 
+impl Source {
+    /// The definitions the file holds, if it holds a `$defs` object.
+    pub fn defs(&self) -> Option<&serde_json::Map<String, Value>> {
+        self.document.get("$defs").and_then(Value::as_object)
+    }
+}
+
 /// The `strait-schema` crate, which holds the schema source and what is generated from it.
 fn crate_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

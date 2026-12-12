@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cursor_round_trips_unchanged() {
+    fn a_cursor_round_trips_byte_for_byte() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         assert_eq!(

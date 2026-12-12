@@ -12,7 +12,7 @@ use typify::typespace::settings::ContainerType;
 use typify::{TypeSpace, TypeSpaceSettings};
 
 use super::Source;
-use super::profile::TIME;
+use super::profile::{TIME, time};
 use super::surfaces::Surface;
 
 const HEADER: &str = "\
@@ -24,20 +24,11 @@ const HEADER: &str = "\
 
 ";
 
-/// The Rust type each time definition maps to (PROTO-2).
-fn time_type(name: &str) -> &'static str {
-    match name {
-        "Timestamp" => "::jiff::Timestamp",
-        "CivilDate" => "::jiff::civil::Date",
-        other => unreachable!("{other} is no time definition"),
-    }
-}
-
 /// The settings every generation uses.
 fn settings() -> TypeSpaceSettings {
     let mut settings = TypeSpaceSettings::default();
-    for (name, _) in TIME {
-        settings.with_replacement(name, time_type(name), std::iter::empty());
+    for time in TIME {
+        settings.with_replacement(time.name, time.rust, std::iter::empty());
     }
     settings.map_typespace_settings(|settings| {
         // Required, so typify grants them through the jiff types it knows nothing of. A
@@ -88,9 +79,9 @@ fn defined(sources: &[Source], files: &[String]) -> Vec<String> {
     let mut names: Vec<String> = sources
         .iter()
         .filter(|source| files.contains(&source.name))
-        .filter_map(|source| source.document.get("$defs").and_then(Value::as_object))
+        .filter_map(Source::defs)
         .flat_map(|defs| defs.keys().cloned())
-        .filter(|name| !TIME.iter().any(|(time, _)| time == name))
+        .filter(|name| time(name).is_none())
         .collect();
     names.sort();
     names
@@ -141,13 +132,13 @@ fn surface_module(surface: &Surface, sources: &[Source]) -> TokenStream {
 fn round_trip(sources: &[Source]) -> TokenStream {
     let mut every: Vec<String> = sources
         .iter()
-        .filter_map(|source| source.document.get("$defs").and_then(Value::as_object))
+        .filter_map(Source::defs)
         .flat_map(|defs| defs.keys().cloned())
         .collect();
     every.sort();
     let arms = every.iter().map(|name| {
-        let rust: syn::Type = match TIME.iter().find(|(time, _)| time == name) {
-            Some((time, _)) => syn::parse_str(time_type(time)).expect("a type path"),
+        let rust: syn::Type = match time(name) {
+            Some(time) => syn::parse_str(time.rust).expect("a type path"),
             None => {
                 let ident = format_ident!("{name}");
                 syn::parse_quote!(types::#ident)

@@ -14,9 +14,31 @@ use super::Source;
 /// The draft every file declares (PROTO-1).
 pub const DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
 
-/// The named definitions mapped to Rust types instead of generated (PROTO-2), and the
-/// only places their formats may appear.
-pub const TIME: [(&str, &str); 2] = [("Timestamp", "date-time"), ("CivilDate", "date")];
+/// A named definition mapped to a Rust type instead of generated (PROTO-2): the only
+/// place its format may appear.
+pub struct Time {
+    pub name: &'static str,
+    pub format: &'static str,
+    pub rust: &'static str,
+}
+
+pub const TIME: [Time; 2] = [
+    Time {
+        name: "Timestamp",
+        format: "date-time",
+        rust: "::jiff::Timestamp",
+    },
+    Time {
+        name: "CivilDate",
+        format: "date",
+        rust: "::jiff::civil::Date",
+    },
+];
+
+/// The time definition named `name`, if it is one.
+pub fn time(name: &str) -> Option<&'static Time> {
+    TIME.iter().find(|time| time.name == name)
+}
 
 /// Keys a file may have at its top level.
 const DOCUMENT_KEYWORDS: [&str; 4] = ["$schema", "title", "description", "$defs"];
@@ -92,13 +114,8 @@ pub fn check(sources: &[Source]) -> Vec<String> {
     }
     for (place, file, name) in references {
         let target = sources.iter().find(|source| source.name == file);
-        let defines = target.is_some_and(|source| {
-            source
-                .document
-                .get("$defs")
-                .and_then(Value::as_object)
-                .is_some_and(|defs| defs.contains_key(&name))
-        });
+        let defines =
+            target.is_some_and(|source| source.defs().is_some_and(|defs| defs.contains_key(&name)));
         if !defines {
             problems.push(format!("{place}: {file}#/$defs/{name} names no definition"));
         }
@@ -155,8 +172,8 @@ impl Walk<'_> {
                     "a definition's name is PascalCase ASCII, so typify keeps it",
                 );
             }
-            match TIME.iter().find(|(time, _)| time == name) {
-                Some((_, format)) => self.time(&place, schema, format),
+            match time(name) {
+                Some(time) => self.time(&place, schema, time.format),
                 None => self.schema(&place, schema),
             }
         }
@@ -310,10 +327,10 @@ impl Walk<'_> {
         if let Some(format) = object.get("format") {
             match format.as_str() {
                 Some(format) => {
-                    if let Some((name, _)) = TIME.iter().find(|(_, time)| *time == format) {
+                    if let Some(time) = TIME.iter().find(|time| time.format == format) {
                         self.problem(
                             &format!("{place}/format"),
-                            format!("a {format} is a $ref to the {name} definition"),
+                            format!("a {format} is a $ref to the {} definition", time.name),
                         );
                     }
                 }
