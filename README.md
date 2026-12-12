@@ -49,8 +49,9 @@ Licences are assigned by role ([ADR 0001](docs/adr/0001-licence-split-and-dco.md
 
 - What performs sync, the engine, the core connectors, the server and any command-line tool that embeds the engine, is licensed under the [GNU Affero General Public License v3.0](LICENSE) or (at your option) any later version (`AGPL-3.0-or-later`).
 - What a third party needs to build a connector or to talk to Strait, the canonical model, the connector protocol, the SDK, the conformance kit and the example connector, is licensed under the [Apache License 2.0](LICENSES/Apache-2.0.txt) (`Apache-2.0`), so that anyone can write a connector for their own forge.
+- The documentation, the ADRs, the spec, this README, [`CONTEXT.md`](CONTEXT.md) and every other Markdown file, is licensed under [Creative Commons Attribution 4.0 International](LICENSES/CC-BY-4.0.txt) (`CC-BY-4.0`). The scripts in [`scripts/`](scripts/) stay `AGPL-3.0-or-later`.
 
-Each crate in [`crates/`](crates/) declares its licence in its `Cargo.toml`, and each file carries an SPDX header; CI checks both.
+Each crate in [`crates/`](crates/) declares its licence in its `Cargo.toml`. Each file carries an SPDX header, or, like the Markdown files, gets its licence from [`REUSE.toml`](REUSE.toml); CI checks both.
 
 ### End-user licence
 

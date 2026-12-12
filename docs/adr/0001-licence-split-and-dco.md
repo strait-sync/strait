@@ -24,6 +24,10 @@ A new crate takes its licence from this rule. If a crate fits neither role, it n
 - `AGPL-3.0-or-later`, not `-only`. Under the DCO the project can never relicense, so "or later" is the only route to a future AGPL version.
 - Plain `Apache-2.0`, not the Rust-customary `MIT OR Apache-2.0`. We want the patent grant, and the dual licence mostly helps GPLv2-only projects, which are not an audience here.
 
+## Documentation
+
+The documentation is licensed `CC-BY-4.0`: the ADRs, the spec, the README, `CONTEXT.md` and every other Markdown file in the repository. Anyone may copy, adapt and republish it if they credit the Strait contributors. A connector author can then quote the protocol's documentation in their own, whatever its licence, as they can already build on the Apache-2.0 SDK. Code keeps the licence of its role wherever it lives: the scripts in `scripts/` stay `AGPL-3.0-or-later`. `REUSE.toml` gives each Markdown file its licence, since Markdown files carry no SPDX header.
+
 ## Contributions
 
 The DCO (`Signed-off-by` on every commit), enforced by a required check on pull requests. We gave up two options:
