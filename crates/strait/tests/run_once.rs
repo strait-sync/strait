@@ -394,3 +394,36 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     );
     assert!(world.github.requests().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_a_native_repository_holds_is_not_provisioned_and_left_alone() {
+    let world = World::new().await;
+    sh(
+        &world.dir,
+        "git init -q --bare forgejo/mirror/widgets.git
+         git -C work push -q ../forgejo/mirror/widgets.git main:refs/heads/native",
+    );
+    let before = refs(&world.replica());
+
+    let output = world.run_once().await;
+    assert_success(&output);
+    let logged = logs(&output);
+    assert!(
+        logged.contains("not provisioned: its path is taken"),
+        "{logged}"
+    );
+    assert!(logged.contains("not_provisioned=1"), "{logged}");
+    assert_eq!(
+        refs(&world.replica()),
+        before,
+        "nothing pushed to a native repository"
+    );
+    assert!(
+        world
+            .forgejo
+            .requests()
+            .iter()
+            .all(|r| r.method == "POST" && r.path == "/api/v1/orgs/mirror/repos"),
+        "only the create was tried"
+    );
+}

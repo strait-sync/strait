@@ -70,6 +70,8 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .with_target(false)
+        // No colour codes in journald, Docker or a log shipper.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
 
     let runtime = match tokio::runtime::Runtime::new() {
@@ -107,6 +109,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
             tracing::info!(
                 repositories = report.repositories,
                 provisioned = report.provisioned,
+                not_provisioned = report.not_provisioned,
                 refs_pushed = report.refs_pushed,
                 refs_deleted = report.refs_deleted,
                 refs_refused = report.refs_refused,

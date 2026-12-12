@@ -34,6 +34,9 @@ const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
 pub struct Report {
     pub repositories: usize,
     pub provisioned: usize,
+    /// Repositories a destination can't host, each logged: an action-needed condition for
+    /// a person to resolve, such as a path a native repository holds (ADR 0016).
+    pub not_provisioned: usize,
     pub refs_pushed: usize,
     pub refs_deleted: usize,
     pub refs_refused: usize,
@@ -370,6 +373,7 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "not provisioned: its path is taken on the destination"
                 );
+                self.report.not_provisioned += 1;
                 return Ok(None);
             }
             Err(outcome) => return Err(outcome_error("write", &outcome)),
