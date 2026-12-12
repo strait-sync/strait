@@ -12,3 +12,16 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+data-encoding.workspace = true
+http.workspace = true
+jiff.workspace = true
+mime.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tower.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

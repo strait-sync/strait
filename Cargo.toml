@@ -10,3 +10,35 @@ version = "0.0.2"
 edition = "2024"
 rust-version = "1.85"
 repository = "https://github.com/strait-sync/strait"
+
+[workspace.dependencies]
+strait-engine = { path = "crates/strait-engine" }
+strait-forgejo = { path = "crates/strait-forgejo" }
+strait-github = { path = "crates/strait-github" }
+strait-sdk = { path = "crates/strait-sdk" }
+
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+data-encoding = "2"
+forgejo-api = "0.12"
+fs4 = "1"
+http = "1"
+http-body-util = "0.1"
+jiff = { version = "0.2", features = ["serde"] }
+mime = "0.3"
+octocrab = { version = "0.55", default-features = false }
+reqwest = "0.13"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+toml = "1"
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
