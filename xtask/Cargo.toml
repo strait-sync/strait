@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: The Strait contributors
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 [package]
 name = "xtask"
 description = "Strait's development tasks: the schema's profile check and its generated Rust"
-license = "Apache-2.0"
+license = "AGPL-3.0-or-later"
 publish = false
 version.workspace = true
 edition.workspace = true
@@ -21,6 +21,6 @@ quote = "1"
 schemars = "0.8"
 serde.workspace = true
 serde_json.workspace = true
-syn = { version = "2", features = ["full"] }
+syn = { version = "2", features = ["full", "visit-mut"] }
 toml.workspace = true
 typify = "=0.10.2"

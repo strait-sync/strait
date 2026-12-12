@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: The Strait contributors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! ADR 0012's profile: the subset of JSON Schema 2020-12 that typify reads as the
 //! validators do (PROTO-1, PROTO-2). Every file is checked before anything is generated,
@@ -101,6 +101,7 @@ pub fn check(sources: &[Source]) -> Vec<String> {
             file: &source.name,
             problems: &mut problems,
             references: &mut references,
+            optional_property: false,
         };
         for name in walk.document(&source.document) {
             if let Some(first) = defined.insert(name.clone(), source.name.clone()) {
@@ -128,6 +129,9 @@ struct Walk<'a> {
     problems: &'a mut Vec<String>,
     /// Each `$ref` seen: where, and the file and name it targets.
     references: &'a mut Vec<(String, String, String)>,
+    /// Whether the schema about to be checked is an optional property's, the only place a
+    /// nullable list may stand.
+    optional_property: bool,
 }
 
 impl Walk<'_> {
@@ -203,6 +207,19 @@ impl Walk<'_> {
     }
 
     fn schema(&mut self, place: &str, schema: &Value) {
+        let optional_property = std::mem::take(&mut self.optional_property);
+        if nullable_list(schema).is_some() && !optional_property {
+            self.problem(
+                place,
+                "a nullable list is only an optional property: a required list isn't null",
+            );
+        }
+        if optional_property && schema.get("type") == Some(&Value::from("array")) {
+            self.problem(
+                place,
+                "an optional list reads null as empty, so it is anyOf [array, null] (PROTO-9)",
+            );
+        }
         let Some(object) = schema.as_object() else {
             self.problem(place, "a schema is a JSON object here");
             return;
@@ -244,7 +261,10 @@ impl Walk<'_> {
         if let Some(properties) = object.get("properties") {
             match properties.as_object() {
                 Some(properties) => {
+                    let required = object.get("required").and_then(Value::as_array);
                     for (name, schema) in properties {
+                        self.optional_property = !required
+                            .is_some_and(|required| required.contains(&Value::from(name.as_str())));
                         self.schema(&format!("{place}/properties/{name}"), schema);
                     }
                 }
@@ -514,6 +534,18 @@ fn variant_tag(variant: &Value) -> Result<(Style, String), String> {
     Err("a variant is tagged by a `kind` const, or is {tag, data}".into())
 }
 
+/// The list a nullable list (`anyOf` of an array and null) holds, or `None` for any
+/// other schema. Absent, null and empty read the same for it (PROTO-9).
+pub fn nullable_list(schema: &Value) -> Option<&Value> {
+    let branches = schema.get("anyOf")?.as_array()?;
+    let null = serde_json::json!({ "type": "null" });
+    let mut lists = branches
+        .iter()
+        .filter(|branch| **branch != null && branch.get("type") == Some(&Value::from("array")));
+    let list = lists.next()?;
+    (branches.len() == 2 && lists.next().is_none()).then_some(list)
+}
+
 /// The file and name a `<file>.json#/$defs/<Name>` reference targets.
 pub fn parse_reference(target: &str) -> Option<(&str, &str)> {
     let (file, name) = target.split_once("#/$defs/")?;
@@ -604,7 +636,7 @@ mod tests {
                 "properties": {
                     "colour": { "$ref": "model.json#/$defs/Colour", "description": "Its colour." },
                     "made": { "$ref": "model.json#/$defs/Timestamp" },
-                    "tags": { "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true },
+                    "tags": { "anyOf": [{ "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true }, { "type": "null" }] },
                     "note": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                     "site": { "type": "string", "format": "uri", "x-strait-fail-closed": true },
                     "extra": { "type": "object", "additionalProperties": {} },
@@ -787,6 +819,36 @@ mod tests {
         refused(
             json!({ "A": { "type": "string", "x-strait-fail-closed": false } }),
             "only ever `true`",
+        );
+    }
+
+    #[test]
+    fn an_optional_list_reads_null_as_empty() {
+        let list = json!({ "type": "array", "items": { "type": "string" } });
+        let nullable = json!({ "anyOf": [list, { "type": "null" }] });
+        refused(
+            json!({ "A": { "type": "object", "properties": { "tags": list } } }),
+            "an optional list reads null as empty",
+        );
+        refused(
+            json!({ "A": { "type": "object", "required": ["tags"], "properties": { "tags": nullable } } }),
+            "a nullable list is only an optional property",
+        );
+        refused(
+            json!({ "A": nullable }),
+            "a nullable list is only an optional property",
+        );
+        refused(
+            json!({ "A": { "type": "array", "items": nullable } }),
+            "a nullable list is only an optional property",
+        );
+        assert_eq!(
+            problems_of(json!({ "A": {
+                "type": "object",
+                "required": ["roles"],
+                "properties": { "roles": list, "tags": nullable }
+            } })),
+            Vec::<String>::new()
         );
     }
 

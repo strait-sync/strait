@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: The Strait contributors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Bundling: typify reads one document and resolves a reference by its last path segment,
 //! so every file's `$defs` go into one document and each `<file>.json#/$defs/<Name>`

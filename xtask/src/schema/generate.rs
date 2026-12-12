@@ -1,20 +1,25 @@
 // SPDX-FileCopyrightText: The Strait contributors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Generation: typify turns the bundle into Rust types, and each surface gets a module that
 //! re-exports its types beside its version (PROTO-3, PROTO-4).
 
 use proc_macro2::{Literal, TokenStream};
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use serde_json::Value;
+use syn::punctuated::Punctuated;
+use syn::visit_mut::{self, VisitMut};
 use typify::typespace::TypespaceTrait;
 use typify::typespace::settings::ContainerType;
 use typify::{TypeSpace, TypeSpaceSettings};
 
 use super::Source;
-use super::profile::{TIME, time};
+use super::profile::{TIME, nullable_list, time};
 use super::surfaces::Surface;
 
+/// The generated file's header. The generated Rust is the schema's, so Apache-2.0 like
+/// `strait-schema`, whatever the licence of the tool that writes it (ADR 0001).
+// REUSE-IgnoreStart
 const HEADER: &str = "\
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: Apache-2.0
@@ -23,6 +28,7 @@ const HEADER: &str = "\
 // Don't edit it: change the schema and regenerate.
 
 ";
+// REUSE-IgnoreEnd
 
 /// The settings every generation uses.
 fn settings() -> TypeSpaceSettings {
@@ -41,9 +47,13 @@ fn settings() -> TypeSpaceSettings {
     settings
 }
 
+/// What `strait-schema` deserializes a nullable list with: null reads as empty.
+const NULL_AS_EMPTY: &str = "crate::values::null_as_empty";
+
 /// The generated Rust for `bundle`, formatted, header included.
 pub fn rust(bundle: &Value, sources: &[Source], surfaces: &[Surface]) -> Result<String, String> {
-    let root: schemars::schema::RootSchema = serde_json::from_value(bundle.clone())
+    let (bundle, lists) = for_typify(bundle);
+    let root: schemars::schema::RootSchema = serde_json::from_value(bundle)
         .map_err(|error| format!("typify can't read the bundle: {error}"))?;
     let mut space = TypeSpace::new(&settings());
     space
@@ -52,6 +62,7 @@ pub fn rust(bundle: &Value, sources: &[Source], surfaces: &[Surface]) -> Result<
     let types = space
         .to_stream()
         .map_err(|error| format!("typify: {error}"))?;
+    let types = null_as_empty(types, lists)?;
 
     let modules = surfaces
         .iter()
@@ -72,6 +83,98 @@ pub fn rust(bundle: &Value, sources: &[Source], surfaces: &[Surface]) -> Result<
     let file: syn::File =
         syn::parse2(file).map_err(|error| format!("the generated Rust doesn't parse: {error}"))?;
     Ok(format!("{HEADER}{}", prettyplease::unparse(&file)))
+}
+
+/// The bundle as typify reads it, and how many nullable lists it holds. An optional list is
+/// `anyOf [array, null]` (PROTO-9), from which typify would generate an
+/// `Option<Vec<T>>`: two values for "no item". It gets the list alone, which it generates
+/// as a `Vec<T>` that reads absent as empty and writes empty as absent.
+fn for_typify(bundle: &Value) -> (Value, usize) {
+    fn walk(value: &Value, lists: &mut usize) -> Value {
+        match value {
+            Value::Object(object) => Value::Object(
+                object
+                    .iter()
+                    .map(|(key, value)| {
+                        let value = match (key.as_str(), value.as_object()) {
+                            ("properties", Some(properties)) => Value::Object(
+                                properties
+                                    .iter()
+                                    .map(|(name, schema)| {
+                                        (name.clone(), without_null(schema, lists))
+                                    })
+                                    .collect(),
+                            ),
+                            _ => walk(value, lists),
+                        };
+                        (key.clone(), value)
+                    })
+                    .collect(),
+            ),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| walk(item, lists)).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    fn without_null(schema: &Value, lists: &mut usize) -> Value {
+        let Some(list) = nullable_list(schema) else {
+            return walk(schema, lists);
+        };
+        *lists += 1;
+        let mut list = walk(list, lists);
+        if let Some(description) = schema.get("description") {
+            list["description"] = description.clone();
+        }
+        list
+    }
+    let mut lists = 0;
+    let bundle = walk(bundle, &mut lists);
+    (bundle, lists)
+}
+
+/// `types` with every optional list reading null as empty: each field typify generates
+/// as a `Vec` with `#[serde(default)]`, which [`for_typify`] made of a nullable list, gets
+/// [`NULL_AS_EMPTY`] to deserialize with. Fails unless it finds exactly `lists` of them.
+fn null_as_empty(types: TokenStream, lists: usize) -> Result<TokenStream, String> {
+    struct Lists {
+        found: usize,
+    }
+    impl VisitMut for Lists {
+        fn visit_field_mut(&mut self, field: &mut syn::Field) {
+            let is_vec = matches!(&field.ty, syn::Type::Path(path)
+                if path.path.segments.last().is_some_and(|last| last.ident == "Vec"));
+            for attr in &mut field.attrs {
+                if !is_vec || !attr.path().is_ident("serde") {
+                    continue;
+                }
+                let Ok(mut metas) =
+                    attr.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                else {
+                    continue;
+                };
+                if !metas.iter().any(|meta| meta.path().is_ident("default")) {
+                    continue;
+                }
+                metas.push(syn::parse_quote!(deserialize_with = #NULL_AS_EMPTY));
+                *attr = syn::parse_quote!(#[serde(#metas)]);
+                self.found += 1;
+            }
+            visit_mut::visit_field_mut(self, field);
+        }
+    }
+    let mut file: syn::File =
+        syn::parse2(types).map_err(|error| format!("typify's Rust doesn't parse: {error}"))?;
+    let mut visitor = Lists { found: 0 };
+    visitor.visit_file_mut(&mut file);
+    if visitor.found != lists {
+        return Err(format!(
+            "the schema has {lists} nullable lists and typify generated {} optional Vec \
+             fields: null can't be read as empty on each",
+            visitor.found
+        ));
+    }
+    Ok(file.into_token_stream())
 }
 
 /// The names `files` define, time definitions left out, sorted.

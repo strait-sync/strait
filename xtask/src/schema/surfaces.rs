@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: The Strait contributors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The three versioned surfaces (PROTO-4): the connector protocol, the canonical model and
 //! the control messages share the schema's source tree, not a version. `surfaces.toml`

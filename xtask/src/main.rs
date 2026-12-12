@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: The Strait contributors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Strait's development tasks, run as `cargo xtask <task>`.
 
