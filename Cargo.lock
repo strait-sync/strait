@@ -1922,8 +1922,10 @@ name = "strait"
 version = "0.0.2"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "bytes",
  "clap",
+ "fs4",
  "serde_json",
  "strait-engine",
  "strait-forgejo",
