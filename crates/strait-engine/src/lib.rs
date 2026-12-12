@@ -11,6 +11,8 @@
 
 pub mod config;
 mod data_dir;
+mod git;
+mod marker;
 pub mod paths;
 mod secret;
 mod store;
