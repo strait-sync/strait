@@ -198,29 +198,23 @@ impl Run<'_> {
 
     /// Probes a namespace with its credential and applies the rules (GH-9, FJ-6): it must
     /// answer, be of the configured kind, and a personal namespace must be the credential's
-    /// own account. The id it answers with is recorded at the first probe (ST-20).
+    /// own account. Its kind, login and id are recorded at the first probe (ST-20).
     async fn probe(
         &mut self,
         connected: &Connected,
-        side: Side,
-        namespace: &Namespace,
+        named: &Named<'_>,
         of: NamespaceOf,
     ) -> Result<ProbedNamespace, Error> {
-        let probed = connected.connector.probe(namespace).await;
+        let probed = connected.connector.probe(named.namespace).await;
         let probe = settle(
             &mut self.store,
             &connected.instance,
             probed,
             Timestamp::now(),
         )?
-        .map_err(|outcome| {
-            Error::Namespace(format!(
-                "the {side} {} {:?} wasn't probed: {outcome}",
-                namespace.kind, namespace.login
-            ))
-        })?;
-        let probed = check_probe(side, namespace, &connected.credential_key, probe)?;
-        self.store.record_namespace(&of, &probed)?;
+        .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
+        let probed = check_probe(named, &connected.credential_key, probe)?;
+        self.store.record_namespace(&of, named.namespace, &probed)?;
         Ok(probed)
     }
 
@@ -231,13 +225,14 @@ impl Run<'_> {
         // that doesn't answer, or is refused, fails the sync and changes nothing.
         let source = self.connect(&sync.source.credential)?;
         let namespace = sync.source.namespace();
+        let source_path = format!("syncs.{key}.source");
+        let named = Named {
+            side: Side::Source,
+            path: &source_path,
+            namespace: &namespace,
+        };
         let probed = self
-            .probe(
-                &source,
-                Side::Source,
-                &namespace,
-                NamespaceOf::Source(key.to_string()),
-            )
+            .probe(&source, &named, NamespaceOf::Source(key.to_string()))
             .await?;
         let mut destinations = Vec::new();
         for (name, destination) in &sync.destinations {
@@ -247,10 +242,15 @@ impl Run<'_> {
             };
             let connected = self.connect(&destination.credential)?;
             let namespace = destination.namespace();
+            let path = format!("syncs.{key}.destinations.{name}");
+            let destination_named = Named {
+                side: Side::Destination,
+                path: &path,
+                namespace: &namespace,
+            };
             self.probe(
                 &connected,
-                Side::Destination,
-                &namespace,
+                &destination_named,
                 NamespaceOf::Destination(id.clone()),
             )
             .await?;
@@ -279,17 +279,15 @@ impl Run<'_> {
         )?
         .map_err(|outcome| match outcome {
             // Never read as every repository vanished (ENG-91).
-            Outcome::NotFound => Error::Namespace(format!(
-                "the source {} {:?} no longer resolves; nothing was changed",
-                namespace.kind, namespace.login
-            )),
+            Outcome::NotFound => {
+                Error::Namespace(format!("{named} no longer resolves; nothing was changed"))
+            }
             outcome => outcome_error("detect", &outcome),
         })?;
         if detection.namespace_id != probed.id {
             return Err(Error::Namespace(format!(
-                "the source {} {:?} answered the sweep as another namespace than the probe's; \
-                 nothing was changed",
-                namespace.kind, namespace.login
+                "{named} answered the sweep as another namespace than the probe's; nothing was \
+                 changed"
             )));
         }
         self.report.repositories += detection.repositories.len();
@@ -613,49 +611,71 @@ impl Run<'_> {
     }
 }
 
+/// A namespace of a sync, by the configuration key that names it.
+struct Named<'a> {
+    side: Side,
+    /// `syncs.<key>.source` or `syncs.<key>.destinations.<key>`.
+    path: &'a str,
+    namespace: &'a Namespace,
+}
+
+/// The namespace as a process log may name it: by its configuration key, and by its login
+/// only for an organization. A user's login identifies a person, and a log line never
+/// carries one (ADR 0016).
+impl std::fmt::Display for Named<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.namespace.kind {
+            NamespaceKind::Organization => {
+                write!(f, "{} (org {:?})", self.path, self.namespace.login)
+            }
+            NamespaceKind::User => write!(f, "{} (user)", self.path),
+        }
+    }
+}
+
 /// What a probe's answer allows (GH-9, FJ-6, CLI-11): a namespace that answers to the
 /// configured login, of the configured kind; and for a personal namespace, a credential
 /// whose account is that namespace, since a personal source is read only with its own
-/// user's credential and a personal destination written only with its owner's token, a
-/// site administrator's refused too (ADR 0017).
+/// user's credential and a personal destination written only with its owner's, a site
+/// administrator's refused too (ADR 0017). An account is named by its id, never its login.
 fn check_probe(
-    side: Side,
-    configured: &Namespace,
+    named: &Named<'_>,
     credential: &str,
     probe: Probe,
 ) -> Result<ProbedNamespace, Error> {
-    let (kind, login) = (configured.kind, &configured.login);
+    let kind = named.namespace.kind;
     let Some(namespace) = probe.namespace else {
         return Err(Error::Namespace(format!(
-            "the {side} {kind} {login:?} doesn't resolve; nothing was changed"
+            "{named} doesn't resolve; nothing was changed"
         )));
     };
     if namespace.kind != kind {
         return Err(Error::Namespace(format!(
-            "the {side} {login:?} is a{} {}, not a{} {kind}: name it with {} = {login:?}",
-            article(namespace.kind),
-            namespace.kind,
-            article(kind),
+            "{}: {} names {}, not {}: name it with {}",
+            named.path,
+            kind.config_key(),
+            with_article(namespace.kind),
+            with_article(kind),
             namespace.kind.config_key(),
         )));
     }
     if kind == NamespaceKind::User && probe.account.id != namespace.id {
-        let rule = match side {
+        let rule = match named.side {
             Side::Source => "is read only with that user's own credential",
-            Side::Destination => "is written only with its owner's own token",
+            Side::Destination => "is written only with its owner's own credential",
         };
         return Err(Error::Namespace(format!(
-            "the {side} user {login:?} {rule}, and credentials.{credential} is the account {:?}",
-            probe.account.login
+            "{named} {rule}, and credentials.{credential} is another account (id {})",
+            probe.account.id
         )));
     }
     Ok(namespace)
 }
 
-fn article(kind: NamespaceKind) -> &'static str {
+fn with_article(kind: NamespaceKind) -> &'static str {
     match kind {
-        NamespaceKind::Organization => "n",
-        NamespaceKind::User => "",
+        NamespaceKind::Organization => "an organization",
+        NamespaceKind::User => "a user",
     }
 }
 
@@ -883,27 +903,44 @@ mod tests {
         }
     }
 
+    fn named<'a>(side: Side, namespace: &'a Namespace) -> Named<'a> {
+        let path = match side {
+            Side::Source => "syncs.main.source",
+            Side::Destination => "syncs.main.destinations.home",
+        };
+        Named {
+            side,
+            path,
+            namespace,
+        }
+    }
+
     #[test]
     fn a_personal_namespace_is_reached_only_with_its_own_account() {
         use NamespaceKind::User;
+        let ada = configured(User);
         for side in [Side::Source, Side::Destination] {
-            let own = check_probe(side, &configured(User), "c", probe(7, Some((User, 7))));
+            let own = check_probe(&named(side, &ada), "c", probe(7, Some((User, 7))));
             assert_eq!(own.unwrap().id, 7);
 
             // Another account, a site administrator's included, is refused.
-            let error = check_probe(side, &configured(User), "c", probe(1, Some((User, 7))))
+            let error = check_probe(&named(side, &ada), "c", probe(1, Some((User, 7))))
                 .unwrap_err()
                 .to_string();
-            let rule = match side {
-                Side::Source => "is read only with that user's own credential",
-                Side::Destination => "is written only with its owner's own token",
+            let expected = match side {
+                Side::Source => {
+                    "syncs.main.source (user) is read only with that user's own credential, \
+                     and credentials.c is another account (id 1)"
+                }
+                Side::Destination => {
+                    "syncs.main.destinations.home (user) is written only with its owner's own \
+                     credential, and credentials.c is another account (id 1)"
+                }
             };
-            assert_eq!(
-                error,
-                format!(
-                    "the {side} user \"ada\" {rule}, and credentials.c is the account \
-                     \"account-1\""
-                )
+            assert_eq!(error, expected);
+            assert!(
+                !error.contains("ada") && !error.contains("account-1"),
+                "no login"
             );
         }
     }
@@ -911,9 +948,9 @@ mod tests {
     #[test]
     fn an_organization_is_reached_with_any_account_that_can() {
         use NamespaceKind::Organization;
+        let acme = configured(Organization);
         let probed = check_probe(
-            Side::Source,
-            &configured(Organization),
+            &named(Side::Source, &acme),
             "c",
             probe(1, Some((Organization, 7))),
         );
@@ -924,8 +961,7 @@ mod tests {
     fn a_namespace_of_the_other_kind_is_refused() {
         use NamespaceKind::{Organization, User};
         let error = check_probe(
-            Side::Source,
-            &configured(Organization),
+            &named(Side::Source, &configured(Organization)),
             "c",
             probe(7, Some((User, 7))),
         )
@@ -933,11 +969,10 @@ mod tests {
         .to_string();
         assert_eq!(
             error,
-            "the source \"ada\" is a user, not an organization: name it with user = \"ada\""
+            "syncs.main.source: org names a user, not an organization: name it with user"
         );
         let error = check_probe(
-            Side::Destination,
-            &configured(User),
+            &named(Side::Destination, &configured(User)),
             "c",
             probe(7, Some((Organization, 7))),
         )
@@ -945,15 +980,15 @@ mod tests {
         .to_string();
         assert_eq!(
             error,
-            "the destination \"ada\" is an organization, not a user: name it with org = \"ada\""
+            "syncs.main.destinations.home: user names an organization, not a user: name it \
+             with org"
         );
     }
 
     #[test]
-    fn a_login_that_doesnt_resolve_names_itself_and_its_side() {
+    fn a_namespace_that_doesnt_resolve_is_named_by_its_key_and_an_organization_by_its_name() {
         let error = check_probe(
-            Side::Destination,
-            &configured(NamespaceKind::User),
+            &named(Side::Destination, &configured(NamespaceKind::User)),
             "c",
             probe(7, None),
         )
@@ -961,7 +996,18 @@ mod tests {
         .to_string();
         assert_eq!(
             error,
-            "the destination user \"ada\" doesn't resolve; nothing was changed"
+            "syncs.main.destinations.home (user) doesn't resolve; nothing was changed"
+        );
+        let error = check_probe(
+            &named(Side::Source, &configured(NamespaceKind::Organization)),
+            "c",
+            probe(7, None),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "syncs.main.source (org \"ada\") doesn't resolve; nothing was changed"
         );
     }
 

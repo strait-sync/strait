@@ -4,8 +4,8 @@
 //! The configuration file: one TOML file, the deployment's only declarative input (CLI-1).
 //!
 //! The keys of this first tracer only: instances, credentials, and syncs with one source and
-//! their destinations, each a namespace named with `org` or `user` (ADR 0017). Secrets are referenced, never inline: an unknown key, an inline
-//! `token` among them, is refused.
+//! their destinations, each a namespace named with `org` or `user` (ADR 0017). Secrets are
+//! referenced, never inline: an unknown key, an inline `token` among them, is refused.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

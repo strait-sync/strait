@@ -184,8 +184,10 @@ impl World {
         }
     }
 
+    /// Runs `strait run --once`. Over every run, every Forgejo request is on the route
+    /// list (FJ-A11).
     async fn run_once(&self) -> Output {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_strait"))
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_strait"))
             .args(["run", "--once", "--config"])
             .arg(self.dir.join("strait.toml"))
             .arg("--data-dir")
@@ -194,7 +196,9 @@ impl World {
             .env("RUST_LOG", "trace")
             .output()
             .await
-            .unwrap()
+            .unwrap();
+        assert_on_the_route_list(self);
+        output
     }
 
     fn source(&self) -> PathBuf {
@@ -687,7 +691,6 @@ async fn each_pairing_replicates_what_the_source_namespace_owns() {
         assert_success(&output);
         assert_no_token_logged(&output);
         assert_requests_clean(&world);
-        assert_on_the_route_list(&world);
 
         // One replica, created in the destination namespace, private and empty, with the
         // settings of #8; nothing for the repository the source only collaborates on.
@@ -790,7 +793,6 @@ async fn each_pairing_replicates_what_the_source_namespace_owns() {
         assert_success(&output);
         assert_eq!(world.events(), before, "{pairing}");
         assert_eq!(world.forgejo_writes(), Vec::<String>::new(), "{pairing}");
-        assert_on_the_route_list(&world);
     }
 }
 
@@ -841,7 +843,8 @@ async fn a_personal_source_is_read_only_with_its_own_users_credential() {
     assert_refused_before_the_sweep(
         &world,
         &output,
-        r#"the source user "ada" is read only with that user's own credential, and credentials.gh is the account "bob""#,
+        "syncs.main.source (user) is read only with that user's own credential, and \
+         credentials.gh is another account (id 700001)",
     );
     assert!(
         world.forgejo.requests().is_empty(),
@@ -860,7 +863,7 @@ async fn an_org_key_naming_a_user_is_refused() {
     assert_refused_before_the_sweep(
         &world,
         &output,
-        r#"the source "ada" is a user, not an organization: name it with user = "ada""#,
+        "syncs.main.source: org names a user, not an organization: name it with user",
     );
 }
 
@@ -877,9 +880,9 @@ async fn a_personal_destination_is_written_only_with_its_owners_token() {
     assert_refused_before_the_sweep(
         &world,
         &output,
-        r#"the destination user "ada" is written only with its owner's own token, and credentials.fj is the account "root""#,
+        "syncs.main.destinations.home (user) is written only with its owner's own credential, \
+         and credentials.fj is another account (id 1)",
     );
-    assert_on_the_route_list(&world);
 
     // The owner's token is accepted, with nothing degraded.
     world
@@ -917,13 +920,13 @@ async fn a_login_that_no_longer_resolves_fails_its_sync_alone_and_changes_nothin
     let logged = logs(&output);
     assert!(
         logged.contains(
-            r#"the sync failed: the source organization "vanished" doesn't resolve; nothing was changed sync=gone"#
+            r#"the sync failed: syncs.gone.source (org "vanished") doesn't resolve; nothing was changed sync=gone"#
         ),
         "{logged}"
     );
     assert!(
         logged.contains(
-            r#"the sync failed: the destination organization "missing" doesn't resolve; nothing was changed sync=lost"#
+            r#"the sync failed: syncs.lost.destinations.home (org "missing") doesn't resolve; nothing was changed sync=lost"#
         ),
         "{logged}"
     );
@@ -951,10 +954,70 @@ async fn a_login_that_no_longer_resolves_fails_its_sync_alone_and_changes_nothin
     let logged = logs(&output);
     assert!(
         logged.contains(
-            r#"the sync failed: the source organization "acme" doesn't resolve; nothing was changed sync=main"#
+            r#"the sync failed: syncs.main.source (org "acme") doesn't resolve; nothing was changed sync=main"#
         ),
         "{logged}"
     );
     assert_eq!(world.forgejo_writes(), Vec::<String>::new());
     assert_eq!(refs(&world.replica()), before);
+
+    // It resolves for the probe and is gone by the sweep: still never every repository
+    // vanished.
+    world
+        .github
+        .owners
+        .lock()
+        .unwrap()
+        .insert("acme".into(), Owner::organization(1001, "O_kgDOAAAD6Q"));
+    world
+        .github
+        .gone_by_the_sweep
+        .lock()
+        .unwrap()
+        .insert("acme".into());
+    world.forgejo.clear();
+    let output = world.run_once().await;
+    assert!(!output.status.success());
+    let logged = logs(&output);
+    assert!(
+        logged.contains(
+            r#"the sync failed: syncs.main.source (org "acme") no longer resolves; nothing was changed sync=main"#
+        ),
+        "{logged}"
+    );
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    assert_eq!(refs(&world.replica()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_names_no_user_and_no_account_by_login() {
+    // A user source read with another user's PAT, and a user destination written with a
+    // site administrator's token: the errors name keys and ids only (ADR 0016).
+    for setup in [
+        Setup {
+            source: ("user", "ada"),
+            github_account: "bob",
+            ..Setup::default()
+        },
+        Setup {
+            destination: ("user", "ada"),
+            forgejo_account: "root",
+            ..Setup::default()
+        },
+    ] {
+        let world = World::build(setup).await;
+        let output = world.run_once().await;
+        assert!(!output.status.success());
+        let errors: Vec<_> = logs(&output)
+            .lines()
+            .filter(|line| line.contains("ERROR") || line.starts_with("strait:"))
+            .map(str::to_string)
+            .collect();
+        assert!(!errors.is_empty());
+        for line in errors {
+            for login in ["\"ada\"", "\"bob\"", "\"root\""] {
+                assert!(!line.contains(login), "{line}");
+            }
+        }
+    }
 }

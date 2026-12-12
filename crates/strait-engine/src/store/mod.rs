@@ -88,9 +88,15 @@ pub(crate) struct SourceRefs {
 
 pub(crate) trait Store {
     fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()>;
-    /// Records the numeric id and node id a namespace's first probe read, beside its
-    /// configured kind and login (ST-20). A namespace that has its id keeps it.
-    fn record_namespace(&mut self, of: &NamespaceOf, probed: &ProbedNamespace) -> Result<()>;
+    /// Records the namespace a first probe accepted: its configured kind and login, and the
+    /// numeric id and node id the probe read (ST-20). A namespace that has its id keeps it,
+    /// and the kind and login beside it.
+    fn record_namespace(
+        &mut self,
+        of: &NamespaceOf,
+        configured: &Namespace,
+        probed: &ProbedNamespace,
+    ) -> Result<()>;
 
     /// A source connector's cursor, one per (source instance, scope, object kind) (ST-14).
     fn cursor(&self, instance: &str, scope: &str, kind: ObjectKind) -> Result<Option<Cursor>>;

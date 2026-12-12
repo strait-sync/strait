@@ -3,9 +3,9 @@
 
 //! Strait's GitHub source connector, a core connector.
 //!
-//! It reads a GitHub namespace, an organization or a user, through `octocrab`, running on the engine's transport
-//! (GH-1): the engine presents the credential, sets the User-Agent and counts every
-//! request; the connector builds requests and reads responses.
+//! It reads a GitHub namespace, an organization or a user, through `octocrab`, running on
+//! the engine's transport (GH-1): the engine presents the credential, sets the User-Agent
+//! and counts every request; the connector builds requests and reads responses.
 
 mod client;
 mod cursor;

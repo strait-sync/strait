@@ -30,14 +30,21 @@ const fn template(method: &'static str, path: &'static str) -> Template {
     Template { method, path }
 }
 
+const CURRENT_USER: Template = template("GET", "/user");
+const CREATE_USER_REPOSITORY: Template = template("POST", "/user/repos");
+const USER: Template = template("GET", "/users/{username}");
+const ORGANIZATION: Template = template("GET", "/orgs/{org}");
+const CREATE_ORGANIZATION_REPOSITORY: Template = template("POST", "/orgs/{org}/repos");
+const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
+
 /// Every route the connector can build, and nothing else (FJ-41).
 pub const ROUTES: [Template; 6] = [
-    template("GET", "/user"),
-    template("POST", "/user/repos"),
-    template("GET", "/users/{username}"),
-    template("GET", "/orgs/{org}"),
-    template("POST", "/orgs/{org}/repos"),
-    template("PATCH", "/repos/{owner}/{repo}"),
+    CURRENT_USER,
+    CREATE_USER_REPOSITORY,
+    USER,
+    ORGANIZATION,
+    CREATE_ORGANIZATION_REPOSITORY,
+    EDIT_REPOSITORY,
 ];
 
 /// The template on the list a request's method and path, under the API root, match.
@@ -76,15 +83,14 @@ pub(crate) enum Route<'a> {
 
 impl Route<'_> {
     pub(crate) fn template(&self) -> Template {
-        let index = match self {
-            Route::CurrentUser => 0,
-            Route::CreateUserRepository => 1,
-            Route::User(_) => 2,
-            Route::Organization(_) => 3,
-            Route::CreateOrganizationRepository(_) => 4,
-            Route::EditRepository(_) => 5,
-        };
-        ROUTES[index]
+        match self {
+            Route::CurrentUser => CURRENT_USER,
+            Route::CreateUserRepository => CREATE_USER_REPOSITORY,
+            Route::User(_) => USER,
+            Route::Organization(_) => ORGANIZATION,
+            Route::CreateOrganizationRepository(_) => CREATE_ORGANIZATION_REPOSITORY,
+            Route::EditRepository(_) => EDIT_REPOSITORY,
+        }
     }
 
     /// The path's segments under the API root.

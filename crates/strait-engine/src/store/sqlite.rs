@@ -9,7 +9,7 @@ use std::path::Path;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use strait_sdk::model::{ObjectKind, Origin};
-use strait_sdk::protocol::{Cursor, ProbedNamespace, ReplicaKey, RepositoryPath};
+use strait_sdk::protocol::{Cursor, Namespace, ProbedNamespace, ReplicaKey, RepositoryPath};
 
 use super::{
     Authority, ConfigKeys, DestinationId, NamespaceOf, Refs, Replica, Result, SourceRefs, Store,
@@ -189,21 +189,33 @@ impl Store for Sqlite {
         transaction.commit()
     }
 
-    fn record_namespace(&mut self, of: &NamespaceOf, probed: &ProbedNamespace) -> Result<()> {
+    fn record_namespace(
+        &mut self,
+        of: &NamespaceOf,
+        configured: &Namespace,
+        probed: &ProbedNamespace,
+    ) -> Result<()> {
         let id = i64::try_from(probed.id)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        // The keys were recorded at load, before any probe: a kind or login the probe
+        // refused may stand there, and the first accepted probe replaces it.
+        let (kind, login) = (configured.kind.as_str(), &configured.login);
         match of {
             NamespaceOf::Source(sync) => self.connection.execute(
-                "UPDATE config_syncs SET source_id = ?2, source_node_id = ?3
+                "UPDATE config_syncs
+                 SET source_kind = ?2, source_login = ?3, source_id = ?4, source_node_id = ?5
                  WHERE key = ?1 AND source_id IS NULL",
-                params![sync, id, probed.node_id],
+                params![sync, kind, login, id, probed.node_id],
             )?,
             NamespaceOf::Destination(destination) => self.connection.execute(
-                "UPDATE config_destinations SET namespace_id = ?3, node_id = ?4
+                "UPDATE config_destinations
+                 SET kind = ?3, login = ?4, namespace_id = ?5, node_id = ?6
                  WHERE sync = ?1 AND key = ?2 AND namespace_id IS NULL",
                 params![
                     destination.sync,
                     destination.destination,
+                    kind,
+                    login,
                     id,
                     probed.node_id
                 ],
@@ -508,8 +520,6 @@ impl Store for Sqlite {
 
 #[cfg(test)]
 mod tests {
-    use strait_sdk::protocol::Namespace;
-
     use super::*;
 
     fn repository() -> Origin {
@@ -729,15 +739,23 @@ mod tests {
         };
         use strait_sdk::protocol::NamespaceKind::{Organization, User};
         store
-            .record_namespace(&source, &probed(User, "ada", 583231, Some("U_kgDOAAjmPw")))
+            .record_namespace(
+                &source,
+                &user,
+                &probed(User, "ada", 583231, Some("U_kgDOAAjmPw")),
+            )
             .unwrap();
         store
-            .record_namespace(&home, &probed(Organization, "replicas", 3, None))
+            .record_namespace(
+                &home,
+                &organization("replicas"),
+                &probed(Organization, "replicas", 3, None),
+            )
             .unwrap();
         // A later probe doesn't move what the first one recorded: telling a reused or
         // renamed login apart is namespace identity's (ENG-91).
         store
-            .record_namespace(&source, &probed(User, "ada", 9, None))
+            .record_namespace(&source, &organization("ada"), &probed(User, "ada", 9, None))
             .unwrap();
         assert_eq!(
             recorded(&store, &source),
@@ -751,6 +769,37 @@ mod tests {
         assert_eq!(
             recorded(&store, &home),
             ("organization".into(), "replicas".into(), Some(3), None)
+        );
+    }
+
+    #[test]
+    fn a_kind_a_probe_refused_is_replaced_by_the_first_one_it_accepts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        // `org = "ada"` was loaded, and its probe refused it: a user.
+        store
+            .record_config_keys(&ConfigKeys {
+                instances: vec![],
+                syncs: vec![("main".into(), "github".into(), organization("ada"))],
+                destinations: vec![],
+            })
+            .unwrap();
+        let user = Namespace {
+            kind: strait_sdk::protocol::NamespaceKind::User,
+            login: "ada".into(),
+        };
+        let probed = ProbedNamespace {
+            kind: user.kind,
+            login: "ada".into(),
+            id: 583231,
+            node_id: None,
+        };
+        store
+            .record_namespace(&NamespaceOf::Source("main".into()), &user, &probed)
+            .unwrap();
+        assert_eq!(
+            recorded(&store, &NamespaceOf::Source("main".into())),
+            ("user".into(), "ada".into(), Some(583231), None)
         );
     }
 

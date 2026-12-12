@@ -88,6 +88,9 @@ pub struct Mock {
     /// GitHub: the repositories each login's `repositories` lists by default, those it owns
     /// and those it collaborates on, as GraphQL nodes.
     pub repositories: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    /// GitHub: logins the probe resolves and the sweep no longer does, as when a namespace
+    /// goes between the two.
+    pub gone_by_the_sweep: Mutex<std::collections::BTreeSet<String>>,
     /// Forgejo answers the next repository create with a proxy's HTML page, creating
     /// nothing.
     pub html_once: std::sync::atomic::AtomicBool,
@@ -131,6 +134,7 @@ impl Mock {
             tokens: Mutex::default(),
             owners: Mutex::default(),
             repositories: Mutex::default(),
+            gone_by_the_sweep: Mutex::default(),
             html_once: Default::default(),
         }
     }
@@ -238,7 +242,11 @@ fn github_sweep(mock: &Mock, query: &str, login: &str) -> serde_json::Value {
     } else {
         panic!("a sweep over neither a user nor an organization: {query}");
     };
-    let Some(owner) = mock.owner(login).filter(|owner| owner.kind == kind) else {
+    let gone = mock.gone_by_the_sweep.lock().unwrap().contains(login);
+    let Some(owner) = mock
+        .owner(login)
+        .filter(|owner| owner.kind == kind && !gone)
+    else {
         return serde_json::json!({
             "data": { "namespace": null },
             "errors": [{
