@@ -7,7 +7,7 @@
     "object": {
       "tag": "repository",
       "data": {
-        "organization": "acme-mirror",
+        "namespace": { "kind": "organization", "login": "acme-mirror" },
         "name": "widgets",
         "private": true,
         "object_format": "sha1"

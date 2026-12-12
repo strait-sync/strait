@@ -1,7 +1,8 @@
 {
   "type": "Detection",
-  "about": "an organization with no repository",
+  "about": "a namespace with no repository",
   "value": {
+    "namespace_id": 7,
     "cursor": "opaque"
   },
   "validator": "accept",

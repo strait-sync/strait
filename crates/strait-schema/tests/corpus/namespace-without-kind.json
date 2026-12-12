@@ -1,0 +1,9 @@
+{
+  "type": "Namespace",
+  "about": "a namespace always says its kind",
+  "value": {
+    "login": "acme"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

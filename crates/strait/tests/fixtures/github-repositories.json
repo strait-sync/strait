@@ -1,0 +1,123 @@
+{
+  "acme": [
+    {
+      "databaseId": 4242,
+      "name": "widgets",
+      "owner": {
+        "login": "acme",
+        "id": "O_kgDOAAAD6Q"
+      },
+      "isArchived": false,
+      "visibility": "PRIVATE",
+      "pushedAt": "2026-12-01T10:00:00Z",
+      "createdAt": "2024-03-04T05:06:07Z",
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "description": "Widgets for everyone",
+      "homepageUrl": "",
+      "isFork": false,
+      "isTemplate": false,
+      "parent": null,
+      "hasIssuesEnabled": true,
+      "hasWikiEnabled": false,
+      "hasProjectsEnabled": true,
+      "hasDiscussionsEnabled": false,
+      "repositoryTopics": {
+        "nodes": []
+      },
+      "issues": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "milestones": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "labels": {
+        "totalCount": 0,
+        "nodes": []
+      }
+    }
+  ],
+  "ada": [
+    {
+      "databaseId": 4343,
+      "name": "dotfiles",
+      "owner": {
+        "login": "ada",
+        "id": "U_kgDOAAjmPw"
+      },
+      "isArchived": false,
+      "visibility": "PUBLIC",
+      "pushedAt": "2026-12-01T10:00:00Z",
+      "createdAt": "2025-01-02T03:04:05Z",
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "description": "Ada's dotfiles",
+      "homepageUrl": "",
+      "isFork": false,
+      "isTemplate": false,
+      "parent": null,
+      "hasIssuesEnabled": true,
+      "hasWikiEnabled": false,
+      "hasProjectsEnabled": false,
+      "hasDiscussionsEnabled": false,
+      "repositoryTopics": {
+        "nodes": []
+      },
+      "issues": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "milestones": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "labels": {
+        "totalCount": 0,
+        "nodes": []
+      }
+    },
+    {
+      "databaseId": 6161,
+      "name": "shared",
+      "owner": {
+        "login": "bob",
+        "id": "U_kgDOAAqtgQ"
+      },
+      "isArchived": false,
+      "visibility": "PRIVATE",
+      "pushedAt": "2026-12-01T10:00:00Z",
+      "createdAt": "2025-01-02T03:04:05Z",
+      "defaultBranchRef": {
+        "name": "main"
+      },
+      "description": "Bob's project",
+      "homepageUrl": "",
+      "isFork": false,
+      "isTemplate": false,
+      "parent": null,
+      "hasIssuesEnabled": true,
+      "hasWikiEnabled": false,
+      "hasProjectsEnabled": false,
+      "hasDiscussionsEnabled": false,
+      "repositoryTopics": {
+        "nodes": []
+      },
+      "issues": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "milestones": {
+        "totalCount": 0,
+        "nodes": []
+      },
+      "labels": {
+        "totalCount": 0,
+        "nodes": []
+      }
+    }
+  ]
+}

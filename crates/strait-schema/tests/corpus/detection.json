@@ -39,6 +39,7 @@
         "refs_moved": false
       }
     ],
+    "namespace_id": 7,
     "cursor": "opaque"
   },
   "validator": "accept",

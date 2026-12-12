@@ -5,20 +5,18 @@
 
 use bytes::Bytes;
 use forgejo_api::structs::{CreateRepoOption, EditRepoOption, ObjectFormatName, Repository};
-use http::{Method, Request};
+use http::Request;
 use serde::Serialize;
 use serde_json::json;
 use strait_sdk::model::ObjectFormat;
 use strait_sdk::protocol::{
-    Action, Outcome, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
-    Unreadable, WriteItem, Written,
+    Action, NamespaceKind, Outcome, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
+    RepositoryPath, WriteItem, Written,
 };
-use strait_sdk::transport::{HttpService, send};
-use url::Url;
+use strait_sdk::transport::HttpService;
 
-use crate::API;
-use crate::endpoints::Endpoints;
-use crate::outcome;
+use crate::endpoints::{Endpoints, Route};
+use crate::{call, decode, missing};
 
 pub(crate) async fn item(
     transport: &HttpService,
@@ -39,8 +37,10 @@ pub(crate) async fn item(
     }
 }
 
-/// Creates an organization repository through REST, never `POST /repos/migrate`: empty,
-/// with the source's object format (FJ-14).
+/// Creates a repository of the destination namespace through REST, never
+/// `POST /repos/migrate`: empty, with the source's object format (FJ-14). A personal
+/// namespace's is created through `POST /user/repos`, in the token's own namespace, which
+/// the probe checked is the destination's (FJ-6).
 pub(crate) fn create_repository_request(
     endpoints: &Endpoints,
     repository: &ReplicaRepository,
@@ -62,11 +62,13 @@ pub(crate) fn create_repository_request(
         template: Some(false),
         trust_model: None,
     };
-    json_request(
-        Method::POST,
-        endpoints.organization_repositories(&repository.organization),
-        &option,
-    )
+    let route = match repository.namespace.kind {
+        NamespaceKind::Organization => {
+            Route::CreateOrganizationRepository(&repository.namespace.login)
+        }
+        NamespaceKind::User => Route::CreateUserRepository,
+    };
+    json_request(endpoints, &route, &option)
 }
 
 /// The replica settings on Forgejo: Actions, packages, the wiki and pull requests off, and
@@ -93,7 +95,7 @@ pub(crate) fn settings_request(
     }
     let option: EditRepoOption =
         serde_json::from_value(option).expect("every field of EditRepoOption is optional");
-    json_request(Method::PATCH, endpoints.repository(replica), &option)
+    json_request(endpoints, &Route::EditRepository(replica), &option)
 }
 
 async fn create_repository(
@@ -108,7 +110,7 @@ async fn create_repository(
     let owner = created
         .owner
         .and_then(|owner| owner.login)
-        .unwrap_or(repository.organization);
+        .unwrap_or(repository.namespace.login);
     Ok(Written {
         key: ReplicaKey {
             key: id.to_string(),
@@ -128,41 +130,7 @@ async fn write_settings(
     Ok(())
 }
 
-fn json_request(method: Method, url: Url, body: &impl Serialize) -> Request<Bytes> {
+fn json_request(endpoints: &Endpoints, route: &Route<'_>, body: &impl Serialize) -> Request<Bytes> {
     let body = serde_json::to_vec(body).expect("forgejo-api options always serialize");
-    let mut request = Request::builder()
-        .method(method)
-        .uri(url.as_str())
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .header(http::header::ACCEPT, "application/json")
-        .body(Bytes::from(body))
-        .expect("a valid request");
-    request.extensions_mut().insert(API);
-    request
-}
-
-/// Sends a request; any 2xx is success.
-async fn call(transport: &HttpService, request: Request<Bytes>) -> Result<Bytes, Outcome> {
-    let response = send(transport, request).await?;
-    if response.status().is_success() {
-        Ok(response.into_body())
-    } else {
-        Err(outcome::from_status(response.status(), response.headers()))
-    }
-}
-
-fn decode<T: serde::de::DeserializeOwned>(body: Bytes) -> Result<T, Outcome> {
-    serde_json::from_slice(&body).map_err(|error| {
-        // Where, never serde's message, which quotes the forge's values (ADR 0016).
-        Outcome::from(Unreadable::Body {
-            line: error.line() as u64,
-            column: error.column() as u64,
-        })
-    })
-}
-
-fn missing(field: &'static str) -> Outcome {
-    Outcome::from(Unreadable::MissingField {
-        field: field.to_string(),
-    })
+    endpoints.request(route, Some(body))
 }

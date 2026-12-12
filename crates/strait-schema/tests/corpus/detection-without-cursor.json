@@ -2,6 +2,7 @@
   "type": "Detection",
   "about": "a detection always carries the cursor after it",
   "value": {
+    "namespace_id": 7,
     "repositories": []
   },
   "validator": "reject",

@@ -3,8 +3,9 @@
 
 //! Strait's sync engine: scheduling, budgets, write queues, rendering and the sync state.
 //!
-//! The first tracer: `run_once` sweeps each sync's source organization, provisions a
-//! replica for each repository with none, and replicates branches and tags.
+//! The first tracer: `run_once` probes each sync's source and destination namespaces,
+//! sweeps the repositories the source owns, provisions a replica for each repository with
+//! none, and replicates branches and tags.
 
 pub mod config;
 mod data_dir;
@@ -41,6 +42,9 @@ pub enum Error {
     Store(#[from] rusqlite::Error),
     #[error("{0}")]
     Connector(String),
+    /// A namespace a probe refused, or found no longer there: the sync changes nothing.
+    #[error("{0}")]
+    Namespace(String),
     #[error("git: {0}")]
     Git(String),
     #[error("{context}: {source}")]

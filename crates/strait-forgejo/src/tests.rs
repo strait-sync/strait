@@ -12,8 +12,8 @@ use forgejo_api::structs::{CreateRepoOption, EditRepoOption, ObjectFormatName};
 use http::{Request, Response, StatusCode};
 use strait_sdk::model::ObjectFormat;
 use strait_sdk::protocol::{
-    Action, Outcome, Presentation, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
-    RepositoryPath, Side, Unreadable, WriteItem,
+    Account, Action, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace, ReplicaKey,
+    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Side, Unreadable, WriteItem,
 };
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
@@ -91,11 +91,18 @@ fn forgejo(replay: &Replay) -> Forgejo {
 }
 
 fn create(organization: &str, name: &str) -> WriteItem {
+    create_in(NamespaceKind::Organization, organization, name)
+}
+
+fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
     WriteItem {
         action: Action::Create,
         replica: None,
         object: ReplicaObject::Repository(ReplicaRepository {
-            organization: organization.into(),
+            namespace: Namespace {
+                kind,
+                login: login.into(),
+            },
             name: name.into(),
             private: true,
             object_format: ObjectFormat::Sha1,
@@ -361,4 +368,215 @@ fn with_features_left_on_only_the_website_is_written() {
         option.website.as_deref(),
         Some("https://github.com/acme/widgets")
     );
+}
+
+/// Every route the connector can build, one per variant.
+fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> {
+    use crate::endpoints::Route;
+    vec![
+        Route::CurrentUser,
+        Route::CreateUserRepository,
+        Route::User("ada"),
+        Route::Organization("replicas"),
+        Route::CreateOrganizationRepository("replicas"),
+        Route::EditRepository(repository),
+    ]
+}
+
+#[test]
+fn every_route_builds_a_request_on_its_own_template_and_the_list_is_closed() {
+    let endpoints = crate::endpoints::Endpoints::for_instance(
+        &Url::parse("https://forgejo.example/sub/").unwrap(),
+    );
+    let repository = RepositoryPath {
+        owner: "replicas".into(),
+        name: "widgets".into(),
+    };
+    let routes = every_route(&repository);
+    assert_eq!(routes.len(), ROUTES.len(), "one variant per template");
+    for route in routes {
+        let request = endpoints.request(&route, None);
+        let path = request
+            .uri()
+            .path()
+            .strip_prefix("/sub/api/v1")
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            route_of(request.method().as_str(), &path),
+            Some(route.template()),
+            "{route:?}"
+        );
+    }
+
+    // Under `/user`, exactly `GET /user` and `POST /user/repos` (FJ-41).
+    let under_user: Vec<_> = ROUTES
+        .iter()
+        .filter(|route| route.path == "/user" || route.path.starts_with("/user/"))
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    assert_eq!(under_user, ["GET /user", "POST /user/repos"]);
+}
+
+#[test]
+fn a_request_off_the_route_list_matches_nothing() {
+    for (method, path) in [
+        ("GET", "/user/settings"),
+        ("PATCH", "/user/settings"),
+        ("GET", "/user/keys"),
+        ("POST", "/user/gpg_keys"),
+        ("GET", "/user/emails"),
+        ("GET", "/user/applications/oauth2"),
+        ("POST", "/user/hooks"),
+        ("GET", "/user/repos"),
+        ("DELETE", "/user"),
+        ("POST", "/admin/users/ada/repos"),
+        ("DELETE", "/repos/replicas/widgets"),
+        ("GET", "/orgs//repos"),
+        ("POST", "/orgs/replicas/repos/extra"),
+    ] {
+        assert_eq!(route_of(method, path), None, "{method} {path}");
+    }
+    assert!(route_of("POST", "/user/repos").is_some());
+    assert!(route_of("GET", "/users/ada").is_some());
+}
+
+#[tokio::test]
+async fn a_replica_in_a_personal_namespace_is_created_through_user_repos() {
+    let replay = Replay::new([respond(
+        StatusCode::CREATED,
+        repository_json(18, "ada", "dotfiles"),
+    )]);
+    let results = forgejo(&replay)
+        .write(vec![create_in(NamespaceKind::User, "ada", "dotfiles")])
+        .await;
+    let written = results.into_iter().next().unwrap().unwrap();
+    assert_eq!(written.key.path.owner, "ada");
+
+    let request = replay.request(0);
+    assert_eq!(request.method(), "POST");
+    assert_eq!(request.uri(), "https://forgejo.example/api/v1/user/repos");
+    let option: CreateRepoOption = serde_json::from_slice(request.body()).unwrap();
+    assert_eq!(option.name, "dotfiles");
+    assert_eq!(option.private, Some(true));
+}
+
+fn user_json(id: i64, login: &str) -> serde_json::Value {
+    serde_json::json!({ "id": id, "login": login, "is_admin": false })
+}
+
+fn not_found() -> Response<Bytes> {
+    respond(
+        StatusCode::NOT_FOUND,
+        serde_json::json!({ "message": "forge words" }),
+    )
+}
+
+fn namespace(kind: NamespaceKind, login: &str) -> Namespace {
+    Namespace {
+        kind,
+        login: login.into(),
+    }
+}
+
+#[tokio::test]
+async fn the_probe_reads_the_tokens_account_then_the_namespace_by_its_kind() {
+    // The owner's own token, on their personal namespace.
+    let replay = Replay::new([
+        respond(StatusCode::OK, user_json(5, "ada")),
+        not_found(),
+        respond(StatusCode::OK, user_json(5, "ada")),
+    ]);
+    let probe = forgejo(&replay)
+        .probe(&namespace(NamespaceKind::User, "ada"))
+        .await
+        .unwrap();
+    assert_eq!(
+        probe.account,
+        Account {
+            id: 5,
+            login: "ada".into()
+        }
+    );
+    assert_eq!(
+        probe.namespace,
+        Some(ProbedNamespace {
+            kind: NamespaceKind::User,
+            login: "ada".into(),
+            id: 5,
+            node_id: None,
+        })
+    );
+    let uris: Vec<_> = (0..3)
+        .map(|index| {
+            let request = replay.request(index);
+            assert_eq!(request.method(), "GET");
+            assert_eq!(request.extensions().get::<Bucket>(), Some(&API));
+            request.uri().to_string()
+        })
+        .collect();
+    assert_eq!(
+        uris,
+        [
+            "https://forgejo.example/api/v1/user",
+            "https://forgejo.example/api/v1/orgs/ada",
+            "https://forgejo.example/api/v1/users/ada",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_site_administrators_token_probes_as_another_account() {
+    let replay = Replay::new([
+        respond(
+            StatusCode::OK,
+            serde_json::json!({ "id": 1, "login": "root", "is_admin": true }),
+        ),
+        not_found(),
+        respond(StatusCode::OK, user_json(5, "ada")),
+    ]);
+    let probe = forgejo(&replay)
+        .probe(&namespace(NamespaceKind::User, "ada"))
+        .await
+        .unwrap();
+    assert_eq!(probe.account.id, 1);
+    assert_eq!(probe.namespace.unwrap().id, 5);
+}
+
+#[tokio::test]
+async fn an_organization_probes_as_one_and_an_unknown_login_as_none() {
+    let replay = Replay::new([
+        respond(StatusCode::OK, user_json(5, "ada")),
+        respond(
+            StatusCode::OK,
+            serde_json::json!({ "id": 3, "name": "replicas", "username": "replicas" }),
+        ),
+    ]);
+    let probe = forgejo(&replay)
+        .probe(&namespace(NamespaceKind::User, "replicas"))
+        .await
+        .unwrap();
+    let found = probe.namespace.unwrap();
+    assert_eq!((found.kind, found.id), (NamespaceKind::Organization, 3));
+
+    let replay = Replay::new([
+        respond(StatusCode::OK, user_json(5, "ada")),
+        not_found(),
+        not_found(),
+    ]);
+    let probe = forgejo(&replay)
+        .probe(&namespace(NamespaceKind::Organization, "gone"))
+        .await
+        .unwrap();
+    assert_eq!(probe.namespace, None);
+}
+
+#[tokio::test]
+async fn a_token_the_forge_refuses_fails_the_probe() {
+    let replay = Replay::new([respond(StatusCode::UNAUTHORIZED, serde_json::json!({}))]);
+    let outcome = forgejo(&replay)
+        .probe(&namespace(NamespaceKind::User, "ada"))
+        .await
+        .unwrap_err();
+    assert_eq!(outcome, Outcome::NoAccess);
 }

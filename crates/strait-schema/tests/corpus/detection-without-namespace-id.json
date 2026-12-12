@@ -1,0 +1,9 @@
+{
+  "type": "Detection",
+  "about": "a detection always says which namespace the sweep read",
+  "value": {
+    "cursor": "opaque"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

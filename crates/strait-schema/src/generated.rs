@@ -8,6 +8,13 @@
 /// re-exports its own.
 #[allow(clippy::all, clippy::pedantic)]
 pub mod types {
+    ///The account a credential resolves to (ADR 0010).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Account {
+        pub id: u64,
+        pub login: ::std::string::String,
+    }
     ///What a write does to its object.
     #[derive(
         ::serde::Deserialize,
@@ -112,12 +119,14 @@ pub mod types {
             Ok(Self(value.to_string()))
         }
     }
-    ///What `detect` found in one organization.
+    ///What `detect` found in one source namespace: the repositories it owns (ENG-58).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Detection {
         ///The cursor to pass to the next `detect`, once the engine has recorded what this one reported.
         pub cursor: Cursor,
+        ///The namespace's numeric id, as the sweep read it (GH-10).
+        pub namespace_id: u64,
         ///Every repository the sweep read, with its snapshot.
         #[serde(
             default,
@@ -142,7 +151,7 @@ pub mod types {
         pub presentation: Presentation,
         pub url: ::std::string::String,
     }
-    ///What the engine knows of an organization, passed into `detect`, since a connector never reads the sync state (ENG-16).
+    ///What the engine knows of a source namespace, passed into `detect`, since a connector never reads the sync state (ENG-16).
     #[derive(
         ::serde::Deserialize,
         ::serde::Serialize,
@@ -191,6 +200,68 @@ pub mod types {
         ///The `kind` of the instances it serves.
         pub id: ::std::string::String,
         pub roles: ::std::vec::Vec<Role>,
+    }
+    ///A namespace as the configuration names it, with `org` or `user` (CLI-8, CLI-9).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Namespace {
+        pub kind: NamespaceKind,
+        pub login: ::std::string::String,
+    }
+    ///What holds repositories on a forge: an organization, a GitLab group included, or a user's personal namespace (ADR 0017).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum NamespaceKind {
+        #[serde(rename = "organization")]
+        Organization,
+        #[serde(rename = "user")]
+        User,
+    }
+    impl ::std::fmt::Display for NamespaceKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Organization => f.write_str("organization"),
+                Self::User => f.write_str("user"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for NamespaceKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "organization" => Ok(Self::Organization),
+                "user" => Ok(Self::User),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for NamespaceKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for NamespaceKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///A Git object format. Commit ids are identical on every side, so a replica always takes its source's (GIT-25).
     #[derive(
@@ -360,6 +431,26 @@ pub mod types {
         #[serde(rename = "basic")]
         Basic(::std::string::String),
     }
+    ///What `probe` found for one credential and one namespace (GH-9, FJ-6). The connector reports; the engine refuses a namespace of another kind than the configured one, and a personal namespace the credential's account isn't.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Probe {
+        pub account: Account,
+        ///The namespace that answers to the configured login, of either kind; absent when none does.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub namespace: ::std::option::Option<ProbedNamespace>,
+    }
+    ///A namespace as its forge answers for it: its kind, current login, numeric id and, on GitHub, node id (ST-20, GH-9, FJ-6).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ProbedNamespace {
+        pub id: u64,
+        pub kind: NamespaceKind,
+        pub login: ::std::string::String,
+        ///GitHub's node id, which still resolves after a rename.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub node_id: ::std::option::Option<::std::string::String>,
+    }
     ///A replica already on the destination, by its native key and its path.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -393,9 +484,9 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub default_branch: ::std::option::Option<::std::string::String>,
         pub name: ::std::string::String,
+        ///The destination namespace.
+        pub namespace: Namespace,
         pub object_format: ObjectFormat,
-        ///The destination organization.
-        pub organization: ::std::string::String,
         pub private: bool,
     }
     ///Replica administration, computed by the engine from policy (ENG-67). The connector picks the calls that reach it.
@@ -426,7 +517,7 @@ pub mod types {
         pub name: ::std::string::String,
         pub object_format: ObjectFormat,
         pub origin: Origin,
-        ///The login of the organization that owns it.
+        ///The login of the namespace that owns it, an organization or a user.
         pub owner: ::std::string::String,
         pub template: bool,
         #[serde(
@@ -697,7 +788,7 @@ pub mod model {
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
         minor: 1,
-        patch: 0,
+        patch: 1,
     };
     pub use super::types::{
         Features, ObjectFormat, ObjectKind, Origin, Repository, Visibility,
@@ -710,14 +801,14 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 1,
+        minor: 2,
         patch: 0,
     };
     pub use super::types::{
-        Action, CredentialKind, Cursor, Detection, GitRemote, Known, KnownCount,
-        Manifest, Outcome, Presentation, ReplicaKey, ReplicaObject, ReplicaRepository,
-        ReplicaSettings, RepositoryPath, Role, Side, Swept, Unreadable, WriteItem,
-        Written,
+        Account, Action, CredentialKind, Cursor, Detection, GitRemote, Known, KnownCount,
+        Manifest, Namespace, NamespaceKind, Outcome, Presentation, Probe,
+        ProbedNamespace, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
+        RepositoryPath, Role, Side, Swept, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -747,6 +838,7 @@ pub fn round_trip(
     }
     ::std::option::Option::Some(
         match name {
+            "Account" => through::<types::Account>(value),
             "Action" => through::<types::Action>(value),
             "CivilDate" => through::<::jiff::civil::Date>(value),
             "CredentialKind" => through::<types::CredentialKind>(value),
@@ -757,11 +849,15 @@ pub fn round_trip(
             "Known" => through::<types::Known>(value),
             "KnownCount" => through::<types::KnownCount>(value),
             "Manifest" => through::<types::Manifest>(value),
+            "Namespace" => through::<types::Namespace>(value),
+            "NamespaceKind" => through::<types::NamespaceKind>(value),
             "ObjectFormat" => through::<types::ObjectFormat>(value),
             "ObjectKind" => through::<types::ObjectKind>(value),
             "Origin" => through::<types::Origin>(value),
             "Outcome" => through::<types::Outcome>(value),
             "Presentation" => through::<types::Presentation>(value),
+            "Probe" => through::<types::Probe>(value),
+            "ProbedNamespace" => through::<types::ProbedNamespace>(value),
             "ReplicaKey" => through::<types::ReplicaKey>(value),
             "ReplicaObject" => through::<types::ReplicaObject>(value),
             "ReplicaRepository" => through::<types::ReplicaRepository>(value),

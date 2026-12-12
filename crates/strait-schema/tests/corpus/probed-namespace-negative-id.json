@@ -1,0 +1,11 @@
+{
+  "type": "ProbedNamespace",
+  "about": "an id is never negative",
+  "value": {
+    "kind": "user",
+    "login": "ada",
+    "id": -1
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

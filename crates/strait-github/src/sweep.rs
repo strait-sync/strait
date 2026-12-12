@@ -1,35 +1,46 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The GraphQL sweep of an organization's repositories (GH-10, GH-12).
+//! The GraphQL sweep of a namespace's repositories (GH-10, GH-12).
 //!
-//! One query per page of repositories reads each one's own fields and the newest issue,
-//! milestone and label with each connection's `totalCount`. It never lists collections.
+//! One query per page of repositories, over `organization(login:)` or `user(login:)` by the
+//! configured kind, reads the namespace's `databaseId` and each repository's own fields, and
+//! the newest issue, milestone and label with each connection's `totalCount`. It never lists
+//! collections. It asks only for the repositories the namespace owns (`ownerAffiliations:
+//! [OWNER]`, ENG-58), and drops any whose owner isn't the namespace, so a repository the
+//! namespace only collaborates on is never read.
 
 use bytes::Bytes;
-use http::{HeaderValue, Method, Request};
-use http_body_util::BodyExt;
+use http::Request;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
 use strait_sdk::model::{Features, ObjectFormat, ObjectKind, Origin, Repository, Visibility};
-use strait_sdk::protocol::{Outcome, Unreadable};
+use strait_sdk::protocol::{Namespace, NamespaceKind, Outcome};
 
-use crate::client::{self, Client, GRAPHQL};
+use crate::client::Client;
 use crate::endpoints::Endpoints;
-use crate::outcome;
+use crate::graphql;
 
 /// Repositories per sweep page (GH-11).
 const PAGE_SIZE: u32 = 25;
 
-const QUERY: &str = r#"query Sweep($org: String!, $first: Int!, $after: String) {
-  organization(login: $org) {
-    repositories(first: $first, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
+/// The sweep's query over a namespace field of the root, aliased `namespace` so that both
+/// kinds answer in the same shape.
+macro_rules! sweep_query {
+    ($field:literal) => {
+        concat!(
+            "query Sweep($login: String!, $first: Int!, $after: String) {\n  namespace: ",
+            $field,
+            r#"(login: $login) {
+    databaseId
+    id
+    repositories(first: $first, after: $after, ownerAffiliations: [OWNER], orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
         databaseId
         name
-        owner { login }
+        owner { login id }
         isArchived
         visibility
         pushedAt
@@ -51,7 +62,13 @@ const QUERY: &str = r#"query Sweep($org: String!, $first: Int!, $after: String) 
       }
     }
   }
-}"#;
+}"#
+        )
+    };
+}
+
+const ORGANIZATION_QUERY: &str = sweep_query!("organization");
+const USER_QUERY: &str = sweep_query!("user");
 
 /// One repository the sweep read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,19 +77,41 @@ pub(crate) struct SweptRepository {
     pub(crate) pushed_at: Option<Timestamp>,
 }
 
-/// Sweeps every repository of `organization`, page by page.
+/// What a sweep read: the namespace's `databaseId`, and the repositories it owns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Swept {
+    pub(crate) namespace_id: u64,
+    pub(crate) repositories: Vec<SweptRepository>,
+}
+
+/// Sweeps every repository `namespace` owns, page by page.
 pub(crate) async fn sweep(
     client: &Client,
     endpoints: &Endpoints,
     instance: &str,
-    organization: &str,
-) -> Result<Vec<SweptRepository>, Outcome> {
+    namespace: &Namespace,
+) -> Result<Swept, Outcome> {
     let mut repositories = Vec::new();
+    let mut namespace_id = None;
     let mut after: Option<String> = None;
     loop {
-        let page = page(client, endpoints, organization, after.as_deref()).await?;
+        let body =
+            graphql::execute(client, request(endpoints, namespace, after.as_deref())).await?;
+        let page = parse_page(&body)?;
+        if *namespace_id.get_or_insert(page.database_id) != page.database_id {
+            return Err(Outcome::Incomplete {
+                reason: "the namespace changed between two sweep pages".into(),
+            });
+        }
         let connection = page.repositories;
         for node in connection.nodes.into_iter().flatten() {
+            if node.owner.id != page.id {
+                tracing::warn!(
+                    repository = node.database_id,
+                    "a repository the namespace doesn't own isn't synced"
+                );
+                continue;
+            }
             if let Some(swept) = node.into_swept(instance) {
                 repositories.push(swept);
             }
@@ -87,104 +126,43 @@ pub(crate) async fn sweep(
                     reason: "a sweep page has a next page and no cursor".into(),
                 });
             }
-            (false, _) => return Ok(repositories),
+            (false, _) => {
+                return Ok(Swept {
+                    namespace_id: page.database_id,
+                    repositories,
+                });
+            }
         }
     }
 }
 
-/// The GraphQL request for one sweep page. Every GraphQL call sends
-/// `X-Github-Next-Global-ID: 1` (GH-5).
-pub(crate) fn request(
-    endpoints: &Endpoints,
-    organization: &str,
-    after: Option<&str>,
-) -> Request<Bytes> {
-    let body = json!({
-        "query": QUERY,
-        "variables": { "org": organization, "first": PAGE_SIZE, "after": after },
-    });
-    let mut request = Request::builder()
-        .method(Method::POST)
-        .uri(endpoints.graphql.as_str())
-        .header(http::header::CONTENT_TYPE, "application/json")
-        .header("x-github-next-global-id", HeaderValue::from_static("1"))
-        .body(Bytes::from(body.to_string()))
-        .expect("a valid GraphQL request");
-    request.extensions_mut().insert(GRAPHQL);
-    request
+/// The GraphQL request for one sweep page.
+fn request(endpoints: &Endpoints, namespace: &Namespace, after: Option<&str>) -> Request<Bytes> {
+    let query = match namespace.kind {
+        NamespaceKind::Organization => ORGANIZATION_QUERY,
+        NamespaceKind::User => USER_QUERY,
+    };
+    let variables = json!({ "login": namespace.login, "first": PAGE_SIZE, "after": after });
+    graphql::request(endpoints, query, variables)
 }
 
-async fn page(
-    client: &Client,
-    endpoints: &Endpoints,
-    organization: &str,
-    after: Option<&str>,
-) -> Result<OrganizationData, Outcome> {
-    let response = client
-        .octocrab
-        .execute(request(endpoints, organization, after))
-        .await
-        .map_err(client::outcome_of)?;
-    let (parts, body) = response.into_parts();
-    if !parts.status.is_success() {
-        return Err(outcome::from_status(parts.status, &parts.headers));
-    }
-    let body = body
-        .collect()
-        .await
-        .map_err(|_| Outcome::from(Unreadable::Truncated))?
-        .to_bytes();
-    parse_page(&body)
-}
-
-/// One sweep page's response.
-pub(crate) fn parse_page(body: &[u8]) -> Result<OrganizationData, Outcome> {
-    let envelope: Envelope = serde_json::from_slice(body).map_err(|error| {
-        // Where, never serde's message, which quotes the forge's values (ADR 0016).
-        Outcome::from(Unreadable::Body {
-            line: error.line() as u64,
-            column: error.column() as u64,
-        })
-    })?;
-    if envelope
-        .errors
-        .iter()
-        .any(|error| error.kind.as_deref() == Some("NOT_FOUND"))
-    {
-        return Err(Outcome::NotFound);
-    }
-    if !envelope.errors.is_empty() {
-        // A partial page is never reported as if it were whole (GH-36).
-        return Err(Outcome::Incomplete {
-            reason: "the sweep answered GraphQL errors".into(),
-        });
-    }
-    envelope
-        .data
-        .and_then(|data| data.organization)
+/// One sweep page's response. A namespace that doesn't resolve is `not_found`.
+pub(crate) fn parse_page(body: &[u8]) -> Result<NamespaceData, Outcome> {
+    graphql::data::<Data>(body, graphql::NotFound::IsOutcome)?
+        .and_then(|data| data.namespace)
         .ok_or(Outcome::NotFound)
 }
 
 #[derive(Deserialize)]
-struct Envelope {
-    data: Option<Data>,
-    #[serde(default)]
-    errors: Vec<GraphqlError>,
-}
-
-#[derive(Deserialize)]
-struct GraphqlError {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct Data {
-    organization: Option<OrganizationData>,
+    namespace: Option<NamespaceData>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct OrganizationData {
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NamespaceData {
+    database_id: u64,
+    id: String,
     repositories: Connection,
 }
 
@@ -207,7 +185,7 @@ struct PageInfo {
 struct Node {
     database_id: Option<u64>,
     name: String,
-    owner: Login,
+    owner: Owner,
     is_archived: bool,
     visibility: String,
     pushed_at: Option<Timestamp>,
@@ -225,8 +203,9 @@ struct Node {
 }
 
 #[derive(Deserialize)]
-struct Login {
+struct Owner {
     login: String,
+    id: String,
 }
 
 #[derive(Deserialize)]

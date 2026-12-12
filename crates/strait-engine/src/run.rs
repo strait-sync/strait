@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `strait run --once`: sweep every source organization once, drain each destination's
-//! write queue, and return (CLI-15).
+//! `strait run --once`: probe every sync's namespaces, sweep each source namespace once,
+//! drain each destination's write queue, and return (CLI-15).
 //!
-//! The first tracer's scope: no selection yet, so every repository of a source organization
+//! The first tracer's scope: no selection yet, so every repository a source namespace owns
 //! is provisioned; repositories and their branches and tags only.
 
 use std::path::{Path, PathBuf};
@@ -13,8 +13,8 @@ use std::sync::Arc;
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
-    Action, Known, Outcome, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
-    Side, Swept, WriteItem, Written,
+    Action, Known, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace, ReplicaObject,
+    ReplicaRepository, ReplicaSettings, RepositoryPath, Side, Swept, WriteItem, Written,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -22,7 +22,9 @@ use url::Url;
 use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
 use crate::registry::Registry;
-use crate::store::{Authority, ConfigKeys, DestinationId, Refs, Replica, Sqlite, Store};
+use crate::store::{
+    Authority, ConfigKeys, DestinationId, NamespaceOf, Refs, Replica, Sqlite, Store,
+};
 use crate::transport::{self, Counts, Credential, Transport};
 use crate::{DataDir, Error, marker};
 
@@ -86,7 +88,7 @@ fn config_keys(config: &Config) -> ConfigKeys {
     for (key, sync) in &config.syncs {
         let (instance, _, _) = config.instance_of(&sync.source.credential);
         keys.syncs
-            .push((key.clone(), instance.to_string(), sync.source.org.clone()));
+            .push((key.clone(), instance.to_string(), sync.source.namespace()));
         for (name, destination) in &sync.destinations {
             let (instance, _, _) = config.instance_of(&destination.credential);
             keys.destinations.push((
@@ -95,7 +97,7 @@ fn config_keys(config: &Config) -> ConfigKeys {
                     destination: name.clone(),
                 },
                 instance.to_string(),
-                destination.org.clone(),
+                destination.namespace(),
             ));
         }
     }
@@ -105,6 +107,8 @@ fn config_keys(config: &Config) -> ConfigKeys {
 /// A connector started for one credential, with the credential the engine keeps.
 struct Connected {
     instance: String,
+    /// The credential's key in the configuration.
+    credential_key: String,
     connector: Arc<dyn Connector>,
     credential: Credential,
 }
@@ -136,7 +140,7 @@ impl Connected {
 /// One destination of a sync.
 struct Destination {
     id: DestinationId,
-    organization: String,
+    namespace: Namespace,
     protections: Protections,
     connected: Connected,
 }
@@ -186,38 +190,86 @@ impl Run<'_> {
         });
         Ok(Connected {
             instance: instance_id.to_string(),
+            credential_key: credential_key.to_string(),
             connector,
             credential,
         })
     }
 
+    /// Probes a namespace with its credential and applies the rules (GH-9, FJ-6): it must
+    /// answer, be of the configured kind, and a personal namespace must be the credential's
+    /// own account. Its kind, login and id are recorded at the first probe (ST-20).
+    async fn probe(
+        &mut self,
+        connected: &Connected,
+        named: &Named<'_>,
+        of: NamespaceOf,
+    ) -> Result<ProbedNamespace, Error> {
+        let probed = connected.connector.probe(named.namespace).await;
+        let probe = settle(
+            &mut self.store,
+            &connected.instance,
+            probed,
+            Timestamp::now(),
+        )?
+        .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
+        let probed = check_probe(named, &connected.credential_key, probe)?;
+        self.store.record_namespace(&of, named.namespace, &probed)?;
+        Ok(probed)
+    }
+
     async fn sync(&mut self, key: &str) -> Result<(), Error> {
         let sync = &self.config.syncs[key];
+
+        // Every namespace of the sync is probed before anything is read or written: one
+        // that doesn't answer, or is refused, fails the sync and changes nothing.
         let source = self.connect(&sync.source.credential)?;
-        let destinations = sync
-            .destinations
-            .iter()
-            .map(|(name, destination)| {
-                Ok(Destination {
-                    id: DestinationId {
-                        sync: key.to_string(),
-                        destination: name.clone(),
-                    },
-                    organization: destination.org.clone(),
-                    protections: destination.protections.clone(),
-                    connected: self.connect(&destination.credential)?,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+        let namespace = sync.source.namespace();
+        let source_path = format!("syncs.{key}.source");
+        let named = Named {
+            side: Side::Source,
+            path: &source_path,
+            namespace: &namespace,
+        };
+        let probed = self
+            .probe(&source, &named, NamespaceOf::Source(key.to_string()))
+            .await?;
+        let mut destinations = Vec::new();
+        for (name, destination) in &sync.destinations {
+            let id = DestinationId {
+                sync: key.to_string(),
+                destination: name.clone(),
+            };
+            let connected = self.connect(&destination.credential)?;
+            let namespace = destination.namespace();
+            let path = format!("syncs.{key}.destinations.{name}");
+            let destination_named = Named {
+                side: Side::Destination,
+                path: &path,
+                namespace: &namespace,
+            };
+            self.probe(
+                &connected,
+                &destination_named,
+                NamespaceOf::Destination(id.clone()),
+            )
+            .await?;
+            destinations.push(Destination {
+                id,
+                namespace,
+                protections: destination.protections.clone(),
+                connected,
+            });
+        }
 
         // Detect: the engine passes what it knows and keeps the cursor (ENG-16, ST-14).
-        let organization = &sync.source.org;
+        let scope = &namespace.login;
         let cursor = self
             .store
-            .cursor(&source.instance, organization, ObjectKind::Repository)?;
+            .cursor(&source.instance, scope, ObjectKind::Repository)?;
         let detected = source
             .connector
-            .detect(organization, cursor.as_ref(), &Known::default())
+            .detect(&namespace, cursor.as_ref(), &Known::default())
             .await;
         let detection = settle(
             &mut self.store,
@@ -225,7 +277,19 @@ impl Run<'_> {
             detected,
             Timestamp::now(),
         )?
-        .map_err(|outcome| outcome_error("detect", &outcome))?;
+        .map_err(|outcome| match outcome {
+            // Never read as every repository vanished (ENG-91).
+            Outcome::NotFound => {
+                Error::Namespace(format!("{named} no longer resolves; nothing was changed"))
+            }
+            outcome => outcome_error("detect", &outcome),
+        })?;
+        if detection.namespace_id != probed.id {
+            return Err(Error::Namespace(format!(
+                "{named} answered the sweep as another namespace than the probe's; nothing was \
+                 changed"
+            )));
+        }
         self.report.repositories += detection.repositories.len();
 
         // Read the source's refs. The cursor advances only once every repository it covers
@@ -246,7 +310,7 @@ impl Run<'_> {
         if all_recorded {
             self.store.set_cursor(
                 &source.instance,
-                organization,
+                scope,
                 ObjectKind::Repository,
                 &detection.cursor,
             )?;
@@ -377,7 +441,7 @@ impl Run<'_> {
             action: Action::Create,
             replica: None,
             object: ReplicaObject::Repository(ReplicaRepository {
-                organization: destination.organization.clone(),
+                namespace: destination.namespace.clone(),
                 name: repository.name.clone(),
                 private: true,
                 object_format: repository.object_format,
@@ -544,6 +608,74 @@ impl Run<'_> {
             .connected
             .git_remote(&replica.key.path, Side::Destination)?;
         self.git.push(cache, &remote, auth.as_ref(), updates).await
+    }
+}
+
+/// A namespace of a sync, by the configuration key that names it.
+struct Named<'a> {
+    side: Side,
+    /// `syncs.<key>.source` or `syncs.<key>.destinations.<key>`.
+    path: &'a str,
+    namespace: &'a Namespace,
+}
+
+/// The namespace as a process log may name it: by its configuration key, and by its login
+/// only for an organization. A user's login identifies a person, and a log line never
+/// carries one (ADR 0016).
+impl std::fmt::Display for Named<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.namespace.kind {
+            NamespaceKind::Organization => {
+                write!(f, "{} (org {:?})", self.path, self.namespace.login)
+            }
+            NamespaceKind::User => write!(f, "{} (user)", self.path),
+        }
+    }
+}
+
+/// What a probe's answer allows (GH-9, FJ-6, CLI-11): a namespace that answers to the
+/// configured login, of the configured kind; and for a personal namespace, a credential
+/// whose account is that namespace, since a personal source is read only with its own
+/// user's credential and a personal destination written only with its owner's, a site
+/// administrator's refused too (ADR 0017). An account is named by its id, never its login.
+fn check_probe(
+    named: &Named<'_>,
+    credential: &str,
+    probe: Probe,
+) -> Result<ProbedNamespace, Error> {
+    let kind = named.namespace.kind;
+    let Some(namespace) = probe.namespace else {
+        return Err(Error::Namespace(format!(
+            "{named} doesn't resolve; nothing was changed"
+        )));
+    };
+    if namespace.kind != kind {
+        return Err(Error::Namespace(format!(
+            "{}: {} names {}, not {}: name it with {}",
+            named.path,
+            kind.config_key(),
+            with_article(namespace.kind),
+            with_article(kind),
+            namespace.kind.config_key(),
+        )));
+    }
+    if kind == NamespaceKind::User && probe.account.id != namespace.id {
+        let rule = match named.side {
+            Side::Source => "is read only with that user's own credential",
+            Side::Destination => "is written only with its owner's own credential",
+        };
+        return Err(Error::Namespace(format!(
+            "{named} {rule}, and credentials.{credential} is another account (id {})",
+            probe.account.id
+        )));
+    }
+    Ok(namespace)
+}
+
+fn with_article(kind: NamespaceKind) -> &'static str {
+    match kind {
+        NamespaceKind::Organization => "an organization",
+        NamespaceKind::User => "a user",
     }
 }
 
@@ -747,6 +879,136 @@ mod tests {
 
         assert_eq!(settle(&mut store, "home", Ok(7), later).unwrap(), Ok(7));
         assert_eq!(store.unreadable_since("home").unwrap(), None);
+    }
+
+    fn probe(account: u64, namespace: Option<(NamespaceKind, u64)>) -> Probe {
+        Probe {
+            account: strait_sdk::protocol::Account {
+                id: account,
+                login: format!("account-{account}"),
+            },
+            namespace: namespace.map(|(kind, id)| ProbedNamespace {
+                kind,
+                login: "ada".into(),
+                id,
+                node_id: None,
+            }),
+        }
+    }
+
+    fn configured(kind: NamespaceKind) -> Namespace {
+        Namespace {
+            kind,
+            login: "ada".into(),
+        }
+    }
+
+    fn named<'a>(side: Side, namespace: &'a Namespace) -> Named<'a> {
+        let path = match side {
+            Side::Source => "syncs.main.source",
+            Side::Destination => "syncs.main.destinations.home",
+        };
+        Named {
+            side,
+            path,
+            namespace,
+        }
+    }
+
+    #[test]
+    fn a_personal_namespace_is_reached_only_with_its_own_account() {
+        use NamespaceKind::User;
+        let ada = configured(User);
+        for side in [Side::Source, Side::Destination] {
+            let own = check_probe(&named(side, &ada), "c", probe(7, Some((User, 7))));
+            assert_eq!(own.unwrap().id, 7);
+
+            // Another account, a site administrator's included, is refused.
+            let error = check_probe(&named(side, &ada), "c", probe(1, Some((User, 7))))
+                .unwrap_err()
+                .to_string();
+            let expected = match side {
+                Side::Source => {
+                    "syncs.main.source (user) is read only with that user's own credential, \
+                     and credentials.c is another account (id 1)"
+                }
+                Side::Destination => {
+                    "syncs.main.destinations.home (user) is written only with its owner's own \
+                     credential, and credentials.c is another account (id 1)"
+                }
+            };
+            assert_eq!(error, expected);
+            assert!(
+                !error.contains("ada") && !error.contains("account-1"),
+                "no login"
+            );
+        }
+    }
+
+    #[test]
+    fn an_organization_is_reached_with_any_account_that_can() {
+        use NamespaceKind::Organization;
+        let acme = configured(Organization);
+        let probed = check_probe(
+            &named(Side::Source, &acme),
+            "c",
+            probe(1, Some((Organization, 7))),
+        );
+        assert_eq!(probed.unwrap().kind, Organization);
+    }
+
+    #[test]
+    fn a_namespace_of_the_other_kind_is_refused() {
+        use NamespaceKind::{Organization, User};
+        let error = check_probe(
+            &named(Side::Source, &configured(Organization)),
+            "c",
+            probe(7, Some((User, 7))),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "syncs.main.source: org names a user, not an organization: name it with user"
+        );
+        let error = check_probe(
+            &named(Side::Destination, &configured(User)),
+            "c",
+            probe(7, Some((Organization, 7))),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "syncs.main.destinations.home: user names an organization, not a user: name it \
+             with org"
+        );
+    }
+
+    #[test]
+    fn a_namespace_that_doesnt_resolve_is_named_by_its_key_and_an_organization_by_its_name() {
+        let error = check_probe(
+            &named(Side::Destination, &configured(NamespaceKind::User)),
+            "c",
+            probe(7, None),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "syncs.main.destinations.home (user) doesn't resolve; nothing was changed"
+        );
+        let error = check_probe(
+            &named(Side::Source, &configured(NamespaceKind::Organization)),
+            "c",
+            probe(7, None),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "syncs.main.source (org \"ada\") doesn't resolve; nothing was changed"
+        );
     }
 
     #[test]

@@ -1,13 +1,15 @@
 {
   "data": {
-    "organization": {
+    "namespace": {
+      "databaseId": 1001,
+      "id": "O_kgDOAAAD6Q",
       "repositories": {
         "pageInfo": { "hasNextPage": true, "endCursor": "Y3Vyc29yOjE=" },
         "nodes": [
           {
             "databaseId": 4242,
             "name": "widgets",
-            "owner": { "login": "acme" },
+            "owner": { "login": "acme", "id": "O_kgDOAAAD6Q" },
             "isArchived": false,
             "visibility": "PRIVATE",
             "pushedAt": "2026-12-01T10:00:00Z",

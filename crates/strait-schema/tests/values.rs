@@ -50,7 +50,7 @@ fn a_null_an_absent_field_and_an_empty_list_read_the_same() {
     let item = json!({
         "action": "create",
         "object": { "tag": "repository", "data": {
-            "organization": "acme-mirror", "name": "widgets", "private": true, "object_format": "sha1"
+            "namespace": { "kind": "organization", "login": "acme-mirror" }, "name": "widgets", "private": true, "object_format": "sha1"
         } }
     });
     let mut with_null = item.clone();
@@ -64,7 +64,7 @@ fn a_null_an_absent_field_and_an_empty_list_read_the_same() {
         );
     }
     let detection = |repositories: Option<Value>| {
-        let mut value = json!({ "cursor": "opaque" });
+        let mut value = json!({ "namespace_id": 7, "cursor": "opaque" });
         if let Some(repositories) = repositories {
             value["repositories"] = repositories;
         }

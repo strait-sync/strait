@@ -1,13 +1,15 @@
 {
   "data": {
-    "organization": {
+    "namespace": {
+      "databaseId": 1001,
+      "id": "O_kgDOAAAD6Q",
       "repositories": {
         "pageInfo": { "hasNextPage": false, "endCursor": "Y3Vyc29yOjI=" },
         "nodes": [
           {
             "databaseId": 4343,
             "name": "gadgets",
-            "owner": { "login": "acme" },
+            "owner": { "login": "acme", "id": "O_kgDOAAAD6Q" },
             "isArchived": true,
             "visibility": "INTERNAL",
             "pushedAt": null,
@@ -30,7 +32,7 @@
           {
             "databaseId": 4444,
             "name": "mystery",
-            "owner": { "login": "acme" },
+            "owner": { "login": "acme", "id": "O_kgDOAAAD6Q" },
             "isArchived": false,
             "visibility": "SECRET_NEW_VISIBILITY",
             "pushedAt": "2026-12-01T10:00:00Z",

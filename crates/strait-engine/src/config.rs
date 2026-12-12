@@ -4,17 +4,21 @@
 //! The configuration file: one TOML file, the deployment's only declarative input (CLI-1).
 //!
 //! The keys of this first tracer only: instances, credentials, and syncs with one source and
-//! their destinations. Secrets are referenced, never inline: an unknown key, an inline
-//! `token` among them, is refused.
+//! their destinations, each a namespace named with `org` or `user` (ADR 0017). Secrets are
+//! referenced, never inline: an unknown key, an inline `token` among them, is refused.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use strait_sdk::protocol::{Namespace, NamespaceKind};
 use url::Url;
 
 use crate::Error;
 use crate::secret::Secret;
+
+/// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).
+const GITLAB: &str = "gitlab";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,23 +62,59 @@ pub struct Sync {
     pub destinations: BTreeMap<String, Destination>,
 }
 
-/// A source: an organization on a forge, reached with a credential.
+/// A source: a namespace on a forge, reached with a credential (CLI-8).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
     pub credential: String,
-    pub org: String,
+    /// An organization's login; exactly one of `org` and `user` is set.
+    pub org: Option<String>,
+    /// A user's login, for their personal namespace.
+    pub user: Option<String>,
 }
 
-/// A destination: an organization on a forge, reached with a credential, and how Strait
+/// A destination: a namespace on a forge, reached with a credential, and how Strait
 /// protects the replicas it creates there (CLI-9).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Destination {
     pub credential: String,
-    pub org: String,
+    /// An organization's login, or a GitLab group's path; exactly one of `org` and `user`
+    /// is set.
+    pub org: Option<String>,
+    /// A user's login, for their personal namespace.
+    pub user: Option<String>,
     #[serde(default)]
     pub protections: Protections,
+}
+
+impl Endpoint {
+    /// The namespace the source names.
+    pub fn namespace(&self) -> Namespace {
+        namespace(&self.org, &self.user).expect("validated: exactly one of org and user")
+    }
+}
+
+impl Destination {
+    /// The namespace the destination names.
+    pub fn namespace(&self) -> Namespace {
+        namespace(&self.org, &self.user).expect("validated: exactly one of org and user")
+    }
+}
+
+/// The namespace `org` or `user` names, if exactly one of them is set.
+fn namespace(org: &Option<String>, user: &Option<String>) -> Option<Namespace> {
+    match (org, user) {
+        (Some(login), None) => Some(Namespace {
+            kind: NamespaceKind::Organization,
+            login: login.clone(),
+        }),
+        (None, Some(login)) => Some(Namespace {
+            kind: NamespaceKind::User,
+            login: login.clone(),
+        }),
+        _ => None,
+    }
 }
 
 /// The protections of the replicas Strait creates, each on unless switched off for the
@@ -147,6 +187,34 @@ impl Config {
                 if !self.credentials.contains_key(credential) {
                     return Err(Error::Config(format!(
                         "{path}: no credential {credential:?}"
+                    )));
+                }
+            }
+            let namespaces = std::iter::once((
+                format!("syncs.{key}.source"),
+                &sync.source.org,
+                &sync.source.user,
+            ))
+            .chain(sync.destinations.iter().map(|(name, destination)| {
+                (
+                    format!("syncs.{key}.destinations.{name}"),
+                    &destination.org,
+                    &destination.user,
+                )
+            }));
+            for (path, org, user) in namespaces {
+                if namespace(org, user).is_none() {
+                    return Err(Error::Config(format!(
+                        "{path}: set exactly one of org and user"
+                    )));
+                }
+            }
+            for (name, destination) in &sync.destinations {
+                let (_, instance, _) = self.instance_of(&destination.credential);
+                if instance.kind == GITLAB && destination.user.is_some() {
+                    return Err(Error::Config(format!(
+                        "syncs.{key}.destinations.{name}: a user namespace on a GitLab \
+                         destination isn't supported yet; use a group with org"
                     )));
                 }
             }
@@ -283,8 +351,11 @@ mod tests {
     fn a_valid_file_parses() {
         let config = Config::parse(VALID).unwrap();
         let sync = &config.syncs["main"];
-        assert_eq!(sync.source.org, "acme");
-        assert_eq!(sync.destinations["home"].org, "acme-replicas");
+        assert_eq!(sync.source.org.as_deref(), Some("acme"));
+        assert_eq!(
+            sync.destinations["home"].org.as_deref(),
+            Some("acme-replicas")
+        );
         assert_eq!(
             sync.destinations["home"].protections,
             Protections {
@@ -296,6 +367,78 @@ mod tests {
         let (id, instance, _) = config.instance_of("fj");
         assert_eq!(id, "home");
         assert_eq!(instance.kind, "forgejo");
+    }
+
+    #[test]
+    fn a_source_and_a_destination_each_name_an_organization_or_a_user() {
+        let text = VALID
+            .replace(r#"org = "acme" }"#, r#"user = "ada" }"#)
+            .replace(r#"org = "acme-replicas""#, r#"user = "ada-replicas""#);
+        let config = Config::parse(&text).unwrap();
+        let sync = &config.syncs["main"];
+        assert_eq!(
+            sync.source.namespace(),
+            Namespace {
+                kind: NamespaceKind::User,
+                login: "ada".into()
+            }
+        );
+        assert_eq!(
+            sync.destinations["home"].namespace(),
+            Namespace {
+                kind: NamespaceKind::User,
+                login: "ada-replicas".into()
+            }
+        );
+        let config = Config::parse(VALID).unwrap();
+        assert_eq!(
+            config.syncs["main"].source.namespace().kind,
+            NamespaceKind::Organization
+        );
+    }
+
+    #[test]
+    fn a_source_with_both_or_neither_of_org_and_user_is_refused() {
+        for (from, to) in [
+            (r#"org = "acme" }"#, r#"org = "acme", user = "ada" }"#),
+            (r#", org = "acme" }"#, " }"),
+        ] {
+            let error = Config::parse(&VALID.replace(from, to))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("syncs.main.source: set exactly one of org and user"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_destination_with_both_or_neither_of_org_and_user_is_refused() {
+        for to in ["org = \"acme-replicas\"\nuser = \"ada\"", ""] {
+            let text = VALID.replace(r#"org = "acme-replicas""#, to);
+            let error = Config::parse(&text).unwrap_err().to_string();
+            assert!(
+                error.contains("syncs.main.destinations.home: set exactly one of org and user"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_user_on_a_gitlab_destination_is_refused_until_its_test_lands() {
+        let gitlab = VALID.replace(
+            "kind = \"forgejo\"\n        url = \"https://forgejo.example:3000/\"",
+            "kind = \"gitlab\"\n        url = \"https://gitlab.example/\"",
+        );
+        assert!(gitlab.contains("\"gitlab\""));
+        Config::parse(&gitlab).expect("a group on GitLab is an org");
+        let text = gitlab.replace(r#"org = "acme-replicas""#, r#"user = "ada""#);
+        let error = Config::parse(&text).unwrap_err().to_string();
+        assert!(
+            error.contains("syncs.main.destinations.home: a user namespace on a GitLab"),
+            "{error}"
+        );
     }
 
     #[test]

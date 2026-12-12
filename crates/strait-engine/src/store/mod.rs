@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use strait_sdk::model::{ObjectKind, Origin};
-use strait_sdk::protocol::{Cursor, ReplicaKey};
+use strait_sdk::protocol::{Cursor, Namespace, ProbedNamespace, ReplicaKey};
 
 pub(crate) use sqlite::Sqlite;
 
@@ -32,10 +32,17 @@ pub(crate) struct DestinationId {
 pub(crate) struct ConfigKeys {
     /// Instance id and kind.
     pub(crate) instances: Vec<(String, String)>,
-    /// Sync key, source instance and source organization.
-    pub(crate) syncs: Vec<(String, String, String)>,
-    /// Destination, its instance and its organization.
-    pub(crate) destinations: Vec<(DestinationId, String, String)>,
+    /// Sync key, source instance and source namespace.
+    pub(crate) syncs: Vec<(String, String, Namespace)>,
+    /// Destination, its instance and its namespace.
+    pub(crate) destinations: Vec<(DestinationId, String, Namespace)>,
+}
+
+/// Whose namespace: a sync's source, or a destination's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NamespaceOf {
+    Source(String),
+    Destination(DestinationId),
 }
 
 /// Who holds authority over a repository on a destination (ADR 0002). Only the states the
@@ -81,6 +88,15 @@ pub(crate) struct SourceRefs {
 
 pub(crate) trait Store {
     fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()>;
+    /// Records the namespace a first probe accepted: its configured kind and login, and the
+    /// numeric id and node id the probe read (ST-20). A namespace that has its id keeps it,
+    /// and the kind and login beside it.
+    fn record_namespace(
+        &mut self,
+        of: &NamespaceOf,
+        configured: &Namespace,
+        probed: &ProbedNamespace,
+    ) -> Result<()>;
 
     /// A source connector's cursor, one per (source instance, scope, object kind) (ST-14).
     fn cursor(&self, instance: &str, scope: &str, kind: ObjectKind) -> Result<Option<Cursor>>;

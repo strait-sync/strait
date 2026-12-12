@@ -3,21 +3,23 @@
 
 //! Strait's GitHub source connector, a core connector.
 //!
-//! It reads a GitHub organization through `octocrab`, running on the engine's transport
-//! (GH-1): the engine presents the credential, sets the User-Agent and counts every
-//! request; the connector builds requests and reads responses.
+//! It reads a GitHub namespace, an organization or a user, through `octocrab`, running on
+//! the engine's transport (GH-1): the engine presents the credential, sets the User-Agent
+//! and counts every request; the connector builds requests and reads responses.
 
 mod client;
 mod cursor;
 mod endpoints;
+mod graphql;
 mod outcome;
+mod probe;
 mod sweep;
 
 use async_trait::async_trait;
 use strait_sdk::model::Repository;
 use strait_sdk::protocol::{
-    CredentialKind, Cursor, Detection, GitRemote, Known, Manifest, Outcome, Presentation,
-    RepositoryPath, Role, Side,
+    CredentialKind, Cursor, Detection, GitRemote, Known, Manifest, Namespace, Outcome,
+    Presentation, Probe, RepositoryPath, Role, Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -68,15 +70,18 @@ impl Connector for GitHub {
         manifest()
     }
 
+    async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
+        probe::probe(&self.client, &self.endpoints, namespace).await
+    }
+
     async fn detect(
         &self,
-        organization: &str,
+        namespace: &Namespace,
         cursor: Option<&Cursor>,
         _known: &Known,
     ) -> Result<Detection, Outcome> {
         let previous = cursor::GitHubCursor::decode(cursor)?;
-        let swept =
-            sweep::sweep(&self.client, &self.endpoints, &self.instance, organization).await?;
+        let swept = sweep::sweep(&self.client, &self.endpoints, &self.instance, namespace).await?;
         Ok(previous.detection(swept))
     }
 

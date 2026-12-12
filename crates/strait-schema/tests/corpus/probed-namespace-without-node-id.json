@@ -1,0 +1,11 @@
+{
+  "type": "ProbedNamespace",
+  "about": "a Forgejo organization, which has no node id",
+  "value": {
+    "kind": "organization",
+    "login": "replicas",
+    "id": 3
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
