@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Files that can't carry an SPDX header of their own. Every other file carries one,
+# so `reuse lint` fails on a file that doesn't.
+version = 1
+
+[[annotations]]
+path = ["*.md", "docs/**/*.md", "scripts/**/*.md", "Cargo.lock"]
+SPDX-FileCopyrightText = "The Strait contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "strait"
+description = "Continuous synchronization between Git forges (GitHub, GitLab, Forgejo...)"
+license = "AGPL-3.0-or-later"
+readme = "../../README.md"
+keywords = ["git", "forge", "sync", "github", "gitlab"]
+categories = ["command-line-utilities", "development-tools"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]

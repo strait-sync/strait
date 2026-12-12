@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 import re,sys,os,glob,collections
 def slugs(path):
     seen=collections.Counter(); out=set(); fence=False

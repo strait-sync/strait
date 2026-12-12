@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "strait-engine"
+description = "Strait's sync engine"
+license = "AGPL-3.0-or-later"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]

@@ -1,12 +1,12 @@
-[package]
-name = "strait"
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.0.2"
 edition = "2024"
-description = "Continuous synchronization between Git forges (GitHub, GitLab, Forgejo...)"
-license = "AGPL-3.0-or-later"
+rust-version = "1.85"
 repository = "https://github.com/strait-sync/strait"
-readme = "README.md"
-keywords = ["git", "forge", "sync", "github", "gitlab"]
-categories = ["command-line-utilities", "development-tools"]
-
-[dependencies]

@@ -5,3 +5,23 @@ version = 4
 [[package]]
 name = "strait"
 version = "0.0.2"
+
+[[package]]
+name = "strait-engine"
+version = "0.0.2"
+
+[[package]]
+name = "strait-forgejo"
+version = "0.0.2"
+
+[[package]]
+name = "strait-github"
+version = "0.0.2"
+
+[[package]]
+name = "strait-schema"
+version = "0.0.2"
+
+[[package]]
+name = "strait-sdk"
+version = "0.0.2"

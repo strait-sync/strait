@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 import re,sys,glob
 files=sorted(glob.glob('docs/spec/*.md'))
 P=r'(?:SCOPE|ENG|ST|GIT|GH|GL|FJ|PROTO|CLI|KIT|NEU)'
