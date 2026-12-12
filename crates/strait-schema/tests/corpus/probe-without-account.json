@@ -1,0 +1,13 @@
+{
+  "type": "Probe",
+  "about": "a probe always reports the credential's account",
+  "value": {
+    "namespace": {
+      "kind": "user",
+      "login": "ada",
+      "id": 1
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,7 @@
+{
+  "type": "NamespaceKind",
+  "about": "a user's personal namespace",
+  "value": "user",
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,9 +1,9 @@
 {
-  "data": { "organization": null },
+  "data": { "namespace": null },
   "errors": [
     {
       "type": "NOT_FOUND",
-      "path": ["organization"],
+      "path": ["namespace"],
       "locations": [{ "line": 2, "column": 3 }],
       "message": "Could not resolve to an Organization with the login of 'nobody'."
     }

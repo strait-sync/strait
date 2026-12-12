@@ -1,0 +1,12 @@
+{
+  "type": "Probe",
+  "about": "a login no namespace answers to",
+  "value": {
+    "account": {
+      "id": 583231,
+      "login": "ada"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

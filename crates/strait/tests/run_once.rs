@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `strait run --once` end to end, offline: a GitHub organization's branches and tags
-//! replicated to a Forgejo organization (ticket #8).
+//! `strait run --once` end to end, offline: a GitHub namespace's branches and tags
+//! replicated to a Forgejo namespace, organizations and users alike (tickets #8, #64).
 
 mod support;
 
@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use support::{FORGEJO_TOKEN, GITHUB_TOKEN, Mock, refs, sh};
+use support::{FORGEJO_TOKEN, GITHUB_TOKEN, Mock, Owner, refs, sh};
 
-const SWEEP: &str = include_str!("fixtures/github-sweep.json");
+const REPOSITORIES: &str = include_str!("fixtures/github-repositories.json");
 const USER_AGENT: &str = concat!(
     "strait/",
     env!("CARGO_PKG_VERSION"),
@@ -20,6 +20,36 @@ const USER_AGENT: &str = concat!(
 );
 /// The origin marker of repository 4242 on the instance `github` (ENG-50).
 const MARKER: &str = "strait origin m5uxi2dvmi repository gqzdimq";
+
+/// A namespace as the configuration names it: its key, `org` or `user`, and its login.
+type Named<'a> = (&'a str, &'a str);
+
+/// How a world is configured.
+struct Setup<'a> {
+    source: Named<'a>,
+    destination: Named<'a>,
+    /// The login of the account the GitHub PAT is.
+    github_account: &'a str,
+    /// The login of the account the Forgejo token is.
+    forgejo_account: &'a str,
+    /// TOML at the end of the destination's section.
+    extra: &'a str,
+    /// More syncs, appended to the file.
+    syncs: &'a str,
+}
+
+impl Default for Setup<'_> {
+    fn default() -> Self {
+        Setup {
+            source: ("org", "acme"),
+            destination: ("org", "replicas"),
+            github_account: "ada",
+            forgejo_account: "strait-bot",
+            extra: "",
+            syncs: "",
+        }
+    }
+}
 
 struct World {
     _dir: tempfile::TempDir,
@@ -31,20 +61,29 @@ struct World {
 
 impl World {
     async fn new() -> World {
-        World::with_destination("").await
+        World::build(Setup::default()).await
     }
 
     /// A world whose destination section ends with `extra` TOML.
     async fn with_destination(extra: &str) -> World {
+        World::build(Setup {
+            extra,
+            ..Setup::default()
+        })
+        .await
+    }
+
+    async fn build(setup: Setup<'_>) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
-        for sub in ["github/acme", "forgejo/replicas", "data"] {
+        for sub in ["github/acme", "github/ada", "github/bob", "forgejo", "data"] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
         }
         let events = root.join("events");
         std::fs::write(&events, "").unwrap();
 
-        // The source: branches, an annotated and a lightweight tag, and 1,000 pull refs.
+        // acme's widgets: branches, an annotated and a lightweight tag, and 1,000 pull refs.
+        // Ada's dotfiles, and Bob's shared, which Ada only collaborates on.
         sh(
             &root,
             "git init -q -b main work
@@ -58,15 +97,45 @@ impl World {
              git clone -q --bare . ../github/acme/widgets.git
              cd ../github/acme/widgets.git
              feature=$(git rev-parse feature)
-             for n in $(seq 1 1000); do echo \"create refs/pull/$n/head $feature\"; done | git update-ref --stdin",
+             for n in $(seq 1 1000); do echo \"create refs/pull/$n/head $feature\"; done | git update-ref --stdin
+             cd ../../..
+             for repository in ada/dotfiles bob/shared; do
+               git init -q -b main other
+               (cd other && echo $repository > f && git add f && git commit -qm init && git tag v1 \
+                 && git branch topic)
+               git clone -q --bare other github/$repository.git
+               rm -rf other
+             done",
         );
 
-        let sweep: serde_json::Value = serde_json::from_str(SWEEP).unwrap();
-        let (github_url, github) =
-            support::github(root.join("github"), events.clone(), sweep).await;
+        let (github_url, github) = support::github(root.join("github"), events.clone()).await;
         let (forgejo_url, forgejo) = support::forgejo(root.join("forgejo"), events).await;
+        *github.owners.lock().unwrap() = BTreeMap::from([
+            ("acme".into(), Owner::organization(1001, "O_kgDOAAAD6Q")),
+            ("ada".into(), Owner::user(583231, "U_kgDOAAjmPw")),
+            ("bob".into(), Owner::user(700001, "U_kgDOAAqtgQ")),
+        ]);
+        *github.repositories.lock().unwrap() = serde_json::from_str(REPOSITORIES).unwrap();
+        github
+            .tokens
+            .lock()
+            .unwrap()
+            .insert(GITHUB_TOKEN.into(), setup.github_account.into());
+        *forgejo.owners.lock().unwrap() = BTreeMap::from([
+            ("replicas".into(), Owner::organization(3, "")),
+            ("root".into(), Owner::user(1, "")),
+            ("strait-bot".into(), Owner::user(4, "")),
+            ("ada".into(), Owner::user(5, "")),
+        ]);
+        forgejo
+            .tokens
+            .lock()
+            .unwrap()
+            .insert(FORGEJO_TOKEN.into(), setup.forgejo_account.into());
 
         std::fs::write(root.join("gh-token"), format!("{GITHUB_TOKEN}\n")).unwrap();
+        let (source_key, source_login) = setup.source;
+        let (destination_key, destination_login) = setup.destination;
         std::fs::write(
             root.join("strait.toml"),
             format!(
@@ -90,14 +159,18 @@ impl World {
                 token_env = "STRAIT_TEST_FORGEJO_TOKEN"
 
                 [syncs.main]
-                source = {{ credential = "gh", org = "acme" }}
+                source = {{ credential = "gh", {source_key} = "{source_login}" }}
 
                 [syncs.main.destinations.home]
                 credential = "fj"
-                org = "replicas"
+                {destination_key} = "{destination_login}"
                 {extra}
+
+                {syncs}
                 "#,
                 token_file = root.join("gh-token").display(),
+                extra = setup.extra,
+                syncs = setup.syncs,
             ),
         )
         .unwrap();
@@ -145,8 +218,33 @@ impl World {
     }
 
     fn move_pushed_at(&self, to: &str) {
-        let mut sweep = self.github.sweep.lock().unwrap();
-        sweep["data"]["organization"]["repositories"]["nodes"][0]["pushedAt"] = to.into();
+        let mut repositories = self.github.repositories.lock().unwrap();
+        repositories.get_mut("acme").unwrap()[0]["pushedAt"] = to.into();
+    }
+
+    /// The Forgejo API requests, as `METHOD /path` under the API root.
+    fn forgejo_api(&self) -> Vec<String> {
+        self.forgejo
+            .requests()
+            .into_iter()
+            .filter_map(|r| {
+                let path = r.path.split('?').next().unwrap().strip_prefix("/api/v1")?;
+                Some(format!("{} {path}", r.method))
+            })
+            .collect()
+    }
+
+    /// The Forgejo requests that write: every API call but a `GET`, and every Git push.
+    fn forgejo_writes(&self) -> Vec<String> {
+        self.forgejo
+            .requests()
+            .into_iter()
+            .filter(|r| {
+                (r.path.starts_with("/api/") && r.method != "GET")
+                    || r.path.contains("git-receive-pack")
+            })
+            .map(|r| format!("{} {}", r.method, r.path))
+            .collect()
     }
 }
 
@@ -247,15 +345,28 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
         format!("{}acme/widgets", world.github_url)
     );
 
-    // Every GraphQL call carries the global-id header.
+    // The probe, then the sweep; every GraphQL call carries the global-id header.
     let graphql: Vec<_> = world
         .github
         .requests()
         .into_iter()
         .filter(|r| r.path == "/api/graphql")
         .collect();
-    assert_eq!(graphql.len(), 1);
-    assert_eq!(graphql[0].headers["x-github-next-global-id"], "1");
+    let queries: Vec<_> = graphql
+        .iter()
+        .map(|r| {
+            assert_eq!(r.headers["x-github-next-global-id"], "1");
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            body["query"]
+                .as_str()
+                .unwrap()
+                .split('(')
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(queries, ["query Probe", "query Sweep"]);
 
     // The order: create, the marker first of all refs, the settings, then the refs.
     let events = world.events();
@@ -315,10 +426,11 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     assert_success(&output);
     assert_no_token_logged(&output);
     assert_eq!(world.events(), before);
-    assert!(
-        world.forgejo.requests().is_empty(),
-        "{:?}",
-        world.forgejo.requests()
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    assert_eq!(
+        world.forgejo_api(),
+        ["GET /user", "GET /orgs/replicas"],
+        "the probe only"
     );
     let github: Vec<_> = world
         .github
@@ -328,8 +440,8 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
         .collect();
     assert_eq!(
         github,
-        ["/api/graphql"],
-        "no Git request without a pushedAt move"
+        ["/api/graphql", "/api/graphql"],
+        "the probe and the sweep, and no Git request without a pushedAt move"
     );
 
     // At the source: a force push, a branch deletion, a tag deletion, a new branch and
@@ -390,10 +502,9 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     assert_eq!(replica["refs/strait/replica"], marker);
     assert!(
         world
-            .forgejo
-            .requests()
+            .forgejo_writes()
             .iter()
-            .all(|r| !r.path.starts_with("/api/")),
+            .all(|write| !write.contains(" /api/")),
         "no API write for a replica that exists"
     );
 
@@ -437,12 +548,9 @@ async fn a_path_a_native_repository_holds_is_not_provisioned_and_left_alone() {
         before,
         "nothing pushed to a native repository"
     );
-    assert!(
-        world
-            .forgejo
-            .requests()
-            .iter()
-            .all(|r| r.method == "POST" && r.path == "/api/v1/orgs/replicas/repos"),
+    assert_eq!(
+        world.forgejo_writes(),
+        ["POST /api/v1/orgs/replicas/repos"],
         "only the create was tried"
     );
 }
@@ -458,11 +566,9 @@ async fn a_destination_with_every_protection_off_gets_no_settings_write() {
     let output = world.run_once().await;
     assert_success(&output);
     let api: Vec<_> = world
-        .forgejo
-        .requests()
+        .forgejo_writes()
         .into_iter()
-        .filter(|r| r.path.starts_with("/api/"))
-        .map(|r| format!("{} {}", r.method, r.path))
+        .filter(|write| write.contains(" /api/"))
         .collect();
     assert_eq!(api, ["POST /api/v1/orgs/replicas/repos"]);
     let source = branches_and_tags(&world.source());
@@ -510,4 +616,345 @@ async fn a_response_forgejo_cant_be_read_from_is_unavailable_until_one_reads() {
     let mut replica = refs(&world.replica());
     replica.remove("refs/strait/replica");
     assert_eq!(replica, branches_and_tags(&world.source()));
+}
+
+/// Every Forgejo API request is on the connector's route list, and none under `/user/` but
+/// `GET /user` and `POST /user/repos` (FJ-41).
+fn assert_on_the_route_list(world: &World) {
+    for request in world.forgejo_api() {
+        let (method, path) = request.split_once(' ').unwrap();
+        assert!(
+            strait_forgejo::route_of(method, path).is_some(),
+            "{request} is off the route list"
+        );
+        if path == "/user" || path.starts_with("/user/") {
+            assert!(
+                ["GET /user", "POST /user/repos"].contains(&request.as_str()),
+                "{request}"
+            );
+        }
+    }
+}
+
+/// A sync's or a destination's recorded kind, login and id.
+fn recorded(world: &World, query: &str) -> (String, String, Option<i64>) {
+    let connection = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
+    connection
+        .query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+}
+
+fn logged_requests(mock: &Mock) -> Vec<String> {
+    mock.requests().into_iter().map(|r| r.path).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_pairing_replicates_what_the_source_namespace_owns() {
+    // (source, destination, the Forgejo token's account, the source repository, the create)
+    let pairings = [
+        (
+            ("user", "ada"),
+            ("user", "ada"),
+            "ada",
+            "ada/dotfiles",
+            "POST /user/repos",
+        ),
+        (
+            ("user", "ada"),
+            ("org", "replicas"),
+            "strait-bot",
+            "ada/dotfiles",
+            "POST /orgs/replicas/repos",
+        ),
+        (
+            ("org", "acme"),
+            ("user", "ada"),
+            "ada",
+            "acme/widgets",
+            "POST /user/repos",
+        ),
+    ];
+    for (source, destination, forgejo_account, repository, create) in pairings {
+        let pairing = format!("{source:?} to {destination:?}");
+        let world = World::build(Setup {
+            source,
+            destination,
+            forgejo_account,
+            ..Setup::default()
+        })
+        .await;
+        let output = world.run_once().await;
+        assert_success(&output);
+        assert_no_token_logged(&output);
+        assert_requests_clean(&world);
+        assert_on_the_route_list(&world);
+
+        // One replica, created in the destination namespace, private and empty, with the
+        // settings of #8; nothing for the repository the source only collaborates on.
+        let name = repository.split_once('/').unwrap().1;
+        let replica = world
+            .dir
+            .join(format!("forgejo/{}/{name}.git", destination.1));
+        let writes: Vec<_> = world
+            .forgejo_api()
+            .into_iter()
+            .filter(|request| !request.starts_with("GET "))
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                create.to_string(),
+                format!("PATCH /repos/{}/{name}", destination.1)
+            ],
+            "{pairing}"
+        );
+        let requests = world.forgejo.requests();
+        let created = requests.iter().find(|r| r.method == "POST").unwrap();
+        let option: serde_json::Value = serde_json::from_slice(&created.body).unwrap();
+        assert_eq!(option["name"], name, "{pairing}");
+        assert_eq!(option["private"], true, "{pairing}");
+        assert_eq!(option["auto_init"], false, "{pairing}");
+        let edit = requests.iter().find(|r| r.method == "PATCH").unwrap();
+        let option: serde_json::Value = serde_json::from_slice(&edit.body).unwrap();
+        assert_eq!(option["has_actions"], false, "{pairing}");
+        assert_eq!(
+            option["website"],
+            format!("{}{repository}", world.github_url),
+            "{pairing}"
+        );
+
+        // Its branches and tags, and the marker.
+        let source_repository = world.dir.join(format!("github/{repository}.git"));
+        let mut replicated = refs(&replica);
+        assert!(
+            replicated.remove("refs/strait/replica").is_some(),
+            "{pairing}"
+        );
+        assert_eq!(
+            replicated,
+            branches_and_tags(&source_repository),
+            "{pairing}"
+        );
+        let everything: Vec<_> = walk(&world.dir.join("forgejo"));
+        assert!(
+            everything.iter().all(|path| !path.contains("shared")),
+            "{pairing}: a repository the source only collaborates on: {everything:?}"
+        );
+        assert!(
+            logged_requests(&world.github)
+                .iter()
+                .all(|path| !path.starts_with("/bob/")),
+            "{pairing}: never read"
+        );
+
+        // The state holds each namespace's kind, login and id.
+        let (kind, login) = (
+            if source.0 == "org" {
+                "organization"
+            } else {
+                "user"
+            },
+            source.1,
+        );
+        let id = if login == "acme" { 1001 } else { 583231 };
+        assert_eq!(
+            recorded(
+                &world,
+                "SELECT source_kind, source_login, source_id FROM config_syncs"
+            ),
+            (kind.to_string(), login.to_string(), Some(id)),
+            "{pairing}"
+        );
+        let (kind, login) = (
+            if destination.0 == "org" {
+                "organization"
+            } else {
+                "user"
+            },
+            destination.1,
+        );
+        let id = if login == "replicas" { 3 } else { 5 };
+        assert_eq!(
+            recorded(
+                &world,
+                "SELECT kind, login, namespace_id FROM config_destinations"
+            ),
+            (kind.to_string(), login.to_string(), Some(id)),
+            "{pairing}"
+        );
+
+        // A second run pushes nothing and writes nothing.
+        let before = world.events();
+        world.forgejo.clear();
+        let output = world.run_once().await;
+        assert_success(&output);
+        assert_eq!(world.events(), before, "{pairing}");
+        assert_eq!(world.forgejo_writes(), Vec::<String>::new(), "{pairing}");
+        assert_on_the_route_list(&world);
+    }
+}
+
+/// Every file and directory under `dir`, as text.
+fn walk(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        found.push(path.display().to_string());
+        if path.is_dir() && !path.to_string_lossy().ends_with(".git") {
+            found.extend(walk(&path));
+        }
+    }
+    found
+}
+
+/// A run whose sync was refused before anything was read: it fails, names why, and the
+/// sweep never ran.
+fn assert_refused_before_the_sweep(world: &World, output: &Output, why: &str) {
+    assert!(!output.status.success());
+    let logged = logs(output);
+    assert!(logged.contains(why), "{why}\n{logged}");
+    let queries: Vec<_> = world
+        .github
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/graphql")
+        .map(|r| {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            body["query"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(queries.len(), 1, "the probe only");
+    assert!(queries[0].starts_with("query Probe"));
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    assert!(walk(&world.dir.join("forgejo")).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_personal_source_is_read_only_with_its_own_users_credential() {
+    let world = World::build(Setup {
+        source: ("user", "ada"),
+        github_account: "bob",
+        ..Setup::default()
+    })
+    .await;
+    let output = world.run_once().await;
+    assert_refused_before_the_sweep(
+        &world,
+        &output,
+        r#"the source user "ada" is read only with that user's own credential, and credentials.gh is the account "bob""#,
+    );
+    assert!(
+        world.forgejo.requests().is_empty(),
+        "the source is probed first"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_org_key_naming_a_user_is_refused() {
+    let world = World::build(Setup {
+        source: ("org", "ada"),
+        ..Setup::default()
+    })
+    .await;
+    let output = world.run_once().await;
+    assert_refused_before_the_sweep(
+        &world,
+        &output,
+        r#"the source "ada" is a user, not an organization: name it with user = "ada""#,
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_personal_destination_is_written_only_with_its_owners_token() {
+    // A site administrator could create there; Strait refuses its token all the same.
+    let world = World::build(Setup {
+        destination: ("user", "ada"),
+        forgejo_account: "root",
+        ..Setup::default()
+    })
+    .await;
+    let output = world.run_once().await;
+    assert_refused_before_the_sweep(
+        &world,
+        &output,
+        r#"the destination user "ada" is written only with its owner's own token, and credentials.fj is the account "root""#,
+    );
+    assert_on_the_route_list(&world);
+
+    // The owner's token is accepted, with nothing degraded.
+    world
+        .forgejo
+        .tokens
+        .lock()
+        .unwrap()
+        .insert(FORGEJO_TOKEN.into(), "ada".into());
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert!(world.dir.join("forgejo/ada/widgets.git").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_no_longer_resolves_fails_its_sync_alone_and_changes_nothing() {
+    let world = World::build(Setup {
+        syncs: r#"
+            [syncs.gone]
+            source = { credential = "gh", org = "vanished" }
+            [syncs.gone.destinations.home]
+            credential = "fj"
+            org = "replicas"
+
+            [syncs.lost]
+            source = { credential = "gh", user = "ada" }
+            [syncs.lost.destinations.home]
+            credential = "fj"
+            org = "missing"
+        "#,
+        ..Setup::default()
+    })
+    .await;
+    let output = world.run_once().await;
+    assert!(!output.status.success());
+    let logged = logs(&output);
+    assert!(
+        logged.contains(
+            r#"the sync failed: the source organization "vanished" doesn't resolve; nothing was changed sync=gone"#
+        ),
+        "{logged}"
+    );
+    assert!(
+        logged.contains(
+            r#"the sync failed: the destination organization "missing" doesn't resolve; nothing was changed sync=lost"#
+        ),
+        "{logged}"
+    );
+    // The other sync went on.
+    assert!(logged.contains("failures=2"), "{logged}");
+    let mut replica = refs(&world.replica());
+    replica.remove("refs/strait/replica");
+    assert_eq!(replica, branches_and_tags(&world.source()));
+    assert_eq!(
+        walk(&world.dir.join("forgejo")),
+        [
+            world.dir.join("forgejo/replicas").display().to_string(),
+            world.replica().display().to_string()
+        ],
+        "nothing created for the failed syncs"
+    );
+
+    // The source of `main` no longer resolves: never every repository vanished. Nothing is
+    // written, and the replica stays as it is.
+    world.github.owners.lock().unwrap().remove("acme");
+    let before = refs(&world.replica());
+    world.forgejo.clear();
+    let output = world.run_once().await;
+    assert!(!output.status.success());
+    let logged = logs(&output);
+    assert!(
+        logged.contains(
+            r#"the sync failed: the source organization "acme" doesn't resolve; nothing was changed sync=main"#
+        ),
+        "{logged}"
+    );
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    assert_eq!(refs(&world.replica()), before);
 }

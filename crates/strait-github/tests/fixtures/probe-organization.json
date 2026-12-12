@@ -1,0 +1,11 @@
+{
+  "data": {
+    "viewer": { "databaseId": 583231, "login": "ada" },
+    "repositoryOwner": {
+      "__typename": "Organization",
+      "login": "acme",
+      "databaseId": 1001,
+      "id": "O_kgDOAAAD6Q"
+    }
+  }
+}

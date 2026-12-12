@@ -11,7 +11,8 @@ use http::{Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
-    Cursor, Known, Outcome, Presentation, RepositoryPath, Side, Unreadable,
+    Account, Cursor, Known, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace,
+    RepositoryPath, Side, Unreadable,
 };
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
@@ -25,6 +26,24 @@ const PAGE_1: &str = include_str!("../tests/fixtures/sweep-page-1.json");
 const PAGE_2: &str = include_str!("../tests/fixtures/sweep-page-2.json");
 const NOT_FOUND: &str = include_str!("../tests/fixtures/organization-not-found.json");
 const ORG_REPOS: &str = include_str!("../tests/fixtures/org-repos-page.json");
+const USER_SWEEP: &str = include_str!("../tests/fixtures/user-sweep.json");
+const PROBE_USER: &str = include_str!("../tests/fixtures/probe-user.json");
+const PROBE_ORGANIZATION: &str = include_str!("../tests/fixtures/probe-organization.json");
+const PROBE_UNKNOWN: &str = include_str!("../tests/fixtures/probe-unknown.json");
+
+fn org(login: &str) -> Namespace {
+    Namespace {
+        kind: NamespaceKind::Organization,
+        login: login.into(),
+    }
+}
+
+fn user(login: &str) -> Namespace {
+    Namespace {
+        kind: NamespaceKind::User,
+        login: login.into(),
+    }
+}
 
 /// A request as the fake transport saw it, with its bucket.
 type Seen = (Request<Bytes>, Option<Bucket>);
@@ -107,7 +126,7 @@ async fn the_sweep_reads_every_page_into_snapshots_keyed_by_id() {
     let github = connector(&replay, "https://github.com");
 
     let detection = github
-        .detect("acme", None, &Known::default())
+        .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap();
 
@@ -157,7 +176,7 @@ async fn the_second_page_is_asked_after_the_first_pages_cursor() {
     let replay = Replay::new([ok(PAGE_1), ok(PAGE_2)]);
     let github = connector(&replay, "https://github.com");
     github
-        .detect("acme", None, &Known::default())
+        .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap();
 
@@ -168,7 +187,7 @@ async fn the_second_page_is_asked_after_the_first_pages_cursor() {
         .iter()
         .map(|(request, _)| serde_json::from_slice(request.body()).unwrap())
         .collect();
-    assert_eq!(bodies[0]["variables"]["org"], "acme");
+    assert_eq!(bodies[0]["variables"]["login"], "acme");
     assert_eq!(bodies[0]["variables"]["after"], serde_json::Value::Null);
     assert_eq!(bodies[1]["variables"]["after"], "Y3Vyc29yOjE=");
 }
@@ -178,12 +197,12 @@ async fn only_a_moved_pushed_at_reports_refs_moved() {
     let replay = Replay::new([ok(PAGE_1), ok(PAGE_2), ok(PAGE_1), ok(PAGE_2)]);
     let github = connector(&replay, "https://github.com");
     let first = github
-        .detect("acme", None, &Known::default())
+        .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap();
 
     let second = github
-        .detect("acme", Some(&first.cursor), &Known::default())
+        .detect(&org("acme"), Some(&first.cursor), &Known::default())
         .await
         .unwrap();
     assert!(second.repositories.iter().all(|swept| !swept.refs_moved));
@@ -192,7 +211,7 @@ async fn only_a_moved_pushed_at_reports_refs_moved() {
     let replay = Replay::new([ok(&moved), ok(PAGE_2)]);
     let github = connector(&replay, "https://github.com");
     let third = github
-        .detect("acme", Some(&second.cursor), &Known::default())
+        .detect(&org("acme"), Some(&second.cursor), &Known::default())
         .await
         .unwrap();
     let moved: Vec<_> = third
@@ -208,7 +227,7 @@ async fn the_cursor_holds_positions_only() {
     let replay = Replay::new([ok(PAGE_1), ok(PAGE_2)]);
     let github = connector(&replay, "https://github.com");
     let detection = github
-        .detect("acme", None, &Known::default())
+        .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap();
     let blob = detection.cursor.0;
@@ -223,7 +242,7 @@ async fn an_unknown_cursor_version_is_cursor_unusable() {
     let github = connector(&replay, "https://github.com");
     let cursor = Cursor(r#"{"version":99,"repositories":{}}"#.to_string());
     let outcome = github
-        .detect("acme", Some(&cursor), &Known::default())
+        .detect(&org("acme"), Some(&cursor), &Known::default())
         .await
         .unwrap_err();
     assert_eq!(outcome, Outcome::CursorUnusable);
@@ -235,7 +254,7 @@ async fn an_unknown_organization_is_not_found() {
     let replay = Replay::new([ok(NOT_FOUND)]);
     let github = connector(&replay, "https://github.com");
     let outcome = github
-        .detect("nobody", None, &Known::default())
+        .detect(&org("nobody"), None, &Known::default())
         .await
         .unwrap_err();
     assert_eq!(outcome, Outcome::NotFound);
@@ -251,7 +270,7 @@ async fn a_429_is_sent_once_and_reported_rate_limited() {
     let replay = Replay::new([response]);
     let github = connector(&replay, "https://github.com");
     let outcome = github
-        .detect("acme", None, &Known::default())
+        .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap_err();
     assert_eq!(
@@ -269,7 +288,7 @@ async fn the_engines_unavailable_reaches_the_engine_unchanged() {
     let replay = Replay::new([]);
     let github = connector(&replay, "https://github.com");
     let outcome = github
-        .detect("acme", None, &Known::default())
+        .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap_err();
     assert_eq!(outcome, Outcome::Unavailable);
@@ -413,7 +432,7 @@ fn the_manifest_names_its_buckets_and_the_pat() {
 
 #[test]
 fn an_undecodable_sweep_is_unreadable_and_never_quotes_the_forge() {
-    let body = br#"{"data":{"organization":{"repositories":{"pageInfo":"forge words"}}}}"#;
+    let body = br#"{"data":{"namespace":{"databaseId":1,"id":"O","repositories":{"pageInfo":"forge words"}}}}"#;
     let Err(outcome) = crate::sweep::parse_page(body) else {
         panic!("an outcome");
     };
@@ -432,8 +451,134 @@ fn an_undecodable_sweep_is_unreadable_and_never_quotes_the_forge() {
 async fn a_status_it_has_no_meaning_for_is_unreadable() {
     let replay = Replay::new([status(StatusCode::IM_A_TEAPOT)]);
     let outcome = connector(&replay, "https://github.com")
-        .detect("acme", None, &Known::default())
+        .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap_err();
     assert_eq!(outcome, Outcome::from(Unreadable::Status { status: 418 }));
+}
+
+/// The GraphQL query a request sent.
+fn query(request: &Request<Bytes>) -> String {
+    let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
+    body["query"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_user_source_sweeps_user_login_over_the_repositories_it_owns() {
+    let replay = Replay::new([ok(USER_SWEEP)]);
+    let github = connector(&replay, "https://github.com");
+    let detection = github
+        .detect(&user("ada"), None, &Known::default())
+        .await
+        .unwrap();
+    assert_eq!(detection.namespace_id, 583231);
+
+    // The collaborator's repository answered here, as if GitHub ignored the affiliation,
+    // is never returned: its owner isn't the namespace.
+    let names: Vec<_> = detection
+        .repositories
+        .iter()
+        .map(|swept| {
+            (
+                swept.repository.name.as_str(),
+                swept.repository.owner.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(names, [("dotfiles", "ada")]);
+
+    let sent = query(&replay.requests.lock().unwrap()[0].0);
+    assert!(sent.contains("namespace: user(login: $login)"), "{sent}");
+    assert!(!sent.contains("organization("), "{sent}");
+    assert!(sent.contains("ownerAffiliations: [OWNER]"), "{sent}");
+}
+
+#[tokio::test]
+async fn an_organization_source_asks_only_for_the_repositories_it_owns_too() {
+    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2)]);
+    let github = connector(&replay, "https://github.com");
+    let detection = github
+        .detect(&org("acme"), None, &Known::default())
+        .await
+        .unwrap();
+    assert_eq!(detection.namespace_id, 1001);
+    for (request, _) in replay.requests.lock().unwrap().iter() {
+        let sent = query(request);
+        assert!(
+            sent.contains("namespace: organization(login: $login)"),
+            "{sent}"
+        );
+        assert!(sent.contains("ownerAffiliations: [OWNER]"), "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn a_namespace_that_changes_between_two_pages_is_incomplete() {
+    let other = PAGE_2.replace("\"databaseId\": 1001", "\"databaseId\": 1002");
+    let replay = Replay::new([ok(PAGE_1), ok(&other)]);
+    let outcome = connector(&replay, "https://github.com")
+        .detect(&org("acme"), None, &Known::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(outcome, Outcome::Incomplete { .. }), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn the_probe_reports_the_viewer_and_the_namespace_with_its_kind_and_ids() {
+    let replay = Replay::new([ok(PROBE_USER)]);
+    let github = connector(&replay, "https://github.com");
+    let probe = github.probe(&user("ada")).await.unwrap();
+    assert_eq!(
+        probe.account,
+        Account {
+            id: 583231,
+            login: "ada".into()
+        }
+    );
+    assert_eq!(
+        probe.namespace,
+        Some(ProbedNamespace {
+            kind: NamespaceKind::User,
+            login: "ada".into(),
+            id: 583231,
+            node_id: Some("U_kgDOAAjmPw".into()),
+        })
+    );
+
+    let requests = replay.requests.lock().unwrap();
+    let (request, bucket) = &requests[0];
+    assert_eq!(*bucket, Some(GRAPHQL));
+    assert_eq!(request.headers()["x-github-next-global-id"], "1");
+    let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
+    assert_eq!(body["variables"]["login"], "ada");
+    let sent = body["query"].as_str().unwrap();
+    assert!(sent.contains("viewer { databaseId login }"), "{sent}");
+    assert!(sent.contains("repositoryOwner(login: $login)"), "{sent}");
+}
+
+#[tokio::test]
+async fn the_probe_reports_an_organization_named_as_a_user_for_the_engine_to_refuse() {
+    let replay = Replay::new([ok(PROBE_ORGANIZATION)]);
+    let probe = connector(&replay, "https://github.com")
+        .probe(&user("acme"))
+        .await
+        .unwrap();
+    let namespace = probe.namespace.unwrap();
+    assert_eq!(namespace.kind, NamespaceKind::Organization);
+    assert_eq!(
+        (namespace.id, namespace.node_id.as_deref()),
+        (1001, Some("O_kgDOAAAD6Q"))
+    );
+    assert_ne!(probe.account.id, namespace.id);
+}
+
+#[tokio::test]
+async fn a_login_that_resolves_to_nothing_probes_as_no_namespace() {
+    let replay = Replay::new([ok(PROBE_UNKNOWN)]);
+    let probe = connector(&replay, "https://github.com")
+        .probe(&user("nobody"))
+        .await
+        .unwrap();
+    assert_eq!(probe.namespace, None);
+    assert_eq!(probe.account.login, "ada");
 }

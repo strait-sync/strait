@@ -1,0 +1,12 @@
+{
+  "type": "ReplicaRepository",
+  "about": "the destination is a namespace with its kind, no longer a bare organization",
+  "value": {
+    "organization": "acme-mirror",
+    "name": "widgets",
+    "private": true,
+    "object_format": "sha1"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

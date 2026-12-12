@@ -72,7 +72,7 @@
       "properties": {
         "origin": { "$ref": "model.json#/$defs/Origin" },
         "owner": {
-          "description": "The login of the organization that owns it.",
+          "description": "The login of the namespace that owns it, an organization or a user.",
           "type": "string"
         },
         "name": { "type": "string" },

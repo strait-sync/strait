@@ -1,0 +1,7 @@
+{
+  "type": "NamespaceKind",
+  "about": "a kind the protocol doesn't know: its enums are closed",
+  "value": "group",
+  "validator": "reject",
+  "serde": "reject"
+}

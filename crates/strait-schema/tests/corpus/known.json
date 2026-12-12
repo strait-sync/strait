@@ -1,6 +1,6 @@
 {
   "type": "Known",
-  "about": "what the engine knows of an organization",
+  "about": "what the engine knows of a source namespace",
   "value": {
     "counts": [
       {

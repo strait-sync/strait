@@ -1,0 +1,10 @@
+{
+  "type": "Account",
+  "about": "the account behind a credential",
+  "value": {
+    "id": 583231,
+    "login": "ada"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

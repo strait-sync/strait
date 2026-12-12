@@ -4,7 +4,7 @@
 //! Hand-written methods on generated types.
 
 use crate::model::{ObjectFormat, ObjectKind};
-use crate::protocol::{CredentialKind, Manifest, Outcome, Unreadable};
+use crate::protocol::{CredentialKind, Manifest, NamespaceKind, Outcome, Unreadable};
 
 impl ObjectKind {
     /// The kind's name, as it is written in the sync state and in origin markers.
@@ -33,6 +33,24 @@ impl ObjectFormat {
     }
 }
 
+impl NamespaceKind {
+    /// The kind's name, as it is written in the sync state.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NamespaceKind::Organization => "organization",
+            NamespaceKind::User => "user",
+        }
+    }
+
+    /// The configuration key that names a namespace of this kind (CLI-8, CLI-9).
+    pub fn config_key(self) -> &'static str {
+        match self {
+            NamespaceKind::Organization => "org",
+            NamespaceKind::User => "user",
+        }
+    }
+}
+
 impl Manifest {
     /// The credential kind with this name, if the connector accepts it.
     pub fn credential_kind(&self, name: &str) -> Option<&CredentialKind> {
@@ -56,6 +74,13 @@ mod tests {
         assert_eq!(kind.as_str(), kind.to_string());
         assert_eq!(ObjectKind::parse(kind.as_str()), Some(kind));
         assert_eq!(ObjectKind::parse("issue"), None);
+    }
+
+    #[test]
+    fn a_namespace_kind_s_name_is_its_schema_value() {
+        for kind in [NamespaceKind::Organization, NamespaceKind::User] {
+            assert_eq!(kind.as_str(), kind.to_string());
+        }
     }
 
     #[test]

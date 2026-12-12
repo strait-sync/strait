@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use strait_sdk::protocol::{Cursor, Detection, Outcome, Swept};
 
-use crate::sweep::SweptRepository;
+use crate::sweep::Swept as SweptNamespace;
 
 const VERSION: u32 = 1;
 
@@ -47,12 +47,13 @@ impl GitHubCursor {
 
     /// What a sweep found against this cursor, and the cursor after it: a repository whose
     /// `pushedAt` moved, or that the cursor doesn't know, has its refs reported moved (GH-17).
-    pub(crate) fn detection(&self, swept: Vec<SweptRepository>) -> Detection {
+    pub(crate) fn detection(&self, swept: SweptNamespace) -> Detection {
         let mut next = GitHubCursor {
             version: VERSION,
             repositories: BTreeMap::new(),
         };
         let repositories = swept
+            .repositories
             .into_iter()
             .map(|swept| {
                 let key = swept.repository.origin.key.clone();
@@ -74,6 +75,7 @@ impl GitHubCursor {
             })
             .collect();
         Detection {
+            namespace_id: swept.namespace_id,
             repositories,
             cursor: next.encode(),
         }

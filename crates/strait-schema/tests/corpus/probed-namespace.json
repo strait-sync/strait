@@ -1,0 +1,12 @@
+{
+  "type": "ProbedNamespace",
+  "about": "a GitHub user, with its node id",
+  "value": {
+    "kind": "user",
+    "login": "ada",
+    "id": 583231,
+    "node_id": "U_kgDOAAjmPw"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

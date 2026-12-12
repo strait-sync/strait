@@ -73,6 +73,59 @@
         }
       }
     },
+    "NamespaceKind": {
+      "description": "What holds repositories on a forge: an organization, a GitLab group included, or a user's personal namespace (ADR 0017).",
+      "type": "string",
+      "enum": ["organization", "user"]
+    },
+    "Namespace": {
+      "description": "A namespace as the configuration names it, with `org` or `user` (CLI-8, CLI-9).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "login"],
+      "properties": {
+        "kind": { "$ref": "protocol.json#/$defs/NamespaceKind" },
+        "login": { "type": "string" }
+      }
+    },
+    "ProbedNamespace": {
+      "description": "A namespace as its forge answers for it: its kind, current login, numeric id and, on GitHub, node id (ST-20, GH-9, FJ-6).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "login", "id"],
+      "properties": {
+        "kind": { "$ref": "protocol.json#/$defs/NamespaceKind" },
+        "login": { "type": "string" },
+        "id": { "type": "integer", "minimum": 0 },
+        "node_id": {
+          "description": "GitHub's node id, which still resolves after a rename.",
+          "type": "string"
+        }
+      }
+    },
+    "Account": {
+      "description": "The account a credential resolves to (ADR 0010).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "login"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "login": { "type": "string" }
+      }
+    },
+    "Probe": {
+      "description": "What `probe` found for one credential and one namespace (GH-9, FJ-6). The connector reports; the engine refuses a namespace of another kind than the configured one, and a personal namespace the credential's account isn't.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["account"],
+      "properties": {
+        "account": { "$ref": "protocol.json#/$defs/Account" },
+        "namespace": {
+          "description": "The namespace that answers to the configured login, of either kind; absent when none does.",
+          "$ref": "protocol.json#/$defs/ProbedNamespace"
+        }
+      }
+    },
     "Cursor": {
       "description": "A source connector's cursor: opaque, versioned, and read only by the connector. The engine stores it and passes it back (ST-14).",
       "type": "string"
@@ -92,7 +145,7 @@
       }
     },
     "Known": {
-      "description": "What the engine knows of an organization, passed into `detect`, since a connector never reads the sync state (ENG-16).",
+      "description": "What the engine knows of a source namespace, passed into `detect`, since a connector never reads the sync state (ENG-16).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -120,11 +173,16 @@
       }
     },
     "Detection": {
-      "description": "What `detect` found in one organization.",
+      "description": "What `detect` found in one source namespace: the repositories it owns (ENG-58).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["cursor"],
+      "required": ["namespace_id", "cursor"],
       "properties": {
+        "namespace_id": {
+          "description": "The namespace's numeric id, as the sweep read it (GH-10).",
+          "type": "integer",
+          "minimum": 0
+        },
         "repositories": {
           "description": "Every repository the sweep read, with its snapshot.",
           "anyOf": [
@@ -172,11 +230,11 @@
       "description": "A replica repository, as Strait creates it (FJ-14, GIT-25).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["organization", "name", "private", "object_format"],
+      "required": ["namespace", "name", "private", "object_format"],
       "properties": {
-        "organization": {
-          "description": "The destination organization.",
-          "type": "string"
+        "namespace": {
+          "description": "The destination namespace.",
+          "$ref": "protocol.json#/$defs/Namespace"
         },
         "name": { "type": "string" },
         "private": { "type": "boolean" },

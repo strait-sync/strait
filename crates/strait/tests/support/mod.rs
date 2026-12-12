@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Offline forges for the end-to-end tests: a GitHub answering recorded GraphQL responses,
-//! a mocked Forgejo API, and both serving local bare repositories over smart HTTP through
-//! `git http-backend`.
+//! Offline forges for the end-to-end tests: a GitHub answering GraphQL in its recorded
+//! shapes, a mocked Forgejo API, and both serving local bare repositories over smart HTTP
+//! through `git http-backend`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,34 @@ impl Recorded {
     }
 }
 
+/// An account or a namespace on a mock forge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    /// `User` or `Organization`, as GitHub's `__typename` says.
+    pub kind: &'static str,
+    pub id: u64,
+    /// GitHub's node id.
+    pub node_id: String,
+}
+
+impl Owner {
+    pub fn user(id: u64, node_id: &str) -> Owner {
+        Owner {
+            kind: "User",
+            id,
+            node_id: node_id.into(),
+        }
+    }
+
+    pub fn organization(id: u64, node_id: &str) -> Owner {
+        Owner {
+            kind: "Organization",
+            id,
+            node_id: node_id.into(),
+        }
+    }
+}
+
 /// What a mock forge shares with its test.
 pub struct Mock {
     /// Where its bare repositories live: `<root>/<owner>/<name>.git`.
@@ -52,12 +81,16 @@ pub struct Mock {
     /// The test's event log, which the API and the destination's hooks append to in turn.
     pub events: PathBuf,
     pub requests: Mutex<Vec<Recorded>>,
-    /// The GraphQL sweep GitHub answers.
-    pub sweep: Mutex<serde_json::Value>,
+    /// Each token the forge takes, and the login of the account it is.
+    pub tokens: Mutex<BTreeMap<String, String>>,
+    /// Every namespace, users and organizations, by login.
+    pub owners: Mutex<BTreeMap<String, Owner>>,
+    /// GitHub: the repositories each login's `repositories` lists by default, those it owns
+    /// and those it collaborates on, as GraphQL nodes.
+    pub repositories: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
     /// Forgejo answers the next repository create with a proxy's HTML page, creating
     /// nothing.
     pub html_once: std::sync::atomic::AtomicBool,
-    token: &'static str,
 }
 
 impl Mock {
@@ -79,8 +112,27 @@ impl Mock {
         writeln!(file, "{line}").unwrap();
     }
 
-    fn authorized(&self, recorded: &Recorded) -> bool {
-        recorded.token().as_deref() == Some(self.token)
+    /// The account the request's token is, if the forge takes the token.
+    fn account(&self, recorded: &Recorded) -> Option<(String, Owner)> {
+        let login = self.tokens.lock().unwrap().get(&recorded.token()?)?.clone();
+        let owner = self.owners.lock().unwrap().get(&login)?.clone();
+        Some((login, owner))
+    }
+
+    fn owner(&self, login: &str) -> Option<Owner> {
+        self.owners.lock().unwrap().get(login).cloned()
+    }
+
+    fn new(root: PathBuf, events: PathBuf) -> Mock {
+        Mock {
+            root,
+            events,
+            requests: Mutex::default(),
+            tokens: Mutex::default(),
+            owners: Mutex::default(),
+            repositories: Mutex::default(),
+            html_once: Default::default(),
+        }
     }
 }
 
@@ -129,20 +181,9 @@ fn json(code: StatusCode, value: serde_json::Value) -> Response {
     response
 }
 
-/// A GitHub: `POST /api/graphql` answers the sweep, every other path is Git.
-pub async fn github(
-    root: PathBuf,
-    events: PathBuf,
-    sweep: serde_json::Value,
-) -> (String, Arc<Mock>) {
-    let mock = Arc::new(Mock {
-        root,
-        events,
-        requests: Mutex::default(),
-        sweep: Mutex::new(sweep),
-        html_once: Default::default(),
-        token: GITHUB_TOKEN,
-    });
+/// A GitHub: `POST /api/graphql` answers the probe and the sweep, every other path is Git.
+pub async fn github(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
+    let mock = Arc::new(Mock::new(root, events));
     let app = Router::new()
         .fallback(github_handler)
         .with_state(mock.clone());
@@ -151,27 +192,92 @@ pub async fn github(
 
 async fn github_handler(State(mock): State<Arc<Mock>>, request: Request) -> Response {
     let recorded = record(&mock, request).await;
-    if !mock.authorized(&recorded) {
+    let Some((viewer, account)) = mock.account(&recorded) else {
         return status(StatusCode::UNAUTHORIZED);
-    }
+    };
     if recorded.path == "/api/graphql" && recorded.method == Method::POST {
-        return json(StatusCode::OK, mock.sweep.lock().unwrap().clone());
+        let body: serde_json::Value = serde_json::from_slice(&recorded.body).unwrap();
+        let query = body["query"].as_str().unwrap();
+        let login = body["variables"]["login"].as_str().unwrap();
+        let answer = if query.starts_with("query Probe") {
+            github_probe(&mock, &viewer, &account, login)
+        } else {
+            github_sweep(&mock, query, login)
+        };
+        return json(StatusCode::OK, answer);
     }
     git_http_backend(&mock.root, &recorded).await
 }
 
-/// A Forgejo: the repository create and edit endpoints, and Git for every other path. A
-/// created repository gets an `update` hook that logs each ref it accepts and refuses
-/// `refs/heads/blocked`.
-pub async fn forgejo(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
-    let mock = Arc::new(Mock {
-        root,
-        events,
-        requests: Mutex::default(),
-        sweep: Mutex::new(serde_json::Value::Null),
-        html_once: Default::default(),
-        token: FORGEJO_TOKEN,
+/// `viewer` and `repositoryOwner(login:)`, which answers `null` for an unknown login.
+fn github_probe(mock: &Mock, viewer: &str, account: &Owner, login: &str) -> serde_json::Value {
+    let owner = mock.owner(login).map(|owner| {
+        serde_json::json!({
+            "__typename": owner.kind,
+            "login": login,
+            "databaseId": owner.id,
+            "id": owner.node_id,
+        })
     });
+    serde_json::json!({
+        "data": {
+            "viewer": { "databaseId": account.id, "login": viewer },
+            "repositoryOwner": owner,
+        }
+    })
+}
+
+/// `organization(login:)` or `user(login:)`, aliased `namespace`. Like GitHub, a namespace's
+/// `repositories` lists those it collaborates on too, unless asked for
+/// `ownerAffiliations: [OWNER]`.
+fn github_sweep(mock: &Mock, query: &str, login: &str) -> serde_json::Value {
+    let kind = if query.contains("namespace: user(login: $login)") {
+        "User"
+    } else if query.contains("namespace: organization(login: $login)") {
+        "Organization"
+    } else {
+        panic!("a sweep over neither a user nor an organization: {query}");
+    };
+    let Some(owner) = mock.owner(login).filter(|owner| owner.kind == kind) else {
+        return serde_json::json!({
+            "data": { "namespace": null },
+            "errors": [{
+                "type": "NOT_FOUND",
+                "path": ["namespace"],
+                "message": format!("Could not resolve to a {kind} with the login of '{login}'."),
+            }],
+        });
+    };
+    let owned_only = query.contains("ownerAffiliations: [OWNER]");
+    let nodes: Vec<_> = mock
+        .repositories
+        .lock()
+        .unwrap()
+        .get(login)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|node| !owned_only || node["owner"]["login"] == login)
+        .collect();
+    serde_json::json!({
+        "data": {
+            "namespace": {
+                "databaseId": owner.id,
+                "id": owner.node_id,
+                "repositories": {
+                    "pageInfo": { "hasNextPage": false, "endCursor": "Y3Vyc29yOjE=" },
+                    "nodes": nodes,
+                },
+            },
+        },
+    })
+}
+
+/// A Forgejo: the account, namespace, repository create and edit endpoints, and Git for
+/// every other path. A created repository gets an `update` hook that logs each ref it
+/// accepts and refuses `refs/heads/blocked`.
+pub async fn forgejo(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
+    let mock = Arc::new(Mock::new(root, events));
     let app = Router::new()
         .fallback(forgejo_handler)
         .with_state(mock.clone());
@@ -180,12 +286,31 @@ pub async fn forgejo(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
 
 async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Response {
     let recorded = record(&mock, request).await;
-    if !mock.authorized(&recorded) {
+    let Some((account, owner)) = mock.account(&recorded) else {
         return status(StatusCode::UNAUTHORIZED);
-    }
+    };
     let path = recorded.path.split('?').next().unwrap_or_default();
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match (&recorded.method, segments.as_slice()) {
+        (&Method::GET, ["api", "v1", "user"]) => json(
+            StatusCode::OK,
+            serde_json::json!({ "id": owner.id, "login": account, "is_admin": account == "root" }),
+        ),
+        (&Method::GET, ["api", "v1", "orgs", org]) => match mock.owner(org) {
+            Some(found) if found.kind == "Organization" => json(
+                StatusCode::OK,
+                serde_json::json!({ "id": found.id, "name": org, "username": org }),
+            ),
+            _ => status(StatusCode::NOT_FOUND),
+        },
+        // An organization is a user here too, as on Forgejo.
+        (&Method::GET, ["api", "v1", "users", login]) => match mock.owner(login) {
+            Some(found) => json(
+                StatusCode::OK,
+                serde_json::json!({ "id": found.id, "login": login }),
+            ),
+            None => status(StatusCode::NOT_FOUND),
+        },
         (&Method::POST, ["api", "v1", "orgs", _, "repos"])
             if mock
                 .html_once
@@ -200,54 +325,10 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             response
         }
         (&Method::POST, ["api", "v1", "orgs", org, "repos"]) => {
-            let option: serde_json::Value = serde_json::from_slice(&recorded.body).unwrap();
-            let name = option["name"].as_str().unwrap().to_string();
-            let repository = mock.root.join(org).join(format!("{name}.git"));
-            if repository.exists() {
-                return json(
-                    StatusCode::CONFLICT,
-                    serde_json::json!({ "message": "taken" }),
-                );
-            }
-            mock.event(&format!("api create {org}/{name}"));
-            let format = option["object_format_name"].as_str().unwrap_or("sha1");
-            sh(
-                &mock.root,
-                &format!(
-                    "git init -q --bare --object-format={format} {org}/{name}.git
-                     cat > {org}/{name}.git/hooks/pre-receive <<'HOOK'
-#!/bin/sh
-# Like Forgejo's branch protection: one hook sees the whole push, and one protected
-# ref refuses all of it.
-echo push >> {pushes}
-while read old new ref; do
-  [ \"$ref\" = refs/heads/blocked ] && refused=1
-done
-[ -z \"$refused\" ]
-HOOK
-                     cat > {org}/{name}.git/hooks/update <<'HOOK'
-#!/bin/sh
-echo \"ref $1 $3\" >> {events}
-HOOK
-                     chmod +x {org}/{name}.git/hooks/pre-receive {org}/{name}.git/hooks/update",
-                    events = mock.events.display(),
-                    pushes = mock.events.with_extension("pushes").display(),
-                ),
-            );
-            json(
-                StatusCode::CREATED,
-                serde_json::json!({
-                    "id": 17,
-                    "name": name,
-                    "full_name": format!("{org}/{name}"),
-                    "owner": { "id": 3, "login": org },
-                    "private": option["private"],
-                    "empty": true,
-                    "object_format_name": format,
-                    // Forgejo's create response can't be trusted for dates.
-                    "created_at": "1970-01-01T00:00:00Z",
-                }),
-            )
+            forgejo_create(&mock, org, &recorded.body)
+        }
+        (&Method::POST, ["api", "v1", "user", "repos"]) => {
+            forgejo_create(&mock, &account, &recorded.body)
         }
         (&Method::PATCH, ["api", "v1", "repos", owner, name]) => {
             mock.event(&format!("api edit {owner}/{name}"));
@@ -265,6 +346,58 @@ HOOK
         (_, ["api", ..]) => status(StatusCode::NOT_FOUND),
         _ => git_http_backend(&mock.root, &recorded).await,
     }
+}
+
+/// Creates a repository of `owner`, with the hooks of [`forgejo`].
+fn forgejo_create(mock: &Mock, owner: &str, body: &[u8]) -> Response {
+    let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let name = option["name"].as_str().unwrap().to_string();
+    let repository = mock.root.join(owner).join(format!("{name}.git"));
+    if repository.exists() {
+        return json(
+            StatusCode::CONFLICT,
+            serde_json::json!({ "message": "taken" }),
+        );
+    }
+    mock.event(&format!("api create {owner}/{name}"));
+    let format = option["object_format_name"].as_str().unwrap_or("sha1");
+    sh(
+        &mock.root,
+        &format!(
+            "git init -q --bare --object-format={format} {owner}/{name}.git
+             cat > {owner}/{name}.git/hooks/pre-receive <<'HOOK'
+#!/bin/sh
+# Like Forgejo's branch protection: one hook sees the whole push, and one protected
+# ref refuses all of it.
+echo push >> {pushes}
+while read old new ref; do
+  [ \"$ref\" = refs/heads/blocked ] && refused=1
+done
+[ -z \"$refused\" ]
+HOOK
+             cat > {owner}/{name}.git/hooks/update <<'HOOK'
+#!/bin/sh
+echo \"ref $1 $3\" >> {events}
+HOOK
+             chmod +x {owner}/{name}.git/hooks/pre-receive {owner}/{name}.git/hooks/update",
+            events = mock.events.display(),
+            pushes = mock.events.with_extension("pushes").display(),
+        ),
+    );
+    json(
+        StatusCode::CREATED,
+        serde_json::json!({
+            "id": 17,
+            "name": name,
+            "full_name": format!("{owner}/{name}"),
+            "owner": { "id": 3, "login": owner },
+            "private": option["private"],
+            "empty": true,
+            "object_format_name": format,
+            // Forgejo's create response can't be trusted for dates.
+            "created_at": "1970-01-01T00:00:00Z",
+        }),
+    )
 }
 
 /// Runs `git http-backend` as a CGI program on one request.

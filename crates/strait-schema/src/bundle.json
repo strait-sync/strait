@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "Account": {
+      "additionalProperties": false,
+      "description": "The account a credential resolves to (ADR 0010).",
+      "properties": {
+        "id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "login": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "login"
+      ],
+      "type": "object"
+    },
     "Action": {
       "description": "What a write does to its object.",
       "enum": [
@@ -37,11 +55,16 @@
     },
     "Detection": {
       "additionalProperties": false,
-      "description": "What `detect` found in one organization.",
+      "description": "What `detect` found in one source namespace: the repositories it owns (ENG-58).",
       "properties": {
         "cursor": {
           "$ref": "#/$defs/Cursor",
           "description": "The cursor to pass to the next `detect`, once the engine has recorded what this one reported."
+        },
+        "namespace_id": {
+          "description": "The namespace's numeric id, as the sweep read it (GH-10).",
+          "minimum": 0,
+          "type": "integer"
         },
         "repositories": {
           "anyOf": [
@@ -59,6 +82,7 @@
         }
       },
       "required": [
+        "namespace_id",
         "cursor"
       ],
       "type": "object"
@@ -108,7 +132,7 @@
     },
     "Known": {
       "additionalProperties": false,
-      "description": "What the engine knows of an organization, passed into `detect`, since a connector never reads the sync state (ENG-16).",
+      "description": "What the engine knows of a source namespace, passed into `detect`, since a connector never reads the sync state (ENG-16).",
       "properties": {
         "counts": {
           "anyOf": [
@@ -199,6 +223,31 @@
         "roles"
       ],
       "type": "object"
+    },
+    "Namespace": {
+      "additionalProperties": false,
+      "description": "A namespace as the configuration names it, with `org` or `user` (CLI-8, CLI-9).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/NamespaceKind"
+        },
+        "login": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "login"
+      ],
+      "type": "object"
+    },
+    "NamespaceKind": {
+      "description": "What holds repositories on a forge: an organization, a GitLab group included, or a user's personal namespace (ADR 0017).",
+      "enum": [
+        "organization",
+        "user"
+      ],
+      "type": "string"
     },
     "ObjectFormat": {
       "description": "A Git object format. Commit ids are identical on every side, so a replica always takes its source's (GIT-25).",
@@ -461,6 +510,49 @@
         }
       ]
     },
+    "Probe": {
+      "additionalProperties": false,
+      "description": "What `probe` found for one credential and one namespace (GH-9, FJ-6). The connector reports; the engine refuses a namespace of another kind than the configured one, and a personal namespace the credential's account isn't.",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/Account"
+        },
+        "namespace": {
+          "$ref": "#/$defs/ProbedNamespace",
+          "description": "The namespace that answers to the configured login, of either kind; absent when none does."
+        }
+      },
+      "required": [
+        "account"
+      ],
+      "type": "object"
+    },
+    "ProbedNamespace": {
+      "additionalProperties": false,
+      "description": "A namespace as its forge answers for it: its kind, current login, numeric id and, on GitHub, node id (ST-20, GH-9, FJ-6).",
+      "properties": {
+        "id": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/NamespaceKind"
+        },
+        "login": {
+          "type": "string"
+        },
+        "node_id": {
+          "description": "GitHub's node id, which still resolves after a rename.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "login",
+        "id"
+      ],
+      "type": "object"
+    },
     "ReplicaKey": {
       "additionalProperties": false,
       "description": "A replica already on the destination, by its native key and its path.",
@@ -525,19 +617,19 @@
         "name": {
           "type": "string"
         },
+        "namespace": {
+          "$ref": "#/$defs/Namespace",
+          "description": "The destination namespace."
+        },
         "object_format": {
           "$ref": "#/$defs/ObjectFormat"
-        },
-        "organization": {
-          "description": "The destination organization.",
-          "type": "string"
         },
         "private": {
           "type": "boolean"
         }
       },
       "required": [
-        "organization",
+        "namespace",
         "name",
         "private",
         "object_format"
@@ -598,7 +690,7 @@
           "$ref": "#/$defs/Origin"
         },
         "owner": {
-          "description": "The login of the organization that owns it.",
+          "description": "The login of the namespace that owns it, an organization or a user.",
           "type": "string"
         },
         "template": {

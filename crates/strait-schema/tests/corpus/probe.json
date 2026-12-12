@@ -1,0 +1,18 @@
+{
+  "type": "Probe",
+  "about": "a credential whose account owns the namespace it probed",
+  "value": {
+    "account": {
+      "id": 583231,
+      "login": "ada"
+    },
+    "namespace": {
+      "kind": "user",
+      "login": "ada",
+      "id": 583231,
+      "node_id": "U_kgDOAAjmPw"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

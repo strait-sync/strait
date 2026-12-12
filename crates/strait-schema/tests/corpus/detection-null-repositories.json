@@ -3,6 +3,7 @@
   "about": "null for the repositories, which reads as none",
   "value": {
     "repositories": null,
+    "namespace_id": 7,
     "cursor": "opaque"
   },
   "validator": "accept",

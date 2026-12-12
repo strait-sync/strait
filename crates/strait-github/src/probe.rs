@@ -1,0 +1,92 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The probe of a source namespace (GH-9): the account the credential resolves to, and the
+//! namespace answering to the configured login with its kind, `databaseId` and node id. One
+//! GraphQL query reads both. The connector reports; the engine refuses.
+
+use serde::Deserialize;
+use serde_json::json;
+use strait_sdk::protocol::{Account, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace};
+
+use crate::client::Client;
+use crate::endpoints::Endpoints;
+use crate::graphql;
+
+/// `repositoryOwner(login:)` answers for a user and an organization alike, so a login
+/// configured as the wrong kind is told apart from one that doesn't resolve.
+const QUERY: &str = r#"query Probe($login: String!) {
+  viewer { databaseId login }
+  repositoryOwner(login: $login) {
+    __typename
+    login
+    ... on User { databaseId id }
+    ... on Organization { databaseId id }
+  }
+}"#;
+
+pub(crate) async fn probe(
+    client: &Client,
+    endpoints: &Endpoints,
+    namespace: &Namespace,
+) -> Result<Probe, Outcome> {
+    let variables = json!({ "login": namespace.login });
+    let body = graphql::execute(client, graphql::request(endpoints, QUERY, variables)).await?;
+    parse(&body)
+}
+
+fn parse(body: &[u8]) -> Result<Probe, Outcome> {
+    // An unknown login answers `null`, with or without a `NOT_FOUND` error: no namespace.
+    let data: Data =
+        graphql::data(body, graphql::NotFound::IsNull)?.ok_or_else(|| graphql::missing("data"))?;
+    let viewer = data.viewer.ok_or_else(|| graphql::missing("viewer"))?;
+    let account = Account {
+        id: viewer
+            .database_id
+            .ok_or_else(|| graphql::missing("viewer.databaseId"))?,
+        login: viewer.login,
+    };
+    let namespace = match data.repository_owner {
+        None => None,
+        Some(owner) => {
+            let kind = match owner.typename.as_str() {
+                "User" => NamespaceKind::User,
+                "Organization" => NamespaceKind::Organization,
+                _ => return Err(graphql::missing("repositoryOwner.__typename")),
+            };
+            Some(ProbedNamespace {
+                kind,
+                login: owner.login,
+                id: owner
+                    .database_id
+                    .ok_or_else(|| graphql::missing("repositoryOwner.databaseId"))?,
+                node_id: owner.id,
+            })
+        }
+    };
+    Ok(Probe { account, namespace })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Data {
+    viewer: Option<Viewer>,
+    repository_owner: Option<Owner>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Viewer {
+    database_id: Option<u64>,
+    login: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Owner {
+    #[serde(rename = "__typename")]
+    typename: String,
+    login: String,
+    database_id: Option<u64>,
+    id: Option<String>,
+}

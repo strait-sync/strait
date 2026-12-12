@@ -8,8 +8,8 @@ use url::Url;
 
 use crate::model::Repository;
 use crate::protocol::{
-    Cursor, Detection, GitRemote, Known, Manifest, Outcome, RepositoryPath, Side, WriteItem,
-    Written,
+    Cursor, Detection, GitRemote, Known, Manifest, Namespace, Outcome, Probe, RepositoryPath, Side,
+    WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -32,14 +32,23 @@ pub trait Connector: Send + Sync {
     /// What the connector declares it can ever do.
     fn manifest(&self) -> Manifest;
 
-    /// Source: what changed in an organization since `cursor` (ADR 0011).
+    /// The account the credential resolves to, and the namespace answering to the
+    /// configured login, of whichever kind it is (GH-9, FJ-6). It reports, and refuses
+    /// nothing: the engine applies the rules.
+    async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
+        let _ = namespace;
+        Err(not_in_role("probe"))
+    }
+
+    /// Source: what changed in a namespace since `cursor`, over the repositories it owns
+    /// (ADR 0011, ENG-58).
     async fn detect(
         &self,
-        organization: &str,
+        namespace: &Namespace,
         cursor: Option<&Cursor>,
         known: &Known,
     ) -> Result<Detection, Outcome> {
-        let _ = (organization, cursor, known);
+        let _ = (namespace, cursor, known);
         Err(not_in_role("detect"))
     }
 

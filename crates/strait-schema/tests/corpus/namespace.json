@@ -1,0 +1,10 @@
+{
+  "type": "Namespace",
+  "about": "a namespace as the configuration names it",
+  "value": {
+    "kind": "organization",
+    "login": "acme"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

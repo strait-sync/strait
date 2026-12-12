@@ -1,0 +1,94 @@
+{
+  "data": {
+    "namespace": {
+      "databaseId": 583231,
+      "id": "U_kgDOAAjmPw",
+      "repositories": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "Y3Vyc29yOjE="
+        },
+        "nodes": [
+          {
+            "databaseId": 5151,
+            "name": "dotfiles",
+            "owner": {
+              "login": "ada",
+              "id": "U_kgDOAAjmPw"
+            },
+            "isArchived": false,
+            "visibility": "PUBLIC",
+            "pushedAt": "2026-11-30T09:00:00Z",
+            "createdAt": "2025-01-02T03:04:05Z",
+            "defaultBranchRef": {
+              "name": "main"
+            },
+            "description": null,
+            "homepageUrl": "https://gadgets.example",
+            "isFork": true,
+            "isTemplate": false,
+            "parent": null,
+            "hasIssuesEnabled": false,
+            "hasWikiEnabled": true,
+            "hasProjectsEnabled": false,
+            "hasDiscussionsEnabled": true,
+            "repositoryTopics": {
+              "nodes": []
+            },
+            "issues": {
+              "totalCount": 0,
+              "nodes": []
+            },
+            "milestones": {
+              "totalCount": 0,
+              "nodes": []
+            },
+            "labels": {
+              "totalCount": 0,
+              "nodes": []
+            }
+          },
+          {
+            "databaseId": 6161,
+            "name": "bobs-project",
+            "owner": {
+              "login": "bob",
+              "id": "U_kgDOAAk2Yg"
+            },
+            "isArchived": false,
+            "visibility": "PUBLIC",
+            "pushedAt": "2026-11-30T09:00:00Z",
+            "createdAt": "2025-01-02T03:04:05Z",
+            "defaultBranchRef": {
+              "name": "main"
+            },
+            "description": null,
+            "homepageUrl": "https://gadgets.example",
+            "isFork": true,
+            "isTemplate": false,
+            "parent": null,
+            "hasIssuesEnabled": false,
+            "hasWikiEnabled": true,
+            "hasProjectsEnabled": false,
+            "hasDiscussionsEnabled": true,
+            "repositoryTopics": {
+              "nodes": []
+            },
+            "issues": {
+              "totalCount": 0,
+              "nodes": []
+            },
+            "milestones": {
+              "totalCount": 0,
+              "nodes": []
+            },
+            "labels": {
+              "totalCount": 0,
+              "nodes": []
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -4,20 +4,25 @@
 //! Strait's Forgejo destination connector, a core connector.
 //!
 //! It uses `forgejo-api`'s types only, since its client builds its own HTTP client and
-//! keeps its endpoints private: the endpoint layer here builds each request and the
-//! engine's transport sends it (FJ-1).
+//! keeps its endpoints private: the endpoint layer here builds each request from a closed
+//! list of routes (FJ-41) and the engine's transport sends it (FJ-1).
 
 mod endpoints;
 mod outcome;
+mod probe;
 mod write;
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use http::Request;
 use strait_sdk::protocol::{
-    CredentialKind, GitRemote, Manifest, Outcome, Presentation, RepositoryPath, Role, Side,
-    WriteItem, Written,
+    CredentialKind, GitRemote, Manifest, Namespace, Outcome, Presentation, Probe, RepositoryPath,
+    Role, Side, Unreadable, WriteItem, Written,
 };
-use strait_sdk::transport::{Bucket, HttpService};
+use strait_sdk::transport::{Bucket, HttpService, send};
 use strait_sdk::{Connector, ConnectorContext};
+
+pub use endpoints::{ROUTES, Template, route_of};
 
 use endpoints::Endpoints;
 
@@ -29,8 +34,9 @@ pub const API: Bucket = Bucket("api");
 /// Forgejo's Git and LFS bucket (FJ-4).
 pub const GIT: Bucket = Bucket("git");
 
-/// What the Forgejo connector declares it can ever do. One credential kind: an access token
-/// of a dedicated user, in the `Authorization` header (FJ-3).
+/// What the Forgejo connector declares it can ever do. One credential kind: an access token,
+/// of a dedicated user for an organization or of its owner for a personal namespace, in the
+/// `Authorization` header (FJ-3).
 pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
@@ -64,6 +70,10 @@ impl Connector for Forgejo {
         manifest()
     }
 
+    async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
+        probe::probe(&self.transport, &self.endpoints, namespace).await
+    }
+
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         let mut results = Vec::with_capacity(batch.len());
         for item in batch {
@@ -85,6 +95,32 @@ impl Connector for Forgejo {
             presentation: Presentation::Basic("strait".into()),
         })
     }
+}
+
+/// Sends a request; any 2xx is success.
+async fn call(transport: &HttpService, request: Request<Bytes>) -> Result<Bytes, Outcome> {
+    let response = send(transport, request).await?;
+    if response.status().is_success() {
+        Ok(response.into_body())
+    } else {
+        Err(outcome::from_status(response.status(), response.headers()))
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(body: Bytes) -> Result<T, Outcome> {
+    serde_json::from_slice(&body).map_err(|error| {
+        // Where, never serde's message, which quotes the forge's values (ADR 0016).
+        Outcome::from(Unreadable::Body {
+            line: error.line() as u64,
+            column: error.column() as u64,
+        })
+    })
+}
+
+fn missing(field: &'static str) -> Outcome {
+    Outcome::from(Unreadable::MissingField {
+        field: field.to_string(),
+    })
 }
 
 #[cfg(test)]
