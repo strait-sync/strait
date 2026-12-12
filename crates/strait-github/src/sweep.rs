@@ -15,7 +15,7 @@ use serde_json::json;
 use strait_sdk::model::{Features, ObjectFormat, ObjectKind, Origin, Repository, Visibility};
 use strait_sdk::protocol::Outcome;
 
-use crate::client::{Client, GRAPHQL};
+use crate::client::{self, Client, GRAPHQL};
 use crate::endpoints::Endpoints;
 use crate::outcome;
 
@@ -125,7 +125,7 @@ async fn page(
         .octocrab
         .execute(request(endpoints, organization, after))
         .await
-        .map_err(|_| Outcome::Unavailable)?;
+        .map_err(client::outcome_of)?;
     let (parts, body) = response.into_parts();
     if !parts.status.is_success() {
         return Err(outcome::from_status(parts.status, &parts.headers));
@@ -133,7 +133,9 @@ async fn page(
     let body = body
         .collect()
         .await
-        .map_err(|_| Outcome::Unavailable)?
+        .map_err(|_| Outcome::ProtocolError {
+            detail: "a sweep response's body can't be read".into(),
+        })?
         .to_bytes();
     parse_page(&body)
 }

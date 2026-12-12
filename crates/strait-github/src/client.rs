@@ -17,7 +17,8 @@ use http::{HeaderValue, Request, Response, Uri};
 use http_body_util::{BodyExt, Full};
 use octocrab::OctoBody;
 use octocrab::{AuthState, Octocrab, OctocrabBuilder};
-use strait_sdk::transport::{Bucket, HttpService};
+use strait_sdk::protocol::Outcome;
+use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use tower::{BoxError, Service, ServiceExt};
 use url::Url;
 
@@ -109,5 +110,18 @@ impl Service<Request<OctoBody>> for EngineService {
             let response = transport.oneshot(Request::from_parts(parts, body)).await?;
             Ok(response.map(Full::new))
         })
+    }
+}
+
+/// The outcome of a request octocrab couldn't complete: the engine's, when its transport
+/// refused or failed it, so that `unavailable` stays the engine's to assign (PROTO-27).
+pub(crate) fn outcome_of(error: octocrab::Error) -> Outcome {
+    if let octocrab::Error::Service { source, .. } = &error
+        && let Some(transport) = source.downcast_ref::<TransportError>()
+    {
+        return Outcome::from(transport.clone());
+    }
+    Outcome::ProtocolError {
+        detail: "octocrab couldn't complete a request".into(),
     }
 }

@@ -241,7 +241,6 @@ async fn statuses_map_to_outcomes() {
         ),
         (StatusCode::UNAUTHORIZED, Outcome::NoAccess),
         (StatusCode::NOT_FOUND, Outcome::NotFound),
-        (StatusCode::SERVICE_UNAVAILABLE, Outcome::Unavailable),
     ];
     for (status, expected) in cases {
         let replay = Replay::new([respond(status, serde_json::json!({}))]);

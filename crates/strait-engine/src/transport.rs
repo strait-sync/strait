@@ -170,6 +170,10 @@ impl Transport {
         })?;
         let status = response.status();
         tracing::trace!(%method, %host, bucket = bucket.0, status = status.as_u16(), "request sent");
+        // The engine assigns `unavailable` to every 5xx, before a connector sees it (ADR 0015).
+        if status.is_server_error() {
+            return Err(TransportError::Unavailable);
+        }
         for header in ["deprecation", "sunset"] {
             if response.headers().contains_key(header) {
                 tracing::warn!(%host, header, "the forge announces a deprecation");
@@ -220,6 +224,7 @@ mod tests {
                 match request.uri().path() {
                     "/not-modified" => StatusCode::NOT_MODIFIED,
                     "/slow-down" => StatusCode::TOO_MANY_REQUESTS,
+                    "/down" => StatusCode::BAD_GATEWAY,
                     _ => StatusCode::OK,
                 }
             }
@@ -345,6 +350,22 @@ mod tests {
         .unwrap();
         assert_eq!(response.status(), 429);
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_5xx_is_unavailable_and_still_counted() {
+        let (url, seen) = server().await;
+        let counts = Counts::default();
+        let service = transport(&url, Presentation::Bearer, counts.clone());
+        let error = send(
+            &service,
+            request(&url.join("down").unwrap(), Some(Bucket("api"))),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, TransportError::Unavailable);
+        assert_eq!(seen.lock().unwrap().len(), 1, "sent once, not retried");
+        assert_eq!(counts.get("api"), 1);
     }
 
     #[tokio::test]

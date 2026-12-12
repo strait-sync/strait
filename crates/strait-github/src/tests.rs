@@ -262,8 +262,9 @@ async fn a_429_is_sent_once_and_reported_rate_limited() {
 }
 
 #[tokio::test]
-async fn a_server_error_is_unavailable() {
-    let replay = Replay::new([status(StatusCode::BAD_GATEWAY)]);
+async fn the_engines_unavailable_reaches_the_engine_unchanged() {
+    // The replay has no answer, so its transport fails as the engine's does on a 5xx.
+    let replay = Replay::new([]);
     let github = connector(&replay, "https://github.com");
     let outcome = github
         .detect("acme", None, &Known::default())

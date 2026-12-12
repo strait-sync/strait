@@ -8,8 +8,8 @@ use std::time::Duration;
 use http::{HeaderMap, StatusCode};
 use strait_sdk::protocol::Outcome;
 
-/// The outcome a non-success response stands for. A `5xx` is `unavailable`, which the
-/// engine assigns (PROTO-25).
+/// The outcome a non-success response stands for. A `5xx` never reaches the connector:
+/// the engine assigns it `unavailable` (PROTO-27).
 pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
     let retry_after = headers
         .get(http::header::RETRY_AFTER)
@@ -26,7 +26,6 @@ pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Outcome::NoAccess,
         StatusCode::NOT_FOUND | StatusCode::GONE => Outcome::NotFound,
-        status if status.is_server_error() => Outcome::Unavailable,
         status => Outcome::ProtocolError {
             detail: format!("unexpected status {}", status.as_u16()),
         },
