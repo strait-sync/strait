@@ -4,6 +4,10 @@
 # The three versioned surfaces (PROTO-4). They share this source tree, not a version: each
 # has its own semver, so a change to one never breaks the clients of another. Every schema
 # file belongs to exactly one surface. A minor version adds, a major version breaks.
+#
+# Before 1.0, Cargo's convention (ADR 0012): a minor version may break compatibility and a
+# patch version only adds. No plugin exists yet, so such a break reaches no one outside this
+# repository.
 
 [model]
 version = "0.1.1"
