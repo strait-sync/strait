@@ -2,6 +2,7 @@
 
 ## Repo rules
 
+- Work on a branch named after its ticket, `<number>-<slug>` (for example `8-tracer-branches-and-tags-to-forgejo`). Never commit to `main`.
 - Commits follow Conventional Commits and are signed off for the DCO: `git commit -s` ([ADR 0001](docs/adr/0001-licence-split-and-dco.md)).
 - Every source file starts with an SPDX licence header matching its crate's licence. Crates take `Apache-2.0` or `AGPL-3.0-or-later` by role ([spec README](docs/spec/README.md), [ADR 0001](docs/adr/0001-licence-split-and-dco.md#the-rule)).
 - Where the spec and an ADR disagree, the ADR is right. Stop and flag the conflict; don't pick one silently.
