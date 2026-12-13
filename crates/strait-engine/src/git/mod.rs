@@ -22,7 +22,7 @@ use url::Url;
 
 use crate::secret::Secret;
 use crate::store::Refs;
-use crate::{Error, USER_AGENT};
+use crate::{Error, GitError, USER_AGENT};
 
 use output::{complaint, parse_push, parse_refs, parse_version};
 
@@ -125,16 +125,18 @@ impl Git {
 
     /// Runs `command` and returns its stdout, or an error naming `what` with Git's own
     /// complaint (see `complaint`).
-    async fn run(&self, mut command: Command, what: &str) -> Result<String, Error> {
+    async fn run(&self, mut command: Command, what: &'static str) -> Result<String, Error> {
         let output = command
             .output()
             .await
             .map_err(Error::io(format!("running git to {what}")))?;
         if !output.status.success() {
-            return Err(Error::Git(format!("{what}: {}", complaint(&output.stderr))));
+            return Err(Error::Git(GitError::Failed {
+                what,
+                complaint: complaint(&output.stderr),
+            }));
         }
-        String::from_utf8(output.stdout)
-            .map_err(|_| Error::Git(format!("{what}: the output isn't UTF-8")))
+        String::from_utf8(output.stdout).map_err(|_| Error::Git(GitError::NotUtf8 { what }))
     }
 
     /// Refuses a Git older than 2.41.
@@ -143,14 +145,12 @@ impl Git {
         command.arg("--version");
         let output = self.run(command, "read its version").await?;
         let version = parse_version(&output)
-            .ok_or_else(|| Error::Git(format!("an unknown version: {}", output.trim())))?;
+            .ok_or_else(|| Error::Git(GitError::UnknownVersion(output.trim().to_string())))?;
         if version < MINIMUM_VERSION {
-            return Err(Error::Git(format!(
-                "Strait needs git {}.{} or later, found {}",
-                MINIMUM_VERSION.0,
-                MINIMUM_VERSION.1,
-                output.trim()
-            )));
+            return Err(Error::Git(GitError::TooOld {
+                needs: MINIMUM_VERSION,
+                found: output.trim().to_string(),
+            }));
         }
         Ok(())
     }
@@ -247,10 +247,10 @@ impl Git {
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => Err(Error::Git(format!(
-                "compare two commits: {}",
-                complaint(&output.stderr)
-            ))),
+            _ => Err(Error::Git(GitError::Failed {
+                what: "compare two commits",
+                complaint: complaint(&output.stderr),
+            })),
         }
     }
 
@@ -325,15 +325,19 @@ impl Git {
             .map_err(Error::io("running git to measure a repository"))?;
         let _ = writer.await;
         if !output.status.success() {
-            return Err(Error::Git(format!(
-                "measure a repository: {}",
-                complaint(&output.stderr)
-            )));
+            return Err(Error::Git(GitError::Failed {
+                what: "measure a repository",
+                complaint: complaint(&output.stderr),
+            }));
         }
         String::from_utf8_lossy(&output.stdout)
             .trim()
             .parse()
-            .map_err(|_| Error::Git("measure a repository: an unexpected answer".into()))
+            .map_err(|_| {
+                Error::Git(GitError::UnexpectedAnswer {
+                    what: "measure a repository",
+                })
+            })
     }
 
     /// The refs under `prefix` in a local repository.
@@ -426,7 +430,7 @@ impl Git {
             .await
             .map_err(Error::io("running git to write the empty tree"))?;
         if !output.status.success() {
-            return Err(Error::Git("write the empty tree".into()));
+            return Err(Error::Git(GitError::EmptyTree));
         }
         let tree = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
@@ -529,7 +533,10 @@ impl Git {
             .map_err(Error::io("running git to push"))?;
         let reported = parse_push(&String::from_utf8_lossy(&output.stdout));
         if reported.is_empty() {
-            return Err(Error::Git(format!("push: {}", complaint(&output.stderr))));
+            return Err(Error::Git(GitError::Failed {
+                what: "push",
+                complaint: complaint(&output.stderr),
+            }));
         }
         Ok(reported)
     }

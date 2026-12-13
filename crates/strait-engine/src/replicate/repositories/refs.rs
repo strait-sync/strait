@@ -11,12 +11,12 @@ use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Side, Swept};
 
 use super::copy_of;
-use crate::Error;
 use crate::git::{MARKER_REF, Pushed, RefUpdate};
 use crate::render::marker;
 use crate::replicate::{Destination, Run};
 use crate::store::{Refs, Replica, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
+use crate::{Error, GitError};
 
 impl Run<'_> {
     /// Pushes `refs/strait/replica` before the settings and any other ref (GIT-20).
@@ -50,16 +50,13 @@ impl Run<'_> {
                     .record_push(origin, &destination.id, MARKER_REF, Some(&commit))?;
                 Ok(())
             }
-            Pushed::Stale => Err(Error::Git(
-                "the replica holds another repository marker than this repository's".into(),
-            )),
+            Pushed::Stale => Err(Error::Git(GitError::MarkerOfAnother)),
             Pushed::Refused(why) => {
                 self.store
                     .clear_intent(origin, &destination.id, MARKER_REF)?;
-                Err(Error::Git(format!(
-                    "the repository marker was refused: {}",
-                    summary(why)
-                )))
+                Err(Error::Git(GitError::MarkerRefused {
+                    summary: summary(why).to_string(),
+                }))
             }
         }
     }

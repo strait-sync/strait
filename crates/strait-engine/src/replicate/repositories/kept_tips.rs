@@ -14,11 +14,11 @@ use strait_sdk::model::Origin;
 use strait_sdk::protocol::Side;
 
 use super::{LS_REMOTE_INTERVAL, tracked};
-use crate::Error;
 use crate::config::KeepTips;
 use crate::git::{Pushed, RefUpdate};
 use crate::replicate::{Destination, Run};
 use crate::store::{DestinationId, Refs, Replica, RepositoryStore};
+use crate::{Error, GitError};
 
 impl Destination {
     /// How long a kept tip of `kind` stays on this destination's replicas.
@@ -70,9 +70,9 @@ impl Run<'_> {
         drop(remote);
         self.git.set_ref(cache, INCOMING_REF, None).await?;
         if fetched != tip {
-            return Err(Error::Git(format!(
-                "{name} moved on the replica while its tip was being kept"
-            )));
+            return Err(Error::Git(GitError::TipMoved {
+                name: name.to_string(),
+            }));
         }
         let at = stamp(self.clock.now());
         let kept = format!("{prefix}{at}");
@@ -90,7 +90,7 @@ impl Run<'_> {
                 let in_cache = format!("{cache_prefix}{at}");
                 self.git.set_ref(cache, &in_cache, Some(tip)).await
             }
-            Pushed::Stale => Err(Error::Git(format!("{kept} already exists on the replica"))),
+            Pushed::Stale => Err(Error::Git(GitError::KeptTipExists { kept })),
         }
     }
 

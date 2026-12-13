@@ -23,7 +23,7 @@ mod store;
 pub mod sync_log;
 
 pub use data_dir::DataDir;
-pub use error::Error;
+pub use error::{Error, GitError};
 pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};
 pub use replicate::{Report, run_once};
