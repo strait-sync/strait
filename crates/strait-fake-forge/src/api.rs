@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The fake forge's REST API: its routes and the JSON each one takes and answers. A real
+//! forge's API is its own; this one is small on purpose, so the connector shows the
+//! protocol and not a forge's quirks.
+//!
+//! Every API request carries `Authorization: Bearer <token>`, and Git over HTTP takes the
+//! token as the password of basic auth, under any username.
+//!
+//! | Route | Answers |
+//! |---|---|
+//! | `GET /api/account` | the token's [`Account`] |
+//! | `GET /api/namespaces/{login}` | the [`Namespace`] answering to `login`, or `404` |
+//! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
+//! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
+//! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`] |
+//! | `/git/{owner}/{name}.git/…` | Git's smart HTTP |
+//! | `/{owner}/{name}` | a repository's page, never served |
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use strait_sdk::model::{ObjectFormat, Visibility};
+use strait_sdk::protocol::NamespaceKind;
+
+/// The account a token is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: u64,
+    pub login: String,
+}
+
+/// An organization or a user's personal namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Namespace {
+    pub kind: NamespaceKind,
+    pub id: u64,
+    pub login: String,
+}
+
+/// One repository, as the forge holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repository {
+    pub id: u64,
+    pub owner: String,
+    pub name: String,
+    pub visibility: Visibility,
+    pub archived: bool,
+    pub object_format: ObjectFormat,
+    pub default_branch: Option<String>,
+    pub description: Option<String>,
+    pub created_at: Timestamp,
+    /// The last push, or none for a repository never pushed to.
+    pub pushed_at: Option<Timestamp>,
+    /// Every feature but the code switched off.
+    pub features_off: bool,
+    pub website: Option<String>,
+}
+
+/// The repositories a namespace owns, with the namespace they were listed for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repositories {
+    pub namespace: Namespace,
+    pub repositories: Vec<Repository>,
+}
+
+/// A repository to create: empty, in the given object format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateRepository {
+    pub name: String,
+    pub private: bool,
+    pub object_format: ObjectFormat,
+    pub default_branch: Option<String>,
+}
+
+/// The settings to change; a field left out is left alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRepository {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub features_off: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+}

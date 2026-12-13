@@ -2503,6 +2503,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "strait-engine",
+ "strait-fake-forge",
  "strait-forgejo",
  "strait-github",
  "tempfile",
@@ -2525,6 +2526,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "serde",
+ "strait-fake-forge",
  "strait-sdk",
  "tempfile",
  "thiserror",
@@ -2532,6 +2534,26 @@ dependencies = [
  "toml",
  "tower",
  "tracing",
+ "url",
+]
+
+[[package]]
+name = "strait-fake-forge"
+version = "0.0.2"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "strait-fake-forge",
+ "strait-sdk",
+ "tempfile",
+ "tokio",
+ "tower",
  "url",
 ]
 

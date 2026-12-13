@@ -1,0 +1,609 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The fake forge: namespaces and repositories in memory, each repository's Git side a
+//! local bare repository under one root directory, `<root>/<owner>/<name>.git`.
+//!
+//! A test builds the forge, reaches it in process through [`Forge::transport`] or on the
+//! loopback interface through [`Forge::serve`], and inspects what it holds and the requests
+//! it received. Time on the forge moves only through [`Forge::set_now`].
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::Json;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path as Segments, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch};
+use base64::Engine as _;
+use bytes::Bytes;
+use jiff::Timestamp;
+use strait_sdk::model::{ObjectFormat, Visibility};
+use strait_sdk::protocol::NamespaceKind;
+use strait_sdk::transport::{Bucket, HttpService, TransportError};
+use tokio::io::AsyncWriteExt;
+use tower::ServiceExt;
+use tower::util::BoxCloneSyncService;
+use url::Url;
+
+use crate::api;
+
+/// The forge's URL when it is reached in process: nothing ever resolves it.
+const IN_PROCESS: &str = "http://fake-forge.invalid/";
+
+/// The forge's time until a test sets it.
+const EPOCH: Timestamp = Timestamp::constant(1_767_225_600, 0); // 2026-01-01T00:00:00Z
+
+/// One request the forge received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub method: Method,
+    /// The path and query, as sent.
+    pub path: String,
+    /// The token the request presented, bearer or basic.
+    pub token: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+/// A fake forge. Clones share one forge.
+#[derive(Clone)]
+pub struct Forge {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    root: PathBuf,
+    url: Url,
+    state: Mutex<ForgeState>,
+}
+
+struct ForgeState {
+    now: Timestamp,
+    next_id: u64,
+    namespaces: BTreeMap<String, (NamespaceKind, u64)>,
+    /// Each token, and the login of the user it is.
+    tokens: BTreeMap<String, String>,
+    repositories: BTreeMap<(String, String), api::Repository>,
+    requests: Vec<Recorded>,
+}
+
+impl Forge {
+    /// A forge reached in process only, its repositories under `root`.
+    pub fn new(root: impl Into<PathBuf>) -> Forge {
+        Forge::at(root.into(), Url::parse(IN_PROCESS).unwrap())
+    }
+
+    /// A forge served on the loopback interface, its repositories under `root`. Needs a
+    /// Tokio runtime, which serves it until the runtime stops.
+    pub async fn serve(root: impl Into<PathBuf>) -> Forge {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port is free");
+        let address = listener.local_addr().unwrap();
+        let forge = Forge::at(
+            root.into(),
+            Url::parse(&format!("http://{address}/")).unwrap(),
+        );
+        let router = forge.router();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        forge
+    }
+
+    fn at(root: PathBuf, url: Url) -> Forge {
+        Forge {
+            shared: Arc::new(Shared {
+                root,
+                url,
+                state: Mutex::new(ForgeState {
+                    now: EPOCH,
+                    next_id: 1,
+                    namespaces: BTreeMap::new(),
+                    tokens: BTreeMap::new(),
+                    repositories: BTreeMap::new(),
+                    requests: Vec::new(),
+                }),
+            }),
+        }
+    }
+
+    /// The forge's base URL, the instance URL a configuration gives it.
+    pub fn url(&self) -> &Url {
+        &self.shared.url
+    }
+
+    /// A stand-in for the engine's transport that reaches this forge in process: it refuses
+    /// a request naming no bucket of the example connector's manifest, presents `token` as
+    /// a bearer, and answers a `5xx` as `unavailable`, as the engine does.
+    pub fn transport(&self, token: &str) -> HttpService {
+        let router = self.router();
+        let authorization = format!("Bearer {token}");
+        BoxCloneSyncService::new(tower::service_fn(move |request: http::Request<Bytes>| {
+            let router = router.clone();
+            let authorization = authorization.clone();
+            async move {
+                let bucket = request
+                    .extensions()
+                    .get::<Bucket>()
+                    .copied()
+                    .ok_or(TransportError::NoBucket)?;
+                if !crate::manifest()
+                    .buckets
+                    .iter()
+                    .any(|name| name == bucket.0)
+                {
+                    return Err(TransportError::Invalid(format!(
+                        "the bucket {:?} isn't in the manifest",
+                        bucket.0
+                    )));
+                }
+                let (mut parts, body) = request.into_parts();
+                parts.headers.insert(
+                    http::header::AUTHORIZATION,
+                    authorization.parse().expect("a token is a header value"),
+                );
+                let response = router
+                    .oneshot(http::Request::from_parts(parts, Body::from(body)))
+                    .await
+                    .unwrap_or_else(|never| match never {});
+                if response.status().is_server_error() {
+                    return Err(TransportError::Unavailable);
+                }
+                let (parts, body) = response.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX)
+                    .await
+                    .map_err(|_| TransportError::Unavailable)?;
+                Ok(http::Response::from_parts(parts, body))
+            }
+        }))
+    }
+
+    /// Adds an organization, and returns its id.
+    pub fn organization(&self, login: &str) -> u64 {
+        self.namespace(login, NamespaceKind::Organization)
+    }
+
+    /// Adds a user, whose token is `token`, and returns its id.
+    pub fn user(&self, login: &str, token: &str) -> u64 {
+        let id = self.namespace(login, NamespaceKind::User);
+        self.state()
+            .tokens
+            .insert(token.to_string(), login.to_string());
+        id
+    }
+
+    fn namespace(&self, login: &str, kind: NamespaceKind) -> u64 {
+        let mut state = self.state();
+        let id = state.next_id();
+        let previous = state.namespaces.insert(login.to_string(), (kind, id));
+        assert!(previous.is_none(), "the forge already has {login:?}");
+        id
+    }
+
+    /// The id of the namespace `login`.
+    pub fn id(&self, login: &str) -> u64 {
+        self.state().namespaces[login].1
+    }
+
+    /// Adds an empty public repository of `owner`, never pushed to, with `main` as its
+    /// default branch, and returns its bare repository's path, which a test may fill.
+    pub fn repository(&self, owner: &str, name: &str) -> PathBuf {
+        let create = api::CreateRepository {
+            name: name.to_string(),
+            private: false,
+            object_format: ObjectFormat::Sha1,
+            default_branch: Some("main".into()),
+        };
+        self.create(owner, &create)
+            .unwrap_or_else(|status| panic!("{owner}/{name} wasn't created: {status}"));
+        self.path(owner, name)
+    }
+
+    /// Records a push to `owner/name` at the forge's time, as a test that changed the bare
+    /// repository's refs directly tells the forge.
+    pub fn pushed(&self, owner: &str, name: &str) {
+        let mut state = self.state();
+        let now = state.now;
+        let repository = state
+            .repositories
+            .get_mut(&(owner.to_string(), name.to_string()))
+            .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
+        repository.pushed_at = Some(now);
+    }
+
+    /// Sets the forge's time, which dates the repositories it creates and the pushes it
+    /// receives.
+    pub fn set_now(&self, now: Timestamp) {
+        self.state().now = now;
+    }
+
+    /// The repository `owner/name`, as the forge holds it.
+    pub fn get(&self, owner: &str, name: &str) -> Option<api::Repository> {
+        self.state()
+            .repositories
+            .get(&(owner.to_string(), name.to_string()))
+            .cloned()
+    }
+
+    /// Where the bare repository of `owner/name` is, or would be.
+    pub fn path(&self, owner: &str, name: &str) -> PathBuf {
+        self.shared.root.join(owner).join(format!("{name}.git"))
+    }
+
+    /// Every request the forge received, in order.
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.state().requests.clone()
+    }
+
+    fn state(&self) -> MutexGuard<'_, ForgeState> {
+        self.shared.state.lock().unwrap()
+    }
+
+    /// The account a token is.
+    fn account(&self, token: Option<&str>) -> Option<api::Account> {
+        let state = self.state();
+        let login = state.tokens.get(token?)?;
+        Some(api::Account {
+            id: state.namespaces[login].1,
+            login: login.clone(),
+        })
+    }
+
+    /// Creates a repository, its bare repository first.
+    fn create(
+        &self,
+        owner: &str,
+        create: &api::CreateRepository,
+    ) -> Result<api::Repository, StatusCode> {
+        if !valid_name(&create.name) {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let key = (owner.to_string(), create.name.clone());
+        let mut state = self.state();
+        if !state.namespaces.contains_key(owner) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if state.repositories.contains_key(&key) {
+            return Err(StatusCode::CONFLICT);
+        }
+        let path = self.path(owner, &create.name);
+        let branch = create.default_branch.as_deref().unwrap_or("main");
+        let output = std::process::Command::new("git")
+            .args(["init", "--quiet", "--bare"])
+            .arg(format!("--object-format={}", create.object_format.as_str()))
+            .arg(format!("--initial-branch={branch}"))
+            .arg(&path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !output.status.success() {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        let repository = api::Repository {
+            id: state.next_id(),
+            owner: owner.to_string(),
+            name: create.name.clone(),
+            visibility: if create.private {
+                Visibility::Private
+            } else {
+                Visibility::Public
+            },
+            archived: false,
+            object_format: create.object_format,
+            default_branch: Some(branch.to_string()),
+            description: None,
+            created_at: state.now,
+            pushed_at: None,
+            features_off: false,
+            website: None,
+        };
+        state.repositories.insert(key, repository.clone());
+        Ok(repository)
+    }
+
+    fn router(&self) -> Router {
+        Router::new()
+            .route("/api/account", get(account))
+            .route("/api/namespaces/{login}", get(namespace))
+            .route(
+                "/api/namespaces/{login}/repositories",
+                get(repositories).post(create),
+            )
+            .route("/api/repositories/{owner}/{name}", patch(edit))
+            .fallback(git)
+            .layer(middleware::from_fn_with_state(self.clone(), record))
+            .with_state(self.clone())
+    }
+}
+
+impl ForgeState {
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn namespace(&self, login: &str) -> Option<api::Namespace> {
+        let (kind, id) = *self.namespaces.get(login)?;
+        Some(api::Namespace {
+            kind,
+            id,
+            login: login.to_string(),
+        })
+    }
+}
+
+/// A name the forge takes: letters, digits, `.`, `-` and `_`, never `.` or `..` alone, and
+/// not ending in `.git`.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.ends_with(".git")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// The token a request presents: a bearer, or the password of basic auth.
+fn token(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
+    if let Some(token) = value.strip_prefix("Bearer ") {
+        return Some(token.to_string());
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(value.strip_prefix("Basic ")?)
+        .ok()?;
+    let decoded = String::from_utf8(decoded).ok()?;
+    Some(decoded.split_once(':')?.1.to_string())
+}
+
+async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Response {
+    let recorded = Recorded {
+        method: request.method().clone(),
+        path: request
+            .uri()
+            .path_and_query()
+            .map(|path| path.to_string())
+            .unwrap_or_default(),
+        token: token(request.headers()),
+        user_agent: request
+            .headers()
+            .get(http::header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string),
+    };
+    forge.state().requests.push(recorded);
+    next.run(request).await
+}
+
+/// The account the request's token is, or `401`.
+fn authenticated(forge: &Forge, headers: &HeaderMap) -> Result<api::Account, Response> {
+    forge
+        .account(token(headers).as_deref())
+        .ok_or_else(unauthorized)
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(http::header::WWW_AUTHENTICATE, "Basic realm=\"fake forge\"")],
+    )
+        .into_response()
+}
+
+async fn account(State(forge): State<Forge>, headers: HeaderMap) -> Response {
+    match authenticated(&forge, &headers) {
+        Ok(account) => Json(account).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn namespace(
+    State(forge): State<Forge>,
+    Segments(login): Segments<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    match forge.state().namespace(&login) {
+        Some(namespace) => Json(namespace).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn repositories(
+    State(forge): State<Forge>,
+    Segments(login): Segments<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    let state = forge.state();
+    let Some(namespace) = state.namespace(&login) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let repositories = state
+        .repositories
+        .values()
+        .filter(|repository| repository.owner == login)
+        .cloned()
+        .collect();
+    Json(api::Repositories {
+        namespace,
+        repositories,
+    })
+    .into_response()
+}
+
+/// Creates a repository. Any account may create one in an organization; a user's
+/// personal namespace takes only that user's own.
+async fn create(
+    State(forge): State<Forge>,
+    Segments(login): Segments<String>,
+    headers: HeaderMap,
+    Json(create): Json<api::CreateRepository>,
+) -> Response {
+    let account = match authenticated(&forge, &headers) {
+        Ok(account) => account,
+        Err(response) => return response,
+    };
+    let Some(namespace) = forge.state().namespace(&login) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if namespace.kind == NamespaceKind::User && namespace.id != account.id {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match forge.create(&login, &create) {
+        Ok(repository) => (StatusCode::CREATED, Json(repository)).into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+async fn edit(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+    Json(edit): Json<api::EditRepository>,
+) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    let mut state = forge.state();
+    let Some(repository) = state.repositories.get_mut(&(owner, name)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Some(features_off) = edit.features_off {
+        repository.features_off = features_off;
+    }
+    if let Some(website) = edit.website {
+        repository.website = Some(website);
+    }
+    Json(repository.clone()).into_response()
+}
+
+/// Git's smart HTTP under `/git/`, through `git http-backend`. A push into a user's
+/// personal namespace takes only that user's own token, and moves the repository's last
+/// push to the forge's time.
+async fn git(State(forge): State<Forge>, request: Request) -> Response {
+    let Some(path) = request.uri().path().strip_prefix("/git/") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let path = format!("/{path}");
+    let account = match authenticated(&forge, request.headers()) {
+        Ok(account) => account,
+        Err(response) => return response,
+    };
+    let Some((owner, name)) = repository_of(&path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(namespace) = forge.state().namespace(&owner) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if forge.get(&owner, &name).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let push = path.ends_with("/git-receive-pack")
+        || request.uri().query() == Some("service=git-receive-pack");
+    if push && namespace.kind == NamespaceKind::User && namespace.id != account.id {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let query = request.uri().query().unwrap_or_default().to_string();
+    let response = http_backend(&forge.shared.root, &path, &query, request).await;
+    if push && path.ends_with("/git-receive-pack") && response.status().is_success() {
+        forge.pushed(&owner, &name);
+    }
+    response
+}
+
+/// `/<owner>/<name>.git/…` → `(owner, name)`.
+fn repository_of(path: &str) -> Option<(String, String)> {
+    let mut segments = path.trim_start_matches('/').split('/');
+    let owner = segments.next()?;
+    let name = segments.next()?.strip_suffix(".git")?;
+    Some((owner.to_string(), name.to_string()))
+}
+
+/// Runs `git http-backend` as a CGI program on one request.
+async fn http_backend(root: &Path, path: &str, query: &str, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let header = |name: &str| {
+        parts
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
+    let child = tokio::process::Command::new("git")
+        .arg("http-backend")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_PROJECT_ROOT", root)
+        .env("GIT_HTTP_EXPORT_ALL", "1")
+        .env("REMOTE_USER", "strait")
+        .env("REMOTE_ADDR", "127.0.0.1")
+        .env("REQUEST_METHOD", parts.method.as_str())
+        .env("PATH_INFO", path)
+        .env("QUERY_STRING", query)
+        .env("CONTENT_TYPE", header("content-type"))
+        .env("CONTENT_LENGTH", body.len().to_string())
+        .env("HTTP_CONTENT_ENCODING", header("content-encoding"))
+        .env("GIT_PROTOCOL", header("git-protocol"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let writer = tokio::spawn(async move {
+        let _ = stdin.write_all(&body).await;
+    });
+    let Ok(output) = child.wait_with_output().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let _ = writer.await;
+    cgi_response(&output.stdout).unwrap_or_else(|| StatusCode::BAD_GATEWAY.into_response())
+}
+
+/// A CGI program's output as a response: its headers, a `Status` among them, then its body.
+fn cgi_response(stdout: &[u8]) -> Option<Response> {
+    let (end, gap) = find(stdout, b"\r\n\r\n")
+        .map(|at| (at, 4))
+        .or_else(|| find(stdout, b"\n\n").map(|at| (at, 2)))?;
+    let head = std::str::from_utf8(&stdout[..end]).ok()?;
+    let mut response = Response::new(Body::from(stdout[end + gap..].to_vec()));
+    for line in head.lines() {
+        let (name, value) = line.split_once(':')?;
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("status") {
+            let code = value.split(' ').next()?.parse::<u16>().ok()?;
+            *response.status_mut() = StatusCode::from_u16(code).ok()?;
+        } else {
+            response.headers_mut().append(
+                http::HeaderName::from_bytes(name.as_bytes()).ok()?,
+                value.parse().ok()?,
+            );
+        }
+    }
+    Some(response)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}

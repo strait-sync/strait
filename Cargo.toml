@@ -13,6 +13,7 @@ repository = "https://github.com/strait-sync/strait"
 
 [workspace.dependencies]
 strait-engine = { path = "crates/strait-engine" }
+strait-fake-forge = { path = "crates/strait-fake-forge" }
 strait-forgejo = { path = "crates/strait-forgejo" }
 strait-github = { path = "crates/strait-github" }
 strait-schema = { path = "crates/strait-schema" }
