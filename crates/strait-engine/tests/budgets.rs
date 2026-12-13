@@ -11,8 +11,12 @@ mod support;
 use std::collections::BTreeMap;
 
 use jiff::{SignedDuration, Timestamp};
+use std::sync::Arc;
+
+use strait_engine::budget::Reserve;
 use strait_engine::clock::Clock;
-use strait_engine::config::Config;
+use strait_engine::config::{BucketKeys, Config, WindowKeys};
+use strait_engine::pacing::Pacing;
 use strait_fake_forge::{Answer, Recorded};
 use support::{SOURCE_TOKEN, World};
 
@@ -246,4 +250,37 @@ async fn git_draws_on_its_own_bucket_and_never_on_the_apis() {
         );
     }
     assert_eq!(world.clock.now(), support::T0, "nothing waited");
+}
+
+/// ST-18: consecutive `strait run --once`, each a process of its own as from cron, share
+/// one window through the state instead of each starting it full.
+#[tokio::test(flavor = "multi_thread")]
+async fn consecutive_runs_from_cron_share_one_window() {
+    let mut world = World::new().await;
+    let alpha = world.config.instances.get_mut("alpha").unwrap();
+    alpha.reserve = Reserve::new(0.0).unwrap();
+    alpha.budgets.insert(
+        "api".into(),
+        BucketKeys {
+            windows: Some(vec![WindowKeys {
+                limit: 10,
+                period: SignedDuration::from_hours(1),
+            }]),
+            serial: None,
+        },
+    );
+
+    for _ in 0..3 {
+        // A process of its own: nothing carried in memory.
+        world.pacing = Pacing::with_jitter(Arc::new(world.clock.clone()), Arc::new(|c| c));
+        let report = world.run_once().await;
+        assert_eq!(report.failures, 0, "{report:?}");
+    }
+    let times: Vec<_> = api(world.source.requests())
+        .iter()
+        .map(|request| request.at)
+        .collect();
+    assert!(times.len() > 10, "{}", times.len());
+    assert_eq!(busiest(&times, SignedDuration::from_hours(1)), 10);
+    assert!(world.now() >= support::T0 + SignedDuration::from_hours(1));
 }

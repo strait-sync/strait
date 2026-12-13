@@ -24,6 +24,8 @@ use crate::secret::Secret;
 const GITLAB: &str = "gitlab";
 /// The `kind` of a Forgejo instance, which sends no rate-limit headers (FJ-4).
 const FORGEJO: &str = "forgejo";
+/// The `kind` of a GitHub instance, which recommends at most 15 Git reads a second (GIT-7).
+const GITHUB: &str = "github";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -443,8 +445,10 @@ impl Instance {
 
     /// How a bucket is budgeted beyond the forge's headers: as configured, otherwise its
     /// default. Forgejo sends no headers: its `api` gets 5,000 requests an hour, serial, and
-    /// its `git` no limit until one is set (FJ-4). Every other bucket's limits come from the
-    /// forge's headers (ENG-2).
+    /// its `git` no limit until one is set (FJ-4). GitHub's `git` sends none either: it gets
+    /// GitHub's recommended 15 Git reads a second, so that it holds even with Git commands
+    /// in parallel (GIT-7). Every other bucket's limits come from the forge's headers
+    /// (ENG-2).
     pub fn bucket(&self, name: &str) -> BucketLimits {
         let default = match (self.kind.as_str(), name) {
             (FORGEJO, "api") => BucketLimits {
@@ -453,6 +457,13 @@ impl Instance {
                     period: SignedDuration::from_hours(1),
                 }],
                 serial: true,
+            },
+            (GITHUB, "git") => BucketLimits {
+                windows: vec![Window {
+                    limit: 15,
+                    period: SignedDuration::from_secs(1),
+                }],
+                serial: false,
             },
             _ => BucketLimits::default(),
         };
@@ -784,11 +795,22 @@ mod tests {
             assert!(instance.budgets.is_empty());
         }
 
-        // GitHub's limits come from its headers: no configured window.
+        // GitHub's limits come from its headers: no configured window but Git's, which
+        // sends none: 15 reads a second.
         let github = &config.instances["github"];
-        for bucket in ["rest", "graphql", "search", "git"] {
+        for bucket in ["rest", "graphql", "search"] {
             assert_eq!(github.bucket(bucket), BucketLimits::default(), "{bucket}");
         }
+        assert_eq!(
+            github.bucket("git"),
+            BucketLimits {
+                windows: vec![Window {
+                    limit: 15,
+                    period: SignedDuration::from_secs(1)
+                }],
+                serial: false,
+            }
+        );
         // Forgejo's `api`: 5,000 an hour, serial; its `git`: no limit.
         let forgejo = &config.instances["home"];
         assert_eq!(

@@ -20,7 +20,8 @@ use strait_sdk::protocol::{
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
-use crate::budget::Ticket;
+use crate::backoff::Failure;
+use crate::budget::{Account, Ticket};
 use crate::clock::Clock;
 use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
@@ -71,7 +72,7 @@ pub async fn run_once(
             tracing::error!(sync = %key, "the sync failed: {error}");
             run.report.failures += 1;
         }
-        run.record_failure_starts()?;
+        run.record_pacing()?;
     }
     Ok(run.report)
 }
@@ -169,7 +170,8 @@ impl Connected {
     /// off (ENG-88, ENG-13).
     fn unreadable(&self) {
         for origin in self.credential.origins.iter() {
-            self.paced.fail(&origin.ascii_serialization(), None);
+            self.paced
+                .fail(&origin.ascii_serialization(), Failure::Unavailable, None);
         }
     }
 }
@@ -217,6 +219,7 @@ impl<'a> Run<'a> {
         let mut store = Sqlite::open(&data.state_file())?;
         store.record_config_keys(&config_keys(config))?;
         pacing.backoff().restore(store.failure_starts()?);
+        pacing.budgets().restore(store.budgets()?);
         // Opened, or created again if it was lost: losing it never stops sync (ST-30).
         let log = SyncLog::open(&data.log_file()).map_err(Error::Log)?;
         Ok(Run {
@@ -310,10 +313,12 @@ impl Run<'_> {
     }
 
     /// Records when each origin's current run of failures started, so that a restart keeps
-    /// it (ENG-13).
-    pub(crate) fn record_failure_starts(&mut self) -> Result<(), Error> {
+    /// it (ENG-13), and what each budget spent in its current windows, so that the next
+    /// run shares them (ST-18).
+    pub(crate) fn record_pacing(&mut self) -> Result<(), Error> {
         self.store
             .record_failure_starts(&self.pacing.backoff().starts())?;
+        self.store.record_budgets(&self.pacing.budgets().save())?;
         Ok(())
     }
 
@@ -348,11 +353,12 @@ impl Run<'_> {
         let probe = self
             .settle(connected, probed)?
             .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
-        // Credentials of one account share its budgets (ENG-1).
+        // Credentials of one account share its budgets (ENG-1). Every credential kind so
+        // far is a user's token; an App installation will bind as an installation.
         self.pacing.budgets().bind(
             &connected.instance,
             &connected.credential_key,
-            probe.account.id,
+            Account::User(probe.account.id),
         );
         let size_limit = probe.repository_size_limit;
         let probed = check_probe(named, &connected.credential_key, probe)?;

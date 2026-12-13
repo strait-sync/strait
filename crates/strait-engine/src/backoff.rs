@@ -6,8 +6,9 @@
 //! A transient outcome, `unavailable` or `rate_limited`, backs off the origin it came from,
 //! sources included: two destinations on one forge fail together, and so do a source and a
 //! destination on one instance. The wait is the response's `Retry-After` when it has one,
-//! otherwise exponential from 30 seconds to a 30-minute cap with full jitter. A success
-//! resets it. The start of the current run of failures outlives a restart, in the sync
+//! otherwise exponential from 30 seconds to a 30-minute cap with full jitter, and never
+//! less than 60 seconds for `rate_limited`, GitHub's guidance, so that a rate limit is
+//! never retried blindly (ENG-5). A success resets it. The start of the current run of failures outlives a restart, in the sync
 //! state; the current delay stays in memory.
 
 use std::collections::BTreeMap;
@@ -46,6 +47,18 @@ impl Schedule {
         }
         ceiling.min(self.max)
     }
+}
+
+/// The least a `rate_limited` without `Retry-After` waits (ENG-13, ENG-5).
+pub const RATE_LIMITED_FLOOR: SignedDuration = SignedDuration::from_secs(60);
+
+/// The transient outcome an origin answered (ENG-77).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// A `5xx`, a timeout, a network error, or a response the connector couldn't read.
+    Unavailable,
+    /// A `429`, or a limit the connector read, such as GitHub's secondary limit.
+    RateLimited,
 }
 
 /// What a wait is drawn from, given its ceiling: a uniform draw in `[0, ceiling]`, full
@@ -96,12 +109,14 @@ impl Backoff {
 
     /// Records a transient failure at `now`, and returns when the origin may be sent to
     /// again: after `retry_after` when the response named it, otherwise after a draw under
-    /// the schedule's ceiling for this many consecutive failures.
+    /// the schedule's ceiling for this many consecutive failures, and for a rate limit
+    /// never sooner than [`RATE_LIMITED_FLOOR`].
     pub(crate) fn fail(
         &self,
         origin: &str,
         schedule: &Schedule,
         now: Timestamp,
+        failure: Failure,
         retry_after: Option<SignedDuration>,
     ) -> Timestamp {
         let mut origins = self.origins.lock().unwrap();
@@ -112,10 +127,18 @@ impl Backoff {
         });
         failing.failures = failing.failures.saturating_add(1);
         let wait = retry_after
-            .unwrap_or_else(|| (self.jitter)(schedule.ceiling(failing.failures)))
+            .unwrap_or_else(|| {
+                let draw = (self.jitter)(schedule.ceiling(failing.failures));
+                match failure {
+                    Failure::Unavailable => draw,
+                    Failure::RateLimited => draw.max(RATE_LIMITED_FLOOR),
+                }
+            })
             .max(SignedDuration::ZERO);
         let until = now.saturating_add(wait).expect("a wait stays in range");
-        failing.until = Some(failing.until.map_or(until, |earlier| earlier.max(until)));
+        // A wait already in force is never shortened.
+        let until = failing.until.map_or(until, |earlier| earlier.max(until));
+        failing.until = Some(until);
         until
     }
 
@@ -180,7 +203,7 @@ mod tests {
         let mut now = at(1_000);
         let mut waits = Vec::new();
         for _ in 0..8 {
-            let until = backoff.fail(ORIGIN, &schedule, now, None);
+            let until = backoff.fail(ORIGIN, &schedule, now, Failure::Unavailable, None);
             waits.push(until.duration_since(now).as_secs());
             assert_eq!(backoff.until(ORIGIN), Some(until));
             now = until;
@@ -195,13 +218,48 @@ mod tests {
         backoff.succeed(ORIGIN);
         assert_eq!(backoff.until(ORIGIN), None);
         assert!(backoff.starts().is_empty());
-        let until = backoff.fail(ORIGIN, &schedule, now, None);
+        let until = backoff.fail(ORIGIN, &schedule, now, Failure::Unavailable, None);
         assert_eq!(
             until.duration_since(now).as_secs(),
             30,
             "from 30 seconds again"
         );
         assert_eq!(backoff.starts()[ORIGIN], now);
+    }
+
+    /// ENG-13 with ENG-5: a rate limit without `Retry-After` waits at least 60 seconds,
+    /// then the drawn backoff; one with `Retry-After` waits what it says.
+    #[test]
+    fn a_rate_limit_without_retry_after_waits_at_least_60_seconds() {
+        let schedule = Schedule::default();
+        let zero: Jitter = Arc::new(|_| SignedDuration::ZERO);
+        let backoff = Backoff::new(zero);
+        let until = backoff.fail(ORIGIN, &schedule, at(0), Failure::RateLimited, None);
+        assert_eq!(until, at(60), "even a draw of nothing");
+        let until = backoff.fail(ORIGIN, &schedule, at(0), Failure::Unavailable, None);
+        assert_eq!(until, at(60), "a 5xx draws nothing, the 60 seconds stand");
+
+        let backoff = Backoff::new(no_jitter());
+        let waits: Vec<_> = (0..4)
+            .map(|_| {
+                backoff
+                    .fail(ORIGIN, &schedule, at(0), Failure::RateLimited, None)
+                    .as_second()
+            })
+            .collect();
+        assert_eq!(waits, [60, 60, 120, 240]);
+        let until = backoff.fail(
+            ORIGIN,
+            &schedule,
+            at(0),
+            Failure::RateLimited,
+            Some(SignedDuration::from_secs(5)),
+        );
+        assert_eq!(
+            until,
+            at(240),
+            "Retry-After, but never sooner than a wait in force"
+        );
     }
 
     #[test]
@@ -211,6 +269,7 @@ mod tests {
             ORIGIN,
             &Schedule::default(),
             at(1_000),
+            Failure::RateLimited,
             Some(SignedDuration::from_secs(120)),
         );
         assert_eq!(until, at(1_120));
@@ -223,16 +282,22 @@ mod tests {
             initial: SignedDuration::from_secs(5),
             max: SignedDuration::from_secs(12),
         };
-        let first = backoff.fail(ORIGIN, &schedule, at(0), None);
-        let second = backoff.fail(ORIGIN, &schedule, first, None);
-        let third = backoff.fail(ORIGIN, &schedule, second, None);
+        let first = backoff.fail(ORIGIN, &schedule, at(0), Failure::Unavailable, None);
+        let second = backoff.fail(ORIGIN, &schedule, first, Failure::Unavailable, None);
+        let third = backoff.fail(ORIGIN, &schedule, second, Failure::Unavailable, None);
         assert_eq!((first, second, third), (at(5), at(15), at(27)));
     }
 
     #[test]
     fn origins_back_off_apart() {
         let backoff = Backoff::new(no_jitter());
-        backoff.fail(ORIGIN, &Schedule::default(), at(0), None);
+        backoff.fail(
+            ORIGIN,
+            &Schedule::default(),
+            at(0),
+            Failure::Unavailable,
+            None,
+        );
         assert_eq!(backoff.until("https://other.example"), None);
     }
 
@@ -255,7 +320,13 @@ mod tests {
         let backoff = Backoff::new(no_jitter());
         backoff.restore(BTreeMap::from([(ORIGIN.to_string(), at(500))]));
         assert_eq!(backoff.until(ORIGIN), None);
-        backoff.fail(ORIGIN, &Schedule::default(), at(1_000), None);
+        backoff.fail(
+            ORIGIN,
+            &Schedule::default(),
+            at(1_000),
+            Failure::Unavailable,
+            None,
+        );
         assert_eq!(backoff.starts()[ORIGIN], at(500));
         assert_eq!(backoff.until(ORIGIN), Some(at(1_030)));
     }

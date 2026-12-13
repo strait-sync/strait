@@ -15,16 +15,23 @@
 //! `Retry-After` blocks the bucket until the time it names. A serial bucket has at most one
 //! request in flight.
 //!
-//! Credentials of one account share its budgets (ADR 0010). Before its first probe a
-//! credential's account isn't known: its requests count on budgets of its own, which fold
-//! into the account's at the probe.
+//! Credentials of one account share its budgets (ADR 0010). An account is keyed by its kind
+//! and id, `user:<id>` or `installation:<id>`, so a user and an installation never share
+//! one. Before its first probe a credential's account isn't known: its requests count on
+//! budgets of its own, which fold into the account's at the probe.
+//!
+//! What each budget spent in its current windows is kept in the sync state between runs
+//! ([`Saved`]), with the account each credential was last probed as, so that consecutive
+//! `strait run --once` from cron share one window instead of each starting it full (ST-18).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::{RoundMode, SignedDuration, Timestamp, TimestampRound, Unit};
 use strait_sdk::transport::Cost;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -100,13 +107,90 @@ pub(crate) struct InstanceBudgets {
     pub(crate) buckets: BTreeMap<String, BucketLimits>,
 }
 
+/// The account or installation a credential is, by its kind and id: what budgets are
+/// shared by (ENG-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Account {
+    /// A user, whose tokens all share its budgets: `user:<id>`.
+    User(u64),
+    /// A GitHub App installation, with budgets of its own: `installation:<id>`.
+    Installation(u64),
+}
+
+impl fmt::Display for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Account::User(id) => write!(f, "user:{id}"),
+            Account::Installation(id) => write!(f, "installation:{id}"),
+        }
+    }
+}
+
+impl FromStr for Account {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        let (kind, id) = text.split_once(':').ok_or(())?;
+        let id = id.parse().map_err(|_| ())?;
+        match kind {
+            "user" => Ok(Account::User(id)),
+            "installation" => Ok(Account::Installation(id)),
+            _ => Err(()),
+        }
+    }
+}
+
 /// Who a budget belongs to on its instance.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Holder {
-    /// An account or installation, by its id.
-    Account(u64),
-    /// A credential not yet probed, by its configuration key.
+    Account(Account),
+    /// A credential not yet probed, by its configuration key: `credential:<key>`.
     Credential(String),
+}
+
+impl fmt::Display for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Holder::Account(account) => account.fmt(f),
+            Holder::Credential(key) => write!(f, "credential:{key}"),
+        }
+    }
+}
+
+impl FromStr for Holder {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        match text.strip_prefix("credential:") {
+            Some(key) => Ok(Holder::Credential(key.to_string())),
+            None => text.parse().map(Holder::Account),
+        }
+    }
+}
+
+/// The budgets as the sync state keeps them between runs (ST-18).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Saved {
+    pub(crate) budgets: Vec<SavedBudget>,
+    /// `(instance, credential key, account)`: the account each credential was last probed
+    /// as, written as [`Account`] writes it.
+    pub(crate) accounts: Vec<(String, String, String)>,
+}
+
+/// One budget as the sync state keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SavedBudget {
+    pub(crate) instance: String,
+    /// `user:<id>`, `installation:<id>` or `credential:<key>`.
+    pub(crate) holder: String,
+    pub(crate) bucket: String,
+    /// What it spent that a window still holds, summed per second and dated at the end of
+    /// its second, so that nothing leaves a window sooner than it did.
+    pub(crate) spends: Vec<(Timestamp, u64)>,
+    pub(crate) blocked_until: Option<Timestamp>,
+    /// The forge's latest figures still in force: `(limit, remaining, reset)`, the
+    /// remaining less what was spent after them.
+    pub(crate) reported: Option<(u64, u64, Timestamp)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -235,7 +319,7 @@ impl Budget {
 struct Inner {
     instances: BTreeMap<String, InstanceBudgets>,
     /// The account each probed credential is, by (instance, credential key).
-    accounts: BTreeMap<(String, String), u64>,
+    accounts: BTreeMap<(String, String), Account>,
     budgets: BTreeMap<Key, Arc<Budget>>,
 }
 
@@ -303,7 +387,7 @@ impl Budgets {
 
     /// Records the account a credential is, from its probe: its requests now count on the
     /// account's budgets, and what it spent before is folded in.
-    pub(crate) fn bind(&self, instance: &str, credential: &str, account: u64) {
+    pub(crate) fn bind(&self, instance: &str, credential: &str, account: Account) {
         let mut inner = self.inner.lock().unwrap();
         inner
             .accounts
@@ -396,6 +480,124 @@ impl Budgets {
                 tracing::debug!(instance, bucket, %until, "the budget waits");
                 self.clock.sleep_until(until).await;
             }
+        }
+    }
+
+    /// What every budget spent in its current windows, for the sync state.
+    pub(crate) fn save(&self) -> Saved {
+        let now = self.clock.now();
+        let inner = self.inner.lock().unwrap();
+        let mut saved = Saved {
+            accounts: inner
+                .accounts
+                .iter()
+                .map(|((instance, credential), account)| {
+                    (instance.clone(), credential.clone(), account.to_string())
+                })
+                .collect(),
+            budgets: Vec::new(),
+        };
+        let second = TimestampRound::new()
+            .smallest(Unit::Second)
+            .mode(RoundMode::Ceil);
+        for (key, budget) in &inner.budgets {
+            let (limits, _) = inner.limits(&key.instance, &key.bucket);
+            let mut state = budget.state.lock().unwrap();
+            state.prune(now, &limits);
+            // Spends kept only for the forge's figures are in their remaining below.
+            let longest = limits
+                .windows
+                .iter()
+                .map(|window| window.period)
+                .max()
+                .unwrap_or(SignedDuration::ZERO);
+            let mut spends: Vec<(Timestamp, u64)> = Vec::new();
+            for spend in state.spends.iter().filter(|spend| spend.at > now - longest) {
+                let at = spend.at.round(second).unwrap_or(spend.at);
+                match spends.last_mut() {
+                    Some((last, cost)) if *last == at => *cost += spend.cost,
+                    _ => spends.push((at, spend.cost)),
+                }
+            }
+            let reported = state
+                .reported
+                .filter(|reported| reported.reset > now)
+                .map(|reported| {
+                    let since: u64 = state
+                        .spends
+                        .iter()
+                        .filter(|spend| spend.request > reported.request)
+                        .map(|spend| spend.cost)
+                        .sum();
+                    (
+                        reported.limit,
+                        reported.remaining.saturating_sub(since),
+                        reported.reset,
+                    )
+                });
+            let blocked_until = state.blocked_until.filter(|until| *until > now);
+            if spends.is_empty() && reported.is_none() && blocked_until.is_none() {
+                continue;
+            }
+            saved.budgets.push(SavedBudget {
+                instance: key.instance.clone(),
+                holder: key.holder.to_string(),
+                bucket: key.bucket.clone(),
+                spends,
+                blocked_until,
+                reported,
+            });
+        }
+        saved
+    }
+
+    /// Takes up what a previous run saved. What this process already holds, a budget or a
+    /// credential's account, is newer and is kept.
+    pub(crate) fn restore(&self, saved: Saved) {
+        let mut inner = self.inner.lock().unwrap();
+        for (instance, credential, account) in saved.accounts {
+            if let Ok(account) = account.parse() {
+                inner
+                    .accounts
+                    .entry((instance, credential))
+                    .or_insert(account);
+            }
+        }
+        for budget in saved.budgets {
+            let Ok(holder) = budget.holder.parse() else {
+                continue;
+            };
+            let key = Key {
+                instance: budget.instance,
+                holder,
+                bucket: budget.bucket,
+            };
+            if inner.budgets.contains_key(&key) {
+                continue;
+            }
+            // Request 0 comes before any request of this process.
+            let state = State {
+                spends: budget
+                    .spends
+                    .into_iter()
+                    .map(|(at, cost)| Spend {
+                        at,
+                        request: 0,
+                        cost,
+                    })
+                    .collect(),
+                reported: budget.reported.map(|(limit, remaining, reset)| Reported {
+                    limit,
+                    remaining,
+                    reset,
+                    request: 0,
+                }),
+                blocked_until: budget.blocked_until,
+                sent: 0,
+            };
+            let restored = Budget::new();
+            *restored.state.lock().unwrap() = state;
+            inner.budgets.insert(key, Arc::new(restored));
         }
     }
 
@@ -522,8 +724,8 @@ mod tests {
     async fn two_credentials_of_one_account_spend_at_most_80_of_100_in_any_window() {
         let clock = FakeClock::at(at(T0));
         let budgets = budgets(&clock, 0.2, &[("api", hourly(100, false))]);
-        budgets.bind("alpha", "first", 7);
-        budgets.bind("alpha", "second", 7);
+        budgets.bind("alpha", "first", Account::User(7));
+        budgets.bind("alpha", "second", Account::User(7));
 
         let mut times = Vec::new();
         for n in 0..300 {
@@ -560,8 +762,8 @@ mod tests {
         for _ in 0..4 {
             budgets.acquire("alpha", "second", "api").await;
         }
-        budgets.bind("alpha", "first", 7);
-        budgets.bind("alpha", "second", 7);
+        budgets.bind("alpha", "first", Account::User(7));
+        budgets.bind("alpha", "second", Account::User(7));
         assert_eq!(clock.now(), at(T0));
         budgets.acquire("alpha", "second", "api").await;
         assert_eq!(clock.now(), at(T0 + 3_600), "the account had spent all 10");
@@ -575,8 +777,8 @@ mod tests {
             0.0,
             &[("api", hourly(1, false)), ("git", hourly(1, false))],
         );
-        budgets.bind("alpha", "first", 7);
-        budgets.bind("alpha", "second", 8);
+        budgets.bind("alpha", "first", Account::User(7));
+        budgets.bind("alpha", "second", Account::User(8));
         budgets.acquire("alpha", "first", "api").await;
         budgets.acquire("alpha", "second", "api").await;
         budgets.acquire("alpha", "first", "git").await;
@@ -647,6 +849,43 @@ mod tests {
         drop(budgets.acquire("home", "c", "git").await);
         drop(in_flight);
         next.await.unwrap();
+    }
+
+    /// GIT-7: GitHub's `git` bucket holds Git under 15 reads a second, its reserve kept,
+    /// even with commands in parallel.
+    #[tokio::test]
+    async fn githubs_git_bucket_lets_12_commands_a_second_through_however_they_run() {
+        let config = crate::config::Config::parse(
+            r#"
+            [instances.github]
+            kind = "github"
+            url = "https://github.com"
+            "#,
+        )
+        .unwrap();
+        let clock = FakeClock::at(at(T0));
+        let budgets = Arc::new(Budgets::new(Arc::new(clock.clone())));
+        budgets.configure(
+            "github",
+            config.instances["github"].budgets(&["git".to_string()]),
+        );
+        let commands: Vec<_> = (0..24)
+            .map(|_| {
+                let budgets = budgets.clone();
+                let clock = clock.clone();
+                tokio::spawn(async move {
+                    budgets.acquire("github", "c", "git").await;
+                    clock.now()
+                })
+            })
+            .collect();
+        let mut times = Vec::new();
+        for command in commands {
+            times.push(command.await.unwrap());
+        }
+        times.sort();
+        assert_eq!(busiest(&times, SignedDuration::from_secs(1)), 12);
+        assert_eq!(times[23], at(T0 + 1));
     }
 
     #[tokio::test]
@@ -743,6 +982,121 @@ mod tests {
         }
         budgets.acquire("alpha", "c", "api").await;
         assert_eq!(clock.now(), at(T0 + 3_600));
+    }
+
+    /// ST-18: what one run spent, and the account its credential was, carry to the next
+    /// through the state, so that runs from cron share one window.
+    #[tokio::test]
+    async fn the_next_process_takes_up_the_saved_windows_accounts_and_figures() {
+        let clock = FakeClock::at(at(T0));
+        let first = budgets(
+            &clock,
+            0.0,
+            &[
+                ("api", hourly(10, false)),
+                ("rest", BucketLimits::default()),
+            ],
+        );
+        first.bind("alpha", "c", Account::User(7));
+        for _ in 0..6 {
+            first.acquire("alpha", "c", "api").await;
+        }
+        let ticket = first.acquire("alpha", "c", "rest").await;
+        ticket.charge().report(
+            &Cost {
+                limit: Some(10),
+                remaining: Some(3),
+                reset: Some(at(T0 + 600)),
+                ..Cost::default()
+            },
+            clock.now(),
+        );
+        drop(ticket);
+        // Two more after the figures: 1 left of the 10.
+        for _ in 0..2 {
+            first.acquire("alpha", "c", "rest").await;
+        }
+        let blocked = first.acquire("alpha", "c", "git").await;
+        blocked.charge().block_until(at(T0 + 120));
+        drop(blocked);
+        let saved = first.save();
+
+        let next = budgets(
+            &clock,
+            0.0,
+            &[
+                ("api", hourly(10, false)),
+                ("rest", BucketLimits::default()),
+            ],
+        );
+        next.restore(saved.clone());
+        assert_eq!(next.save(), saved, "a restore keeps everything");
+        // The credential is still the account's: its 6 count, 4 are left.
+        for _ in 0..4 {
+            next.acquire("alpha", "c", "api").await;
+        }
+        assert_eq!(clock.now(), at(T0));
+        next.acquire("alpha", "c", "rest").await;
+        assert_eq!(clock.now(), at(T0), "the one left of the forge's figures");
+        next.acquire("alpha", "c", "git").await;
+        assert_eq!(clock.now(), at(T0 + 120), "still blocked");
+        next.acquire("alpha", "c", "rest").await;
+        assert_eq!(clock.now(), at(T0 + 600), "waits for the reset");
+        next.acquire("alpha", "c", "api").await;
+        assert_eq!(
+            clock.now(),
+            at(T0 + 3_600),
+            "waits for the first run's spends"
+        );
+    }
+
+    #[test]
+    fn a_save_sums_spends_per_second_at_the_seconds_end() {
+        let clock = FakeClock::at(Timestamp::new(T0, 250_000_000).unwrap());
+        let budgets = budgets(&clock, 0.0, &[("api", hourly(10, false))]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            budgets.acquire("alpha", "c", "api").await;
+            budgets.acquire("alpha", "c", "api").await;
+            clock.advance(SignedDuration::from_secs(1));
+            budgets.acquire("alpha", "c", "api").await;
+        });
+        let saved = budgets.save();
+        assert_eq!(saved.budgets.len(), 1);
+        assert_eq!(saved.budgets[0].holder, "credential:c");
+        assert_eq!(saved.budgets[0].spends, [(at(T0 + 1), 2), (at(T0 + 2), 1)]);
+    }
+
+    #[test]
+    fn accounts_are_keyed_by_kind_and_id() {
+        for (account, text) in [
+            (Account::User(7), "user:7"),
+            (Account::Installation(7), "installation:7"),
+        ] {
+            assert_eq!(account.to_string(), text);
+            assert_eq!(text.parse(), Ok(account));
+            assert_eq!(text.parse(), Ok(Holder::Account(account)));
+        }
+        assert_eq!(
+            "credential:ada:2".parse(),
+            Ok(Holder::Credential("ada:2".into()))
+        );
+        for refused in ["7", "org:7", "user:x", "user:"] {
+            assert_eq!(refused.parse::<Account>(), Err(()), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_user_and_an_installation_of_one_id_have_budgets_apart() {
+        let clock = FakeClock::at(at(T0));
+        let budgets = budgets(&clock, 0.0, &[("api", hourly(1, false))]);
+        budgets.bind("alpha", "pat", Account::User(7));
+        budgets.bind("alpha", "app", Account::Installation(7));
+        budgets.acquire("alpha", "pat", "api").await;
+        budgets.acquire("alpha", "app", "api").await;
+        assert_eq!(clock.now(), at(T0));
     }
 
     #[test]

@@ -13,6 +13,7 @@ use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{Cursor, Namespace, ProbedNamespace, ReplicaKey, RepositoryPath};
 
 use crate::address::Repository;
+use crate::budget::{Saved, SavedBudget};
 
 use super::{
     Authority, ConfigKeys, DestinationId, Intent, Lookup, NamespaceOf, Refs, Replica, Result,
@@ -163,11 +164,37 @@ ALTER TABLE objects ADD COLUMN name TEXT;
 CREATE INDEX objects_name ON objects (lower(name));
 ";
 
-/// When each instance origin's current run of transient failures started (ST-18, ENG-13).
+/// When each instance origin's current run of transient failures started, and what each
+/// budget spent in its current windows with the account each credential was last probed
+/// as, so that consecutive runs share them (ST-18, ENG-1, ENG-13). An account is
+/// `user:<id>` or `installation:<id>`, a credential not yet probed `credential:<key>`.
 const V6: &str = "
 CREATE TABLE origin_failures (
     origin TEXT PRIMARY KEY,
     since TEXT NOT NULL
+);
+CREATE TABLE budgets (
+    instance TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    blocked_until TEXT,
+    reported_limit INTEGER,
+    reported_remaining INTEGER,
+    reported_reset TEXT,
+    PRIMARY KEY (instance, holder, bucket)
+);
+CREATE TABLE budget_spends (
+    instance TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    at TEXT NOT NULL,
+    cost INTEGER NOT NULL
+);
+CREATE TABLE budget_accounts (
+    instance TEXT NOT NULL,
+    credential TEXT NOT NULL,
+    account TEXT NOT NULL,
+    PRIMARY KEY (instance, credential)
 );
 ";
 
@@ -200,6 +227,15 @@ impl Sqlite {
         transaction.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
         transaction.commit()
     }
+}
+
+/// A count as SQLite stores it, an `INTEGER`.
+fn stored(count: u64) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
+}
+
+fn count(stored: i64) -> u64 {
+    u64::try_from(stored).unwrap_or(0)
 }
 
 fn time(timestamp: Timestamp) -> String {
@@ -790,6 +826,110 @@ impl Store for Sqlite {
         }
         transaction.commit()
     }
+
+    fn budgets(&self) -> Result<Saved> {
+        let mut statement = self.connection.prepare(
+            "SELECT instance, holder, bucket, blocked_until, reported_limit,
+                    reported_remaining, reported_reset
+             FROM budgets ORDER BY instance, holder, bucket",
+        )?;
+        let mut budgets = statement
+            .query_map([], |row| {
+                let reported = match (
+                    row.get::<_, Option<i64>>(4)?.map(count),
+                    row.get::<_, Option<i64>>(5)?.map(count),
+                    row.get::<_, Option<String>>(6)?,
+                ) {
+                    (Some(limit), Some(remaining), Some(reset)) => {
+                        Some((limit, remaining, parse_time(reset)?))
+                    }
+                    _ => None,
+                };
+                Ok(SavedBudget {
+                    instance: row.get(0)?,
+                    holder: row.get(1)?,
+                    bucket: row.get(2)?,
+                    spends: Vec::new(),
+                    blocked_until: row
+                        .get::<_, Option<String>>(3)?
+                        .map(parse_time)
+                        .transpose()?,
+                    reported,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        let mut statement = self.connection.prepare(
+            "SELECT at, cost FROM budget_spends
+             WHERE instance = ?1 AND holder = ?2 AND bucket = ?3 ORDER BY at",
+        )?;
+        for budget in &mut budgets {
+            budget.spends = statement
+                .query_map(
+                    params![budget.instance, budget.holder, budget.bucket],
+                    |row| Ok((parse_time(row.get(0)?)?, count(row.get(1)?))),
+                )?
+                .collect::<Result<_>>()?;
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT instance, credential, account FROM budget_accounts
+             ORDER BY instance, credential",
+        )?;
+        let accounts = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_>>()?;
+        Ok(Saved { budgets, accounts })
+    }
+
+    fn record_budgets(&mut self, saved: &Saved) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute_batch(
+            "DELETE FROM budgets; DELETE FROM budget_spends; DELETE FROM budget_accounts;",
+        )?;
+        for budget in &saved.budgets {
+            let (limit, remaining, reset) = match budget.reported {
+                Some((limit, remaining, reset)) => (
+                    Some(stored(limit)),
+                    Some(stored(remaining)),
+                    Some(time(reset)),
+                ),
+                None => (None, None, None),
+            };
+            transaction.execute(
+                "INSERT INTO budgets (instance, holder, bucket, blocked_until, reported_limit,
+                     reported_remaining, reported_reset)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    budget.instance,
+                    budget.holder,
+                    budget.bucket,
+                    budget.blocked_until.map(time),
+                    limit,
+                    remaining,
+                    reset
+                ],
+            )?;
+            let mut insert = transaction.prepare_cached(
+                "INSERT INTO budget_spends (instance, holder, bucket, at, cost)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (at, cost) in &budget.spends {
+                insert.execute(params![
+                    budget.instance,
+                    budget.holder,
+                    budget.bucket,
+                    time(*at),
+                    stored(*cost)
+                ])?;
+            }
+        }
+        for (instance, credential, account) in &saved.accounts {
+            transaction.execute(
+                "INSERT INTO budget_accounts (instance, credential, account) VALUES (?1, ?2, ?3)",
+                params![instance, credential, account],
+            )?;
+        }
+        transaction.commit()
+    }
 }
 
 #[cfg(test)]
@@ -837,6 +977,42 @@ mod tests {
         assert_eq!(store.failure_starts().unwrap(), starts, "across a restart");
         store.record_failure_starts(&BTreeMap::new()).unwrap();
         assert!(store.failure_starts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_budgets_are_kept_as_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        let mut store = Sqlite::open(&path).unwrap();
+        assert_eq!(store.budgets().unwrap(), Saved::default());
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let saved = Saved {
+            budgets: vec![
+                SavedBudget {
+                    instance: "alpha".into(),
+                    holder: "credential:c".into(),
+                    bucket: "api".into(),
+                    spends: vec![(at(1_000), 1)],
+                    blocked_until: None,
+                    reported: None,
+                },
+                SavedBudget {
+                    instance: "github".into(),
+                    holder: "user:7".into(),
+                    bucket: "graphql".into(),
+                    spends: vec![(at(1_000), 2), (at(1_001), 5)],
+                    blocked_until: Some(at(1_120)),
+                    reported: Some((5_000, 4_321, at(4_600))),
+                },
+            ],
+            accounts: vec![("github".into(), "pat".into(), "user:7".into())],
+        };
+        store.record_budgets(&saved).unwrap();
+        drop(store);
+        let mut store = Sqlite::open(&path).unwrap();
+        assert_eq!(store.budgets().unwrap(), saved, "across a restart");
+        store.record_budgets(&Saved::default()).unwrap();
+        assert_eq!(store.budgets().unwrap(), Saved::default());
     }
 
     #[test]

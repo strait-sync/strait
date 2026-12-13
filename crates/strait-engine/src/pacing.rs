@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use jiff::SignedDuration;
 
-use crate::backoff::{self, Backoff, Jitter, Schedule};
+use crate::backoff::{self, Backoff, Failure, Jitter, Schedule};
 use crate::budget::{Budgets, InstanceBudgets, Ticket};
 use crate::clock::Clock;
 
@@ -121,12 +121,12 @@ impl Paced {
     }
 
     /// A transient failure of `origin`: it backs off.
-    pub(crate) fn fail(&self, origin: &str, retry_after: Option<SignedDuration>) {
+    pub(crate) fn fail(&self, origin: &str, failure: Failure, retry_after: Option<SignedDuration>) {
         let now = self.now();
         let until = self
             .pacing
             .backoff()
-            .fail(origin, &self.schedule, now, retry_after);
+            .fail(origin, &self.schedule, now, failure, retry_after);
         tracing::debug!(origin, %until, "transient failure, backing off");
     }
 

@@ -29,6 +29,7 @@ use tower::util::BoxCloneSyncService;
 use url::Url;
 
 use crate::USER_AGENT;
+use crate::backoff::Failure;
 use crate::pacing::Paced;
 use crate::secret::Secret;
 
@@ -161,7 +162,7 @@ impl Transport {
             Ok(response) => response,
             Err(_) => {
                 tracing::debug!(%method, %host, bucket = bucket.0, "no response");
-                self.paced.fail(&origin, None);
+                self.paced.fail(&origin, Failure::Unavailable, None);
                 return Err(TransportError::Unavailable);
             }
         };
@@ -174,11 +175,11 @@ impl Transport {
         }
         // The engine assigns `unavailable` to every 5xx, before a connector sees it (ADR 0015).
         if status.is_server_error() {
-            self.paced.fail(&origin, retry_after);
+            self.paced.fail(&origin, Failure::Unavailable, retry_after);
             return Err(TransportError::Unavailable);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
-            self.paced.fail(&origin, retry_after);
+            self.paced.fail(&origin, Failure::RateLimited, retry_after);
         } else if !status.is_client_error() {
             self.paced.succeed(&origin);
         }
@@ -195,7 +196,7 @@ impl Transport {
             *headers = response.headers().clone();
         }
         let body = response.bytes().await.map_err(|_| {
-            self.paced.fail(&origin, None);
+            self.paced.fail(&origin, Failure::Unavailable, None);
             TransportError::Unavailable
         })?;
         drop(ticket);
@@ -204,7 +205,7 @@ impl Transport {
             charge.report(&cost, paced.now());
             // A 429 already backed the origin off above: once per failure.
             if cost.secondary_limit && status != StatusCode::TOO_MANY_REQUESTS {
-                paced.fail(&origin, None);
+                paced.fail(&origin, Failure::RateLimited, None);
             }
         }));
         builder
@@ -291,7 +292,16 @@ mod tests {
     }
 
     fn transport(origin: &Url, presentation: Presentation, pacing: &Pacing) -> HttpService {
-        let paced = pacing.paced("home", "c", InstanceBudgets::default(), Schedule::default());
+        transport_on(origin, presentation, pacing, Schedule::default())
+    }
+
+    fn transport_on(
+        origin: &Url,
+        presentation: Presentation,
+        pacing: &Pacing,
+        schedule: Schedule,
+    ) -> HttpService {
+        let paced = pacing.paced("home", "c", InstanceBudgets::default(), schedule);
         Transport::new(
             client(),
             Credential {
@@ -559,7 +569,8 @@ mod tests {
         let origin = url.origin().ascii_serialization();
         assert_eq!(
             pacing.backoff().until(&origin),
-            Some(clock.now() + SignedDuration::from_secs(30))
+            Some(clock.now() + SignedDuration::from_secs(60)),
+            "a rate limit waits at least 60 seconds"
         );
     }
 
@@ -568,7 +579,12 @@ mod tests {
     async fn a_secondary_limit_429_backs_the_origin_off_once() {
         let (url, _) = server().await;
         let (pacing, _) = pacing();
-        let service = transport(&url, Presentation::Bearer, &pacing);
+        // A first wait of 100 seconds: a second failure would make it 200.
+        let schedule = Schedule {
+            initial: SignedDuration::from_secs(100),
+            ..Schedule::default()
+        };
+        let service = transport_on(&url, Presentation::Bearer, &pacing, schedule);
         let response = get(&service, &url, "slow-down", "api").await.unwrap();
         report(
             &response,
@@ -580,8 +596,20 @@ mod tests {
         let origin = url.origin().ascii_serialization();
         assert_eq!(
             pacing.backoff().until(&origin),
-            Some(T0 + SignedDuration::from_secs(30))
+            Some(T0 + SignedDuration::from_secs(100))
         );
+    }
+
+    /// ENG-5 and ENG-13: a `429` without `Retry-After` is never retried blindly: the
+    /// origin waits at least 60 seconds.
+    #[tokio::test]
+    async fn a_429_without_retry_after_waits_at_least_60_seconds() {
+        let (url, _) = server().await;
+        let (pacing, clock) = pacing();
+        let service = transport(&url, Presentation::Bearer, &pacing);
+        get(&service, &url, "slow-down", "api").await.unwrap();
+        get(&service, &url, "ok", "git").await.unwrap();
+        assert_eq!(clock.now(), T0 + SignedDuration::from_secs(60));
     }
 
     #[test]
