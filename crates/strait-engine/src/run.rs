@@ -30,13 +30,14 @@ use crate::pacing::clock::Clock;
 use crate::pacing::transport::{self, Credential, Transport};
 use crate::pacing::{Paced, Pacing};
 use crate::registry::Registry;
+use crate::render::marker;
 use crate::render::{self, ISSUE_FIELD_MASK, RENDERING_VERSION};
 use crate::store::{
     Authority, ConfigKeys, CopyRecord, DestinationId, NamespaceOf, ObjectRecord, Queued, Refs,
     Replica, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
-use crate::{DataDir, Error, marker};
+use crate::{DataDir, Error};
 
 /// Every repository's refs are listed at least this often, as a safety net for a ref change
 /// the `pushedAt` trigger misses (GIT-6).
