@@ -2538,6 +2538,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "strait-fake-forge",
+ "strait-forgejo",
  "strait-sdk",
  "tempfile",
  "thiserror",
