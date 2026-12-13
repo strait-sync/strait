@@ -732,7 +732,7 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
 }
 
 #[tokio::test]
-async fn a_lock_without_a_reason_is_refused_as_forgejo_refuses_it() {
+async fn a_lock_the_forge_refuses_leaves_the_created_issue_unfinished() {
     let world = World::new();
     let connector = world.connector(BOT_TOKEN);
     let refused = connector
@@ -754,8 +754,16 @@ async fn a_lock_without_a_reason_is_refused_as_forgejo_refuses_it() {
         }])
         .await
         .remove(0)
-        .unwrap_err();
-    assert_eq!(refused, Outcome::Validation { field: None });
+        .unwrap();
+    // The forge refuses a lock with no reason, as Forgejo does; the issue exists already,
+    // so the item names its copy and is never created again.
+    assert_eq!(
+        refused.unfinished,
+        Some(Outcome::Validation { field: None })
+    );
+    assert_eq!(refused.copy.unwrap().number, Some(1));
+    assert_eq!(refused.fingerprint, None);
+    assert_eq!(world.forge.issues("acme", "widgets").len(), 1);
 }
 
 #[tokio::test]

@@ -152,6 +152,7 @@ impl FakeForge {
             (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
                 let degraded = self.write_settings(&replica.path, settings).await?;
                 Ok(Written {
+                    unfinished: None,
                     key: replica,
                     degraded,
                     copy: None,
@@ -183,6 +184,7 @@ impl FakeForge {
         };
         let created: api::Repository = self.call(Method::POST, url, Some(&create)).await?;
         Ok(Written {
+            unfinished: None,
             key: ReplicaKey {
                 key: created.id.to_string(),
                 path: RepositoryPath {

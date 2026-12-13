@@ -103,6 +103,121 @@ async fn a_replica_is_provisioned_in_order_and_replicating_once_its_issues_are_w
     );
 }
 
+/// Makes the destination answer `503` to the first API request `matches` picks, once.
+fn fail_once(world: &World, matches: impl Fn(&Method, &str) -> bool + Send + Sync + 'static) {
+    let destination = world.destination.clone();
+    let failed = AtomicBool::new(false);
+    world.destination.on_api_request(move |method, path| {
+        if matches(method, path) && !failed.swap(true, Ordering::SeqCst) {
+            destination.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+}
+
+/// The issue creates the destination served.
+fn creates(world: &World) -> usize {
+    world
+        .destination
+        .requests()
+        .into_iter()
+        .filter(|request| {
+            request.method == Method::POST
+                && request.path == "/api/repositories/replicas/widgets/issues"
+        })
+        .count()
+}
+
+/// GIT-28: when a step before the issues fails, such as the replica's settings and
+/// signposting, no issue is written before it lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn issues_wait_for_the_replicas_settings_and_signposting() {
+    let world = World::new().await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "One", Some("text"));
+    world.clock.advance(SignedDuration::from_mins(1));
+    fail_once(&world, |method, path| {
+        method == Method::PATCH && path == "/api/repositories/replicas/widgets"
+    });
+    let report = world.run_once().await;
+    assert_eq!(report.issues_created, 0);
+    assert_eq!(creates(&world), 0);
+    assert_eq!(authority(&world).as_deref(), Some("provisioning"));
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.issues_created, report.failures), (1, 0));
+    assert_eq!(authority(&world).as_deref(), Some("replicating"));
+}
+
+/// ENG-83 (part): a created issue whose lock call fails is recorded, never created again;
+/// the next pass locks it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_created_issue_whose_lock_call_fails_is_locked_next_pass_never_created_again() {
+    let world = World::new().await;
+    for title in ["One", "Two"] {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", title, Some("text"));
+    }
+    world.clock.advance(SignedDuration::from_mins(1));
+    fail_once(&world, |method, path| {
+        method == Method::PUT && path == "/api/repositories/replicas/widgets/issues/1/lock"
+    });
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 1, "{report:?}");
+    assert_eq!(titles(&world), ["One", "Two"]);
+    assert!(!world.destination.issues("replicas", "widgets")[0].locked);
+    assert_eq!(authority(&world).as_deref(), Some("provisioning"));
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(titles(&world), ["One", "Two"]);
+    assert_eq!(creates(&world), 2);
+    assert!(
+        world
+            .destination
+            .issues("replicas", "widgets")
+            .iter()
+            .all(|copy| copy.locked)
+    );
+    assert_eq!(authority(&world).as_deref(), Some("replicating"));
+
+    // Then nothing is written.
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.issues_created, report.issues_updated), (0, 0));
+}
+
+/// ENG-83 (part): a created issue whose re-read fails is recorded, never created again; the
+/// next pass writes it again as an update, which re-reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_created_issue_whose_re_read_fails_is_never_created_again() {
+    let world = World::new().await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "One", Some("text"));
+    world.clock.advance(SignedDuration::from_mins(1));
+    fail_once(&world, |method, path| {
+        method == Method::GET && path == "/api/repositories/replicas/widgets/issues/1"
+    });
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 1, "{report:?}");
+    assert_eq!(titles(&world), ["One"]);
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(titles(&world), ["One"]);
+    assert_eq!(creates(&world), 1);
+    assert_eq!(authority(&world).as_deref(), Some("replicating"));
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.issues_created, report.issues_updated), (0, 0));
+}
+
 /// GIT-A10 (part), GH-A10: an issue edited while its replica is provisioned, in the second
 /// the pass started, reaches its copy on the next pass.
 #[tokio::test(flavor = "multi_thread")]

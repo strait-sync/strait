@@ -1984,11 +1984,15 @@
           "description": "The item's fields that its own value kept the destination from holding exactly, such as a value over a length the destination takes: the engine logs one `degraded` entry for the object, naming each (ENG-39). A loss every value would meet is a capability's, never listed here (ADR 0014)."
         },
         "fingerprint": {
-          "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35).",
+          "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.",
           "type": "string"
         },
         "key": {
           "$ref": "#/$defs/ReplicaKey"
+        },
+        "unfinished": {
+          "$ref": "#/$defs/Outcome",
+          "description": "For an object the item created, the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83)."
         }
       },
       "required": [

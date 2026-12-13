@@ -1,0 +1,22 @@
+{
+  "type": "Written",
+  "about": "an issue created whose lock call failed: the copy, no fingerprint, and the lock's outcome",
+  "value": {
+    "key": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "301",
+      "number": 4
+    },
+    "unfinished": {
+      "kind": "unavailable"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -225,14 +225,22 @@ async fn an_update_without_a_copy_number_is_refused_before_any_call() {
     assert!(replay.requests.lock().unwrap().is_empty());
 }
 
+/// An update whose re-read fails fails the write: the copy exists either way, and the
+/// next pass updates it again.
 #[tokio::test]
-async fn a_failed_re_read_fails_the_write() {
+async fn a_failed_re_read_fails_an_update() {
     let replay = Replay::new([
-        respond(StatusCode::CREATED, issue_json(301, 4, "A", "open", EPOCH)),
+        respond(
+            StatusCode::OK,
+            with_lock(issue_json(301, 4, "A", "open", NOW), false),
+        ),
         respond(StatusCode::NOT_FOUND, serde_json::json!({})),
     ]);
     let outcome = forgejo(&replay)
-        .write(vec![create_issue(issue("A", IssueState::Open))])
+        .write(vec![update_issue(
+            issue("A", IssueState::Open),
+            full_mask(),
+        )])
         .await
         .remove(0)
         .unwrap_err();
@@ -312,6 +320,52 @@ async fn a_created_issue_is_locked_with_a_second_call_giving_its_reason() {
             &full_mask()
         ))
     );
+}
+
+/// ENG-83: once Forgejo took the create, the copy is reported whatever a later call of the
+/// item meets, so that it is never created again: its lock or its re-read failing leaves
+/// the item unfinished, with no written fingerprint, for the next pass to update.
+#[tokio::test]
+async fn a_create_whose_lock_or_re_read_fails_still_names_its_copy() {
+    let sent = locked(issue("A", IssueState::Open), SIGNPOST);
+    // The lock call fails: the transport has no answer, `unavailable`.
+    let lock_fails = Replay::new([respond(
+        StatusCode::CREATED,
+        issue_json(301, 4, "A", "open", EPOCH),
+    )]);
+    // The lock lands, and the re-read fails.
+    let re_read_fails = Replay::new([
+        respond(StatusCode::CREATED, issue_json(301, 4, "A", "open", EPOCH)),
+        no_content(),
+    ]);
+    for replay in [lock_fails, re_read_fails] {
+        let written = forgejo(&replay)
+            .write(vec![create_issue(sent.clone())])
+            .await
+            .remove(0)
+            .unwrap();
+        assert_eq!(
+            written.copy,
+            Some(CopyKey {
+                key: "301".into(),
+                number: Some(4)
+            })
+        );
+        assert_eq!(written.fingerprint, None);
+        assert_eq!(written.unfinished, Some(Outcome::Unavailable));
+    }
+
+    // A create Forgejo refused created nothing: that is the item's outcome.
+    let refused = Replay::new([respond(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        serde_json::json!({}),
+    )]);
+    let outcome = forgejo(&refused)
+        .write(vec![create_issue(sent.clone())])
+        .await
+        .remove(0)
+        .unwrap_err();
+    assert!(matches!(outcome, Outcome::Validation { .. }), "{outcome:?}");
 }
 
 #[tokio::test]

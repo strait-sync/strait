@@ -34,6 +34,7 @@ pub(crate) async fn item(
         (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
             write_settings(transport, endpoints, &replica.path, settings).await?;
             Ok(Written {
+                unfinished: None,
                 key: replica,
                 degraded: Vec::new(),
                 copy: None,
@@ -48,13 +49,35 @@ pub(crate) async fn item(
                     field: Some("title".into()),
                 });
             }
+            let lock = mask.has("locked") && issue.locked;
+            if lock && issue.lock_reason.is_none() {
+                // Checked before the create, which nothing undoes.
+                return Err(Outcome::Validation {
+                    field: Some("lock_reason".into()),
+                });
+            }
             let request = create_issue_request(endpoints, &replica.path, &issue, mask);
             let created: Issue = decode(call(transport, request).await?)?;
-            let number = index(created.number, "number")?;
-            if mask.has("locked") && issue.locked {
-                lock_issue(transport, endpoints, &replica.path, number, &issue).await?;
-            }
-            reread_issue(transport, endpoints, replica, number, &issue, mask).await
+            let copy = CopyKey {
+                key: index(created.id, "id")?.to_string(),
+                number: Some(index(created.number, "number")?),
+            };
+            let number = copy.number.expect("just set");
+            // From here the issue exists: a call that fails leaves the item unfinished, never
+            // failed, so that it is never created again (ENG-83).
+            let finished = async {
+                if lock {
+                    lock_issue(transport, endpoints, &replica.path, number, &issue).await?;
+                }
+                reread_issue(transport, endpoints, replica.clone(), number, &issue, mask).await
+            };
+            Ok(finished.await.unwrap_or_else(|outcome| Written {
+                key: replica,
+                copy: Some(copy),
+                degraded: Vec::new(),
+                fingerprint: None,
+                unfinished: Some(outcome),
+            }))
         }
         (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
             let mask = Mask(&item.mask);
@@ -160,6 +183,7 @@ async fn create_repository(
         .and_then(|owner| owner.login)
         .unwrap_or(repository.namespace.login);
     Ok(Written {
+        unfinished: None,
         key: ReplicaKey {
             key: id.to_string(),
             path: RepositoryPath { owner, name },
@@ -281,6 +305,7 @@ async fn reread_issue(
         lock_reason: None,
     };
     Ok(Written {
+        unfinished: None,
         key: replica,
         degraded: changed_fields(sent, &written, mask),
         copy: Some(CopyKey {

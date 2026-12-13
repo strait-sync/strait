@@ -162,7 +162,7 @@ impl ObjectStore for Sqlite {
              WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?3
                AND o.fingerprint IS NOT NULL AND o.number IS NOT NULL
                AND (c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
-                    OR c.rendering_version IS NOT ?6)
+                    OR c.rendering_version IS NOT ?6 OR c.written_fingerprint IS NULL)
              ORDER BY o.number",
         )?;
         statement
@@ -374,7 +374,7 @@ mod tests {
                     instance: "home",
                     replica: &replica,
                     copy: &copy,
-                    written_fingerprint: "w3",
+                    written_fingerprint: Some("w3"),
                     field_mask: "title,body,state".into(),
                     source_fingerprint: "f3",
                     rendering_version: 1,
@@ -396,6 +396,26 @@ mod tests {
         );
         record(&mut store, "900003", 3, "f3", &[(&ada, "author")]);
         assert_eq!(numbers(queue(&store, 2)), [3, 4]);
+
+        // Unfinished: written with no fingerprint, it is written again (ENG-83).
+        store
+            .record_copy(
+                &issue("900003"),
+                &destination(),
+                &CopyRecord {
+                    instance: "home",
+                    replica: &replica,
+                    copy: &copy,
+                    written_fingerprint: None,
+                    field_mask: "title,body,state".into(),
+                    source_fingerprint: "f3",
+                    rendering_version: 1,
+                },
+            )
+            .unwrap();
+        let queued = queue(&store, 1);
+        assert_eq!(numbers(queued.clone()), [3, 4]);
+        assert_eq!(queued[0].copy.as_ref().unwrap().written_fingerprint, None);
     }
 
     #[test]

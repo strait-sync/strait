@@ -254,7 +254,7 @@ impl Run<'_> {
                         destination,
                         &replica,
                         &copy.key,
-                        &expected,
+                        Some(&expected),
                         &mask,
                         &source_fingerprint,
                     ),
@@ -287,16 +287,44 @@ impl Run<'_> {
                     continue;
                 }
             };
-            let (Some(written_copy), Some(written_fingerprint)) =
-                (&written.copy, &written.fingerprint)
+            // A create the destination took is recorded whatever a later call of the item
+            // met: unfinished, with no written fingerprint, it is written again next pass as
+            // an update, never created again (ENG-83).
+            let unfinished = match written.unfinished.clone() {
+                Some(outcome) => {
+                    let outcome = self
+                        .settle(&destination.connected, Err::<(), _>(outcome))?
+                        .unwrap_err();
+                    tracing::warn!(
+                        issue = %issue.origin.key,
+                        destination = %destination.id.destination,
+                        "the issue's copy was written, not finished: {outcome}"
+                    );
+                    self.report.failures += 1;
+                    complete = false;
+                    true
+                }
+                None => false,
+            };
+            let (Some(written_copy), written_fingerprint) = (&written.copy, &written.fingerprint)
             else {
                 return Err(outcome_error(
                     ConnectorOperation::Write,
                     Outcome::ProtocolError {
-                        detail: "an issue's write answered no copy or fingerprint".into(),
+                        detail: "an issue's write answered no copy".into(),
                     },
                 ));
             };
+            if written_fingerprint.is_none() != unfinished {
+                return Err(outcome_error(
+                    ConnectorOperation::Write,
+                    Outcome::ProtocolError {
+                        detail: "an issue's write answered a fingerprint and unfinished, \
+                                 or neither"
+                            .into(),
+                    },
+                ));
+            }
             self.store.record_copy(
                 &issue.origin,
                 &destination.id,
@@ -304,7 +332,7 @@ impl Run<'_> {
                     destination,
                     &replica,
                     written_copy,
-                    written_fingerprint,
+                    written_fingerprint.as_deref(),
                     &mask,
                     &source_fingerprint,
                 ),
@@ -480,12 +508,12 @@ fn issue_lock(issue: &Issue, lock_issues: bool) -> (bool, Option<String>) {
 }
 
 /// An issue's copy as the state records it, written from `source_fingerprint` by this
-/// rendering version, its written fingerprint over `mask`.
+/// rendering version, its written fingerprint over `mask`; none for an unfinished write.
 fn issue_copy<'a>(
     destination: &'a Destination,
     replica: &'a Replica,
     copy: &'a CopyKey,
-    written_fingerprint: &'a str,
+    written_fingerprint: Option<&'a str>,
     mask: &[String],
     source_fingerprint: &'a str,
 ) -> CopyRecord<'a> {

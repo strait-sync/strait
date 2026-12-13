@@ -32,7 +32,8 @@ use crate::pacing::clock::Clock;
 use crate::pacing::transport;
 use crate::registry::Registry;
 use crate::store::{
-    ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore, Sqlite, Store,
+    Authority, ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore,
+    RepositoryStore, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::{
@@ -296,6 +297,15 @@ impl Run<'_> {
                     );
                     self.report.failures += 1;
                     done = false;
+                    // A replica still provisioning gets no issue before its repository's
+                    // own steps landed (GIT-28).
+                    if self
+                        .store
+                        .replica(&swept.repository.origin, &destination.id)?
+                        .is_none_or(|replica| replica.authority == Authority::Provisioning)
+                    {
+                        continue;
+                    }
                 }
                 match self
                     .drain_issues(&source, destination, swept, &issues)

@@ -21,7 +21,9 @@ use crate::{FakeForge, api, cursor};
 
 impl FakeForge {
     /// Creates an issue with the fields in the mask, the title always, locks it with a
-    /// second call when the mask holds a lock, then re-reads it for the result.
+    /// second call when the mask holds a lock, then re-reads it for the result. Once the
+    /// forge took the create, a later call that fails leaves the item unfinished, the copy
+    /// named, so that it is never created again.
     pub(crate) async fn create_issue(
         &self,
         replica: ReplicaKey,
@@ -44,11 +46,23 @@ impl FakeForge {
         };
         let url = self.issues_url(&replica.path, None);
         let created: api::Issue = self.call(Method::POST, url, Some(&create)).await?;
-        if masked(mask, "locked") && issue.locked {
-            self.lock(&replica.path, created.number, &issue).await?;
-        }
-        self.reread_issue(replica, created.number, &issue, mask)
-            .await
+        let finished = async {
+            if masked(mask, "locked") && issue.locked {
+                self.lock(&replica.path, created.number, &issue).await?;
+            }
+            self.reread_issue(replica.clone(), created.number, &issue, mask)
+                .await
+        };
+        Ok(finished.await.unwrap_or_else(|outcome| Written {
+            key: replica,
+            copy: Some(CopyKey {
+                key: created.id.to_string(),
+                number: Some(created.number),
+            }),
+            degraded: Vec::new(),
+            fingerprint: None,
+            unfinished: Some(outcome),
+        }))
     }
 
     /// Updates an issue by its copy's number, the fields in the mask only; a lock in the mask
@@ -243,6 +257,7 @@ impl FakeForge {
         .map(|(field, _)| field.to_string())
         .collect();
         Ok(Written {
+            unfinished: None,
             key: replica,
             degraded,
             copy: Some(CopyKey {
