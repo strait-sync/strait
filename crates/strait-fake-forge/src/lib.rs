@@ -217,9 +217,11 @@ impl Connector for FakeForge {
         manifest()
     }
 
-    /// The token's account, and the namespace answering to the login, of whichever kind.
+    /// The token's account, the namespace answering to the login, of whichever kind, and
+    /// the forge's repository size limit.
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
         let account: api::Account = self.get(self.api(["account"])).await?;
+        let limits: api::Limits = self.get(self.api(["limits"])).await?;
         let found = match self
             .get::<api::Namespace>(self.api(["namespaces", &namespace.login]))
             .await
@@ -239,7 +241,7 @@ impl Connector for FakeForge {
                 login: account.login,
             },
             namespace: found,
-            repository_size_limit: None,
+            repository_size_limit: limits.repository_size,
         })
     }
 

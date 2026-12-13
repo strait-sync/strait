@@ -108,6 +108,18 @@ async fn the_probe_reports_the_account_and_the_namespace_of_either_kind() {
 }
 
 #[tokio::test]
+async fn the_probe_reports_the_forges_repository_size_limit() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let probe = connector.probe(&organization("acme")).await.unwrap();
+    assert_eq!(probe.repository_size_limit, None);
+
+    world.forge.set_repository_size_limit(Some(1 << 30));
+    let probe = connector.probe(&organization("acme")).await.unwrap();
+    assert_eq!(probe.repository_size_limit, Some(1 << 30));
+}
+
+#[tokio::test]
 async fn a_token_the_forge_doesnt_take_has_no_access() {
     let world = World::new();
     let connector = world.connector("not-a-token");
@@ -369,7 +381,11 @@ async fn every_request_names_the_api_bucket_and_carries_the_token_the_transport_
             .iter()
             .map(|r| format!("{} {}", r.method, r.path))
             .collect::<Vec<_>>(),
-        ["GET /api/account", "GET /api/namespaces/acme"]
+        [
+            "GET /api/account",
+            "GET /api/limits",
+            "GET /api/namespaces/acme"
+        ]
     );
     assert!(
         requests

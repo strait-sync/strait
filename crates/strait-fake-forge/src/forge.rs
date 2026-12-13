@@ -83,6 +83,7 @@ struct ForgeState {
     /// Each token, and the login of the user it is.
     tokens: BTreeMap<String, String>,
     repositories: BTreeMap<(String, String), api::Repository>,
+    limits: api::Limits,
     /// What the next pushes to a repository meet, in order.
     push_faults: BTreeMap<(String, String), std::collections::VecDeque<PushFault>>,
     requests: Vec<Recorded>,
@@ -133,6 +134,7 @@ impl Forge {
                     namespaces: BTreeMap::new(),
                     tokens: BTreeMap::new(),
                     repositories: BTreeMap::new(),
+                    limits: api::Limits::default(),
                     push_faults: BTreeMap::new(),
                     requests: Vec::new(),
                 }),
@@ -247,6 +249,12 @@ impl Forge {
             .get_mut(&(owner.to_string(), name.to_string()))
             .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
         repository.pushed_at = Some(now);
+    }
+
+    /// Sets the largest repository the forge reports it takes, in bytes. The forge reports
+    /// the limit and doesn't enforce it.
+    pub fn set_repository_size_limit(&self, bytes: Option<u64>) {
+        self.state().limits.repository_size = bytes;
     }
 
     /// Scripts what the next pushes to `owner/name` meet, one fault per push in order;
@@ -368,6 +376,7 @@ impl Forge {
     fn router(&self) -> Router {
         Router::new()
             .route("/api/account", get(account))
+            .route("/api/limits", get(limits))
             .route("/api/namespaces/{login}", get(namespace))
             .route(
                 "/api/namespaces/{login}/repositories",
@@ -456,6 +465,13 @@ async fn account(State(forge): State<Forge>, headers: HeaderMap) -> Response {
         Ok(account) => Json(account).into_response(),
         Err(response) => response,
     }
+}
+
+async fn limits(State(forge): State<Forge>, headers: HeaderMap) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    Json(forge.state().limits.clone()).into_response()
 }
 
 async fn namespace(
