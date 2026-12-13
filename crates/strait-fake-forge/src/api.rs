@@ -8,7 +8,9 @@
 //! Every API request carries `Authorization: Bearer <token>`, and Git over HTTP takes the
 //! token as the password of basic auth, under any username. Every answer carries `Date`,
 //! the forge's time when the request arrived, which the connector's cursors keep in place
-//! of the local clock.
+//! of the local clock. A repository the token lost answers `401` on every route under
+//! `/api/repositories/{owner}/{name}`: unlike Forgejo, the fake forge tells lost access
+//! from a missing object.
 //!
 //! | Route | Answers |
 //! |---|---|
@@ -18,6 +20,7 @@
 //! | `GET /api/namespaces/{login}` | the [`Namespace`] answering to `login`, or `404` |
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
+//! | `GET /api/repositories/{owner}/{name}` | the [`Repository`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] is dropped |
 //! | `GET /api/repositories/{owner}/{name}/issues?since=…&page=…` | an [`IssuePage`]: the issues updated at or after `since`, oldest update first, a page at a time |
 //! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |

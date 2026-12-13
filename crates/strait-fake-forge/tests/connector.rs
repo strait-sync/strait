@@ -1041,3 +1041,108 @@ async fn an_issues_comments_follow_it_in_a_listing_and_read_alone() {
         .unwrap();
     assert_eq!(read, listed.snapshots[1]);
 }
+
+#[tokio::test]
+async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not_found() {
+    use strait_sdk::model::IssueState;
+    use strait_sdk::protocol::{CopyKey, ReadCopy, ReplicaComment, ReplicaIssue};
+
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let replica = ReplicaKey {
+        key: widgets_origin(&world).key,
+        path: widgets_path(),
+    };
+    let number = world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Native", Some("by hand"));
+    let issue = world.forge.issues("acme", "widgets")[0].clone();
+    let comment = world
+        .forge
+        .comment("acme", "widgets", number, "ada", "a comment");
+    let read = |kind, copy: Option<CopyKey>| ReadCopy {
+        kind,
+        replica: replica.clone(),
+        copy,
+    };
+    let issue_copy = CopyKey {
+        key: issue.id.to_string(),
+        number: Some(number),
+    };
+    let comment_copy = CopyKey {
+        key: comment.to_string(),
+        number: None,
+    };
+
+    assert_eq!(
+        connector
+            .read_copy(read(ObjectKind::Issue, Some(issue_copy.clone())))
+            .await,
+        Ok(ReplicaObject::Issue(ReplicaIssue {
+            title: "Native".into(),
+            body: "by hand".into(),
+            state: IssueState::Open,
+            locked: false,
+            lock_reason: None,
+        }))
+    );
+    assert_eq!(
+        connector
+            .read_copy(read(ObjectKind::Comment, Some(comment_copy.clone())))
+            .await,
+        Ok(ReplicaObject::Comment(ReplicaComment {
+            body: "a comment".into()
+        }))
+    );
+    assert_eq!(
+        connector
+            .read_copy(read(ObjectKind::Repository, None))
+            .await,
+        Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
+            features_off: false,
+            signpost: None,
+        }))
+    );
+
+    // Another issue at the copy's number is not the copy.
+    let other = CopyKey {
+        key: "999999".into(),
+        number: Some(number),
+    };
+    assert_eq!(
+        connector
+            .read_copy(read(ObjectKind::Issue, Some(other)))
+            .await,
+        Err(Outcome::NotFound)
+    );
+
+    // Lost access is `no_access`, for a copy and the replica alike.
+    world.forge.set_access("acme", "widgets", false);
+    for (kind, copy) in [
+        (ObjectKind::Issue, Some(issue_copy.clone())),
+        (ObjectKind::Comment, Some(comment_copy)),
+        (ObjectKind::Repository, None),
+    ] {
+        assert_eq!(
+            connector.read_copy(read(kind, copy)).await,
+            Err(Outcome::NoAccess)
+        );
+    }
+    world.forge.set_access("acme", "widgets", true);
+
+    // A deleted copy is `not_found`, and so is a deleted replica.
+    world.forge.delete_issue("acme", "widgets", number);
+    assert_eq!(
+        connector
+            .read_copy(read(ObjectKind::Issue, Some(issue_copy)))
+            .await,
+        Err(Outcome::NotFound)
+    );
+    world.forge.delete("acme", "widgets");
+    assert_eq!(
+        connector
+            .read_copy(read(ObjectKind::Repository, None))
+            .await,
+        Err(Outcome::NotFound)
+    );
+}

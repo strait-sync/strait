@@ -353,6 +353,17 @@
         }
       }
     },
+    "ReadCopy": {
+      "description": "The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its settings: the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "replica"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "replica": { "$ref": "protocol.json#/$defs/ReplicaKey" },
+        "copy": { "$ref": "protocol.json#/$defs/CopyKey" }
+      }
+    },
     "ObjectPath": {
       "description": "An object by where it is on its forge, for `url_of`.",
       "oneOf": [

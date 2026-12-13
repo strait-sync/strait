@@ -1071,6 +1071,15 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository: ::std::option::Option<Origin>,
     }
+    ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its settings: the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReadCopy {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub copy: ::std::option::Option<CopyKey>,
+        pub kind: ObjectKind,
+        pub replica: ReplicaKey,
+    }
     ///The fields of one object kind a source reads.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1784,7 +1793,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 5,
+        minor: 6,
         patch: 0,
     };
     pub use super::types::{
@@ -1792,10 +1801,10 @@ pub mod protocol {
         CredentialKind, Cursor, CursorNow, Detection, Fallback, GitRemote,
         IncompleteObject, Known, KnownCount, List, Listed, Manifest, Namespace,
         NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe,
-        ProbedNamespace, Read, Readable, Rendering, ReplicaComment, ReplicaIssue,
-        ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
-        ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax, Target, Technique,
-        TextKind, Unreadable, WriteItem, Written,
+        ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaComment,
+        ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
+        RepositoryPath, ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax,
+        Target, Technique, TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -1871,6 +1880,7 @@ pub fn round_trip(
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),
             "Reaction" => through::<types::Reaction>(value),
             "Read" => through::<types::Read>(value),
+            "ReadCopy" => through::<types::ReadCopy>(value),
             "Readable" => through::<types::Readable>(value),
             "Rendering" => through::<types::Rendering>(value),
             "ReplicaComment" => through::<types::ReplicaComment>(value),

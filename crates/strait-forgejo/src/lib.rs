@@ -12,6 +12,7 @@ mod compose;
 mod endpoints;
 mod outcome;
 mod probe;
+mod read;
 mod write;
 
 use async_trait::async_trait;
@@ -19,7 +20,7 @@ use bytes::Bytes;
 use http::Request;
 use strait_sdk::protocol::{
     Compose, Composed, CredentialKind, GitRemote, Manifest, Namespace, Outcome, Presentation,
-    Probe, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    Probe, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::transport::{Bucket, HttpService, send};
 use strait_sdk::{Connector, ConnectorContext};
@@ -75,6 +76,10 @@ impl Connector for Forgejo {
 
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
         probe::probe(&self.transport, &self.endpoints, namespace).await
+    }
+
+    async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
+        read::copy(&self.transport, &self.endpoints, arguments).await
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {

@@ -385,6 +385,7 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::User("ada"),
         Route::Organization("replicas"),
         Route::CreateOrganizationRepository("replicas"),
+        Route::Repository(repository),
         Route::EditRepository(repository),
         Route::CreateIssue(repository),
         Route::Issue(repository, 4),
@@ -601,3 +602,4 @@ async fn a_token_the_forge_refuses_fails_the_probe() {
 
 mod comments;
 mod issues;
+mod read;

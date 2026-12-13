@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The destination `read`: one copy as Forgejo stores it, for read before write (FJ-35), or
+//! the replica's settings, the access check. Forgejo answers `404` both for a missing object
+//! and for a repository the token can no longer see, so a copy's `404` is `not_found` only
+//! once the replica answers (FJ-36).
+
+use forgejo_api::structs::{Comment, Issue, Repository};
+use strait_sdk::model::ObjectKind;
+use strait_sdk::protocol::{
+    CopyKey, Outcome, ReadCopy, ReplicaKey, ReplicaObject, ReplicaSettings, RepositoryPath,
+};
+use strait_sdk::transport::HttpService;
+
+use crate::comments::stored_comment;
+use crate::endpoints::{Endpoints, Route};
+use crate::write::stored_issue;
+use crate::{call, decode};
+
+pub(crate) async fn copy(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    arguments: ReadCopy,
+) -> Result<ReplicaObject, Outcome> {
+    let ReadCopy {
+        kind,
+        replica,
+        copy,
+    } = arguments;
+    let Some(copy) = copy else {
+        return settings(transport, endpoints, &replica.path)
+            .await
+            .map(ReplicaObject::ReplicaSettings);
+    };
+    let read = match kind {
+        ObjectKind::Issue => issue(transport, endpoints, &replica, &copy).await,
+        ObjectKind::Comment => comment(transport, endpoints, &replica, &copy).await,
+        kind => {
+            return Err(Outcome::Refused {
+                lacking: format!("a read of a {kind} copy"),
+            });
+        }
+    };
+    match read {
+        Err(Outcome::NotFound) => Err(checked(transport, endpoints, &replica.path).await),
+        read => read,
+    }
+}
+
+/// An issue's copy by its number, the replica issue a written fingerprint takes. Another
+/// issue at that number is not the copy: Forgejo never gives a number twice, so it can only
+/// be gone.
+async fn issue(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: &ReplicaKey,
+    copy: &CopyKey,
+) -> Result<ReplicaObject, Outcome> {
+    let Some(number) = copy.number else {
+        return Err(Outcome::ProtocolError {
+            detail: "an issue read names no copy number".into(),
+        });
+    };
+    let request = endpoints.request(&Route::Issue(&replica.path, number), None);
+    let stored: Issue = decode(call(transport, request).await?)?;
+    let (found, issue) = stored_issue(stored)?;
+    if found.key != copy.key {
+        return Err(Outcome::NotFound);
+    }
+    Ok(ReplicaObject::Issue(issue))
+}
+
+/// A comment's copy by its id.
+async fn comment(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: &ReplicaKey,
+    copy: &CopyKey,
+) -> Result<ReplicaObject, Outcome> {
+    let Ok(id) = copy.key.parse::<u64>() else {
+        return Err(Outcome::ProtocolError {
+            detail: "a comment read names no copy id".into(),
+        });
+    };
+    let request = endpoints.request(&Route::Comment(&replica.path, id), None);
+    let stored: Comment = decode(call(transport, request).await?)?;
+    let (_, comment) = stored_comment(stored)?;
+    Ok(ReplicaObject::Comment(comment))
+}
+
+/// What a copy's `404` means once the replica is checked (FJ-36): `not_found` while the
+/// replica answers, `no_access` when it answers `404` too, and the check's own outcome
+/// otherwise.
+async fn checked(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: &RepositoryPath,
+) -> Outcome {
+    match settings(transport, endpoints, replica).await {
+        Ok(_) => Outcome::NotFound,
+        Err(outcome) => outcome,
+    }
+}
+
+/// The replica's settings as Forgejo stores them: features off when Actions, packages, the
+/// wiki and pull requests all are, and the website as the signpost (FJ-15). A `404` is
+/// `no_access`: Forgejo answers it for a deleted repository and for one the token lost
+/// alike, and only lost access returns by itself.
+async fn settings(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: &RepositoryPath,
+) -> Result<ReplicaSettings, Outcome> {
+    let request = endpoints.request(&Route::Repository(replica), None);
+    let stored: Repository = match call(transport, request).await {
+        Ok(body) => decode(body)?,
+        Err(Outcome::NotFound) => return Err(Outcome::NoAccess),
+        Err(outcome) => return Err(outcome),
+    };
+    let on = |feature: Option<bool>| feature.unwrap_or(true);
+    Ok(ReplicaSettings {
+        features_off: ![
+            stored.has_actions,
+            stored.has_packages,
+            stored.has_wiki,
+            stored.has_pull_requests,
+        ]
+        .into_iter()
+        .any(on),
+        signpost: stored.website.filter(|website| !website.is_empty()),
+    })
+}

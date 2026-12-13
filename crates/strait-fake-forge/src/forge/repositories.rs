@@ -207,6 +207,21 @@ pub(super) async fn create(
     }
 }
 
+pub(super) async fn get_repository(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    let state = forge.state();
+    match state.repositories.get(&(owner, name)) {
+        Some(repository) => Json(state.listed(repository)).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 pub(super) async fn edit(
     State(forge): State<Forge>,
     Segments((owner, name)): Segments<(String, String)>,

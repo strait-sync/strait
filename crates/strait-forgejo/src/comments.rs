@@ -112,18 +112,25 @@ async fn reread(
     mask: FieldMask<'_>,
 ) -> Result<Written, Outcome> {
     let request = endpoints.request(&Route::Comment(&replica.path, id), None);
-    let stored: Comment = decode(call(transport, request).await?)?;
-    let written = ReplicaComment {
-        body: stored.body.unwrap_or_default(),
-    };
+    let (copy, written) = stored_comment(decode(call(transport, request).await?)?)?;
     Ok(Written {
         unfinished: None,
         key: replica,
         degraded: mask.differing(sent, &written),
-        copy: Some(CopyKey {
-            key: index(stored.id, "id")?.to_string(),
-            number: None,
-        }),
+        copy: Some(copy),
         fingerprint: Some(mask.fingerprint(&written)),
     })
+}
+
+/// A comment as Forgejo stores it, with its copy's key: the replica comment a written
+/// fingerprint and a read before write take (FJ-35).
+pub(crate) fn stored_comment(stored: Comment) -> Result<(CopyKey, ReplicaComment), Outcome> {
+    let copy = CopyKey {
+        key: index(stored.id, "id")?.to_string(),
+        number: None,
+    };
+    let comment = ReplicaComment {
+        body: stored.body.unwrap_or_default(),
+    };
+    Ok((copy, comment))
 }

@@ -33,9 +33,9 @@ use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Snapshot};
 use strait_sdk::protocol::{
     Account, Action, Changed, Compose, Composed, CredentialKind, Cursor, CursorNow, Detection,
     GitRemote, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed,
-    Presentation, Probe, ProbedNamespace, Read, Readable, Rendering, ReplicaKey, ReplicaObject,
-    ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept, Unreadable, WriteItem,
-    Written,
+    Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaKey,
+    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept,
+    Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -388,6 +388,34 @@ impl Connector for FakeForge {
     /// A window starting at the forge's time, for a read about to start.
     async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {
         self.issues_cursor_now(arguments).await
+    }
+
+    /// One copy as the forge stores it, an issue by its number and a comment by its id; with
+    /// no copy, the replica's settings. The forge answers `401` for a repository the token
+    /// lost and `404` for a missing one, so a `404` is `not_found` as it stands.
+    async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
+        let replica = &arguments.replica;
+        match (arguments.kind, &arguments.copy) {
+            (_, None) => {
+                let url = self.api(["repositories", &replica.path.owner, &replica.path.name]);
+                let stored: api::Repository = self.get(url).await?;
+                Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
+                    features_off: stored.features_off,
+                    signpost: stored.website,
+                }))
+            }
+            (ObjectKind::Issue, Some(copy)) => self
+                .read_issue_copy(replica, copy)
+                .await
+                .map(ReplicaObject::Issue),
+            (ObjectKind::Comment, Some(copy)) => self
+                .read_comment_copy(replica, &copy.key)
+                .await
+                .map(ReplicaObject::Comment),
+            (kind, Some(_)) => Err(Outcome::Refused {
+                lacking: format!("a read of a {kind} copy"),
+            }),
+        }
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {

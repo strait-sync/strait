@@ -278,24 +278,40 @@ impl FakeForge {
         let stored: api::Issue = self
             .get(self.issues_url(&replica.path, Some(number)))
             .await?;
-        let written = ReplicaIssue {
-            title: stored.title,
-            body: stored.body.unwrap_or_default(),
-            state: stored.state,
-            locked: stored.locked,
-            lock_reason: None,
+        let copy = CopyKey {
+            key: stored.id.to_string(),
+            number: Some(stored.number),
         };
+        let written = stored_issue(stored);
         let degraded = mask.differing(sent, &written);
         Ok(Written {
             unfinished: None,
             key: replica,
             degraded,
-            copy: Some(CopyKey {
-                key: stored.id.to_string(),
-                number: Some(stored.number),
-            }),
+            copy: Some(copy),
             fingerprint: Some(mask.fingerprint(&written)),
         })
+    }
+
+    /// An issue's copy as the forge stores it, by its number, for read before write;
+    /// another issue at that number is `not_found`.
+    pub(crate) async fn read_issue_copy(
+        &self,
+        replica: &ReplicaKey,
+        copy: &CopyKey,
+    ) -> Result<ReplicaIssue, Outcome> {
+        let Some(number) = copy.number else {
+            return Err(Outcome::ProtocolError {
+                detail: "an issue read names no copy number".into(),
+            });
+        };
+        let stored: api::Issue = self
+            .get(self.issues_url(&replica.path, Some(number)))
+            .await?;
+        if stored.id.to_string() != copy.key {
+            return Err(Outcome::NotFound);
+        }
+        Ok(stored_issue(stored))
     }
 
     /// A forge issue as a canonical one, its origin on this instance, or what keeps it from
@@ -350,6 +366,19 @@ impl FakeForge {
             issue_type: None,
             reactions: crate::comments::reactions(issue.reactions),
         })
+    }
+}
+
+/// An issue as the forge stores it, as a written fingerprint and a read before write take
+/// it: its lock reason left out, as on Forgejo, which never shows it but in a timeline
+/// comment.
+fn stored_issue(stored: api::Issue) -> ReplicaIssue {
+    ReplicaIssue {
+        title: stored.title,
+        body: stored.body.unwrap_or_default(),
+        state: stored.state,
+        locked: stored.locked,
+        lock_reason: None,
     }
 }
 

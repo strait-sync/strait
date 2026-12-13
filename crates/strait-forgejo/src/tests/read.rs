@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The destination `read` (FJ-35, FJ-36): a copy as Forgejo stores it, for read before
+//! write, and a `404` told apart from lost access by the replica (part of FJ-A8).
+
+use strait_sdk::model::{IssueState, ObjectKind};
+use strait_sdk::protocol::{CopyKey, ReadCopy, ReplicaComment, ReplicaIssue};
+
+use super::*;
+
+fn replica() -> ReplicaKey {
+    ReplicaKey {
+        key: "17".into(),
+        path: RepositoryPath {
+            owner: "replicas".into(),
+            name: "widgets".into(),
+        },
+    }
+}
+
+fn read_issue() -> ReadCopy {
+    ReadCopy {
+        kind: ObjectKind::Issue,
+        replica: replica(),
+        copy: Some(CopyKey {
+            key: "301".into(),
+            number: Some(4),
+        }),
+    }
+}
+
+fn read_comment() -> ReadCopy {
+    ReadCopy {
+        kind: ObjectKind::Comment,
+        replica: replica(),
+        copy: Some(CopyKey {
+            key: "1300".into(),
+            number: None,
+        }),
+    }
+}
+
+fn issue_json(id: i64) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "number": 4,
+        "title": "Widgets break",
+        "body": "edited on the replica",
+        "state": "closed",
+        "is_locked": true,
+        "created_at": "2026-12-13T10:00:00Z",
+    })
+}
+
+fn path(replay: &Replay, index: usize) -> (String, String) {
+    let request = replay.request(index);
+    (
+        request.method().to_string(),
+        request.uri().path().to_string(),
+    )
+}
+
+#[tokio::test]
+async fn an_issue_copy_is_read_as_stored_by_its_number() {
+    let replay = Replay::new([respond(StatusCode::OK, issue_json(301))]);
+    let read = forgejo(&replay).read_copy(read_issue()).await;
+    assert_eq!(
+        read,
+        Ok(ReplicaObject::Issue(ReplicaIssue {
+            title: "Widgets break".into(),
+            body: "edited on the replica".into(),
+            state: IssueState::Closed,
+            locked: true,
+            lock_reason: None,
+        }))
+    );
+    assert_eq!(
+        path(&replay, 0),
+        (
+            "GET".into(),
+            "/api/v1/repos/replicas/widgets/issues/4".into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_comment_copy_is_read_as_stored_by_its_id() {
+    let replay = Replay::new([respond(
+        StatusCode::OK,
+        serde_json::json!({ "id": 1300, "body": "edited" }),
+    )]);
+    let read = forgejo(&replay).read_copy(read_comment()).await;
+    assert_eq!(
+        read,
+        Ok(ReplicaObject::Comment(ReplicaComment {
+            body: "edited".into()
+        }))
+    );
+    assert_eq!(
+        path(&replay, 0),
+        (
+            "GET".into(),
+            "/api/v1/repos/replicas/widgets/issues/comments/1300".into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_404_with_the_replica_readable_is_not_found() {
+    for read in [read_issue(), read_comment()] {
+        let replay = Replay::new([
+            not_found(),
+            respond(StatusCode::OK, repository_json(17, "replicas", "widgets")),
+        ]);
+        assert_eq!(
+            forgejo(&replay).read_copy(read).await,
+            Err(Outcome::NotFound)
+        );
+        assert_eq!(
+            path(&replay, 1),
+            ("GET".into(), "/api/v1/repos/replicas/widgets".into())
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_404_with_the_replica_unreadable_is_no_access() {
+    for read in [read_issue(), read_comment()] {
+        let replay = Replay::new([not_found(), not_found()]);
+        assert_eq!(
+            forgejo(&replay).read_copy(read).await,
+            Err(Outcome::NoAccess)
+        );
+    }
+}
+
+#[tokio::test]
+async fn another_issue_at_the_copys_number_is_not_the_copy() {
+    let replay = Replay::new([
+        respond(StatusCode::OK, issue_json(999)),
+        respond(StatusCode::OK, repository_json(17, "replicas", "widgets")),
+    ]);
+    assert_eq!(
+        forgejo(&replay).read_copy(read_issue()).await,
+        Err(Outcome::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn a_read_with_no_copy_is_the_replicas_settings_and_a_404_no_access() {
+    let mut json = repository_json(17, "replicas", "widgets");
+    for feature in ["has_packages", "has_wiki", "has_pull_requests"] {
+        json[feature] = false.into();
+    }
+    json["website"] = "https://github.com/acme/widgets".into();
+    let replay = Replay::new([respond(StatusCode::OK, json)]);
+    let read = ReadCopy {
+        kind: ObjectKind::Repository,
+        replica: replica(),
+        copy: None,
+    };
+    assert_eq!(
+        forgejo(&replay).read_copy(read.clone()).await,
+        Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
+            features_off: true,
+            signpost: Some("https://github.com/acme/widgets".into()),
+        }))
+    );
+
+    // A feature left on, and no website.
+    let replay = Replay::new([respond(
+        StatusCode::OK,
+        repository_json(17, "replicas", "widgets"),
+    )]);
+    assert_eq!(
+        forgejo(&replay).read_copy(read.clone()).await,
+        Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
+            features_off: false,
+            signpost: None,
+        }))
+    );
+
+    // Forgejo answers `404` for a deleted replica and for one the token lost alike.
+    let replay = Replay::new([not_found()]);
+    assert_eq!(
+        forgejo(&replay).read_copy(read).await,
+        Err(Outcome::NoAccess)
+    );
+}
+
+#[tokio::test]
+async fn another_failure_of_the_check_is_its_own_outcome() {
+    let replay = Replay::new([not_found()]);
+    // The check meets the end of the script: the engine's `unavailable`.
+    assert_eq!(
+        forgejo(&replay).read_copy(read_issue()).await,
+        Err(Outcome::Unavailable)
+    );
+}
