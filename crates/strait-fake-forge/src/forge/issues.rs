@@ -156,6 +156,8 @@ impl ForgeState {
             created_at: now,
             updated_at: now,
             closed_at: (create.state == IssueState::Closed).then_some(now),
+            locked: false,
+            lock_reason: None,
         };
         issues.insert(number, issue.clone());
         self.next_numbers.insert(repository, number + 1);
@@ -316,4 +318,52 @@ fn fits(limits: &api::Limits, title: &str) -> bool {
     limits
         .title
         .is_none_or(|limit| title.chars().count() as u64 <= limit)
+}
+
+/// Locks an issue with the reason given, which the forge requires: `422` without one, as
+/// Forgejo answers whatever its API description says.
+pub(super) async fn lock_issue(
+    State(forge): State<Forge>,
+    Segments((owner, name, number)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+    Json(lock): Json<api::Lock>,
+) -> Response {
+    let Some(reason) = lock.reason.filter(|reason| !reason.is_empty()) else {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    };
+    set_lock(&forge, &headers, &owner, &name, number, Some(reason))
+}
+
+pub(super) async fn unlock_issue(
+    State(forge): State<Forge>,
+    Segments((owner, name, number)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    set_lock(&forge, &headers, &owner, &name, number, None)
+}
+
+/// Locks an issue with `reason`, or unlocks it with none: `204`.
+fn set_lock(
+    forge: &Forge,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+    number: u64,
+    reason: Option<String>,
+) -> Response {
+    let repository = match issues_of(forge, headers, owner, name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let mut state = forge.state();
+    let Some(issue) = state
+        .issues
+        .get_mut(&repository)
+        .and_then(|issues| issues.get_mut(&number))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    issue.locked = reason.is_some();
+    issue.lock_reason = reason;
+    StatusCode::NO_CONTENT.into_response()
 }

@@ -200,7 +200,7 @@ impl Run<'_> {
             key: format!("syncs.{key}.source"),
             namespace: namespace.clone(),
         };
-        let (probed, _) = self
+        let (probed, reported) = self
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))
             .await?;
         let mut destinations = Vec::new();
@@ -254,7 +254,7 @@ impl Run<'_> {
             .await?;
         // Read the objects detection reported changed, for exactly the pairs it reported
         // (ENG-16). The detection cursor advances only once every one is recorded (ENG-19).
-        let mut issues = IssuesRead::default();
+        let mut issues = IssuesRead::new(reported.readable(ObjectKind::Issue));
         for changed in &detection.changed {
             let Some(swept) = detection
                 .repositories

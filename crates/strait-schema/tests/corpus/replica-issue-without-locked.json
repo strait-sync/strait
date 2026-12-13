@@ -1,0 +1,11 @@
+{
+  "type": "ReplicaIssue",
+  "about": "an issue copy that doesn't say whether it is locked",
+  "value": {
+    "title": "T",
+    "body": "B",
+    "state": "open"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

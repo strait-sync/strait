@@ -49,8 +49,8 @@ pub(crate) struct CopyRecord<'a> {
     pub(crate) replica: &'a ReplicaKey,
     pub(crate) copy: &'a CopyKey,
     pub(crate) written_fingerprint: &'a str,
-    /// The fields the written fingerprint covers.
-    pub(crate) field_mask: &'a str,
+    /// The fields the written fingerprint covers, comma-separated.
+    pub(crate) field_mask: String,
     pub(crate) source_fingerprint: &'a str,
     pub(crate) rendering_version: u64,
 }

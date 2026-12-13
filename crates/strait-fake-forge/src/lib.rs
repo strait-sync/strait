@@ -30,8 +30,9 @@ use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Snapshot};
 use strait_sdk::protocol::{
     Account, Action, Changed, Compose, Composed, CredentialKind, Cursor, Detection, GitRemote,
     Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Presentation,
-    Probe, ProbedNamespace, Read, Rendering, ReplicaKey, ReplicaObject, ReplicaRepository,
-    ReplicaSettings, RepositoryPath, Role, Side, Swept, Unreadable, WriteItem, Written,
+    Probe, ProbedNamespace, Read, Readable, Rendering, ReplicaKey, ReplicaObject,
+    ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept, Unreadable, WriteItem,
+    Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -92,6 +93,18 @@ impl FakeForge {
         url: Url,
         body: Option<&impl Serialize>,
     ) -> Result<T, Outcome> {
+        let response = self.send(method, url, body).await?;
+        decode(response.body())
+    }
+
+    /// Sends a request to the API and returns its answer whole, for a caller that needs its
+    /// headers or expects no body; any 2xx is success.
+    async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&impl Serialize>,
+    ) -> Result<http::Response<Bytes>, Outcome> {
         let body = body
             .map(|body| serde_json::to_vec(body).expect("the API's types always serialize"))
             .unwrap_or_default();
@@ -111,13 +124,7 @@ impl FakeForge {
         if !status.is_success() {
             return Err(outcome_of(status, response.headers()));
         }
-        serde_json::from_slice(response.body()).map_err(|error| {
-            // Where decoding stopped, never serde's message, which quotes the forge's values.
-            Outcome::from(Unreadable::Body {
-                line: error.line() as u64,
-                column: error.column() as u64,
-            })
-        })
+        Ok(response)
     }
 
     async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T, Outcome> {
@@ -139,10 +146,11 @@ impl FakeForge {
                 })
             }
             (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
-                self.create_issue(replica, issue).await
+                self.create_issue(replica, issue, &item.mask).await
             }
             (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
-                self.update_issue(replica, item.copy, issue).await
+                self.update_issue(replica, item.copy, issue, &item.mask)
+                    .await
             }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the example connector doesn't take".into(),
@@ -233,11 +241,12 @@ impl Connector for FakeForge {
         manifest()
     }
 
-    /// The token's account, the namespace answering to the login, of whichever kind, and
-    /// the forge's repository size limit.
+    /// The token's account, the namespace answering to the login, of whichever kind, the
+    /// forge's limits, and the issue fields it serves, which the connector declares it reads.
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
         let account: api::Account = self.get(self.api(["account"])).await?;
         let limits: api::Limits = self.get(self.api(["limits"])).await?;
+        let fields: api::Fields = self.get(self.api(["fields"])).await?;
         let found = match self
             .get::<api::Namespace>(self.api(["namespaces", &namespace.login]))
             .await
@@ -259,6 +268,10 @@ impl Connector for FakeForge {
             namespace: found,
             repository_size_limit: limits.repository_size,
             title_limit: limits.title.and_then(std::num::NonZeroU64::new),
+            readable: vec![Readable {
+                kind: ObjectKind::Issue,
+                fields: fields.issue,
+            }],
         })
     }
 
@@ -416,6 +429,17 @@ impl Connector for FakeForge {
             ),
         })
     }
+}
+
+/// A JSON answer, decoded.
+fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
+    serde_json::from_slice(body).map_err(|error| {
+        // Where decoding stopped, never serde's message, which quotes the forge's values.
+        Outcome::from(Unreadable::Body {
+            line: error.line() as u64,
+            column: error.column() as u64,
+        })
+    })
 }
 
 /// The outcome a non-2xx status stands for. A `5xx` never reaches a connector: the engine

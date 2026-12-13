@@ -24,11 +24,9 @@ use strait_sdk::protocol::{
 };
 use url::Url;
 
-/// The rendering version: a copy rendered by another is queued again (ST-6).
-pub(crate) const RENDERING_VERSION: u64 = 1;
-
-/// The fields of an issue copy Strait writes, which its written fingerprint covers (ST-6).
-pub(crate) const ISSUE_FIELD_MASK: &str = "title,body,state";
+/// The rendering version: a copy rendered by another is queued again (ST-6). Version 2
+/// locks every copy, and fingerprints the fields of its mask alone (ENG-68, ENG-26).
+pub(crate) const RENDERING_VERSION: u64 = 2;
 
 const HEADER_OPENING: &str = "<!-- strait:attribution -->";
 const BLOCK_CLOSING: &str = "<!-- /strait -->";

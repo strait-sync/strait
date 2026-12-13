@@ -233,7 +233,7 @@ impl ObjectStore for Sqlite {
                 record.replica.path.name,
                 record.copy.number.map(stored),
                 record.written_fingerprint,
-                record.field_mask,
+                &record.field_mask,
                 record.source_fingerprint,
                 stored(record.rendering_version)
             ],
@@ -375,7 +375,7 @@ mod tests {
                     replica: &replica,
                     copy: &copy,
                     written_fingerprint: "w3",
-                    field_mask: "title,body,state",
+                    field_mask: "title,body,state".into(),
                     source_fingerprint: "f3",
                     rendering_version: 1,
                 },

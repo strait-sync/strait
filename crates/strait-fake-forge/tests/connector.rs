@@ -228,6 +228,7 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
             object_format: format,
             default_branch: Some("main".into()),
         }),
+        mask: Vec::new(),
     }
 }
 
@@ -312,6 +313,7 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
             features_off,
             signpost: signpost.map(str::to_string),
         }),
+        mask: Vec::new(),
     };
     let results = connector
         .write(vec![settings(
@@ -391,6 +393,7 @@ async fn every_request_names_the_api_bucket_and_carries_the_token_the_transport_
         [
             "GET /api/account",
             "GET /api/limits",
+            "GET /api/fields",
             "GET /api/namespaces/acme"
         ]
     );
@@ -541,6 +544,8 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
         title: title.into(),
         body: "body".into(),
         state,
+        locked: false,
+        lock_reason: None,
     };
     let created = connector
         .write(vec![WriteItem {
@@ -548,6 +553,7 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
             replica: Some(replica.clone()),
             copy: None,
             object: ReplicaObject::Issue(issue("One", strait_sdk::model::IssueState::Closed)),
+            mask: issue_mask(),
         }])
         .await
         .remove(0)
@@ -560,10 +566,10 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
     assert_eq!(stored.author.as_ref().unwrap().login, "strait-bot");
     assert_eq!(
         created.fingerprint,
-        Some(strait_sdk::fingerprint::of(&issue(
-            "One",
-            strait_sdk::model::IssueState::Closed
-        )))
+        Some(strait_sdk::fingerprint::of_fields(
+            &issue("One", strait_sdk::model::IssueState::Closed),
+            &issue_mask()
+        ))
     );
 
     let updated = connector
@@ -572,12 +578,171 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
             replica: Some(replica),
             copy: Some(copy),
             object: ReplicaObject::Issue(issue("Uno", strait_sdk::model::IssueState::Open)),
+            mask: issue_mask(),
         }])
         .await
         .remove(0)
         .unwrap();
     assert_eq!(world.forge.issues("acme", "widgets")[0].title, "Uno");
     assert_ne!(updated.fingerprint, created.fingerprint);
+}
+
+/// Every field of an issue the connector writes.
+fn issue_mask() -> Vec<String> {
+    ["title", "body", "state", "locked"]
+        .map(String::from)
+        .to_vec()
+}
+
+/// The lock requests the forge received, as `METHOD path`.
+fn lock_calls(world: &World) -> Vec<String> {
+    world
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/lock"))
+        .map(|request| format!("{} {}", request.method, request.path))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_its_reason() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let replica = ReplicaKey {
+        key: widgets_origin(&world).key,
+        path: widgets_path(),
+    };
+    let issue = |reason: &str| strait_sdk::protocol::ReplicaIssue {
+        title: "One".into(),
+        body: "body".into(),
+        state: strait_sdk::model::IssueState::Open,
+        locked: true,
+        lock_reason: Some(reason.into()),
+    };
+    let created = connector
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(replica.clone()),
+            copy: None,
+            object: ReplicaObject::Issue(issue("Replica: comment on the source")),
+            mask: issue_mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    let stored = &world.forge.issues("acme", "widgets")[0];
+    assert!(stored.locked);
+    assert_eq!(
+        stored.lock_reason.as_deref(),
+        Some("Replica: comment on the source")
+    );
+    assert_eq!(
+        lock_calls(&world),
+        ["PUT /api/repositories/acme/widgets/issues/1/lock"]
+    );
+
+    // Another reason locks nothing again, and the fingerprint doesn't hold it.
+    let updated = connector
+        .write(vec![WriteItem {
+            action: Action::Update,
+            replica: Some(replica.clone()),
+            copy: created.copy.clone(),
+            object: ReplicaObject::Issue(issue("spam")),
+            mask: issue_mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(lock_calls(&world).len(), 1);
+    assert_eq!(updated.fingerprint, created.fingerprint);
+    assert!(updated.degraded.is_empty(), "{:?}", updated.degraded);
+
+    // Unlocked when the item says so; left locked when its mask leaves the lock alone.
+    let unlocked = strait_sdk::protocol::ReplicaIssue {
+        locked: false,
+        lock_reason: None,
+        ..issue("")
+    };
+    let mut without_lock = issue_mask();
+    without_lock.retain(|field| field != "locked");
+    connector
+        .write(vec![WriteItem {
+            action: Action::Update,
+            replica: Some(replica.clone()),
+            copy: created.copy.clone(),
+            object: ReplicaObject::Issue(unlocked.clone()),
+            mask: without_lock,
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert!(world.forge.issues("acme", "widgets")[0].locked);
+    connector
+        .write(vec![WriteItem {
+            action: Action::Update,
+            replica: Some(replica),
+            copy: created.copy,
+            object: ReplicaObject::Issue(unlocked),
+            mask: issue_mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert!(!world.forge.issues("acme", "widgets")[0].locked);
+    assert_eq!(
+        lock_calls(&world)[1],
+        "DELETE /api/repositories/acme/widgets/issues/1/lock"
+    );
+}
+
+#[tokio::test]
+async fn a_lock_without_a_reason_is_refused_as_forgejo_refuses_it() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let refused = connector
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(ReplicaKey {
+                key: widgets_origin(&world).key,
+                path: widgets_path(),
+            }),
+            copy: None,
+            object: ReplicaObject::Issue(strait_sdk::protocol::ReplicaIssue {
+                title: "One".into(),
+                body: String::new(),
+                state: strait_sdk::model::IssueState::Open,
+                locked: true,
+                lock_reason: None,
+            }),
+            mask: issue_mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap_err();
+    assert_eq!(refused, Outcome::Validation { field: None });
+}
+
+#[tokio::test]
+async fn the_probe_declares_the_issue_fields_the_forge_serves() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let readable = || async {
+        connector
+            .probe(&organization("acme"))
+            .await
+            .unwrap()
+            .readable
+    };
+    let fields = readable().await;
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].kind, ObjectKind::Issue);
+    assert!(fields[0].fields.iter().any(|field| field == "locked"));
+
+    world.forge.withhold_issue_field("locked");
+    let fields = readable().await;
+    assert!(!fields[0].fields.iter().any(|field| field == "locked"));
+    assert!(fields[0].fields.iter().any(|field| field == "title"));
 }
 
 #[tokio::test]
@@ -688,7 +853,10 @@ async fn a_refused_create_is_a_validation_outcome() {
             title: "One".into(),
             body: String::new(),
             state: strait_sdk::model::IssueState::Open,
+            locked: false,
+            lock_reason: None,
         }),
+        mask: issue_mask(),
     };
     let refused = connector.write(vec![item()]).await.remove(0).unwrap_err();
     assert_eq!(refused, Outcome::Validation { field: None });

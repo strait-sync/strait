@@ -137,6 +137,28 @@
           "description": "On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).",
           "type": "integer",
           "minimum": 1
+        },
+        "readable": {
+          "description": "On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Readable" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "Readable": {
+      "description": "The fields of one object kind a source reads.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "fields": {
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
         }
       }
     },
@@ -228,6 +250,23 @@
           "type": "string"
         },
         "kind": { "$ref": "model.json#/$defs/ObjectKind" }
+      }
+    },
+    "CursorNow": {
+      "description": "The arguments of `cursor_now`: a cursor at the present for a repository's objects of one kind, taken before a provisioning read so that what changes during it is read afterwards (GH-27, GIT-28).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "repository", "path"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "repository": {
+          "description": "The repository's origin.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "path": {
+          "description": "The repository's path on the source, as the last sweep read it.",
+          "$ref": "protocol.json#/$defs/RepositoryPath"
+        }
       }
     },
     "List": {
@@ -397,14 +436,22 @@
       }
     },
     "ReplicaIssue": {
-      "description": "An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23).",
+      "description": "An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23), and its lock as policy sets it (ENG-68).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["title", "body", "state"],
+      "required": ["title", "body", "state", "locked"],
       "properties": {
         "title": { "type": "string" },
         "body": { "type": "string" },
-        "state": { "$ref": "model.json#/$defs/IssueState" }
+        "state": { "$ref": "model.json#/$defs/IssueState" },
+        "locked": {
+          "description": "Whether the copy is locked: always under the destination's lock protection, as the source is with it off (ENG-68, FJ-22).",
+          "type": "boolean"
+        },
+        "lock_reason": {
+          "description": "The reason a lock gives where the destination takes one: the fixed signposting text under the lock protection, the source's reason with it off. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).",
+          "type": "string"
+        }
       }
     },
     "ReplicaObject": {
@@ -474,7 +521,14 @@
           "description": "The copy an update of an object inside the replica writes to.",
           "$ref": "protocol.json#/$defs/CopyKey"
         },
-        "object": { "$ref": "protocol.json#/$defs/ReplicaObject" }
+        "object": { "$ref": "protocol.json#/$defs/ReplicaObject" },
+        "mask": {
+          "description": "For an object inside the replica, its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. The engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). A repository and its settings set every field they carry.",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
+        }
       }
     },
     "Written": {

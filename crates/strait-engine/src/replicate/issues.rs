@@ -2,31 +2,55 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Issues: read from a source by delta, recorded by their source fingerprint, and rendered
-//! and written to each replica in source-number order (ENG-17, ENG-22, FJ-20).
+//! and written to each replica in source-number order (ENG-17, ENG-22, FJ-20), locked as
+//! the destination's protection says, each write setting the fields of its mask alone
+//! (ENG-26, ENG-68).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use strait_sdk::fingerprint;
-use strait_sdk::model::{Issue, ObjectKind, Snapshot};
+use strait_sdk::model::{Issue, LockReason, ObjectKind, Snapshot};
 use strait_sdk::protocol::{
     Action, Compose, CopyKey, List, ObjectPath, Outcome, Parse, Read, ReplicaIssue, ReplicaObject,
     Swept, WriteItem,
 };
 
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
-use crate::render::{self, ISSUE_FIELD_MASK, RENDERING_VERSION};
+use crate::render::{self, RENDERING_VERSION};
 use crate::store::{CopyRecord, ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
+/// The reason a lock gives under the lock protection (FJ-22, ADR 0014).
+pub(crate) const LOCK_SIGNPOST: &str = "Replica: comment on the source";
+
+/// The fields of a replica issue, each with the source field it is written from.
+const ISSUE_FIELDS: [(&str, &str); 4] = [
+    ("title", "title"),
+    ("body", "body"),
+    ("state", "state"),
+    ("locked", "locked"),
+];
+
 /// The issues a pass read from its source, by key, and the repositories with an issue that
 /// may be missing from the state: their creates wait, so that copies keep the source's
-/// order (FJ-20).
-#[derive(Default)]
+/// order (FJ-20). With them, the issue fields the source's probe declared readable.
 pub(super) struct IssuesRead {
     issues: BTreeMap<String, Issue>,
     held: BTreeSet<String>,
+    readable: BTreeSet<String>,
+}
+
+impl IssuesRead {
+    /// Nothing read yet, from a source that reads `readable` of each issue.
+    pub(super) fn new(readable: BTreeSet<String>) -> Self {
+        IssuesRead {
+            issues: BTreeMap::new(),
+            held: BTreeSet::new(),
+            readable,
+        }
+    }
 }
 
 impl Run<'_> {
@@ -163,6 +187,7 @@ impl Run<'_> {
             &destination.id,
             RENDERING_VERSION,
         )?;
+        let mask = issue_mask(&read.readable, destination.protections.lock_issues);
         let mut creating = !read.held.contains(&repository.key);
         for queued in queue {
             let copy = queued.copy.as_ref();
@@ -181,7 +206,7 @@ impl Run<'_> {
             };
             let source_fingerprint = self.record_issue(&issue)?;
             let (object, fallbacks) = self.render_issue(source, destination, swept, &issue)?;
-            let expected = fingerprint::of(&object);
+            let expected = fingerprint::of_fields(&object, &mask);
             if let Some(copy) = copy
                 && copy.written_fingerprint.as_deref() == Some(expected.as_str())
             {
@@ -195,6 +220,7 @@ impl Run<'_> {
                         &replica,
                         &copy.key,
                         &expected,
+                        &mask,
                         &source_fingerprint,
                     ),
                 )?;
@@ -209,6 +235,7 @@ impl Run<'_> {
                 replica: Some(replica.key.clone()),
                 copy: copy.map(|copy| copy.key.clone()),
                 object: ReplicaObject::Issue(object),
+                mask: mask.clone(),
             };
             let written = write_one(&destination.connected, item).await;
             let written = match self.settle(&destination.connected, written)? {
@@ -242,6 +269,7 @@ impl Run<'_> {
                     &replica,
                     written_copy,
                     written_fingerprint,
+                    &mask,
                     &source_fingerprint,
                 ),
             )?;
@@ -293,8 +321,9 @@ impl Run<'_> {
     }
 
     /// An issue's copy as the destination gets it: one `parse` on the source, one `compose`
-    /// on the destination, and the title cut to the destination's limit (ENG-42, FJ-21).
-    /// Returns it with the fallbacks `compose` used, each a degraded field.
+    /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), and
+    /// its lock (ENG-68). Returns it with the fallbacks `compose` used, each a degraded
+    /// field.
     fn render_issue(
         &self,
         source: &Connected,
@@ -356,11 +385,14 @@ impl Run<'_> {
         if !body.degraded.is_empty() {
             fallbacks.push("body".to_string());
         }
+        let (locked, lock_reason) = issue_lock(issue, destination.protections.lock_issues);
         Ok((
             ReplicaIssue {
                 title: title.text,
                 body: body.text,
                 state: issue.state,
+                locked,
+                lock_reason,
             },
             fallbacks,
         ))
@@ -378,13 +410,47 @@ fn source_fingerprint(issue: &Issue) -> String {
     fingerprint::of(&Snapshot::Issue(issue))
 }
 
+/// An issue copy's field mask (ENG-26): each field the engine writes whose source field the
+/// source connector declares readable, so that a field it can't read is never cleared on a
+/// destination; and the lock whenever the lock protection sets it, whatever the source
+/// reads (ENG-68). Capabilities narrow it further once the engine keeps them (#27).
+fn issue_mask(readable: &BTreeSet<String>, lock_issues: bool) -> Vec<String> {
+    ISSUE_FIELDS
+        .iter()
+        .filter(|(field, source)| readable.contains(*source) || (*field == "locked" && lock_issues))
+        .map(|(field, _)| field.to_string())
+        .collect()
+}
+
+/// An issue copy's lock and the reason a lock gives (ENG-68, FJ-22): under the lock
+/// protection, always, with the fixed signposting text; with it off, as the source is, with
+/// GitHub's words for the source's reason. A lock call needs a reason, so a source locked
+/// with none gives the signposting text.
+fn issue_lock(issue: &Issue, lock_issues: bool) -> (bool, Option<String>) {
+    if lock_issues {
+        return (true, Some(LOCK_SIGNPOST.to_string()));
+    }
+    if !issue.locked {
+        return (false, None);
+    }
+    let reason = match issue.lock_reason {
+        Some(LockReason::OffTopic) => "off-topic",
+        Some(LockReason::TooHeated) => "too heated",
+        Some(LockReason::Resolved) => "resolved",
+        Some(LockReason::Spam) => "spam",
+        None => LOCK_SIGNPOST,
+    };
+    (true, Some(reason.to_string()))
+}
+
 /// An issue's copy as the state records it, written from `source_fingerprint` by this
-/// rendering version.
+/// rendering version, its written fingerprint over `mask`.
 fn issue_copy<'a>(
     destination: &'a Destination,
     replica: &'a Replica,
     copy: &'a CopyKey,
     written_fingerprint: &'a str,
+    mask: &[String],
     source_fingerprint: &'a str,
 ) -> CopyRecord<'a> {
     CopyRecord {
@@ -392,8 +458,109 @@ fn issue_copy<'a>(
         replica: &replica.key,
         copy,
         written_fingerprint,
-        field_mask: ISSUE_FIELD_MASK,
+        field_mask: mask.join(","),
         source_fingerprint,
         rendering_version: RENDERING_VERSION,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use strait_sdk::model::{Actor, ActorKind, IssueState, LockReason, Origin};
+
+    use super::*;
+
+    fn readable(fields: &[&str]) -> BTreeSet<String> {
+        fields.iter().map(|field| field.to_string()).collect()
+    }
+
+    #[test]
+    fn a_field_the_source_doesnt_read_is_never_in_the_mask() {
+        let all = readable(&["title", "body", "state", "locked", "lock_reason"]);
+        assert_eq!(issue_mask(&all, true), ["title", "body", "state", "locked"]);
+        assert_eq!(
+            issue_mask(&all, false),
+            ["title", "body", "state", "locked"]
+        );
+
+        // With the lock protection off, the lock comes from the source alone: a source that
+        // can't read it leaves the copy's lock as it is (ENG-26).
+        let no_lock = readable(&["title", "body", "state"]);
+        assert_eq!(issue_mask(&no_lock, false), ["title", "body", "state"]);
+        // Under the protection, every copy is locked whatever the source reads (ENG-68).
+        assert_eq!(
+            issue_mask(&no_lock, true),
+            ["title", "body", "state", "locked"]
+        );
+
+        assert_eq!(issue_mask(&readable(&["title"]), false), ["title"]);
+        assert!(issue_mask(&BTreeSet::new(), false).is_empty());
+    }
+
+    fn issue(locked: bool, reason: Option<LockReason>) -> Issue {
+        let at = Timestamp::from_second(1_780_000_000).unwrap();
+        let origin = |kind, key: &str| Origin {
+            instance: "github".into(),
+            kind,
+            key: key.into(),
+        };
+        Issue {
+            origin: origin(ObjectKind::Issue, "9"),
+            repository: origin(ObjectKind::Repository, "1"),
+            number: 1,
+            title: "T".into(),
+            body: None,
+            author: Actor {
+                instance: "github".into(),
+                id: 1,
+                login: "ada".into(),
+                url: "https://github.com/ada".into(),
+                kind: ActorKind::User,
+            },
+            state: IssueState::Open,
+            close_reason: None,
+            closed_by: None,
+            created_at: at,
+            updated_at: at,
+            closed_at: None,
+            locked,
+            lock_reason: reason,
+            assignees: Vec::new(),
+            milestone: None,
+            issue_type: None,
+        }
+    }
+
+    #[test]
+    fn under_the_protection_every_copy_is_locked_with_the_signposting_reason() {
+        for source in [issue(false, None), issue(true, Some(LockReason::TooHeated))] {
+            assert_eq!(
+                issue_lock(&source, true),
+                (true, Some("Replica: comment on the source".to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_protection_off_a_copy_is_locked_as_its_source_with_githubs_reason() {
+        assert_eq!(issue_lock(&issue(false, None), false), (false, None));
+        for (reason, words) in [
+            (LockReason::OffTopic, "off-topic"),
+            (LockReason::TooHeated, "too heated"),
+            (LockReason::Resolved, "resolved"),
+            (LockReason::Spam, "spam"),
+        ] {
+            assert_eq!(
+                issue_lock(&issue(true, Some(reason)), false),
+                (true, Some(words.to_string()))
+            );
+        }
+        // A lock call needs a reason: a source locked with none gives the signposting text.
+        assert_eq!(
+            issue_lock(&issue(true, None), false),
+            (true, Some(LOCK_SIGNPOST.to_string()))
+        );
     }
 }

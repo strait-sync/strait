@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Issue writes (FJ-20 to FJ-23, FJ-35): created and updated through REST, their result
-//! always from a re-read.
+//! Issue writes (FJ-20 to FJ-23, FJ-35): created and updated through REST, locked with a
+//! second call, the fields outside the mask left alone, their result always from a re-read.
 
 use strait_sdk::model::IssueState;
 use strait_sdk::protocol::{CopyKey, ReplicaIssue};
@@ -24,7 +24,25 @@ fn issue(title: &str, state: IssueState) -> ReplicaIssue {
         title: title.into(),
         body: "<!-- strait:attribution -->\\nbody".into(),
         state,
+        locked: false,
+        lock_reason: None,
     }
+}
+
+/// The same issue, locked with `reason`.
+fn locked(mut issue: ReplicaIssue, reason: &str) -> ReplicaIssue {
+    issue.locked = true;
+    issue.lock_reason = Some(reason.into());
+    issue
+}
+
+const SIGNPOST: &str = "Replica: comment on the source";
+
+/// Every field of an issue the connector writes.
+fn full_mask() -> Vec<String> {
+    ["title", "body", "state", "locked"]
+        .map(String::from)
+        .to_vec()
 }
 
 fn create_issue(issue: ReplicaIssue) -> WriteItem {
@@ -33,7 +51,35 @@ fn create_issue(issue: ReplicaIssue) -> WriteItem {
         replica: Some(replica()),
         copy: None,
         object: ReplicaObject::Issue(issue),
+        mask: full_mask(),
     }
+}
+
+fn update_issue(issue: ReplicaIssue, mask: Vec<String>) -> WriteItem {
+    WriteItem {
+        action: Action::Update,
+        replica: Some(replica()),
+        copy: Some(CopyKey {
+            key: "301".into(),
+            number: Some(4),
+        }),
+        object: ReplicaObject::Issue(issue),
+        mask,
+    }
+}
+
+/// The issue as [`issue_json`] answers it, locked or not.
+fn with_lock(mut json: serde_json::Value, locked: bool) -> serde_json::Value {
+    json["is_locked"] = locked.into();
+    json
+}
+
+/// A lock or unlock call's answer: `204`, no body.
+fn no_content() -> Response<Bytes> {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .body(Bytes::new())
+        .unwrap()
 }
 
 /// An issue as Forgejo returns it, trimmed to the fields that matter here.
@@ -116,10 +162,16 @@ async fn an_issue_is_created_then_re_read_for_its_key_number_and_fingerprint() {
     );
     // Stored as sent: nothing dropped or changed.
     assert!(written.degraded.is_empty(), "{:?}", written.degraded);
-    // The fingerprint is of the re-read, not of the create response.
+    // The fingerprint is of the re-read, not of the create response, over the mask.
     assert_eq!(
         written.fingerprint.as_deref(),
-        Some(strait_sdk::fingerprint::of(&issue("Widgets break", IssueState::Closed)).as_str())
+        Some(
+            strait_sdk::fingerprint::of_fields(
+                &issue("Widgets break", IssueState::Closed),
+                &full_mask()
+            )
+            .as_str()
+        )
     );
 }
 
@@ -133,15 +185,10 @@ async fn an_issue_update_patches_title_body_and_state_then_re_reads() {
         respond(StatusCode::OK, issue_json(301, 4, "New", "open", NOW)),
     ]);
     let written = forgejo(&replay)
-        .write(vec![WriteItem {
-            action: Action::Update,
-            replica: Some(replica()),
-            copy: Some(CopyKey {
-                key: "301".into(),
-                number: Some(4),
-            }),
-            object: ReplicaObject::Issue(issue("New", IssueState::Open)),
-        }])
+        .write(vec![update_issue(
+            issue("New", IssueState::Open),
+            full_mask(),
+        )])
         .await
         .remove(0)
         .unwrap();
@@ -169,6 +216,7 @@ async fn an_update_without_a_copy_number_is_refused_before_any_call() {
             replica: Some(replica()),
             copy: None,
             object: ReplicaObject::Issue(issue("New", IssueState::Open)),
+            mask: full_mask(),
         }])
         .await
         .remove(0)
@@ -220,4 +268,191 @@ async fn a_field_forgejo_stored_otherwise_than_sent_is_reported() {
         .remove(0)
         .unwrap();
     assert_eq!(written.degraded, ["state"]);
+}
+
+#[tokio::test]
+async fn a_created_issue_is_locked_with_a_second_call_giving_its_reason() {
+    let replay = Replay::new([
+        respond(StatusCode::CREATED, issue_json(301, 4, "A", "open", EPOCH)),
+        no_content(),
+        respond(
+            StatusCode::OK,
+            with_lock(issue_json(301, 4, "A", "open", NOW), true),
+        ),
+    ]);
+    let sent = locked(issue("A", IssueState::Open), SIGNPOST);
+    let written = forgejo(&replay)
+        .write(vec![create_issue(sent.clone())])
+        .await
+        .remove(0)
+        .unwrap();
+
+    // The create can't lock: a second call does, with the reason Forgejo requires (FJ-22).
+    let create: serde_json::Value = serde_json::from_slice(replay.request(0).body()).unwrap();
+    assert!(create.get("is_locked").is_none_or(|value| value.is_null()));
+    let lock = replay.request(1);
+    assert_eq!(lock.method(), "PUT");
+    assert_eq!(
+        lock.uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/issues/4/lock"
+    );
+    let body: serde_json::Value = serde_json::from_slice(lock.body()).unwrap();
+    assert_eq!(body, serde_json::json!({ "reason": SIGNPOST }));
+    assert_eq!(replay.request(2).method(), "GET");
+
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+    // The reason is never part of the fingerprint: Forgejo shows it only in a timeline
+    // comment, so it is never compared (FJ-22).
+    let mut other_reason = sent.clone();
+    other_reason.lock_reason = Some("spam".into());
+    assert_eq!(
+        written.fingerprint,
+        Some(strait_sdk::fingerprint::of_fields(
+            &other_reason,
+            &full_mask()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn an_unlocked_copy_is_created_with_no_lock_call() {
+    let replay = Replay::new([
+        respond(StatusCode::CREATED, issue_json(301, 4, "A", "open", EPOCH)),
+        respond(StatusCode::OK, issue_json(301, 4, "A", "open", NOW)),
+    ]);
+    forgejo(&replay)
+        .write(vec![create_issue(issue("A", IssueState::Open))])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(replay.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_locked_copy_is_never_locked_again_to_change_its_reason() {
+    let replay = Replay::new([
+        respond(
+            StatusCode::CREATED,
+            with_lock(issue_json(301, 4, "A", "open", EPOCH), true),
+        ),
+        respond(
+            StatusCode::OK,
+            with_lock(issue_json(301, 4, "A", "open", NOW), true),
+        ),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![update_issue(
+            locked(issue("A", IssueState::Open), "too heated"),
+            full_mask(),
+        )])
+        .await
+        .remove(0)
+        .unwrap();
+    let requests = replay.requests.lock().unwrap();
+    let methods: Vec<_> = requests
+        .iter()
+        .map(|request| request.method().as_str())
+        .collect();
+    assert_eq!(methods, ["PATCH", "GET"]);
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+}
+
+#[tokio::test]
+async fn an_update_locks_an_unlocked_copy_and_unlocks_one_the_source_unlocked() {
+    let replay = Replay::new([
+        respond(StatusCode::CREATED, issue_json(301, 4, "A", "open", EPOCH)),
+        no_content(),
+        respond(
+            StatusCode::OK,
+            with_lock(issue_json(301, 4, "A", "open", NOW), true),
+        ),
+    ]);
+    forgejo(&replay)
+        .write(vec![update_issue(
+            locked(issue("A", IssueState::Open), SIGNPOST),
+            full_mask(),
+        )])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(replay.request(1).method(), "PUT");
+
+    let replay = Replay::new([
+        respond(
+            StatusCode::CREATED,
+            with_lock(issue_json(301, 4, "A", "open", EPOCH), true),
+        ),
+        no_content(),
+        respond(StatusCode::OK, issue_json(301, 4, "A", "open", NOW)),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![update_issue(
+            issue("A", IssueState::Open),
+            full_mask(),
+        )])
+        .await
+        .remove(0)
+        .unwrap();
+    let unlock = replay.request(1);
+    assert_eq!(unlock.method(), "DELETE");
+    assert_eq!(
+        unlock.uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/issues/4/lock"
+    );
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+}
+
+#[tokio::test]
+async fn a_field_outside_the_mask_is_left_alone() {
+    let replay = Replay::new([
+        respond(
+            StatusCode::CREATED,
+            with_lock(issue_json(301, 4, "New", "open", EPOCH), true),
+        ),
+        respond(
+            StatusCode::OK,
+            with_lock(issue_json(301, 4, "New", "closed", NOW), true),
+        ),
+    ]);
+    let mask = vec!["title".to_string()];
+    // Neither the state nor the lock is in the mask: a copy closed and locked stays so.
+    let written = forgejo(&replay)
+        .write(vec![update_issue(
+            issue("New", IssueState::Open),
+            mask.clone(),
+        )])
+        .await
+        .remove(0)
+        .unwrap();
+    let edit: serde_json::Value = serde_json::from_slice(replay.request(0).body()).unwrap();
+    assert_eq!(edit["title"], "New");
+    assert_eq!(set_fields(&edit), 1, "{edit}");
+    assert_eq!(replay.requests.lock().unwrap().len(), 2);
+    // The fingerprint and the fields stored otherwise cover the mask alone.
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+    assert_eq!(
+        written.fingerprint,
+        Some(strait_sdk::fingerprint::of_fields(
+            &issue("New", IssueState::Open),
+            &mask
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_lock_forgejo_didnt_keep_is_reported() {
+    let replay = Replay::new([
+        respond(StatusCode::CREATED, issue_json(301, 4, "A", "open", EPOCH)),
+        no_content(),
+        respond(StatusCode::OK, issue_json(301, 4, "A", "open", NOW)),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![create_issue(locked(
+            issue("A", IssueState::Open),
+            SIGNPOST,
+        ))])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(written.degraded, ["locked"]);
 }

@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Issues: read from the fake forge as a source, and written to it as a destination.
+//! Issues: read from the fake forge as a source, and written to it as a destination: the
+//! fields in the item's mask and nothing else, the lock a call of its own, as on Forgejo.
 
 use http::Method;
 use strait_sdk::fingerprint;
 use strait_sdk::model::{
-    Actor, ActorKind, Dialect, Issue, IssueState, Markdown, ObjectKind, Origin, Snapshot,
+    Actor, ActorKind, Dialect, Issue, IssueState, LockReason, Markdown, ObjectKind, Origin,
+    Snapshot,
 };
 use strait_sdk::protocol::{
     CopyKey, IncompleteObject, List, Listed, Outcome, Read, ReplicaIssue, ReplicaKey,
@@ -18,28 +20,46 @@ use url::Url;
 use crate::{FakeForge, api, cursor};
 
 impl FakeForge {
-    /// Creates an issue, then re-reads it for the result.
+    /// Creates an issue with the fields in the mask, the title always, locks it with a
+    /// second call when the mask holds a lock, then re-reads it for the result.
     pub(crate) async fn create_issue(
         &self,
         replica: ReplicaKey,
         issue: ReplicaIssue,
+        mask: &[String],
     ) -> Result<Written, Outcome> {
+        if !masked(mask, "title") {
+            return Err(Outcome::Validation {
+                field: Some("title".into()),
+            });
+        }
         let create = api::CreateIssue {
             title: issue.title.clone(),
-            body: Some(issue.body.clone()),
-            state: issue.state,
+            body: masked(mask, "body").then(|| issue.body.clone()),
+            state: if masked(mask, "state") {
+                issue.state
+            } else {
+                IssueState::Open
+            },
         };
         let url = self.issues_url(&replica.path, None);
         let created: api::Issue = self.call(Method::POST, url, Some(&create)).await?;
-        self.reread_issue(replica, created.number, &issue).await
+        if masked(mask, "locked") && issue.locked {
+            self.lock(&replica.path, created.number, &issue).await?;
+        }
+        self.reread_issue(replica, created.number, &issue, mask)
+            .await
     }
 
-    /// Updates an issue by its copy's number, then re-reads it for the result.
+    /// Updates an issue by its copy's number, the fields in the mask only; a lock in the mask
+    /// is set or lifted only when the copy's differs, never set again for another reason.
+    /// Then re-reads it for the result.
     pub(crate) async fn update_issue(
         &self,
         replica: ReplicaKey,
         copy: Option<CopyKey>,
         issue: ReplicaIssue,
+        mask: &[String],
     ) -> Result<Written, Outcome> {
         let Some(number) = copy.and_then(|copy| copy.number) else {
             return Err(Outcome::ProtocolError {
@@ -47,13 +67,44 @@ impl FakeForge {
             });
         };
         let edit = api::EditIssue {
-            title: Some(issue.title.clone()),
-            body: Some(issue.body.clone()),
-            state: Some(issue.state),
+            title: masked(mask, "title").then(|| issue.title.clone()),
+            body: masked(mask, "body").then(|| issue.body.clone()),
+            state: masked(mask, "state").then_some(issue.state),
         };
         let url = self.issues_url(&replica.path, Some(number));
-        let _: api::Issue = self.call(Method::PATCH, url, Some(&edit)).await?;
-        self.reread_issue(replica, number, &issue).await
+        let edited: api::Issue = self.call(Method::PATCH, url, Some(&edit)).await?;
+        if masked(mask, "locked") {
+            if issue.locked && !edited.locked {
+                self.lock(&replica.path, number, &issue).await?;
+            } else if !issue.locked && edited.locked {
+                let url = self.lock_url(&replica.path, number);
+                self.send(Method::DELETE, url, None::<&()>).await?;
+            }
+        }
+        self.reread_issue(replica, number, &issue, mask).await
+    }
+
+    /// Locks an issue with its reason, which the forge requires.
+    async fn lock(
+        &self,
+        replica: &RepositoryPath,
+        number: u64,
+        issue: &ReplicaIssue,
+    ) -> Result<(), Outcome> {
+        let lock = api::Lock {
+            reason: issue.lock_reason.clone(),
+        };
+        let url = self.lock_url(replica, number);
+        self.send(Method::PUT, url, Some(&lock)).await?;
+        Ok(())
+    }
+
+    fn lock_url(&self, replica: &RepositoryPath, number: u64) -> Url {
+        let mut url = self.issues_url(replica, Some(number));
+        url.path_segments_mut()
+            .expect("an API URL has segments")
+            .push("lock");
+        url
     }
 
     /// A repository's issues updated since the cursor's window, oldest update first, every
@@ -147,13 +198,15 @@ impl FakeForge {
     }
 
     /// A written issue's result, from a re-read: its key and number, the fingerprint of the
-    /// fields Strait writes as the forge stored them, and each of those it didn't store as
-    /// sent.
+    /// fields in the mask as the forge stored them, and each of those it didn't store as
+    /// sent. The lock reason is neither, as on Forgejo, which never shows it but in a
+    /// timeline comment.
     async fn reread_issue(
         &self,
         replica: ReplicaKey,
         number: u64,
         sent: &ReplicaIssue,
+        mask: &[String],
     ) -> Result<Written, Outcome> {
         let stored: api::Issue = self
             .get(self.issues_url(&replica.path, Some(number)))
@@ -162,14 +215,17 @@ impl FakeForge {
             title: stored.title,
             body: stored.body.unwrap_or_default(),
             state: stored.state,
+            locked: stored.locked,
+            lock_reason: None,
         };
         let degraded = [
             ("title", sent.title == written.title),
             ("body", sent.body == written.body),
             ("state", sent.state == written.state),
+            ("locked", sent.locked == written.locked),
         ]
         .into_iter()
-        .filter(|(_, kept)| !kept)
+        .filter(|(field, kept)| masked(mask, field) && !kept)
         .map(|(field, _)| field.to_string())
         .collect();
         Ok(Written {
@@ -179,7 +235,7 @@ impl FakeForge {
                 key: stored.id.to_string(),
                 number: Some(stored.number),
             }),
-            fingerprint: Some(fingerprint::of(&written)),
+            fingerprint: Some(fingerprint::of_fields(&written, mask)),
         })
     }
 
@@ -224,11 +280,31 @@ impl FakeForge {
             closed_at: (issue.state == IssueState::Closed)
                 .then_some(issue.closed_at)
                 .flatten(),
-            locked: false,
-            lock_reason: None,
+            locked: issue.locked,
+            lock_reason: issue
+                .lock_reason
+                .as_deref()
+                .filter(|_| issue.locked)
+                .and_then(lock_reason),
             assignees: Vec::new(),
             milestone: None,
             issue_type: None,
         })
+    }
+}
+
+/// Whether a write's mask holds `field`.
+fn masked(mask: &[String], field: &str) -> bool {
+    mask.iter().any(|masked| masked == field)
+}
+
+/// The model's reason for one of GitHub's words; another reason isn't read.
+fn lock_reason(reason: &str) -> Option<LockReason> {
+    match reason {
+        "off-topic" => Some(LockReason::OffTopic),
+        "too heated" => Some(LockReason::TooHeated),
+        "resolved" => Some(LockReason::Resolved),
+        "spam" => Some(LockReason::Spam),
+        _ => None,
     }
 }

@@ -56,6 +56,8 @@ pub(crate) async fn probe(
         namespace: found,
         repository_size_limit: None,
         title_limit: Some(TITLE_LIMIT),
+        // A destination only, it reads no object as a source.
+        readable: Vec::new(),
     })
 }
 

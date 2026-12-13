@@ -164,6 +164,7 @@ impl Run<'_> {
             action: Action::Create,
             replica: None,
             copy: None,
+            mask: Vec::new(),
             object: ReplicaObject::Repository(ReplicaRepository {
                 namespace: destination.namespace.clone(),
                 name: repository.name.clone(),
@@ -228,6 +229,7 @@ impl Run<'_> {
             action: Action::Update,
             replica: Some(replica.key.clone()),
             copy: None,
+            mask: Vec::new(),
             object: ReplicaObject::ReplicaSettings(settings),
         };
         let written = write_one(&destination.connected, item).await;
@@ -309,6 +311,7 @@ mod tests {
         let off = Protections {
             signposting: false,
             features_off: false,
+            ..Protections::default()
         };
         assert_eq!(replica_settings(&off, source).unwrap(), None);
     }

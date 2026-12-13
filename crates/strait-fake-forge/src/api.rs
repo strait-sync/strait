@@ -12,6 +12,7 @@
 //! |---|---|
 //! | `GET /api/account` | the token's [`Account`] |
 //! | `GET /api/limits` | the forge's [`Limits`] |
+//! | `GET /api/fields` | the [`Fields`] it serves of each object it holds |
 //! | `GET /api/namespaces/{login}` | the [`Namespace`] answering to `login`, or `404` |
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
@@ -20,6 +21,8 @@
 //! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |
 //! | `GET /api/repositories/{owner}/{name}/issues/{number}` | the [`Issue`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/issues/{number}` | [`EditIssue`] → `200` [`Issue`] |
+//! | `PUT /api/repositories/{owner}/{name}/issues/{number}/lock` | [`Lock`] → `204`; `422` with no reason, as Forgejo answers |
+//! | `DELETE /api/repositories/{owner}/{name}/issues/{number}/lock` | `204`: the issue unlocked |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP |
 //! | `/{owner}/{name}` | a repository's page, never served |
 
@@ -41,6 +44,35 @@ pub struct Limits {
     /// refused with `422`.
     #[serde(default)]
     pub title: Option<u64>,
+}
+
+/// The fields of each object the forge serves, by their names in the canonical model: what
+/// the connector declares it reads. A field left out stands for one a source can't read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fields {
+    pub issue: Vec<String>,
+}
+
+impl Default for Fields {
+    /// Every issue field the connector reads.
+    fn default() -> Self {
+        Fields {
+            issue: [
+                "number",
+                "title",
+                "body",
+                "author",
+                "state",
+                "created_at",
+                "updated_at",
+                "closed_at",
+                "locked",
+                "lock_reason",
+            ]
+            .map(String::from)
+            .to_vec(),
+        }
+    }
 }
 
 /// The account a token is.
@@ -129,6 +161,12 @@ pub struct Issue {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub closed_at: Option<Timestamp>,
+    /// Whether its conversation is locked, and the reason the lock gave: on a source, one of
+    /// GitHub's words (`off-topic`, `too heated`, `resolved`, `spam`) or none.
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub lock_reason: Option<String>,
 }
 
 /// One page of a listing of issues, and the next page's number if there is one.
@@ -144,6 +182,12 @@ pub struct CreateIssue {
     pub title: String,
     pub body: Option<String>,
     pub state: IssueState,
+}
+
+/// A lock: its reason, which the forge requires, as Forgejo does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lock {
+    pub reason: Option<String>,
 }
 
 /// The fields of an issue to change; a field left out is left alone.

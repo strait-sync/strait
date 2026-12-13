@@ -440,6 +440,15 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
         (&Method::PATCH, ["api", "v1", "repos", owner, name, "issues", number]) => {
             forgejo_edit_issue(&mock, &format!("{owner}/{name}"), number, &recorded.body)
         }
+        (
+            method @ (&Method::PUT | &Method::DELETE),
+            ["api", "v1", "repos", owner, name, "issues", number, "lock"],
+        ) => forgejo_lock_issue(
+            &mock,
+            &format!("{owner}/{name}"),
+            number,
+            (method == Method::PUT).then_some(&recorded.body[..]),
+        ),
         (_, ["api", ..]) => status(StatusCode::NOT_FOUND),
         _ => git_http_backend(&mock.root, &recorded).await,
     }
@@ -541,6 +550,42 @@ fn forgejo_edit_issue(mock: &Mock, repository: &str, number: &str, body: &[u8]) 
         }
     }
     json(StatusCode::CREATED, issue.clone())
+}
+
+/// Locks an issue with the reason its option gives, refusing one with none as Forgejo does
+/// whatever its API description says, or unlocks it: `204`.
+fn forgejo_lock_issue(
+    mock: &Mock,
+    repository: &str,
+    number: &str,
+    lock: Option<&[u8]>,
+) -> Response {
+    let reason = match lock {
+        Some(body) => {
+            let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+            match option["reason"].as_str() {
+                Some(reason) if !reason.is_empty() => Some(reason.to_string()),
+                _ => return status(StatusCode::UNPROCESSABLE_ENTITY),
+            }
+        }
+        None => None,
+    };
+    let mut issues = mock.issues.lock().unwrap();
+    let Some(issue) = issues
+        .get_mut(repository)
+        .into_iter()
+        .flatten()
+        .find(|issue| numbered(issue, number))
+    else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    issue["is_locked"] = reason.is_some().into();
+    // Forgejo shows the reason only in a timeline comment, never on the issue.
+    mock.event(&format!(
+        "api lock {repository}#{number} {}",
+        reason.as_deref().unwrap_or("-")
+    ));
+    status(StatusCode::NO_CONTENT)
 }
 
 /// Whether `issue` is the one numbered `number`, as a path segment gives it.

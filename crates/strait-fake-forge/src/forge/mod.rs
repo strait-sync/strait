@@ -23,7 +23,7 @@ use axum::extract::{Path as Segments, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, put};
 use base64::Engine as _;
 use bytes::Bytes;
 use jiff::Timestamp;
@@ -111,6 +111,7 @@ struct ForgeState {
     unreadable_issues: std::collections::BTreeSet<(u64, u64)>,
     refused_creates: BTreeMap<u64, usize>,
     limits: api::Limits,
+    fields: api::Fields,
     /// What the next pushes to a repository meet, in order.
     push_faults: BTreeMap<(String, String), std::collections::VecDeque<PushFault>>,
     /// What the next API requests meet, in order.
@@ -172,6 +173,7 @@ impl Forge {
                     unreadable_issues: Default::default(),
                     refused_creates: BTreeMap::new(),
                     limits: api::Limits::default(),
+                    fields: api::Fields::default(),
                     push_faults: BTreeMap::new(),
                     answers: Default::default(),
                     down: false,
@@ -297,6 +299,12 @@ impl Forge {
         self.state().limits.title = characters;
     }
 
+    /// Stops serving the issue field `field`, by its name in the canonical model: the
+    /// connector no longer declares it readable, as a source that can't read it.
+    pub fn withhold_issue_field(&self, field: &str) {
+        self.state().fields.issue.retain(|served| served != field);
+    }
+
     /// The time on the forge's clock, which dates the repositories it creates and the
     /// pushes it receives.
     fn now(&self) -> Timestamp {
@@ -331,6 +339,7 @@ impl Forge {
         Router::new()
             .route("/api/account", get(account))
             .route("/api/limits", get(limits))
+            .route("/api/fields", get(fields))
             .route("/api/namespaces/{login}", get(namespace))
             .route(
                 "/api/namespaces/{login}/repositories",
@@ -347,6 +356,10 @@ impl Forge {
             .route(
                 "/api/repositories/{owner}/{name}/issues/{number}",
                 get(issues::get_issue).patch(issues::edit_issue),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/issues/{number}/lock",
+                put(issues::lock_issue).delete(issues::unlock_issue),
             )
             .fallback(git::git)
             .layer(middleware::from_fn_with_state(self.clone(), record))
@@ -447,6 +460,13 @@ async fn account(State(forge): State<Forge>, headers: HeaderMap) -> Response {
         Ok(account) => Json(account).into_response(),
         Err(response) => response,
     }
+}
+
+async fn fields(State(forge): State<Forge>, headers: HeaderMap) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    Json(forge.state().fields.clone()).into_response()
 }
 
 async fn limits(State(forge): State<Forge>, headers: HeaderMap) -> Response {
