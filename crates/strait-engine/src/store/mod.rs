@@ -78,12 +78,21 @@ pub(crate) struct Replica {
     pub(crate) authority: Authority,
 }
 
-/// The source's branches and tags as Strait last fetched them, and when it last listed
-/// them.
+/// The source's branches and tags as Strait last fetched them, when it first saw each tip,
+/// and when it last listed them (ST-15).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceRefs {
     pub(crate) refs: Refs,
+    pub(crate) seen: BTreeMap<String, Timestamp>,
     pub(crate) checked_at: Timestamp,
+}
+
+/// A push to one ref that Strait recorded it intended and never saw land (GIT-12): the
+/// value it intended, `None` for a deletion, beside the value it last pushed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Intent {
+    pub(crate) pushed: Option<String>,
+    pub(crate) intended: Option<String>,
 }
 
 pub(crate) trait Store {
@@ -143,13 +152,35 @@ pub(crate) trait Store {
 
     /// The value of each ref Strait last pushed to a replica, which its lease names.
     fn pushed_refs(&self, repository: &Origin, destination: &DestinationId) -> Result<Refs>;
-    /// Records a push: the ref's new value, or `None` for a deletion.
-    fn set_pushed_ref(
+    /// The refs of a replica whose intended push was recorded and never settled (GIT-12).
+    fn intents(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<BTreeMap<String, Intent>>;
+    /// Records, in one transaction before a push, the value each ref is about to get, or
+    /// `None` for a deletion (GIT-12, ST-15).
+    fn record_intents(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        intents: &[(&str, Option<&str>)],
+    ) -> Result<()>;
+    /// Records a push that landed: the ref's new value, or `None` for a deletion. Its intent
+    /// is settled.
+    fn record_push(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         name: &str,
         value: Option<&str>,
+    ) -> Result<()>;
+    /// Settles an intent whose push didn't land: the ref keeps the value last pushed.
+    fn clear_intent(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
     ) -> Result<()>;
 
     /// When the instance's current run of responses its connector can't read started, if
