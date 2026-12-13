@@ -11,11 +11,11 @@ use forgejo_api::structs::{
 use http::Request;
 use serde::Serialize;
 use serde_json::json;
-use strait_sdk::fingerprint;
-use strait_sdk::model::{IssueState, ObjectFormat};
+use strait_sdk::field_mask::FieldMask;
+use strait_sdk::model::{IssueState, LockReason, ObjectFormat};
 use strait_sdk::protocol::{
-    Action, CopyKey, NamespaceKind, Outcome, ReplicaIssue, ReplicaKey, ReplicaObject,
-    ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem, Written,
+    Action, CopyKey, LOCK_SIGNPOST, NamespaceKind, Outcome, ReplicaIssue, ReplicaKey,
+    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem, Written,
 };
 use strait_sdk::transport::HttpService;
 
@@ -42,7 +42,7 @@ pub(crate) async fn item(
             })
         }
         (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
-            let mask = Mask(&item.mask);
+            let mask = FieldMask::new(&item.mask);
             if !mask.has("title") {
                 // Forgejo creates no issue without one.
                 return Err(Outcome::Validation {
@@ -50,12 +50,6 @@ pub(crate) async fn item(
                 });
             }
             let lock = mask.has("locked") && issue.locked;
-            if lock && issue.lock_reason.is_none() {
-                // Checked before the create, which nothing undoes.
-                return Err(Outcome::Validation {
-                    field: Some("lock_reason".into()),
-                });
-            }
             let request = create_issue_request(endpoints, &replica.path, &issue, mask);
             let created: Issue = decode(call(transport, request).await?)?;
             let copy = CopyKey {
@@ -80,7 +74,7 @@ pub(crate) async fn item(
             }))
         }
         (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
-            let mask = Mask(&item.mask);
+            let mask = FieldMask::new(&item.mask);
             let Some(number) = item.copy.and_then(|copy| copy.number) else {
                 return Err(Outcome::ProtocolError {
                     detail: "an issue update names no copy number".into(),
@@ -194,16 +188,6 @@ async fn create_repository(
     })
 }
 
-/// An item's field mask: the fields a write sets, every other left alone (PROTO-28).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Mask<'a>(pub(crate) &'a [String]);
-
-impl Mask<'_> {
-    pub(crate) fn has(self, field: &str) -> bool {
-        self.0.iter().any(|masked| masked == field)
-    }
-}
-
 /// Creates an issue: its title, and its body and state when the mask holds them; a closed
 /// issue is created closed, with no reason, which Forgejo doesn't hold (FJ-20, FJ-23). The
 /// lock is a second call (FJ-22).
@@ -211,7 +195,7 @@ pub(crate) fn create_issue_request(
     endpoints: &Endpoints,
     replica: &RepositoryPath,
     issue: &ReplicaIssue,
-    mask: Mask<'_>,
+    mask: FieldMask<'_>,
 ) -> Request<Bytes> {
     #[allow(deprecated)]
     let option = CreateIssueOption {
@@ -237,7 +221,7 @@ pub(crate) fn edit_issue_request(
     replica: &RepositoryPath,
     number: u64,
     issue: &ReplicaIssue,
-    mask: Mask<'_>,
+    mask: FieldMask<'_>,
 ) -> Request<Bytes> {
     let mut option = json!({});
     if mask.has("title") {
@@ -254,8 +238,8 @@ pub(crate) fn edit_issue_request(
     json_request(endpoints, &Route::EditIssue(replica, number), &option)
 }
 
-/// Locks an issue with its reason, which Forgejo requires whatever its API description
-/// says (FJ-22).
+/// Locks an issue with a reason, which Forgejo requires whatever its API description says:
+/// GitHub's words for the model's reason, the signposting text for none (FJ-22).
 async fn lock_issue(
     transport: &HttpService,
     endpoints: &Endpoints,
@@ -263,13 +247,8 @@ async fn lock_issue(
     number: u64,
     issue: &ReplicaIssue,
 ) -> Result<(), Outcome> {
-    let Some(reason) = issue.lock_reason.clone() else {
-        return Err(Outcome::Validation {
-            field: Some("lock_reason".into()),
-        });
-    };
     let option = IssueLockOption {
-        reason: Some(reason),
+        reason: Some(lock_words(issue.lock_reason).to_string()),
     };
     let request = json_request(endpoints, &Route::LockIssue(replica, number), &option);
     call(transport, request).await?;
@@ -287,7 +266,7 @@ async fn reread_issue(
     replica: ReplicaKey,
     number: u64,
     sent: &ReplicaIssue,
-    mask: Mask<'_>,
+    mask: FieldMask<'_>,
 ) -> Result<Written, Outcome> {
     let request = endpoints.request(&Route::Issue(&replica.path, number), None);
     let stored: Issue = decode(call(transport, request).await?)?;
@@ -307,27 +286,25 @@ async fn reread_issue(
     Ok(Written {
         unfinished: None,
         key: replica,
-        degraded: changed_fields(sent, &written, mask),
+        degraded: mask.differing(sent, &written),
         copy: Some(CopyKey {
             key: key.to_string(),
             number: Some(stored_number),
         }),
-        fingerprint: Some(fingerprint::of_fields(&written, mask.0)),
+        fingerprint: Some(mask.fingerprint(&written)),
     })
 }
 
-/// The fields of the mask a destination didn't store as they were sent.
-fn changed_fields(sent: &ReplicaIssue, stored: &ReplicaIssue, mask: Mask<'_>) -> Vec<String> {
-    [
-        ("title", sent.title == stored.title),
-        ("body", sent.body == stored.body),
-        ("state", sent.state == stored.state),
-        ("locked", sent.locked == stored.locked),
-    ]
-    .into_iter()
-    .filter(|(field, kept)| mask.has(field) && !kept)
-    .map(|(field, _)| field.to_string())
-    .collect()
+/// The words a lock gives for a replica issue's reason: GitHub's, which Forgejo shows as
+/// they are, for the model's reason, and the signposting text for none (FJ-22).
+fn lock_words(reason: Option<LockReason>) -> &'static str {
+    match reason {
+        Some(LockReason::OffTopic) => "off-topic",
+        Some(LockReason::TooHeated) => "too heated",
+        Some(LockReason::Resolved) => "resolved",
+        Some(LockReason::Spam) => "spam",
+        None => LOCK_SIGNPOST,
+    }
 }
 
 /// A Forgejo id or number, which is never negative.

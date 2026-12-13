@@ -1346,8 +1346,15 @@
           "type": "string"
         },
         "lock_reason": {
-          "description": "The reason a lock gives where the destination takes one: the fixed signposting text under the lock protection, the source's reason with it off. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).",
-          "type": "string"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LockReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The reason a lock gives where the destination takes one, a value of the canonical model the destination connector puts in its forge's words: with the lock protection off, the source's reason. None gives the fixed signposting text: under the protection, and for a source locked with no reason. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22)."
         },
         "locked": {
           "description": "Whether the copy is locked: always under the destination's lock protection, as the source is with it off (ENG-68, FJ-22).",

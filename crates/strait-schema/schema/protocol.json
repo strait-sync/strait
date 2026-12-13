@@ -449,8 +449,8 @@
           "type": "boolean"
         },
         "lock_reason": {
-          "description": "The reason a lock gives where the destination takes one: the fixed signposting text under the lock protection, the source's reason with it off. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).",
-          "type": "string"
+          "description": "The reason a lock gives where the destination takes one, a value of the canonical model the destination connector puts in its forge's words: with the lock protection off, the source's reason. None gives the fixed signposting text: under the protection, and for a source locked with no reason. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).",
+          "anyOf": [{ "$ref": "model.json#/$defs/LockReason" }, { "type": "null" }]
         }
       }
     },

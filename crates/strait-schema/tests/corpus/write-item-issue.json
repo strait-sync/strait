@@ -21,7 +21,7 @@
         "body": "B",
         "state": "open",
         "locked": true,
-        "lock_reason": "Replica: comment on the source"
+        "lock_reason": "too_heated"
       }
     }
   },

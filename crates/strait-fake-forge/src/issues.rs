@@ -5,14 +5,14 @@
 //! fields in the item's mask and nothing else, the lock a call of its own, as on Forgejo.
 
 use http::Method;
-use strait_sdk::fingerprint;
+use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{
     Actor, ActorKind, Dialect, Issue, IssueState, LockReason, Markdown, ObjectKind, Origin,
     Snapshot,
 };
 use strait_sdk::protocol::{
-    CopyKey, Cursor, CursorNow, IncompleteObject, List, Listed, Outcome, Read, ReplicaIssue,
-    ReplicaKey, RepositoryPath, Written,
+    CopyKey, Cursor, CursorNow, IncompleteObject, LOCK_SIGNPOST, List, Listed, Outcome, Read,
+    ReplicaIssue, ReplicaKey, RepositoryPath, Written,
 };
 use strait_sdk::request::url_with_segments;
 use url::Url;
@@ -28,17 +28,17 @@ impl FakeForge {
         &self,
         replica: ReplicaKey,
         issue: ReplicaIssue,
-        mask: &[String],
+        mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
-        if !masked(mask, "title") {
+        if !mask.has("title") {
             return Err(Outcome::Validation {
                 field: Some("title".into()),
             });
         }
         let create = api::CreateIssue {
             title: issue.title.clone(),
-            body: masked(mask, "body").then(|| issue.body.clone()),
-            state: if masked(mask, "state") {
+            body: mask.has("body").then(|| issue.body.clone()),
+            state: if mask.has("state") {
                 issue.state
             } else {
                 IssueState::Open
@@ -47,7 +47,7 @@ impl FakeForge {
         let url = self.issues_url(&replica.path, None);
         let created: api::Issue = self.call(Method::POST, url, Some(&create)).await?;
         let finished = async {
-            if masked(mask, "locked") && issue.locked {
+            if mask.has("locked") && issue.locked {
                 self.lock(&replica.path, created.number, &issue).await?;
             }
             self.reread_issue(replica.clone(), created.number, &issue, mask)
@@ -73,7 +73,7 @@ impl FakeForge {
         replica: ReplicaKey,
         copy: Option<CopyKey>,
         issue: ReplicaIssue,
-        mask: &[String],
+        mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
         let Some(number) = copy.and_then(|copy| copy.number) else {
             return Err(Outcome::ProtocolError {
@@ -81,13 +81,13 @@ impl FakeForge {
             });
         };
         let edit = api::EditIssue {
-            title: masked(mask, "title").then(|| issue.title.clone()),
-            body: masked(mask, "body").then(|| issue.body.clone()),
-            state: masked(mask, "state").then_some(issue.state),
+            title: mask.has("title").then(|| issue.title.clone()),
+            body: mask.has("body").then(|| issue.body.clone()),
+            state: mask.has("state").then_some(issue.state),
         };
         let url = self.issues_url(&replica.path, Some(number));
         let edited: api::Issue = self.call(Method::PATCH, url, Some(&edit)).await?;
-        if masked(mask, "locked") {
+        if mask.has("locked") {
             if issue.locked && !edited.locked {
                 self.lock(&replica.path, number, &issue).await?;
             } else if !issue.locked && edited.locked {
@@ -106,7 +106,7 @@ impl FakeForge {
         issue: &ReplicaIssue,
     ) -> Result<(), Outcome> {
         let lock = api::Lock {
-            reason: issue.lock_reason.clone(),
+            reason: Some(lock_words(issue.lock_reason).to_string()),
         };
         let url = self.lock_url(replica, number);
         self.send(Method::PUT, url, Some(&lock)).await?;
@@ -234,7 +234,7 @@ impl FakeForge {
         replica: ReplicaKey,
         number: u64,
         sent: &ReplicaIssue,
-        mask: &[String],
+        mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
         let stored: api::Issue = self
             .get(self.issues_url(&replica.path, Some(number)))
@@ -246,16 +246,7 @@ impl FakeForge {
             locked: stored.locked,
             lock_reason: None,
         };
-        let degraded = [
-            ("title", sent.title == written.title),
-            ("body", sent.body == written.body),
-            ("state", sent.state == written.state),
-            ("locked", sent.locked == written.locked),
-        ]
-        .into_iter()
-        .filter(|(field, kept)| masked(mask, field) && !kept)
-        .map(|(field, _)| field.to_string())
-        .collect();
+        let degraded = mask.differing(sent, &written);
         Ok(Written {
             unfinished: None,
             key: replica,
@@ -264,7 +255,7 @@ impl FakeForge {
                 key: stored.id.to_string(),
                 number: Some(stored.number),
             }),
-            fingerprint: Some(fingerprint::of_fields(&written, mask)),
+            fingerprint: Some(mask.fingerprint(&written)),
         })
     }
 
@@ -322,18 +313,26 @@ impl FakeForge {
     }
 }
 
-/// Whether a write's mask holds `field`.
-fn masked(mask: &[String], field: &str) -> bool {
-    mask.iter().any(|masked| masked == field)
+/// The forge's words for each of the model's lock reasons, which are GitHub's.
+const LOCK_WORDS: [(LockReason, &str); 4] = [
+    (LockReason::OffTopic, "off-topic"),
+    (LockReason::TooHeated, "too heated"),
+    (LockReason::Resolved, "resolved"),
+    (LockReason::Spam, "spam"),
+];
+
+/// The model's reason for the forge's words; another reason isn't read.
+fn lock_reason(words: &str) -> Option<LockReason> {
+    LOCK_WORDS
+        .iter()
+        .find(|(_, known)| *known == words)
+        .map(|(reason, _)| *reason)
 }
 
-/// The model's reason for one of GitHub's words; another reason isn't read.
-fn lock_reason(reason: &str) -> Option<LockReason> {
-    match reason {
-        "off-topic" => Some(LockReason::OffTopic),
-        "too heated" => Some(LockReason::TooHeated),
-        "resolved" => Some(LockReason::Resolved),
-        "spam" => Some(LockReason::Spam),
-        _ => None,
-    }
+/// The words a lock gives for a replica issue's reason: the signposting text for none.
+fn lock_words(reason: Option<LockReason>) -> &'static str {
+    LOCK_WORDS
+        .iter()
+        .find(|(known, _)| Some(*known) == reason)
+        .map_or(LOCK_SIGNPOST, |(_, words)| words)
 }

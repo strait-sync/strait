@@ -1065,9 +1065,9 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct ReplicaIssue {
         pub body: ::std::string::String,
-        ///The reason a lock gives where the destination takes one: the fixed signposting text under the lock protection, the source's reason with it off. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).
+        ///The reason a lock gives where the destination takes one, a value of the canonical model the destination connector puts in its forge's words: with the lock protection off, the source's reason. None gives the fixed signposting text: under the protection, and for a source locked with no reason. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-        pub lock_reason: ::std::option::Option<::std::string::String>,
+        pub lock_reason: ::std::option::Option<LockReason>,
         ///Whether the copy is locked: always under the destination's lock protection, as the source is with it off (ENG-68, FJ-22).
         pub locked: bool,
         pub state: IssueState,

@@ -27,6 +27,7 @@ use http::{Method, Request, StatusCode};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Snapshot};
 use strait_sdk::protocol::{
     Account, Action, Changed, Compose, Composed, CredentialKind, Cursor, CursorNow, Detection,
@@ -160,10 +161,11 @@ impl FakeForge {
                 })
             }
             (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
-                self.create_issue(replica, issue, &item.mask).await
+                self.create_issue(replica, issue, FieldMask::new(&item.mask))
+                    .await
             }
             (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
-                self.update_issue(replica, item.copy, issue, &item.mask)
+                self.update_issue(replica, item.copy, issue, FieldMask::new(&item.mask))
                     .await
             }
             _ => Err(Outcome::ProtocolError {

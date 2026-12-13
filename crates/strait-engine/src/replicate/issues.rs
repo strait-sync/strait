@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
+use strait_sdk::field_mask::FieldMask;
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Issue, LockReason, ObjectKind, Snapshot};
 use strait_sdk::protocol::{
@@ -21,9 +22,6 @@ use crate::render::{self, RENDERING_VERSION};
 use crate::store::{CopyRecord, ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
-
-/// The reason a lock gives under the lock protection (FJ-22, ADR 0014).
-pub(crate) const LOCK_SIGNPOST: &str = "Replica: comment on the source";
 
 /// The fields of a replica issue, each with the source field it is written from.
 const ISSUE_FIELDS: [(&str, &str); 4] = [
@@ -241,7 +239,7 @@ impl Run<'_> {
             };
             let source_fingerprint = self.record_issue(&issue)?;
             let (object, fallbacks) = self.render_issue(source, destination, swept, &issue)?;
-            let expected = fingerprint::of_fields(&object, &mask);
+            let expected = FieldMask::new(&mask).fingerprint(&object);
             if let Some(copy) = copy
                 && copy.written_fingerprint.as_deref() == Some(expected.as_str())
             {
@@ -486,25 +484,15 @@ fn issue_mask(readable: &BTreeSet<String>, lock_issues: bool) -> Vec<String> {
         .collect()
 }
 
-/// An issue copy's lock and the reason a lock gives (ENG-68, FJ-22): under the lock
-/// protection, always, with the fixed signposting text; with it off, as the source is, with
-/// GitHub's words for the source's reason. A lock call needs a reason, so a source locked
-/// with none gives the signposting text.
-fn issue_lock(issue: &Issue, lock_issues: bool) -> (bool, Option<String>) {
+/// An issue copy's lock and its reason (ENG-68, FJ-22): under the lock protection, always,
+/// with no reason, which the destination connector gives as the signposting text; with it
+/// off, as the source is, with the source's reason, which the destination connector puts
+/// in its forge's words.
+fn issue_lock(issue: &Issue, lock_issues: bool) -> (bool, Option<LockReason>) {
     if lock_issues {
-        return (true, Some(LOCK_SIGNPOST.to_string()));
+        return (true, None);
     }
-    if !issue.locked {
-        return (false, None);
-    }
-    let reason = match issue.lock_reason {
-        Some(LockReason::OffTopic) => "off-topic",
-        Some(LockReason::TooHeated) => "too heated",
-        Some(LockReason::Resolved) => "resolved",
-        Some(LockReason::Spam) => "spam",
-        None => LOCK_SIGNPOST,
-    };
-    (true, Some(reason.to_string()))
+    (issue.locked, issue.lock_reason.filter(|_| issue.locked))
 }
 
 /// An issue's copy as the state records it, written from `source_fingerprint` by this
@@ -599,32 +587,31 @@ mod tests {
 
     #[test]
     fn under_the_protection_every_copy_is_locked_with_the_signposting_reason() {
+        // No reason: the destination connector gives the signposting text.
         for source in [issue(false, None), issue(true, Some(LockReason::TooHeated))] {
-            assert_eq!(
-                issue_lock(&source, true),
-                (true, Some("Replica: comment on the source".to_string()))
-            );
+            assert_eq!(issue_lock(&source, true), (true, None));
         }
     }
 
     #[test]
-    fn with_the_protection_off_a_copy_is_locked_as_its_source_with_githubs_reason() {
+    fn with_the_protection_off_a_copy_is_locked_as_its_source_with_its_reason() {
         assert_eq!(issue_lock(&issue(false, None), false), (false, None));
-        for (reason, words) in [
-            (LockReason::OffTopic, "off-topic"),
-            (LockReason::TooHeated, "too heated"),
-            (LockReason::Resolved, "resolved"),
-            (LockReason::Spam, "spam"),
+        assert_eq!(
+            issue_lock(&issue(false, Some(LockReason::Spam)), false),
+            (false, None)
+        );
+        for reason in [
+            LockReason::OffTopic,
+            LockReason::TooHeated,
+            LockReason::Resolved,
+            LockReason::Spam,
         ] {
             assert_eq!(
                 issue_lock(&issue(true, Some(reason)), false),
-                (true, Some(words.to_string()))
+                (true, Some(reason))
             );
         }
-        // A lock call needs a reason: a source locked with none gives the signposting text.
-        assert_eq!(
-            issue_lock(&issue(true, None), false),
-            (true, Some(LOCK_SIGNPOST.to_string()))
-        );
+        // Locked with no reason: the signposting text, as under the protection.
+        assert_eq!(issue_lock(&issue(true, None), false), (true, None));
     }
 }

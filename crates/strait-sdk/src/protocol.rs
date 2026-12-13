@@ -5,3 +5,7 @@
 //! (PROTO-1 to PROTO-3).
 
 pub use strait_schema::protocol::*;
+
+/// The reason a destination's lock gives for a replica issue with no `lock_reason`: under
+/// the lock protection, and for a source locked with no reason (FJ-22, ADR 0014).
+pub const LOCK_SIGNPOST: &str = "Replica: comment on the source";

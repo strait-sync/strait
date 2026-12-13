@@ -7,8 +7,8 @@
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
-use strait_fake_forge::{FakeForge, Forge, KIND, manifest};
-use strait_sdk::model::{ObjectFormat, ObjectKind, Origin, Visibility};
+use strait_fake_forge::{Answer, FakeForge, Forge, KIND, manifest};
+use strait_sdk::model::{LockReason, ObjectFormat, ObjectKind, Origin, Visibility};
 use strait_sdk::protocol::{
     Action, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome, Presentation, ReplicaKey,
     ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, WriteItem,
@@ -601,10 +601,10 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
     assert_eq!(stored.author.as_ref().unwrap().login, "strait-bot");
     assert_eq!(
         created.fingerprint,
-        Some(strait_sdk::fingerprint::of_fields(
-            &issue("One", strait_sdk::model::IssueState::Closed),
-            &issue_mask()
-        ))
+        Some(
+            strait_sdk::field_mask::FieldMask::new(&issue_mask())
+                .fingerprint(&issue("One", strait_sdk::model::IssueState::Closed))
+        )
     );
 
     let updated = connector
@@ -648,19 +648,20 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
         key: widgets_origin(&world).key,
         path: widgets_path(),
     };
-    let issue = |reason: &str| strait_sdk::protocol::ReplicaIssue {
+    let issue = |reason| strait_sdk::protocol::ReplicaIssue {
         title: "One".into(),
         body: "body".into(),
         state: strait_sdk::model::IssueState::Open,
         locked: true,
-        lock_reason: Some(reason.into()),
+        lock_reason: reason,
     };
     let created = connector
         .write(vec![WriteItem {
             action: Action::Create,
             replica: Some(replica.clone()),
             copy: None,
-            object: ReplicaObject::Issue(issue("Replica: comment on the source")),
+            // No reason: the signposting text.
+            object: ReplicaObject::Issue(issue(None)),
             mask: issue_mask(),
         }])
         .await
@@ -683,7 +684,7 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
             action: Action::Update,
             replica: Some(replica.clone()),
             copy: created.copy.clone(),
-            object: ReplicaObject::Issue(issue("spam")),
+            object: ReplicaObject::Issue(issue(Some(LockReason::Spam))),
             mask: issue_mask(),
         }])
         .await
@@ -697,7 +698,7 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
     let unlocked = strait_sdk::protocol::ReplicaIssue {
         locked: false,
         lock_reason: None,
-        ..issue("")
+        ..issue(None)
     };
     let mut without_lock = issue_mask();
     without_lock.retain(|field| field != "locked");
@@ -732,9 +733,13 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
 }
 
 #[tokio::test]
-async fn a_lock_the_forge_refuses_leaves_the_created_issue_unfinished() {
+async fn a_lock_call_that_fails_leaves_the_created_issue_unfinished() {
     let world = World::new();
     let connector = world.connector(BOT_TOKEN);
+    // The create is served; the lock call meets the forge down.
+    world
+        .forge
+        .answer_api([Answer::Serve, Answer::Unavailable(503)]);
     let refused = connector
         .write(vec![WriteItem {
             action: Action::Create,
@@ -755,12 +760,8 @@ async fn a_lock_the_forge_refuses_leaves_the_created_issue_unfinished() {
         .await
         .remove(0)
         .unwrap();
-    // The forge refuses a lock with no reason, as Forgejo does; the issue exists already,
-    // so the item names its copy and is never created again.
-    assert_eq!(
-        refused.unfinished,
-        Some(Outcome::Validation { field: None })
-    );
+    // The issue exists already, so the item names its copy and is never created again.
+    assert_eq!(refused.unfinished, Some(Outcome::Unavailable));
     assert_eq!(refused.copy.unwrap().number, Some(1));
     assert_eq!(refused.fingerprint, None);
     assert_eq!(world.forge.issues("acme", "widgets").len(), 1);

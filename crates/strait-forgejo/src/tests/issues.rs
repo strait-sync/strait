@@ -4,7 +4,8 @@
 //! Issue writes (FJ-20 to FJ-23, FJ-35): created and updated through REST, locked with a
 //! second call, the fields outside the mask left alone, their result always from a re-read.
 
-use strait_sdk::model::IssueState;
+use strait_sdk::field_mask::FieldMask;
+use strait_sdk::model::{IssueState, LockReason};
 use strait_sdk::protocol::{CopyKey, ReplicaIssue};
 
 use super::*;
@@ -30,12 +31,13 @@ fn issue(title: &str, state: IssueState) -> ReplicaIssue {
 }
 
 /// The same issue, locked with `reason`.
-fn locked(mut issue: ReplicaIssue, reason: &str) -> ReplicaIssue {
+fn locked(mut issue: ReplicaIssue, reason: Option<LockReason>) -> ReplicaIssue {
     issue.locked = true;
-    issue.lock_reason = Some(reason.into());
+    issue.lock_reason = reason;
     issue
 }
 
+/// The reason Forgejo is sent for a replica issue with none.
 const SIGNPOST: &str = "Replica: comment on the source";
 
 /// Every field of an issue the connector writes.
@@ -166,11 +168,9 @@ async fn an_issue_is_created_then_re_read_for_its_key_number_and_fingerprint() {
     assert_eq!(
         written.fingerprint.as_deref(),
         Some(
-            strait_sdk::fingerprint::of_fields(
-                &issue("Widgets break", IssueState::Closed),
-                &full_mask()
-            )
-            .as_str()
+            FieldMask::new(&full_mask())
+                .fingerprint(&issue("Widgets break", IssueState::Closed))
+                .as_str()
         )
     );
 }
@@ -288,7 +288,7 @@ async fn a_created_issue_is_locked_with_a_second_call_giving_its_reason() {
             with_lock(issue_json(301, 4, "A", "open", NOW), true),
         ),
     ]);
-    let sent = locked(issue("A", IssueState::Open), SIGNPOST);
+    let sent = locked(issue("A", IssueState::Open), None);
     let written = forgejo(&replay)
         .write(vec![create_issue(sent.clone())])
         .await
@@ -312,13 +312,10 @@ async fn a_created_issue_is_locked_with_a_second_call_giving_its_reason() {
     // The reason is never part of the fingerprint: Forgejo shows it only in a timeline
     // comment, so it is never compared (FJ-22).
     let mut other_reason = sent.clone();
-    other_reason.lock_reason = Some("spam".into());
+    other_reason.lock_reason = Some(LockReason::Spam);
     assert_eq!(
         written.fingerprint,
-        Some(strait_sdk::fingerprint::of_fields(
-            &other_reason,
-            &full_mask()
-        ))
+        Some(FieldMask::new(&full_mask()).fingerprint(&other_reason))
     );
 }
 
@@ -327,7 +324,7 @@ async fn a_created_issue_is_locked_with_a_second_call_giving_its_reason() {
 /// the item unfinished, with no written fingerprint, for the next pass to update.
 #[tokio::test]
 async fn a_create_whose_lock_or_re_read_fails_still_names_its_copy() {
-    let sent = locked(issue("A", IssueState::Open), SIGNPOST);
+    let sent = locked(issue("A", IssueState::Open), None);
     // The lock call fails: the transport has no answer, `unavailable`.
     let lock_fails = Replay::new([respond(
         StatusCode::CREATED,
@@ -368,6 +365,36 @@ async fn a_create_whose_lock_or_re_read_fails_still_names_its_copy() {
     assert!(matches!(outcome, Outcome::Validation { .. }), "{outcome:?}");
 }
 
+/// With the lock protection off, the source's reason is sent in GitHub's words (FJ-22).
+#[tokio::test]
+async fn a_lock_gives_githubs_words_for_the_sources_reason() {
+    for (reason, words) in [
+        (LockReason::OffTopic, "off-topic"),
+        (LockReason::TooHeated, "too heated"),
+        (LockReason::Resolved, "resolved"),
+        (LockReason::Spam, "spam"),
+    ] {
+        let replay = Replay::new([
+            respond(StatusCode::CREATED, issue_json(301, 4, "A", "open", EPOCH)),
+            no_content(),
+            respond(
+                StatusCode::OK,
+                with_lock(issue_json(301, 4, "A", "open", NOW), true),
+            ),
+        ]);
+        forgejo(&replay)
+            .write(vec![create_issue(locked(
+                issue("A", IssueState::Open),
+                Some(reason),
+            ))])
+            .await
+            .remove(0)
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(replay.request(1).body()).unwrap();
+        assert_eq!(body, serde_json::json!({ "reason": words }));
+    }
+}
+
 #[tokio::test]
 async fn an_unlocked_copy_is_created_with_no_lock_call() {
     let replay = Replay::new([
@@ -396,7 +423,7 @@ async fn a_locked_copy_is_never_locked_again_to_change_its_reason() {
     ]);
     let written = forgejo(&replay)
         .write(vec![update_issue(
-            locked(issue("A", IssueState::Open), "too heated"),
+            locked(issue("A", IssueState::Open), Some(LockReason::TooHeated)),
             full_mask(),
         )])
         .await
@@ -423,7 +450,7 @@ async fn an_update_locks_an_unlocked_copy_and_unlocks_one_the_source_unlocked() 
     ]);
     forgejo(&replay)
         .write(vec![update_issue(
-            locked(issue("A", IssueState::Open), SIGNPOST),
+            locked(issue("A", IssueState::Open), None),
             full_mask(),
         )])
         .await
@@ -486,10 +513,7 @@ async fn a_field_outside_the_mask_is_left_alone() {
     assert!(written.degraded.is_empty(), "{:?}", written.degraded);
     assert_eq!(
         written.fingerprint,
-        Some(strait_sdk::fingerprint::of_fields(
-            &issue("New", IssueState::Open),
-            &mask
-        ))
+        Some(FieldMask::new(&mask).fingerprint(&issue("New", IssueState::Open)))
     );
 }
 
@@ -503,7 +527,7 @@ async fn a_lock_forgejo_didnt_keep_is_reported() {
     let written = forgejo(&replay)
         .write(vec![create_issue(locked(
             issue("A", IssueState::Open),
-            SIGNPOST,
+            None,
         ))])
         .await
         .remove(0)
