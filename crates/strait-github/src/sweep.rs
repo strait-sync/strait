@@ -112,7 +112,7 @@ pub(crate) async fn sweep(
         let (body, date) =
             graphql::execute_dated(client, request(endpoints, namespace, after.as_deref())).await?;
         if started.is_none() {
-            started = Some(rest::date(date)?);
+            started = Some(rest::require_server_date(date)?);
         }
         let page = parse_page(&body)?;
         if *namespace_id.get_or_insert(page.database_id) != page.database_id {

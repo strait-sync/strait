@@ -144,7 +144,7 @@ pub(crate) async fn cursor_now(
     let answer = rest::get(client, url.as_str()).await?;
     Ok(IssueCursor {
         version: CURSOR_VERSION,
-        since: Some(rest::date(answer.date)?),
+        since: Some(rest::require_server_date(answer.date)?),
     }
     .encode())
 }

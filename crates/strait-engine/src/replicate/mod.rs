@@ -201,7 +201,7 @@ impl Run<'_> {
             key: format!("syncs.{key}.source"),
             namespace: namespace.clone(),
         };
-        let (probed, reported) = self
+        let (probed, declared) = self
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))
             .await?;
         let mut destinations = Vec::new();
@@ -212,15 +212,15 @@ impl Run<'_> {
                 key: format!("syncs.{key}.destinations.{name}"),
                 namespace: destination.namespace.clone(),
             };
-            let (_, limits) = self
+            let (_, declared) = self
                 .probe(
                     &destination.connected,
                     &destination_named,
                     NamespaceOf::Destination(destination.id.clone()),
                 )
                 .await?;
-            destination.size_limit = limits.size;
-            destination.title_limit = limits.title;
+            destination.size_limit = declared.size;
+            destination.title_limit = declared.title;
             destinations.push(destination);
         }
 
@@ -255,7 +255,7 @@ impl Run<'_> {
             .await?;
         // Read the objects detection reported changed, for exactly the pairs it reported
         // (ENG-16). The detection cursor advances only once every one is recorded (ENG-19).
-        let mut issues = IssuesRead::new(reported.readable(ObjectKind::Issue));
+        let mut issues = IssuesRead::new(declared.readable(ObjectKind::Issue));
         for changed in &detection.changed {
             let Some(swept) = detection
                 .repositories

@@ -23,7 +23,7 @@ impl Run<'_> {
         connected: &Connected,
         named: &ConfiguredNamespace,
         of: NamespaceOf,
-    ) -> Result<(ProbedNamespace, Reported), Error> {
+    ) -> Result<(ProbedNamespace, Declared), Error> {
         let probed = connected.connector.probe(&named.namespace).await;
         let probe = self.settle(connected, probed)?.map_err(|outcome| {
             Error::Namespace(NamespaceError::NotProbed(named.clone(), outcome))
@@ -35,7 +35,7 @@ impl Run<'_> {
             &connected.credential_key,
             Account::User(probe.account.id),
         );
-        let reported = Reported {
+        let declared = Declared {
             size: probe.repository_size_limit,
             title: probe.title_limit.map(|limit| limit.get()),
             readable: probe
@@ -52,7 +52,7 @@ impl Run<'_> {
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store
             .record_namespace(&of, &named.namespace, &probed)?;
-        Ok((probed, reported))
+        Ok((probed, declared))
     }
 }
 
@@ -86,15 +86,15 @@ fn check_probe(
     Ok(namespace)
 }
 
-/// What a probe reports besides the namespace: on a destination, what it takes; on a
-/// source, the fields of each kind it reads (ENG-26).
-pub(crate) struct Reported {
+/// What a probe declares of its instance besides the namespace: on a destination, the
+/// limits of what it takes; on a source, the fields of each kind it reads (ENG-26).
+pub(crate) struct Declared {
     pub(super) size: Option<u64>,
     pub(super) title: Option<u64>,
     readable: BTreeSet<(ObjectKind, String)>,
 }
 
-impl Reported {
+impl Declared {
     /// The fields of `kind` the source declared readable.
     pub(super) fn readable(&self, kind: ObjectKind) -> BTreeSet<String> {
         self.readable

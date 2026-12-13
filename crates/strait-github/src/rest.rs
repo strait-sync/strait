@@ -59,9 +59,9 @@ pub(crate) async fn get(client: &Client, uri: &str) -> Result<Answer, Outcome> {
     })
 }
 
-/// The server's time an answer gives, which a cursor keeps: never the local clock (GH-41).
-/// An answer without it is unreadable.
-pub(crate) fn date(date: Option<Timestamp>) -> Result<Timestamp, Outcome> {
+/// The server's time an answer gave, which a cursor keeps in place of the local clock
+/// (GH-41): an answer without it is unreadable.
+pub(crate) fn require_server_date(date: Option<Timestamp>) -> Result<Timestamp, Outcome> {
     date.ok_or_else(|| {
         Outcome::from(Unreadable::MissingField {
             field: "Date".into(),
@@ -96,7 +96,7 @@ pub(crate) async fn all_pages<T: DeserializeOwned>(
     while let Some(uri) = next.take() {
         let answered = get(client, &uri).await.and_then(|answer| {
             if page == 0 {
-                started = Some(date(answer.date)?);
+                started = Some(require_server_date(answer.date)?);
             }
             decode::<Vec<T>>(&answer.body).map(|decoded| (decoded, answer.next))
         });
