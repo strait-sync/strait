@@ -131,4 +131,5 @@ fn inline_code_takes_a_fence_longer_than_any_backtick_run_and_pads_a_backtick_at
 #[test]
 fn html_code_escapes_its_content() {
     assert_eq!(html_code("[[a<b&c]]"), "<code>[[a&lt;b&amp;c]]</code>");
+    assert_eq!(html_code("[[x|y]]"), "<code>[[x&#124;y]]</code>");
 }

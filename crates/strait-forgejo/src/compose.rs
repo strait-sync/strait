@@ -47,7 +47,14 @@ pub(crate) fn compose(text: &ComposeText, external_tracker: bool) -> Result<Comp
     let mut edits: Vec<Edit> = Vec::new();
     for (span, range) in text.spans.iter().zip(&spans) {
         let context = scan.context_at(range.start);
-        edits.push(format_span(span, range.clone(), context, external_tracker));
+        let around = Around::of(source, range);
+        edits.push(format_span(
+            span,
+            range.clone(),
+            context,
+            around,
+            external_tracker,
+        ));
     }
     let taken: Vec<Range<usize>> = spans.iter().chain(&blocks).cloned().collect();
     for run in &scan.runs {
@@ -57,7 +64,9 @@ pub(crate) fn compose(text: &ComposeText, external_tracker: bool) -> Result<Comp
                 continue;
             }
             let rendered = &run.text()[found.range.clone()];
-            let (replacement, technique) = neutralise(rendered, &found, run.context());
+            let around = Around::of(source, &range);
+            let (replacement, technique) =
+                neutralise(rendered, [found.sigil], run.context(), around);
             edits.push(Edit {
                 range,
                 replacement,
@@ -91,6 +100,23 @@ struct Edit {
     range: Range<usize>,
     replacement: String,
     degraded: Vec<Fallback>,
+}
+
+/// The characters of the source on either side of a range, which decide what may be
+/// written in it without joining them.
+#[derive(Debug, Clone, Copy)]
+struct Around {
+    before: Option<char>,
+    after: Option<char>,
+}
+
+impl Around {
+    fn of(source: &str, range: &Range<usize>) -> Self {
+        Around {
+            before: source[..range.start].chars().next_back(),
+            after: source[range.end..].chars().next(),
+        }
+    }
 }
 
 fn refused(detail: String) -> Outcome {
@@ -133,7 +159,13 @@ fn ranges<T>(
 }
 
 /// How a resolved span is written, in its context.
-fn format_span(span: &ResolvedSpan, range: Range<usize>, context: Context, tracker: bool) -> Edit {
+fn format_span(
+    span: &ResolvedSpan,
+    range: Range<usize>,
+    context: Context,
+    around: Around,
+    tracker: bool,
+) -> Edit {
     let plain = |replacement: String| Edit {
         range: range.clone(),
         replacement,
@@ -149,17 +181,18 @@ fn format_span(span: &ResolvedSpan, range: Range<usize>, context: Context, track
         }),
         Rendering::Url { url } => plain(url.clone()),
         Rendering::Link { text, url } => match context {
-            Context::Title => neutralised_text(text, range, context, tracker),
-            Context::Markdown => {
+            Context::Title => neutralised_text(text, range, context, around, tracker),
+            // After a `!`, a Markdown link would be an image.
+            Context::Markdown if around.before != Some('!') => {
                 plain(format!("[{}]({})", escape_markdown(text), link_target(url)))
             }
-            Context::Html => plain(format!(
+            Context::Markdown | Context::Html => plain(format!(
                 "<a href=\"{}\">{}</a>",
                 dialect::escape_html(url),
                 dialect::escape_html(text)
             )),
         },
-        Rendering::Text { text } => neutralised_text(text, range, context, tracker),
+        Rendering::Text { text } => neutralised_text(text, range, context, around, tracker),
     }
 }
 
@@ -173,9 +206,15 @@ fn prefix(repository: Option<&RepositoryPath>) -> String {
 /// Text the engine asks for in place of a span, which is a reference by nature: wherever a
 /// syntax Forgejo links appears in it, whatever is around it, it is neutralised. In a body the
 /// whole span becomes inline code (ADR 0007); in a title each sigil becomes fullwidth.
-fn neutralised_text(text: &str, range: Range<usize>, context: Context, tracker: bool) -> Edit {
+fn neutralised_text(
+    text: &str,
+    range: Range<usize>,
+    context: Context,
+    around: Around,
+    tracker: bool,
+) -> Edit {
     let found = occurrences(text, tracker, Boundaries::Anywhere);
-    let Some(first) = found.first() else {
+    if found.is_empty() {
         let replacement = match context {
             Context::Title => text.to_string(),
             Context::Markdown => escape_markdown(text),
@@ -186,65 +225,65 @@ fn neutralised_text(text: &str, range: Range<usize>, context: Context, tracker: 
             replacement,
             degraded: vec![],
         };
-    };
-    if context == Context::Title {
-        let mut replacement = text.to_string();
-        // From the end, so earlier offsets hold.
-        for occurrence in found.iter().rev() {
-            let sigil = occurrence.range.start + occurrence.sigil;
-            let width = replacement[sigil..]
-                .chars()
-                .next()
-                .map_or(1, char::len_utf8);
-            replacement.replace_range(
-                sigil..sigil + width,
-                &fullwidth(&replacement[sigil..sigil + width]),
-            );
-        }
-        return Edit {
-            range,
-            replacement,
-            degraded: found
-                .iter()
-                .map(|occurrence| Fallback {
-                    syntax: occurrence.syntax,
-                    technique: Technique::FullwidthSigil,
-                })
-                .collect(),
-        };
     }
-    let (replacement, technique) = neutralise(text, first, context);
+    let sigils = found
+        .iter()
+        .map(|occurrence| occurrence.range.start + occurrence.sigil);
+    let (replacement, technique) = neutralise(text, sigils, context, around);
     Edit {
         range,
         replacement,
-        degraded: vec![Fallback {
-            syntax: first.syntax,
-            technique,
-        }],
+        degraded: found
+            .iter()
+            .map(|occurrence| Fallback {
+                syntax: occurrence.syntax,
+                technique,
+            })
+            .collect(),
     }
 }
 
-/// One occurrence neutralised with its fallback: `text` is what the forge shows of it.
-fn neutralise(text: &str, occurrence: &Occurrence, context: Context) -> (String, Technique) {
+/// Text holding syntax Forgejo links, neutralised with its fallback: `text` is what the forge
+/// shows, and `sigils` where the sigil of each occurrence in it is. In a title each sigil
+/// becomes fullwidth; elsewhere the whole text becomes inline code.
+fn neutralise(
+    text: &str,
+    sigils: impl IntoIterator<Item = usize>,
+    context: Context,
+    around: Around,
+) -> (String, Technique) {
     match context {
-        Context::Markdown => (dialect::inline_code(text), Technique::InlineCode),
-        Context::Html => (dialect::html_code(text), Technique::InlineCode),
+        Context::Markdown | Context::Html => (code(text, context, around), Technique::InlineCode),
         Context::Title => {
-            let sigil = occurrence.sigil;
-            let width = text[sigil..].chars().next().map_or(1, char::len_utf8);
+            let mut sigils: Vec<usize> = sigils.into_iter().collect();
+            sigils.sort_unstable();
             let mut replaced = text.to_string();
-            replaced.replace_range(
-                sigil..sigil + width,
-                &fullwidth(&text[sigil..sigil + width]),
-            );
+            // From the end, so earlier offsets hold.
+            for sigil in sigils.into_iter().rev() {
+                let width = text[sigil..].chars().next().map_or(1, char::len_utf8);
+                replaced
+                    .replace_range(sigil..sigil + width, fullwidth(&text[sigil..sigil + width]));
+            }
             (replaced, Technique::FullwidthSigil)
         }
     }
 }
 
+/// `text` as inline code (NEU-14). Inside a raw HTML block, where Markdown isn't read, and
+/// where backticks would join a backtick next to it or a `|` would split a table cell, the
+/// code is raw `<code>`, which no forge links inside either.
+fn code(text: &str, context: Context, around: Around) -> String {
+    let joins = around.before == Some('`') || around.after == Some('`');
+    if context == Context::Html || joins || text.contains('|') {
+        dialect::html_code(text)
+    } else {
+        dialect::inline_code(text)
+    }
+}
+
 /// The fullwidth form of a sigil (NEU-13): `＃`, `！`, `＠`, and for the forms with no sigil,
 /// `［` for a wiki link's bracket and `－` for an external reference's hyphen.
-fn fullwidth(sigil: &str) -> String {
+fn fullwidth(sigil: &str) -> &str {
     match sigil {
         "#" => "＃",
         "!" => "！",
@@ -253,7 +292,6 @@ fn fullwidth(sigil: &str) -> String {
         "-" => "－",
         other => other,
     }
-    .to_string()
 }
 
 /// Text as Markdown that reads as the text: the characters that would start Markdown

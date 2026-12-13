@@ -401,3 +401,60 @@ fn spans_out_of_order_or_inside_a_block_are_refused() {
         );
     }
 }
+
+#[test]
+fn a_link_after_a_bang_is_no_image() {
+    let composed = &compose(
+        vec![body(
+            "Look !⟦#12⟧",
+            vec![link(
+                "octo/gadgets#15",
+                "https://github.com/octo/gadgets/issues/15",
+            )],
+        )],
+        false,
+    )[0];
+    assert!(
+        composed.text.contains(
+            "Look !<a href=\"https://github.com/octo/gadgets/issues/15\">octo/gadgets#15</a>"
+        ),
+        "{}",
+        composed.text
+    );
+}
+
+#[test]
+fn inline_code_next_to_a_backtick_doesn_t_merge_with_it() {
+    let composed = &compose(vec![body("`a`!3 and !4`b`", vec![])], false)[0];
+    assert!(
+        composed
+            .text
+            .contains("`a`<code>!3</code> and <code>!4</code>`b`"),
+        "{}",
+        composed.text
+    );
+}
+
+#[test]
+fn a_pipe_in_a_table_cell_stays_out_of_the_cell_split() {
+    let source = "| a | b |\n| - | - |\n| [[x\\|y]] | c |";
+    let composed = &compose(vec![body(source, vec![])], false)[0];
+    assert!(
+        composed.text.contains("| <code>[[x&#124;y]]</code> | c |"),
+        "{}",
+        composed.text
+    );
+}
+
+#[test]
+fn a_text_span_records_each_syntax_it_holds() {
+    let composed = &compose(
+        vec![body("⟦x⟧", vec![text("octo/widgets#9 and !3")])],
+        false,
+    )[0];
+    use Syntax::*;
+    assert_eq!(
+        composed.degraded,
+        [CrossNumber, Pull].map(|syntax| fallback(syntax, Technique::InlineCode))
+    );
+}

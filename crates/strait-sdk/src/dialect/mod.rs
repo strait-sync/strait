@@ -626,9 +626,14 @@ pub fn inline_code(content: &str) -> String {
     format!("{fence}{pad}{content}{pad}{fence}")
 }
 
-/// `content` as raw HTML inline code, for text inside an HTML block, where Markdown isn't read.
+/// `content` as raw HTML inline code: for text inside an HTML block, where Markdown isn't
+/// read, and wherever backticks won't do. A `|` is written `&#124;`, so it splits no table
+/// cell.
 pub fn html_code(content: &str) -> String {
-    format!("<code>{}</code>", escape_html(content))
+    format!(
+        "<code>{}</code>",
+        escape_html(content).replace('|', "&#124;")
+    )
 }
 
 /// `text` with the characters HTML gives a meaning escaped.

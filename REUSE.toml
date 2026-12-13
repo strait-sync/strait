@@ -27,9 +27,15 @@ path = [
 SPDX-FileCopyrightText = "The Strait contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
-# Forge responses for the tests, written by hand in the forge's response shape, which JSON
-# can't annotate. Each takes its crate's licence: these crates are AGPL-3.0-or-later.
+# Test fixtures that can't carry a header without changing what they test: forge responses
+# written by hand in the forge's response shape, and the compose corpus and its golden
+# output. Each takes its crate's licence: these crates are AGPL-3.0-or-later. Last, so it
+# wins over the documentation's `**/*.md`.
 [[annotations]]
-path = ["crates/strait/tests/fixtures/**", "crates/strait-github/tests/fixtures/**"]
+path = [
+  "crates/strait/tests/fixtures/**",
+  "crates/strait-github/tests/fixtures/**",
+  "crates/strait-forgejo/tests/fixtures/**",
+]
 SPDX-FileCopyrightText = "The Strait contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
