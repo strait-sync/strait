@@ -216,3 +216,68 @@ ALTER TABLE copies ADD COLUMN field_mask TEXT;
 ALTER TABLE copies ADD COLUMN source_fingerprint TEXT;
 ALTER TABLE copies ADD COLUMN rendering_version INTEGER;
 ";
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::store::sqlite::Sqlite;
+    use crate::store::sqlite::fixtures::*;
+    use crate::store::{NamespaceOf, Refs, RepositoryStore};
+
+    #[test]
+    fn a_version_2_state_keeps_its_pushed_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(V1).unwrap();
+            connection.execute_batch(V2).unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO pushed_refs VALUES ('github', '4242', 'main', 'home',
+                                                     'refs/heads/main', 'abc');
+                     PRAGMA user_version = 2;",
+                )
+                .unwrap();
+        }
+        let store = Sqlite::open(&path).unwrap();
+        assert_eq!(
+            store.pushed_refs(&repository(), &destination()).unwrap(),
+            Refs::from([("refs/heads/main".into(), "abc".into())])
+        );
+        assert!(
+            store
+                .intents(&repository(), &destination())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_version_1_state_reads_its_namespaces_as_organizations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(V1).unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO config_syncs VALUES ('main', 'github', 'acme');
+                     INSERT INTO config_destinations VALUES ('main', 'home', 'home', 'replicas');
+                     PRAGMA user_version = 1;",
+                )
+                .unwrap();
+        }
+        let store = Sqlite::open(&path).unwrap();
+        assert_eq!(
+            recorded(&store, &NamespaceOf::Source("main".into())),
+            ("organization".into(), "acme".into(), None, None)
+        );
+        assert_eq!(
+            recorded(&store, &NamespaceOf::Destination(destination())),
+            ("organization".into(), "replicas".into(), None, None)
+        );
+    }
+}
