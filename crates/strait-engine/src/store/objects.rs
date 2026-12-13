@@ -21,6 +21,8 @@ pub(crate) struct ObjectRecord<'a> {
     pub(crate) number: u64,
     /// For a comment, the issue it is on.
     pub(crate) parent: Option<&'a Origin>,
+    /// For a comment, when the source created it: an issue's comments queue in that order.
+    pub(crate) created_at: Option<Timestamp>,
     pub(crate) fingerprint: &'a str,
     /// Each Actor the object credits, and the role it credits them in: `author`,
     /// `assignee`, `closed_by`.
@@ -82,9 +84,10 @@ pub(crate) trait ObjectStore {
     /// in one transaction. An Actor no object credits any more leaves the state.
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
     /// The objects of `kind` in a repository whose copy on a destination is missing,
-    /// behind or unfinished, by number, then in the order they were first recorded: a
-    /// comment's number is its issue's, and comments are first recorded in the order the
-    /// source created them (ENG-22, ENG-83).
+    /// behind or unfinished, by number, then by when the source created them, then in the
+    /// order they were first recorded: a comment's number is its issue's, so an issue's
+    /// comments queue in the order the source created them, whatever pass recorded each
+    /// (ENG-22, ENG-83).
     fn queue(
         &self,
         repository: &Origin,

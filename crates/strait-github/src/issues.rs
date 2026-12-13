@@ -122,7 +122,7 @@ pub(crate) async fn list(
         } else {
             None
         };
-        let commented = item.comments > 0;
+        let commented = item.comments.is_some_and(|comments| comments > 0);
         let issue = match item.into_issue(instance, &arguments.repository, closed_by) {
             Ok(issue) => issue,
             Err(incomplete) => {
@@ -206,9 +206,6 @@ pub(crate) async fn read(
     instance: &str,
     arguments: Read,
 ) -> Result<Snapshot, Outcome> {
-    if arguments.origin.kind == ObjectKind::Comment {
-        return comments::read(client, endpoints, instance, arguments).await;
-    }
     let (Some(repository), Some(number), ObjectKind::Issue) = (
         arguments.repository.as_ref(),
         arguments.number,
@@ -299,8 +296,10 @@ struct RestIssue {
     closed_by: Option<Option<RestUser>>,
     pull_request: Option<serde_json::Value>,
     /// How many comments the issue has: none, and they aren't read.
+    /// How many comments the issue has; absent from an answer that cut it, which leaves
+    /// the issue incomplete (GH-36).
     #[serde(default)]
-    comments: u64,
+    comments: Option<u64>,
     #[serde(default)]
     reactions: Option<RestReactions>,
 }
@@ -354,6 +353,17 @@ impl RestIssue {
         if self.user.is_none() {
             unread.push("author".into());
         }
+        // A missing count or rollup is never read as none (GH-36).
+        if self.comments.is_none() {
+            unread.push("comments".into());
+        }
+        let reactions = match &self.reactions {
+            Some(reactions) => reactions.counts(),
+            None => {
+                unread.push("reactions".into());
+                Vec::new()
+            }
+        };
         let state = match self.state.as_str() {
             "open" => Some(IssueState::Open),
             "closed" => Some(IssueState::Closed),
@@ -432,7 +442,7 @@ impl RestIssue {
                 title: milestone.title,
             }),
             issue_type: self.issue_type.map(|kind| kind.name),
-            reactions: self.reactions.unwrap_or_default().counts(),
+            reactions,
         })
     }
 }

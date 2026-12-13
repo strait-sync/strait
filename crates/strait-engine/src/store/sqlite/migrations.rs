@@ -218,9 +218,11 @@ ALTER TABLE copies ADD COLUMN rendering_version INTEGER;
 ";
 
 /// Comments: the issue each one is on, by its key on the same instance, indexed so that an
-/// issue's comments are found without a scan. A comment's number is its issue's (ST-6).
+/// issue's comments are found without a scan, and when the source created it, in Unix
+/// seconds, which orders an issue's comments. A comment's number is its issue's (ST-6).
 pub(super) const V8: &str = "
 ALTER TABLE objects ADD COLUMN parent TEXT;
+ALTER TABLE objects ADD COLUMN created_at INTEGER;
 CREATE INDEX objects_parent ON objects (instance, kind, parent);
 ";
 

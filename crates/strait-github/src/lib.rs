@@ -23,7 +23,7 @@ mod rest;
 mod sweep;
 
 use async_trait::async_trait;
-use strait_sdk::model::Snapshot;
+use strait_sdk::model::{ObjectKind, Snapshot};
 use strait_sdk::protocol::{
     CredentialKind, Cursor, CursorNow, Detection, GitRemote, Known, List, Listed, Manifest,
     Namespace, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe, Read, RepositoryPath, Role,
@@ -102,7 +102,11 @@ impl Connector for GitHub {
     }
 
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
-        issues::read(&self.client, &self.endpoints, &self.instance, arguments).await
+        let (client, endpoints, instance) = (&self.client, &self.endpoints, &self.instance);
+        match arguments.origin.kind {
+            ObjectKind::Comment => comments::read(client, endpoints, instance, arguments).await,
+            _ => issues::read(client, endpoints, instance, arguments).await,
+        }
     }
 
     async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {

@@ -229,9 +229,6 @@ impl FakeForge {
 
     /// One issue, by its number; another issue at that number is `not_found`.
     pub(crate) async fn read_issue(&self, arguments: Read) -> Result<Snapshot, Outcome> {
-        if arguments.origin.kind == ObjectKind::Comment {
-            return self.read_comment(arguments).await;
-        }
         let (Some(repository), Some(number)) = (&arguments.repository, arguments.number) else {
             return Err(Outcome::Refused {
                 lacking: "a read by key".into(),

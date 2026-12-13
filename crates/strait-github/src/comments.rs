@@ -164,13 +164,29 @@ impl RestComment {
         repository: &Origin,
         issue: &Origin,
     ) -> Result<Comment, IncompleteObject> {
-        let author = self.user.as_ref().map(|user| user.actor(instance));
-        let Some(Ok(author)) = author else {
-            return Err(IncompleteObject {
-                origin: origin(instance, self.id),
-                fields: vec!["author".into()],
-                reason: "GitHub answered values the model can't read".into(),
-            });
+        let author = self
+            .user
+            .as_ref()
+            .and_then(|user| user.actor(instance).ok());
+        // A missing rollup is never read as no reactions (GH-36).
+        let reactions = self.reactions.as_ref().map(RestReactions::counts);
+        let (author, reactions) = match (author, reactions) {
+            (Some(author), Some(reactions)) => (author, reactions),
+            (author, reactions) => {
+                let fields = [
+                    ("author", author.is_none()),
+                    ("reactions", reactions.is_none()),
+                ]
+                .into_iter()
+                .filter(|(_, unread)| *unread)
+                .map(|(field, _)| field.to_string())
+                .collect();
+                return Err(IncompleteObject {
+                    origin: origin(instance, self.id),
+                    fields,
+                    reason: "GitHub answered values the model can't read".into(),
+                });
+            }
         };
         Ok(Comment {
             origin: origin(instance, self.id),
@@ -189,7 +205,7 @@ impl RestComment {
             minimized: self
                 .minimized
                 .map(|minimized| minimized_reason(minimized.reason.as_deref())),
-            reactions: self.reactions.unwrap_or_default().counts(),
+            reactions,
         })
     }
 }

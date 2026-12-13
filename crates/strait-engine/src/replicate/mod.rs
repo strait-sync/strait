@@ -75,6 +75,22 @@ pub struct Report {
     pub failures: usize,
 }
 
+impl Report {
+    /// Counts a copy of an object of `kind` written to a destination.
+    fn count_written(&mut self, kind: ObjectKind, created: bool) {
+        let (created_count, updated_count) = match kind {
+            ObjectKind::Issue => (&mut self.issues_created, &mut self.issues_updated),
+            ObjectKind::Comment => (&mut self.comments_created, &mut self.comments_updated),
+            _ => return,
+        };
+        *if created {
+            created_count
+        } else {
+            updated_count
+        } += 1;
+    }
+}
+
 /// Sweeps every sync once and drains its write queues, every request paced by `pacing`
 /// and the time read from its clock.
 pub async fn run_once(
@@ -401,6 +417,12 @@ impl Run<'_> {
         );
         Ok(())
     }
+}
+
+/// A time truncated to seconds, as fingerprints take it: a different precision is never a
+/// change (ADR 0004).
+fn second(at: Timestamp) -> Timestamp {
+    Timestamp::from_second(at.as_second()).unwrap_or(at)
 }
 
 fn path_of(repository: &strait_sdk::model::Repository) -> RepositoryPath {

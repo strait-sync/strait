@@ -18,11 +18,6 @@ pub fn key(sequence: &str) -> String {
         .collect()
 }
 
-/// The key of a custom emoji, by its name on its forge (ADR 0004).
-pub fn custom(name: &str) -> String {
-    format!("custom:{name}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,10 +39,5 @@ mod tests {
         assert_eq!(medium, "👍🏽");
         assert_ne!(medium, key("👍"));
         assert_ne!(medium, key("\u{1F44D}\u{1F3FF}"));
-    }
-
-    #[test]
-    fn a_custom_emoji_is_keyed_by_its_name() {
-        assert_eq!(custom("partyparrot"), "custom:partyparrot");
     }
 }

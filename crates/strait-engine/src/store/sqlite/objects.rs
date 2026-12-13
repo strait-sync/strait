@@ -94,12 +94,12 @@ impl ObjectStore for Sqlite {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO objects (instance, kind, key, detected_at, repository, number,
-                                  fingerprint, fingerprint_at, parent)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8)
+                                  fingerprint, fingerprint_at, parent, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8, ?9)
              ON CONFLICT (instance, kind, key) DO UPDATE SET
                  repository = excluded.repository, number = excluded.number,
                  fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at,
-                 parent = excluded.parent",
+                 parent = excluded.parent, created_at = excluded.created_at",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -108,7 +108,8 @@ impl ObjectStore for Sqlite {
                 record.repository.key,
                 stored(record.number),
                 record.fingerprint,
-                record.parent.map(|parent| &parent.key)
+                record.parent.map(|parent| &parent.key),
+                record.created_at.map(|created_at| created_at.as_second())
             ],
         )?;
         transaction.execute(
@@ -165,7 +166,7 @@ impl ObjectStore for Sqlite {
                AND o.fingerprint IS NOT NULL AND o.number IS NOT NULL
                AND (c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
                     OR c.rendering_version IS NOT ?6 OR c.written_fingerprint IS NULL)
-             ORDER BY o.number, o.rowid",
+             ORDER BY o.number, o.created_at, o.rowid",
         )?;
         statement
             .query_map(
@@ -448,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn comments_queue_by_their_issues_number_then_as_first_recorded_each_with_its_issue() {
+    fn comments_queue_by_their_issues_number_then_as_the_source_created_them() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         let ada = actor(1, "ada");
@@ -457,7 +458,7 @@ mod tests {
             kind: ObjectKind::Comment,
             key: key.into(),
         };
-        let mut record_comment = |key: &str, issue_key: &str, number: u64, fingerprint: &str| {
+        let mut record_comment = |key: &str, issue_key: &str, number: u64, created: i64| {
             let (origin, issue, repository) = (comment(key), issue(issue_key), repository());
             store
                 .record_object(
@@ -466,18 +467,21 @@ mod tests {
                         repository: &repository,
                         number,
                         parent: Some(&issue),
-                        fingerprint,
+                        created_at: Some(Timestamp::from_second(created).unwrap()),
+                        fingerprint: &format!("{key}-{created}"),
                         actors: vec![(&ada, "author")],
                     },
                     Timestamp::UNIX_EPOCH,
                 )
                 .unwrap();
         };
-        // Keys that sort otherwise than they were created in.
-        record_comment("90", "900004", 4, "a");
-        record_comment("100", "900003", 3, "b");
-        record_comment("99", "900003", 3, "c");
-        record_comment("90", "900004", 4, "a2");
+        // Keys that sort otherwise than they were created in, and "99", created first,
+        // recorded last: a pass that couldn't read it recorded the ones after it.
+        record_comment("90", "900004", 4, 10);
+        record_comment("100", "900003", 3, 20);
+        record_comment("98", "900003", 3, 20);
+        record_comment("99", "900003", 3, 5);
+        record_comment("90", "900004", 4, 10);
         let queued: Vec<(String, Option<String>)> = store
             .queue(&repository(), ObjectKind::Comment, &destination(), 1)
             .unwrap()
@@ -487,8 +491,10 @@ mod tests {
         assert_eq!(
             queued,
             [
-                ("100".to_string(), Some("900003".to_string())),
                 ("99".to_string(), Some("900003".to_string())),
+                // Created in the same second: as first recorded.
+                ("100".to_string(), Some("900003".to_string())),
+                ("98".to_string(), Some("900003".to_string())),
                 ("90".to_string(), Some("900004".to_string())),
             ]
         );

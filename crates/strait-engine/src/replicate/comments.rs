@@ -15,8 +15,8 @@ use strait_sdk::protocol::{
 };
 
 use super::copies::{CopyWrite, Wrote};
-use super::issues::{IssuesRead, second};
-use super::{Connected, Destination, Run, outcome_error, path_of};
+use super::issues::IssuesRead;
+use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, RENDERING_VERSION};
 use crate::store::{ObjectRecord, ObjectStore, Queued, RepositoryStore};
 use crate::{ConnectorOperation, Error};
@@ -41,6 +41,7 @@ impl Run<'_> {
             repository: &comment.repository,
             number,
             parent: Some(&comment.issue),
+            created_at: Some(comment.created_at),
             fingerprint: &fingerprint,
             actors: vec![(&comment.author, "author")],
         };
@@ -146,9 +147,11 @@ impl Run<'_> {
                 .await?;
             match wrote {
                 Wrote::Unchanged => {}
-                Wrote::Written { created } => self.count_comment(created),
+                Wrote::Written { created } => {
+                    self.report.count_written(ObjectKind::Comment, created)
+                }
                 Wrote::Unfinished { created } => {
-                    self.count_comment(created);
+                    self.report.count_written(ObjectKind::Comment, created);
                     complete = false;
                 }
                 Wrote::Failed => {
@@ -160,14 +163,6 @@ impl Run<'_> {
             }
         }
         Ok(complete)
-    }
-
-    fn count_comment(&mut self, created: bool) {
-        if created {
-            self.report.comments_created += 1;
-        } else {
-            self.report.comments_updated += 1;
-        }
     }
 
     /// Reads one queued comment that this pass's listing didn't cover, on the issue the state

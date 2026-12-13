@@ -59,6 +59,25 @@ impl Forge {
         state.touch_issue(repository, number, now);
     }
 
+    /// Sets the reactions on the comment `id` of `owner/name` and moves no date, as GitHub
+    /// does: a reaction alone isn't a change a delta read sees (SCOPE-21).
+    pub fn react_to_comment(
+        &self,
+        owner: &str,
+        name: &str,
+        id: u64,
+        reactions: Vec<api::Reaction>,
+    ) {
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        state
+            .comments
+            .get_mut(&repository)
+            .and_then(|comments| comments.get_mut(&id))
+            .unwrap_or_else(|| panic!("no comment {id} on {owner}/{name}"))
+            .reactions = reactions;
+    }
+
     /// The comments on the issue `number` of `owner/name`, oldest first.
     pub fn comments(&self, owner: &str, name: &str, number: u64) -> Vec<api::Comment> {
         let state = self.state();

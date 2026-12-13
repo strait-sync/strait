@@ -454,6 +454,25 @@ async fn an_unclosed_issue_text_moves_its_reactions_into_the_header_block() {
 }
 
 #[tokio::test]
+async fn an_unclosed_comment_text_moves_its_reactions_into_the_header_block() {
+    for text in UNCLOSED {
+        let mut comment = plain_comment(Some(text));
+        comment.reactions = vec![reaction("👍", 2)];
+        let (body, fenced) = render_comment(&comment);
+        assert!(!fenced, "{text:?}");
+        let header_end = COMMENT_HEADER.len() - "<!-- /strait -->\n".len();
+        assert_eq!(
+            body,
+            format!(
+                "{}👍 2\n<!-- /strait -->\n\n{text}",
+                &COMMENT_HEADER[..header_end]
+            )
+        );
+        assert_eq!(marker::in_body(&body), Some(comment.origin.clone()));
+    }
+}
+
+#[tokio::test]
 async fn an_unclosed_minimized_comment_is_fenced_inside_its_collapse() {
     for text in UNCLOSED {
         let mut comment = plain_comment(Some(text));

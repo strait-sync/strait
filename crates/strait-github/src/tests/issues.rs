@@ -489,6 +489,27 @@ async fn an_issue_whose_closer_cant_be_read_is_incomplete_and_names_the_field() 
     assert_eq!(listed.incomplete[0].fields, ["closed_by"]);
 }
 
+/// A count or rollup an answer leaves out is never read as none: the issue is incomplete and
+/// names it (GH-36).
+#[tokio::test]
+async fn an_issue_without_its_comment_count_or_reactions_is_incomplete_and_names_them() {
+    let mut page: serde_json::Value = serde_json::from_str(ISSUES_1).unwrap();
+    let issue = page.as_array_mut().unwrap().first_mut().unwrap();
+    assert_eq!(issue["number"], 3);
+    let issue = issue.as_object_mut().unwrap();
+    issue.remove("comments");
+    issue.remove("reactions");
+    let replay = Replay::new([ok(&page.to_string()), ok(ISSUE_6)]);
+    let listed: Listed = connector(&replay, "https://github.com")
+        .list(list_arguments(None))
+        .await
+        .unwrap();
+    assert_eq!(issue_numbers(&listed), [6]);
+    assert_eq!(listed.incomplete.len(), 1);
+    assert_eq!(listed.incomplete[0].origin.key, "900003");
+    assert_eq!(listed.incomplete[0].fields, ["comments", "reactions"]);
+}
+
 fn read_arguments(key: &str, number: u64) -> Read {
     Read {
         origin: Origin {

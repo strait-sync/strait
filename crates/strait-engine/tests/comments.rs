@@ -294,3 +294,55 @@ async fn a_comment_waits_for_its_issues_copy() {
         1
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reactions_alone_change_no_copy_and_refresh_with_the_next_other_change() {
+    let world = World::new().await;
+    let issue = world
+        .source
+        .open_issue("acme", "widgets", "ada", "Widgets", None);
+    let comment = world
+        .source
+        .comment("acme", "widgets", issue, "ada", "First take");
+    world.clock.advance(SignedDuration::from_mins(1));
+    world.run_once().await;
+
+    // GitHub moves no date for a reaction: no delta read sees it (SCOPE-21).
+    world.clock.advance(SignedDuration::from_mins(5));
+    world
+        .source
+        .react_to_comment("acme", "widgets", comment, vec![reaction("🚀", 4)]);
+    world.clock.advance(SignedDuration::from_mins(1));
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.comments_read, report.comments_updated),
+        (0, 0),
+        "{report:?}"
+    );
+    let copy = &world.destination.comments("replicas", "widgets", 1)[0];
+    assert!(
+        !copy.body.as_deref().unwrap().contains("strait:reactions"),
+        "{:?}",
+        copy.body
+    );
+
+    // The comment's next other change brings its reactions along.
+    world.clock.advance(SignedDuration::from_mins(5));
+    world
+        .source
+        .edit_comment("acme", "widgets", comment, |comment| {
+            comment.body = Some("Second take".into());
+        });
+    world.clock.advance(SignedDuration::from_mins(1));
+    let report = world.run_once().await;
+    assert_eq!(report.comments_updated, 1, "{report:?}");
+    let copy = &world.destination.comments("replicas", "widgets", 1)[0];
+    assert!(
+        copy.body
+            .as_deref()
+            .unwrap()
+            .ends_with("\n\nSecond take\n\n<!-- strait:reactions -->\n🚀 4\n<!-- /strait -->\n"),
+        "{:?}",
+        copy.body
+    );
+}

@@ -65,13 +65,9 @@ pub(crate) async fn item(
                 }
                 reread_issue(transport, endpoints, replica.clone(), number, &issue, mask).await
             };
-            Ok(finished.await.unwrap_or_else(|outcome| Written {
-                key: replica,
-                copy: Some(copy),
-                degraded: Vec::new(),
-                fingerprint: None,
-                unfinished: Some(outcome),
-            }))
+            Ok(finished
+                .await
+                .unwrap_or_else(|outcome| unfinished(replica, copy, outcome)))
         }
         (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
@@ -312,6 +308,18 @@ fn lock_words(reason: Option<LockReason>) -> &'static str {
         Some(LockReason::Resolved) => "resolved",
         Some(LockReason::Spam) => "spam",
         None => LOCK_SIGNPOST,
+    }
+}
+
+/// The result of a create whose object exists but whose later calls failed: unfinished,
+/// never failed, naming its copy so that it is never created again (ENG-83).
+pub(crate) fn unfinished(replica: ReplicaKey, copy: CopyKey, outcome: Outcome) -> Written {
+    Written {
+        key: replica,
+        copy: Some(copy),
+        degraded: Vec::new(),
+        fingerprint: None,
+        unfinished: Some(outcome),
     }
 }
 

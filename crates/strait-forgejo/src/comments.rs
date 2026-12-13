@@ -13,7 +13,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaComment, ReplicaKey, Reposit
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::write::{index, json_request};
+use crate::write::{index, json_request, unfinished};
 use crate::{call, decode};
 
 /// Creates a comment on its issue's copy, by the token's account: no date, which only an
@@ -33,22 +33,23 @@ pub(crate) async fn create(
             detail: "a comment create names no issue copy number".into(),
         });
     };
-    let request = create_request(endpoints, &replica.path, number, &comment, mask);
+    if !mask.has("body") {
+        // Forgejo creates no comment without a body, and the attribution header is in it.
+        return Err(Outcome::Validation {
+            field: Some("body".into()),
+        });
+    }
+    let request = create_request(endpoints, &replica.path, number, &comment);
     let created: Comment = decode(call(transport, request).await?)?;
     let id = index(created.id, "id")?;
+    let copy = CopyKey {
+        key: id.to_string(),
+        number: None,
+    };
     Ok(
         reread(transport, endpoints, replica.clone(), id, &comment, mask)
             .await
-            .unwrap_or_else(|outcome| Written {
-                key: replica,
-                copy: Some(CopyKey {
-                    key: id.to_string(),
-                    number: None,
-                }),
-                degraded: Vec::new(),
-                fingerprint: None,
-                unfinished: Some(outcome),
-            }),
+            .unwrap_or_else(|outcome| unfinished(replica, copy, outcome)),
     )
 }
 
@@ -78,15 +79,9 @@ pub(crate) fn create_request(
     replica: &RepositoryPath,
     number: u64,
     comment: &ReplicaComment,
-    mask: FieldMask<'_>,
 ) -> Request<Bytes> {
     let option = CreateIssueCommentOption {
-        // Forgejo creates no comment without a body: one the source can't read is empty.
-        body: if mask.has("body") {
-            comment.body.clone()
-        } else {
-            String::new()
-        },
+        body: comment.body.clone(),
         updated_at: None,
     };
     json_request(endpoints, &Route::CreateComment(replica, number), &option)

@@ -379,7 +379,10 @@ impl Connector for FakeForge {
     /// One issue, by its number, or one comment, by its id on its issue; another issue at
     /// that number, or a comment on another issue, is `not_found`.
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
-        self.read_issue(arguments).await
+        match arguments.origin.kind {
+            ObjectKind::Comment => self.read_comment(arguments).await,
+            _ => self.read_issue(arguments).await,
+        }
     }
 
     /// A window starting at the forge's time, for a read about to start.

@@ -8,7 +8,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::Timestamp;
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Snapshot};
 use strait_sdk::protocol::{
@@ -17,7 +16,7 @@ use strait_sdk::protocol::{
 };
 
 use super::copies::{CopyWrite, Wrote};
-use super::{Connected, Destination, Run, outcome_error, path_of};
+use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, RENDERING_VERSION};
 use crate::store::{ObjectRecord, ObjectStore, Queued, RepositoryStore};
 use crate::{ConnectorOperation, Error};
@@ -217,6 +216,7 @@ impl Run<'_> {
             repository: &issue.repository,
             number: issue.number,
             parent: None,
+            created_at: None,
             fingerprint: &fingerprint,
             actors,
         };
@@ -291,9 +291,9 @@ impl Run<'_> {
                 .await?;
             match wrote {
                 Wrote::Unchanged => {}
-                Wrote::Written { created } => self.count_issue(created),
+                Wrote::Written { created } => self.report.count_written(ObjectKind::Issue, created),
                 Wrote::Unfinished { created } => {
-                    self.count_issue(created);
+                    self.report.count_written(ObjectKind::Issue, created);
                     complete = false;
                 }
                 Wrote::Failed => {
@@ -303,14 +303,6 @@ impl Run<'_> {
             }
         }
         Ok(complete)
-    }
-
-    fn count_issue(&mut self, created: bool) {
-        if created {
-            self.report.issues_created += 1;
-        } else {
-            self.report.issues_updated += 1;
-        }
     }
 
     /// Reads one queued issue that this pass's listing didn't cover. One that isn't where
@@ -439,12 +431,6 @@ fn source_fingerprint(issue: &Issue) -> String {
     fingerprint::of(&Snapshot::Issue(issue))
 }
 
-/// A time truncated to seconds, as fingerprints take it: a different precision is never a
-/// change (ADR 0004).
-pub(super) fn second(at: Timestamp) -> Timestamp {
-    Timestamp::from_second(at.as_second()).unwrap_or(at)
-}
-
 /// An issue copy's field mask (ENG-26): each field the engine writes whose source field the
 /// source connector declares readable, so that a field it can't read is never cleared on a
 /// destination; and the lock whenever the lock protection sets it, whatever the source
@@ -471,6 +457,8 @@ fn issue_lock(issue: &Issue, lock_issues: bool) -> (bool, Option<LockReason>) {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    use jiff::Timestamp;
 
     use strait_sdk::model::{Actor, ActorKind, IssueState, LockReason, Origin};
 

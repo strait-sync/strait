@@ -176,3 +176,22 @@ async fn a_body_forgejo_stored_otherwise_than_sent_is_degraded() {
         .unwrap();
     assert_eq!(written.degraded, ["body"]);
 }
+
+#[tokio::test]
+async fn a_comment_create_without_its_body_in_the_mask_is_refused_before_any_call() {
+    let mut item = create();
+    item.mask = Vec::new();
+    let replay = Replay::new([]);
+    let outcome = forgejo(&replay)
+        .write(vec![item])
+        .await
+        .remove(0)
+        .unwrap_err();
+    assert_eq!(
+        outcome,
+        Outcome::Validation {
+            field: Some("body".into())
+        }
+    );
+    assert!(replay.requests.lock().unwrap().is_empty());
+}
