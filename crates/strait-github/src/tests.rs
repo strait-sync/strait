@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::BodyExt;
-use strait_sdk::model::{ObjectFormat, Visibility};
+use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
     Account, Cursor, Known, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace,
     RepositoryPath, Side, Unreadable,
@@ -117,8 +117,19 @@ impl Replay {
     }
 }
 
+/// The server's time on every recorded answer, unless a test gives another (GH-41).
+const DATE: &str = "Tue, 01 Dec 2026 08:00:00 GMT";
+
 fn ok(body: &str) -> Response<Bytes> {
-    Response::new(Bytes::from(body.to_string()))
+    dated(body, DATE)
+}
+
+/// An answer the server sent at `date`, an HTTP date.
+fn dated(body: &str, date: &str) -> Response<Bytes> {
+    Response::builder()
+        .header(http::header::DATE, date)
+        .body(Bytes::from(body.to_string()))
+        .unwrap()
 }
 
 fn status(status: StatusCode) -> Response<Bytes> {
@@ -570,6 +581,47 @@ async fn the_probe_reports_the_viewer_and_the_namespace_with_its_kind_and_ids() 
     let sent = body["query"].as_str().unwrap();
     assert!(sent.contains("viewer { databaseId login }"), "{sent}");
     assert!(sent.contains("repositoryOwner(login: $login)"), "{sent}");
+}
+
+#[tokio::test]
+async fn the_probe_declares_the_issue_fields_it_reads() {
+    let replay = Replay::new([ok(PROBE_ORGANIZATION)]);
+    let probe = connector(&replay, "https://api.github.com/")
+        .probe(&org("acme"))
+        .await
+        .unwrap();
+    let readable: Vec<_> = probe
+        .readable
+        .iter()
+        .map(|readable| (readable.kind, readable.fields.clone()))
+        .collect();
+    // Every field of the model's issue it reads (GH-30); labels and reactions come with
+    // their tickets, so a destination's are never cleared meanwhile (ENG-26).
+    assert_eq!(
+        readable,
+        [(
+            ObjectKind::Issue,
+            [
+                "number",
+                "title",
+                "body",
+                "author",
+                "state",
+                "close_reason",
+                "closed_by",
+                "created_at",
+                "updated_at",
+                "closed_at",
+                "locked",
+                "lock_reason",
+                "assignees",
+                "milestone",
+                "issue_type",
+            ]
+            .map(String::from)
+            .to_vec()
+        )]
+    );
 }
 
 #[tokio::test]

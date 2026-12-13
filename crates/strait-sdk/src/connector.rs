@@ -8,8 +8,9 @@ use url::Url;
 
 use crate::model::Snapshot;
 use crate::protocol::{
-    Compose, Composed, Cursor, Detection, GitRemote, Known, List, Listed, Manifest, Namespace,
-    ObjectPath, Outcome, Parse, Parsed, Probe, Read, RepositoryPath, Side, WriteItem, Written,
+    Compose, Composed, Cursor, CursorNow, Detection, GitRemote, Known, List, Listed, Manifest,
+    Namespace, ObjectPath, Outcome, Parse, Parsed, Probe, Read, RepositoryPath, Side, WriteItem,
+    Written,
 };
 use crate::transport::HttpService;
 
@@ -59,6 +60,14 @@ pub trait Connector: Send + Sync {
     async fn list(&self, arguments: List) -> Result<Listed, Outcome> {
         let _ = arguments;
         Err(not_in_role("list"))
+    }
+
+    /// Source: a cursor at the present for a repository's objects of one kind, positions
+    /// only, taken before a provisioning read so that what changes during the read is read
+    /// afterwards (GH-27, GIT-28).
+    async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("cursor_now"))
     }
 
     /// Source: one object, as a canonical snapshot (ADR 0011).

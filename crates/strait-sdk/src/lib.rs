@@ -11,7 +11,9 @@
 //! (PROTO-1 to PROTO-3) and re-exported here.
 
 mod connector;
+pub mod date;
 pub mod dialect;
+pub mod field_mask;
 pub mod fingerprint;
 pub mod model;
 pub mod protocol;

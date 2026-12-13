@@ -1,0 +1,21 @@
+{
+  "type": "Probe",
+  "about": "a source's probe declaring the fields it reads",
+  "value": {
+    "account": {
+      "id": 7,
+      "login": "ada"
+    },
+    "readable": [
+      {
+        "kind": "issue",
+        "fields": [
+          "title",
+          "body"
+        ]
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

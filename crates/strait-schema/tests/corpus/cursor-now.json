@@ -1,0 +1,18 @@
+{
+  "type": "CursorNow",
+  "about": "a cursor at the present for a repository's issues",
+  "value": {
+    "kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

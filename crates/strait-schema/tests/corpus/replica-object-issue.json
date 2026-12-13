@@ -6,7 +6,8 @@
     "data": {
       "title": "Widgets break",
       "body": "",
-      "state": "open"
+      "state": "open",
+      "locked": false
     }
   },
   "validator": "accept",

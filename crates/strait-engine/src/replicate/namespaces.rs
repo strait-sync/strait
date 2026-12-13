@@ -4,6 +4,9 @@
 //! The namespaces of a sync, probed before anything is read or written, and the rules a
 //! probe's answer must meet (GH-9, FJ-6, ADR 0017).
 
+use std::collections::BTreeSet;
+
+use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{NamespaceKind, Probe, ProbedNamespace};
 
 use super::{Connected, Run};
@@ -20,7 +23,7 @@ impl Run<'_> {
         connected: &Connected,
         named: &ConfiguredNamespace,
         of: NamespaceOf,
-    ) -> Result<(ProbedNamespace, Limits), Error> {
+    ) -> Result<(ProbedNamespace, Declared), Error> {
         let probed = connected.connector.probe(&named.namespace).await;
         let probe = self.settle(connected, probed)?.map_err(|outcome| {
             Error::Namespace(NamespaceError::NotProbed(named.clone(), outcome))
@@ -32,14 +35,24 @@ impl Run<'_> {
             &connected.credential_key,
             Account::User(probe.account.id),
         );
-        let limits = Limits {
+        let declared = Declared {
             size: probe.repository_size_limit,
             title: probe.title_limit.map(|limit| limit.get()),
+            readable: probe
+                .readable
+                .iter()
+                .flat_map(|readable| {
+                    readable
+                        .fields
+                        .iter()
+                        .map(|field| (readable.kind, field.clone()))
+                })
+                .collect(),
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store
             .record_namespace(&of, &named.namespace, &probed)?;
-        Ok((probed, limits))
+        Ok((probed, declared))
     }
 }
 
@@ -73,10 +86,23 @@ fn check_probe(
     Ok(namespace)
 }
 
-/// What a destination's probe reports it takes.
-pub(crate) struct Limits {
+/// What a probe declares of its instance besides the namespace: on a destination, the
+/// limits of what it takes; on a source, the fields of each kind it reads (ENG-26).
+pub(crate) struct Declared {
     pub(super) size: Option<u64>,
     pub(super) title: Option<u64>,
+    readable: BTreeSet<(ObjectKind, String)>,
+}
+
+impl Declared {
+    /// The fields of `kind` the source declared readable.
+    pub(super) fn readable(&self, kind: ObjectKind) -> BTreeSet<String> {
+        self.readable
+            .iter()
+            .filter(|(of, _)| *of == kind)
+            .map(|(_, field)| field.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -99,6 +125,7 @@ mod tests {
             }),
             repository_size_limit: None,
             title_limit: None,
+            readable: Vec::new(),
         }
     }
 

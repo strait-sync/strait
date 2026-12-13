@@ -10,7 +10,9 @@ use sha2::{Digest, Sha256};
 /// The fingerprint of a value: SHA-256 over its JSON, in lowercase hex. The JSON of a
 /// generated type is canonical, its fields in schema order, so equal values hash equal.
 /// A source fingerprint is taken with times truncated to seconds, which the caller does
-/// (ENG-17); a written one over the fields the destination connector normalised (ST-6).
+/// (ENG-17); a written one over the fields of its mask the destination connector
+/// normalised, which [`FieldMask::fingerprint`](crate::field_mask::FieldMask::fingerprint)
+/// takes (ST-6).
 pub fn of(value: &impl Serialize) -> String {
     let json = serde_json::to_vec(value).expect("a schema value always serializes");
     let digest = Sha256::digest(&json);

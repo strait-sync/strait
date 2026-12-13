@@ -4,7 +4,8 @@
   "value": {
     "title": "Widgets break",
     "body": "<!-- strait:attribution -->\n",
-    "state": "closed"
+    "state": "closed",
+    "locked": true
   },
   "validator": "accept",
   "serde": "accept"

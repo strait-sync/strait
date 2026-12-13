@@ -1085,9 +1085,10 @@ async fn a_refusal_names_no_user_and_no_account_by_login() {
     }
 }
 
-/// Issues end to end, through the GitHub and Forgejo connectors (#20): created in the
-/// source's number order with the header block, a pull request left out, a close reason on
-/// the fields line, an edit carried, and a run with nothing new writes nothing.
+/// Issues end to end, through the GitHub and Forgejo connectors (#20, #21): created in the
+/// source's number order with the header block and locked, a pull request left out, a close
+/// reason on the fields line, an edit carried with no lock again, and a run with nothing new
+/// writes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn run_once_carries_issues_in_order_with_their_edits() {
     let world = World::new().await;
@@ -1138,12 +1139,28 @@ async fn run_once_carries_issues_in_order_with_their_edits() {
         "{}",
         copies[2].3
     );
+    // Each copy is locked by a second call after its create, with the signposting reason
+    // Forgejo requires (FJ-22).
+    let locks: Vec<_> = world
+        .events()
+        .into_iter()
+        .filter(|event| event.starts_with("api lock "))
+        .collect();
+    assert_eq!(
+        locks,
+        (1..=3)
+            .map(|number| {
+                format!("api lock replicas/widgets#{number} Replica: comment on the source")
+            })
+            .collect::<Vec<_>>()
+    );
 
     // An edit on the source is carried to its copy, and nothing else is written.
     world.edit_issue(2, |issue| {
         issue["title"] = "Second, edited".into();
         issue["updated_at"] = "2026-12-03T09:00:00Z".into();
     });
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
     world.forgejo.clear();
     let output = world.run_once().await;
     assert_success(&output);
@@ -1155,7 +1172,24 @@ async fn run_once_carries_issues_in_order_with_their_edits() {
 
     // Nothing new: nothing is written.
     world.forgejo.clear();
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 11:00:00 GMT".into();
     let output = world.run_once().await;
     assert_success(&output);
     assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    // The next delta read starts when GitHub answered the last one, by its own clock, never
+    // the local one (GH-41).
+    let listings: Vec<String> = world
+        .github
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .filter(|path| path.starts_with("/api/v3/repos/acme/widgets/issues?"))
+        .collect();
+    assert!(
+        listings
+            .last()
+            .unwrap()
+            .ends_with("&since=2026-12-02T13%3A00%3A00Z"),
+        "{listings:?}"
+    );
 }

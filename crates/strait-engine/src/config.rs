@@ -259,9 +259,9 @@ fn namespace(org: &Option<String>, user: &Option<String>) -> Option<Namespace> {
 }
 
 /// The protections of the replicas Strait creates, each on unless switched off for the
-/// destination (ENG-67, CLI-9). These are the ones a Forgejo replica of a repository gets;
-/// `lock_issues`, `forking_off`, `branch_protection` and `create_private` come with the
-/// objects and destinations they protect.
+/// destination (ENG-67, ENG-68, CLI-9). These are the ones a Forgejo replica gets;
+/// `forking_off`, `branch_protection` and `create_private` come with the destinations they
+/// protect.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Protections {
@@ -269,6 +269,9 @@ pub struct Protections {
     pub signposting: bool,
     /// CI, packages, the wiki and pull requests off.
     pub features_off: bool,
+    /// Every synced issue locked, with the fixed signposting reason where the destination
+    /// takes one; switched off, a copy is locked only as its source is (ENG-68, FJ-22).
+    pub lock_issues: bool,
 }
 
 impl Default for Protections {
@@ -276,6 +279,7 @@ impl Default for Protections {
         Protections {
             signposting: true,
             features_off: true,
+            lock_issues: true,
         }
     }
 }
@@ -584,6 +588,16 @@ mod tests {
         let protections = &config.syncs["main"].destinations["home"].protections;
         assert!(!protections.features_off);
         assert!(protections.signposting, "the others stay on");
+        assert!(protections.lock_issues, "the others stay on");
+
+        let text =
+            format!("{VALID}\n[syncs.main.destinations.home.protections]\nlock_issues = false\n");
+        let config = Config::parse(&text).unwrap();
+        assert!(
+            !config.syncs["main"].destinations["home"]
+                .protections
+                .lock_issues
+        );
 
         let text = format!("{VALID}\n[syncs.main.destinations.home.protections]\nlocks = false\n");
         let error = Config::parse(&text).unwrap_err().to_string();
@@ -656,6 +670,7 @@ mod tests {
             Protections {
                 signposting: true,
                 features_off: true,
+                lock_issues: true,
             },
             "every protection is on by default"
         );

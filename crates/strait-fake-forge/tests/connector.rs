@@ -7,8 +7,8 @@
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
-use strait_fake_forge::{FakeForge, Forge, KIND, manifest};
-use strait_sdk::model::{ObjectFormat, ObjectKind, Origin, Visibility};
+use strait_fake_forge::{Answer, FakeForge, Forge, KIND, manifest};
+use strait_sdk::model::{LockReason, ObjectFormat, ObjectKind, Origin, Visibility};
 use strait_sdk::protocol::{
     Action, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome, Presentation, ReplicaKey,
     ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, WriteItem,
@@ -228,6 +228,7 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
             object_format: format,
             default_branch: Some("main".into()),
         }),
+        mask: Vec::new(),
     }
 }
 
@@ -312,6 +313,7 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
             features_off,
             signpost: signpost.map(str::to_string),
         }),
+        mask: Vec::new(),
     };
     let results = connector
         .write(vec![settings(
@@ -391,6 +393,7 @@ async fn every_request_names_the_api_bucket_and_carries_the_token_the_transport_
         [
             "GET /api/account",
             "GET /api/limits",
+            "GET /api/fields",
             "GET /api/namespaces/acme"
         ]
     );
@@ -450,9 +453,18 @@ async fn issues_are_flagged_by_their_newest_update_and_their_count() {
     assert_eq!(second.changed[0].repository, widgets_origin(&world).key);
     assert_eq!(second.changed[0].kind, ObjectKind::Issue);
 
+    // The issue was updated in the second that sweep started, by the forge's clock, so it
+    // may have changed again after the sweep read it: the next sweep flags it once more.
+    world.set_time("2026-12-01T10:05:00Z".parse().unwrap());
+    let again = connector
+        .detect(&acme, Some(&second.cursor), &known_issues(&world, 1))
+        .await
+        .unwrap();
+    assert_eq!(again.changed.len(), 1);
+
     // Once the engine knows the one issue, nothing changed.
     let third = connector
-        .detect(&acme, Some(&second.cursor), &known_issues(&world, 1))
+        .detect(&acme, Some(&again.cursor), &known_issues(&world, 1))
         .await
         .unwrap();
     assert!(third.changed.is_empty());
@@ -500,12 +512,38 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
     assert_eq!(one.repository, widgets_origin(&world));
     assert!(!listed.cursor.0.contains("One") && !listed.cursor.0.contains("ada"));
 
-    // The next window starts at the newest update read, inclusive.
+    // The next window starts when the forge answered, by its clock, inclusive: an issue
+    // updated in that second is read again.
     let again = connector
         .list(list(Some(listed.cursor.clone())))
         .await
         .unwrap();
     assert_eq!(again.snapshots.len(), 1);
+    // Never the newest update read: the window moves with the forge's clock.
+    world.set_time("2026-12-01T12:00:00Z".parse().unwrap());
+    let quiet = connector.list(list(Some(again.cursor))).await.unwrap();
+    assert_eq!(quiet.snapshots.len(), 1);
+    connector.list(list(Some(quiet.cursor))).await.unwrap();
+    let last = world.forge.requests().pop().unwrap();
+    assert!(
+        last.path.contains("since=2026-12-01T12%3A00%3A00Z"),
+        "{}",
+        last.path
+    );
+
+    // `cursor_now` is a window starting at the forge's time, whatever the issues hold.
+    world.set_time("2026-12-01T10:30:00Z".parse().unwrap());
+    let now = connector
+        .cursor_now(strait_sdk::protocol::CursorNow {
+            kind: ObjectKind::Issue,
+            repository: widgets_origin(&world),
+            path: widgets_path(),
+        })
+        .await
+        .unwrap();
+    assert!(!now.0.contains("widgets") && !now.0.contains("acme"));
+    let since_now = connector.list(list(Some(now))).await.unwrap();
+    assert_eq!(since_now.snapshots.len(), 1, "Two, updated at 11:00");
 
     let read = connector
         .read(strait_sdk::protocol::Read {
@@ -541,6 +579,8 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
         title: title.into(),
         body: "body".into(),
         state,
+        locked: false,
+        lock_reason: None,
     };
     let created = connector
         .write(vec![WriteItem {
@@ -548,6 +588,7 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
             replica: Some(replica.clone()),
             copy: None,
             object: ReplicaObject::Issue(issue("One", strait_sdk::model::IssueState::Closed)),
+            mask: issue_mask(),
         }])
         .await
         .remove(0)
@@ -560,10 +601,10 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
     assert_eq!(stored.author.as_ref().unwrap().login, "strait-bot");
     assert_eq!(
         created.fingerprint,
-        Some(strait_sdk::fingerprint::of(&issue(
-            "One",
-            strait_sdk::model::IssueState::Closed
-        )))
+        Some(
+            strait_sdk::field_mask::FieldMask::new(&issue_mask())
+                .fingerprint(&issue("One", strait_sdk::model::IssueState::Closed))
+        )
     );
 
     let updated = connector
@@ -572,12 +613,180 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
             replica: Some(replica),
             copy: Some(copy),
             object: ReplicaObject::Issue(issue("Uno", strait_sdk::model::IssueState::Open)),
+            mask: issue_mask(),
         }])
         .await
         .remove(0)
         .unwrap();
     assert_eq!(world.forge.issues("acme", "widgets")[0].title, "Uno");
     assert_ne!(updated.fingerprint, created.fingerprint);
+}
+
+/// Every field of an issue the connector writes.
+fn issue_mask() -> Vec<String> {
+    ["title", "body", "state", "locked"]
+        .map(String::from)
+        .to_vec()
+}
+
+/// The lock requests the forge received, as `METHOD path`.
+fn lock_calls(world: &World) -> Vec<String> {
+    world
+        .forge
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/lock"))
+        .map(|request| format!("{} {}", request.method, request.path))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_its_reason() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let replica = ReplicaKey {
+        key: widgets_origin(&world).key,
+        path: widgets_path(),
+    };
+    let issue = |reason| strait_sdk::protocol::ReplicaIssue {
+        title: "One".into(),
+        body: "body".into(),
+        state: strait_sdk::model::IssueState::Open,
+        locked: true,
+        lock_reason: reason,
+    };
+    let created = connector
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(replica.clone()),
+            copy: None,
+            // No reason: the signposting text.
+            object: ReplicaObject::Issue(issue(None)),
+            mask: issue_mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    let stored = &world.forge.issues("acme", "widgets")[0];
+    assert!(stored.locked);
+    assert_eq!(
+        stored.lock_reason.as_deref(),
+        Some("Replica: comment on the source")
+    );
+    assert_eq!(
+        lock_calls(&world),
+        ["PUT /api/repositories/acme/widgets/issues/1/lock"]
+    );
+
+    // Another reason locks nothing again, and the fingerprint doesn't hold it.
+    let updated = connector
+        .write(vec![WriteItem {
+            action: Action::Update,
+            replica: Some(replica.clone()),
+            copy: created.copy.clone(),
+            object: ReplicaObject::Issue(issue(Some(LockReason::Spam))),
+            mask: issue_mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(lock_calls(&world).len(), 1);
+    assert_eq!(updated.fingerprint, created.fingerprint);
+    assert!(updated.degraded.is_empty(), "{:?}", updated.degraded);
+
+    // Unlocked when the item says so; left locked when its mask leaves the lock alone.
+    let unlocked = strait_sdk::protocol::ReplicaIssue {
+        locked: false,
+        lock_reason: None,
+        ..issue(None)
+    };
+    let mut without_lock = issue_mask();
+    without_lock.retain(|field| field != "locked");
+    connector
+        .write(vec![WriteItem {
+            action: Action::Update,
+            replica: Some(replica.clone()),
+            copy: created.copy.clone(),
+            object: ReplicaObject::Issue(unlocked.clone()),
+            mask: without_lock,
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert!(world.forge.issues("acme", "widgets")[0].locked);
+    connector
+        .write(vec![WriteItem {
+            action: Action::Update,
+            replica: Some(replica),
+            copy: created.copy,
+            object: ReplicaObject::Issue(unlocked),
+            mask: issue_mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert!(!world.forge.issues("acme", "widgets")[0].locked);
+    assert_eq!(
+        lock_calls(&world)[1],
+        "DELETE /api/repositories/acme/widgets/issues/1/lock"
+    );
+}
+
+#[tokio::test]
+async fn a_lock_call_that_fails_leaves_the_created_issue_unfinished() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    // The create is served; the lock call meets the forge down.
+    world
+        .forge
+        .answer_api([Answer::Serve, Answer::Unavailable(503)]);
+    let refused = connector
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(ReplicaKey {
+                key: widgets_origin(&world).key,
+                path: widgets_path(),
+            }),
+            copy: None,
+            object: ReplicaObject::Issue(strait_sdk::protocol::ReplicaIssue {
+                title: "One".into(),
+                body: String::new(),
+                state: strait_sdk::model::IssueState::Open,
+                locked: true,
+                lock_reason: None,
+            }),
+            mask: issue_mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    // The issue exists already, so the item names its copy and is never created again.
+    assert_eq!(refused.unfinished, Some(Outcome::Unavailable));
+    assert_eq!(refused.copy.unwrap().number, Some(1));
+    assert_eq!(refused.fingerprint, None);
+    assert_eq!(world.forge.issues("acme", "widgets").len(), 1);
+}
+
+#[tokio::test]
+async fn the_probe_declares_the_issue_fields_the_forge_serves() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let readable = || async {
+        connector
+            .probe(&organization("acme"))
+            .await
+            .unwrap()
+            .readable
+    };
+    let fields = readable().await;
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].kind, ObjectKind::Issue);
+    assert!(fields[0].fields.iter().any(|field| field == "locked"));
+
+    world.forge.withhold_issue_field("locked");
+    let fields = readable().await;
+    assert!(!fields[0].fields.iter().any(|field| field == "locked"));
+    assert!(fields[0].fields.iter().any(|field| field == "title"));
 }
 
 #[tokio::test]
@@ -688,7 +897,10 @@ async fn a_refused_create_is_a_validation_outcome() {
             title: "One".into(),
             body: String::new(),
             state: strait_sdk::model::IssueState::Open,
+            locked: false,
+            lock_reason: None,
         }),
+        mask: issue_mask(),
     };
     let refused = connector.write(vec![item()]).await.remove(0).unwrap_err();
     assert_eq!(refused, Outcome::Validation { field: None });
@@ -712,6 +924,7 @@ async fn a_deletion_a_complete_read_explained_flags_its_repository_once() {
         .await
         .unwrap();
 
+    world.set_time("2026-12-01T10:00:00Z".parse().unwrap());
     world.forge.delete_issue("acme", "widgets", 1);
     // The engine still holds both: the count flags the repository...
     let flagged = connector

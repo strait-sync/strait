@@ -1,0 +1,30 @@
+{
+  "type": "WriteItem",
+  "about": "a lock reason in a forge's words, never the model's value",
+  "value": {
+    "action": "update",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "301",
+      "number": 4
+    },
+    "object": {
+      "tag": "issue",
+      "data": {
+        "title": "T",
+        "body": "B",
+        "state": "open",
+        "locked": true,
+        "lock_reason": "too heated"
+      }
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

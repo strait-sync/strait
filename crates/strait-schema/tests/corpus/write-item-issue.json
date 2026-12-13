@@ -19,7 +19,9 @@
       "data": {
         "title": "T",
         "body": "B",
-        "state": "open"
+        "state": "open",
+        "locked": true,
+        "lock_reason": "too_heated"
       }
     }
   },

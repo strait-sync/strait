@@ -2,31 +2,53 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Issues: read from a source by delta, recorded by their source fingerprint, and rendered
-//! and written to each replica in source-number order (ENG-17, ENG-22, FJ-20).
+//! and written to each replica in source-number order (ENG-17, ENG-22, FJ-20), locked as
+//! the destination's protection says, each write setting the fields of its mask alone
+//! (ENG-26, ENG-68).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
+use strait_sdk::field_mask::FieldMask;
 use strait_sdk::fingerprint;
-use strait_sdk::model::{Issue, ObjectKind, Snapshot};
+use strait_sdk::model::{Issue, LockReason, ObjectKind, Snapshot};
 use strait_sdk::protocol::{
-    Action, Compose, CopyKey, List, ObjectPath, Outcome, Parse, Read, ReplicaIssue, ReplicaObject,
-    Swept, WriteItem,
+    Action, Compose, CopyKey, Cursor, CursorNow, List, ObjectPath, Outcome, Parse, Read,
+    ReplicaIssue, ReplicaObject, Swept, WriteItem,
 };
 
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
-use crate::render::{self, ISSUE_FIELD_MASK, RENDERING_VERSION};
+use crate::render::{self, RENDERING_VERSION};
 use crate::store::{CopyRecord, ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
+/// The fields of a replica issue, each with the source field it is written from.
+const ISSUE_FIELDS: [(&str, &str); 4] = [
+    ("title", "title"),
+    ("body", "body"),
+    ("state", "state"),
+    ("locked", "locked"),
+];
+
 /// The issues a pass read from its source, by key, and the repositories with an issue that
 /// may be missing from the state: their creates wait, so that copies keep the source's
-/// order (FJ-20).
-#[derive(Default)]
+/// order (FJ-20). With them, the issue fields the source's probe declared readable.
 pub(super) struct IssuesRead {
     issues: BTreeMap<String, Issue>,
     held: BTreeSet<String>,
+    readable: BTreeSet<String>,
+}
+
+impl IssuesRead {
+    /// Nothing read yet, from a source that reads `readable` of each issue.
+    pub(super) fn new(readable: BTreeSet<String>) -> Self {
+        IssuesRead {
+            issues: BTreeMap::new(),
+            held: BTreeSet::new(),
+            readable,
+        }
+    }
 }
 
 impl Run<'_> {
@@ -62,8 +84,12 @@ impl Run<'_> {
     /// Reads a repository's issues changed since its cursor, and records each one whose
     /// source fingerprint changed; an unchanged one writes nothing (ENG-17). Returns them by
     /// key, and whether the listing was complete: the repository's cursor advances only
-    /// then, and an issue the source couldn't read whole keeps its copy where it was
-    /// (GH-36, ENG-19).
+    /// then, once every issue it covers is recorded, and an issue the source couldn't read
+    /// whole keeps its copy and the cursor where they were (GH-36, ENG-18, ENG-19).
+    ///
+    /// A first read, with no cursor yet, is the provisioning read: a cursor at the present
+    /// is taken before it, and kept in place of the listing's, so that what changes while
+    /// the replica is provisioned is read afterwards (GIT-28, GH-27).
     async fn list_issues(
         &mut self,
         source: &Connected,
@@ -73,6 +99,10 @@ impl Run<'_> {
         let cursor = self
             .store
             .cursor(&source.instance, &repository.key, ObjectKind::Issue)?;
+        let taken = match cursor {
+            Some(_) => None,
+            None => self.cursor_now(source, swept).await?,
+        };
         let listed = source
             .connector
             .list(List {
@@ -112,10 +142,32 @@ impl Run<'_> {
                 &source.instance,
                 &repository.key,
                 ObjectKind::Issue,
-                &listed.cursor,
+                taken.as_ref().unwrap_or(&listed.cursor),
             )?;
         }
         Ok((issues, complete))
+    }
+
+    /// A cursor of a repository's issues at the present, by the source's clock (GH-27); none
+    /// from a source that takes none, whose listing's own cursor is kept.
+    async fn cursor_now(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+    ) -> Result<Option<Cursor>, Error> {
+        let taken = source
+            .connector
+            .cursor_now(CursorNow {
+                kind: ObjectKind::Issue,
+                repository: swept.repository.origin.clone(),
+                path: path_of(&swept.repository),
+            })
+            .await;
+        match self.settle(source, taken)? {
+            Ok(cursor) => Ok(Some(cursor)),
+            Err(Outcome::Refused { .. }) => Ok(None),
+            Err(outcome) => Err(outcome_error(ConnectorOperation::CursorNow, outcome)),
+        }
     }
 
     /// Records an issue as read, if its source fingerprint changed (ENG-17, ST-6).
@@ -146,16 +198,19 @@ impl Run<'_> {
     /// Copies keep the source's order (FJ-20): when this pass's listing left an issue of the
     /// repository unrecorded, nothing is created; and an issue that can't be read or
     /// created stops the creates after it. Updates go on either way.
+    ///
+    /// Returns whether every issue's copy is up to date: provisioning completes only then
+    /// (GIT-28).
     pub(super) async fn drain_issues(
         &mut self,
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
         read: &IssuesRead,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self.store.replica(repository, &destination.id)? else {
-            return Ok(());
+            return Ok(false);
         };
         let queue = self.store.queue(
             repository,
@@ -163,7 +218,9 @@ impl Run<'_> {
             &destination.id,
             RENDERING_VERSION,
         )?;
+        let mask = issue_mask(&read.readable, destination.protections.lock_issues);
         let mut creating = !read.held.contains(&repository.key);
+        let mut complete = creating;
         for queued in queue {
             let copy = queued.copy.as_ref();
             if copy.is_none() && !creating {
@@ -175,13 +232,14 @@ impl Run<'_> {
                     Some(issue) => issue,
                     None => {
                         creating &= copy.is_some();
+                        complete = false;
                         continue;
                     }
                 },
             };
             let source_fingerprint = self.record_issue(&issue)?;
             let (object, fallbacks) = self.render_issue(source, destination, swept, &issue)?;
-            let expected = fingerprint::of(&object);
+            let expected = FieldMask::new(&mask).fingerprint(&object);
             if let Some(copy) = copy
                 && copy.written_fingerprint.as_deref() == Some(expected.as_str())
             {
@@ -194,7 +252,8 @@ impl Run<'_> {
                         destination,
                         &replica,
                         &copy.key,
-                        &expected,
+                        Some(&expected),
+                        &mask,
                         &source_fingerprint,
                     ),
                 )?;
@@ -209,6 +268,7 @@ impl Run<'_> {
                 replica: Some(replica.key.clone()),
                 copy: copy.map(|copy| copy.key.clone()),
                 object: ReplicaObject::Issue(object),
+                mask: mask.clone(),
             };
             let written = write_one(&destination.connected, item).await;
             let written = match self.settle(&destination.connected, written)? {
@@ -221,19 +281,48 @@ impl Run<'_> {
                     );
                     self.report.failures += 1;
                     creating &= copy.is_some();
+                    complete = false;
                     continue;
                 }
             };
-            let (Some(written_copy), Some(written_fingerprint)) =
-                (&written.copy, &written.fingerprint)
+            // A create the destination took is recorded whatever a later call of the item
+            // met: unfinished, with no written fingerprint, it is written again next pass as
+            // an update, never created again (ENG-83).
+            let unfinished = match written.unfinished.clone() {
+                Some(outcome) => {
+                    let outcome = self
+                        .settle(&destination.connected, Err::<(), _>(outcome))?
+                        .unwrap_err();
+                    tracing::warn!(
+                        issue = %issue.origin.key,
+                        destination = %destination.id.destination,
+                        "the issue's copy was written, not finished: {outcome}"
+                    );
+                    self.report.failures += 1;
+                    complete = false;
+                    true
+                }
+                None => false,
+            };
+            let (Some(written_copy), written_fingerprint) = (&written.copy, &written.fingerprint)
             else {
                 return Err(outcome_error(
                     ConnectorOperation::Write,
                     Outcome::ProtocolError {
-                        detail: "an issue's write answered no copy or fingerprint".into(),
+                        detail: "an issue's write answered no copy".into(),
                     },
                 ));
             };
+            if written_fingerprint.is_none() != unfinished {
+                return Err(outcome_error(
+                    ConnectorOperation::Write,
+                    Outcome::ProtocolError {
+                        detail: "an issue's write answered a fingerprint and unfinished, \
+                                 or neither"
+                            .into(),
+                    },
+                ));
+            }
             self.store.record_copy(
                 &issue.origin,
                 &destination.id,
@@ -241,7 +330,8 @@ impl Run<'_> {
                     destination,
                     &replica,
                     written_copy,
-                    written_fingerprint,
+                    written_fingerprint.as_deref(),
+                    &mask,
                     &source_fingerprint,
                 ),
             )?;
@@ -259,7 +349,7 @@ impl Run<'_> {
             };
             self.log_degraded(&issue.origin, destination, copy, &degraded)?;
         }
-        Ok(())
+        Ok(complete)
     }
 
     /// Reads one queued issue that this pass's listing didn't cover. One that isn't where
@@ -293,8 +383,9 @@ impl Run<'_> {
     }
 
     /// An issue's copy as the destination gets it: one `parse` on the source, one `compose`
-    /// on the destination, and the title cut to the destination's limit (ENG-42, FJ-21).
-    /// Returns it with the fallbacks `compose` used, each a degraded field.
+    /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), and
+    /// its lock (ENG-68). Returns it with the fallbacks `compose` used, each a degraded
+    /// field.
     fn render_issue(
         &self,
         source: &Connected,
@@ -356,11 +447,14 @@ impl Run<'_> {
         if !body.degraded.is_empty() {
             fallbacks.push("body".to_string());
         }
+        let (locked, lock_reason) = issue_lock(issue, destination.protections.lock_issues);
         Ok((
             ReplicaIssue {
                 title: title.text,
                 body: body.text,
                 state: issue.state,
+                locked,
+                lock_reason,
             },
             fallbacks,
         ))
@@ -378,13 +472,37 @@ fn source_fingerprint(issue: &Issue) -> String {
     fingerprint::of(&Snapshot::Issue(issue))
 }
 
+/// An issue copy's field mask (ENG-26): each field the engine writes whose source field the
+/// source connector declares readable, so that a field it can't read is never cleared on a
+/// destination; and the lock whenever the lock protection sets it, whatever the source
+/// reads (ENG-68). Capabilities narrow it further once the engine keeps them (#27).
+fn issue_mask(readable: &BTreeSet<String>, lock_issues: bool) -> Vec<String> {
+    ISSUE_FIELDS
+        .iter()
+        .filter(|(field, source)| readable.contains(*source) || (*field == "locked" && lock_issues))
+        .map(|(field, _)| field.to_string())
+        .collect()
+}
+
+/// An issue copy's lock and its reason (ENG-68, FJ-22): under the lock protection, always,
+/// with no reason, which the destination connector gives as the signposting text; with it
+/// off, as the source is, with the source's reason, which the destination connector puts
+/// in its forge's words.
+fn issue_lock(issue: &Issue, lock_issues: bool) -> (bool, Option<LockReason>) {
+    if lock_issues {
+        return (true, None);
+    }
+    (issue.locked, issue.lock_reason.filter(|_| issue.locked))
+}
+
 /// An issue's copy as the state records it, written from `source_fingerprint` by this
-/// rendering version.
+/// rendering version, its written fingerprint over `mask`; none for an unfinished write.
 fn issue_copy<'a>(
     destination: &'a Destination,
     replica: &'a Replica,
     copy: &'a CopyKey,
-    written_fingerprint: &'a str,
+    written_fingerprint: Option<&'a str>,
+    mask: &[String],
     source_fingerprint: &'a str,
 ) -> CopyRecord<'a> {
     CopyRecord {
@@ -392,8 +510,108 @@ fn issue_copy<'a>(
         replica: &replica.key,
         copy,
         written_fingerprint,
-        field_mask: ISSUE_FIELD_MASK,
+        field_mask: mask.join(","),
         source_fingerprint,
         rendering_version: RENDERING_VERSION,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use strait_sdk::model::{Actor, ActorKind, IssueState, LockReason, Origin};
+
+    use super::*;
+
+    fn readable(fields: &[&str]) -> BTreeSet<String> {
+        fields.iter().map(|field| field.to_string()).collect()
+    }
+
+    #[test]
+    fn a_field_the_source_doesnt_read_is_never_in_the_mask() {
+        let all = readable(&["title", "body", "state", "locked", "lock_reason"]);
+        assert_eq!(issue_mask(&all, true), ["title", "body", "state", "locked"]);
+        assert_eq!(
+            issue_mask(&all, false),
+            ["title", "body", "state", "locked"]
+        );
+
+        // With the lock protection off, the lock comes from the source alone: a source that
+        // can't read it leaves the copy's lock as it is (ENG-26).
+        let no_lock = readable(&["title", "body", "state"]);
+        assert_eq!(issue_mask(&no_lock, false), ["title", "body", "state"]);
+        // Under the protection, every copy is locked whatever the source reads (ENG-68).
+        assert_eq!(
+            issue_mask(&no_lock, true),
+            ["title", "body", "state", "locked"]
+        );
+
+        assert_eq!(issue_mask(&readable(&["title"]), false), ["title"]);
+        assert!(issue_mask(&BTreeSet::new(), false).is_empty());
+    }
+
+    fn issue(locked: bool, reason: Option<LockReason>) -> Issue {
+        let at = Timestamp::from_second(1_780_000_000).unwrap();
+        let origin = |kind, key: &str| Origin {
+            instance: "github".into(),
+            kind,
+            key: key.into(),
+        };
+        Issue {
+            origin: origin(ObjectKind::Issue, "9"),
+            repository: origin(ObjectKind::Repository, "1"),
+            number: 1,
+            title: "T".into(),
+            body: None,
+            author: Actor {
+                instance: "github".into(),
+                id: 1,
+                login: "ada".into(),
+                url: "https://github.com/ada".into(),
+                kind: ActorKind::User,
+            },
+            state: IssueState::Open,
+            close_reason: None,
+            closed_by: None,
+            created_at: at,
+            updated_at: at,
+            closed_at: None,
+            locked,
+            lock_reason: reason,
+            assignees: Vec::new(),
+            milestone: None,
+            issue_type: None,
+        }
+    }
+
+    #[test]
+    fn under_the_protection_every_copy_is_locked_with_the_signposting_reason() {
+        // No reason: the destination connector gives the signposting text.
+        for source in [issue(false, None), issue(true, Some(LockReason::TooHeated))] {
+            assert_eq!(issue_lock(&source, true), (true, None));
+        }
+    }
+
+    #[test]
+    fn with_the_protection_off_a_copy_is_locked_as_its_source_with_its_reason() {
+        assert_eq!(issue_lock(&issue(false, None), false), (false, None));
+        assert_eq!(
+            issue_lock(&issue(false, Some(LockReason::Spam)), false),
+            (false, None)
+        );
+        for reason in [
+            LockReason::OffTopic,
+            LockReason::TooHeated,
+            LockReason::Resolved,
+            LockReason::Spam,
+        ] {
+            assert_eq!(
+                issue_lock(&issue(true, Some(reason)), false),
+                (true, Some(reason))
+            );
+        }
+        // Locked with no reason: the signposting text, as under the protection.
+        assert_eq!(issue_lock(&issue(true, None), false), (true, None));
     }
 }

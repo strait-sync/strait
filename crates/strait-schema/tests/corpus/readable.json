@@ -1,0 +1,15 @@
+{
+  "type": "Readable",
+  "about": "the issue fields a source reads",
+  "value": {
+    "kind": "issue",
+    "fields": [
+      "title",
+      "body",
+      "state",
+      "locked"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

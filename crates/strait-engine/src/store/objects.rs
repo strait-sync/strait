@@ -48,9 +48,10 @@ pub(crate) struct CopyRecord<'a> {
     pub(crate) instance: &'a str,
     pub(crate) replica: &'a ReplicaKey,
     pub(crate) copy: &'a CopyKey,
-    pub(crate) written_fingerprint: &'a str,
-    /// The fields the written fingerprint covers.
-    pub(crate) field_mask: &'a str,
+    /// None for a write left unfinished, which queues the copy again (ENG-83).
+    pub(crate) written_fingerprint: Option<&'a str>,
+    /// The fields the written fingerprint covers, comma-separated.
+    pub(crate) field_mask: String,
     pub(crate) source_fingerprint: &'a str,
     pub(crate) rendering_version: u64,
 }
@@ -74,8 +75,8 @@ pub(crate) trait ObjectStore {
     /// Records an object as read: its row, its Actors and the index from each Actor to it,
     /// in one transaction. An Actor no object credits any more leaves the state.
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
-    /// The objects of `kind` in a repository whose copy on a destination is missing or
-    /// behind, by number (ENG-22).
+    /// The objects of `kind` in a repository whose copy on a destination is missing,
+    /// behind or unfinished, by number (ENG-22, ENG-83).
     fn queue(
         &self,
         repository: &Origin,

@@ -250,6 +250,29 @@
       "description": "A source connector's cursor: opaque, versioned, and read only by the connector. The engine stores it and passes it back (ST-14).",
       "type": "string"
     },
+    "CursorNow": {
+      "additionalProperties": false,
+      "description": "The arguments of `cursor_now`: a cursor at the present for a repository's objects of one kind, taken before a provisioning read so that what changes during it is read afterwards (GH-27, GIT-28).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        },
+        "path": {
+          "$ref": "#/$defs/RepositoryPath",
+          "description": "The repository's path on the source, as the last sweep read it."
+        },
+        "repository": {
+          "$ref": "#/$defs/Origin",
+          "description": "The repository's origin."
+        }
+      },
+      "required": [
+        "kind",
+        "repository",
+        "path"
+      ],
+      "type": "object"
+    },
     "Detection": {
       "additionalProperties": false,
       "description": "What `detect` found in one source namespace: the repositories it owns (ENG-58).",
@@ -1104,6 +1127,20 @@
           "$ref": "#/$defs/ProbedNamespace",
           "description": "The namespace that answers to the configured login, of either kind; absent when none does."
         },
+        "readable": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Readable"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004)."
+        },
         "repository_size_limit": {
           "description": "On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the probe read no limit (GIT-18, GIT-26).",
           "minimum": 0,
@@ -1169,6 +1206,32 @@
       "required": [
         "origin",
         "path"
+      ],
+      "type": "object"
+    },
+    "Readable": {
+      "additionalProperties": false,
+      "description": "The fields of one object kind a source reads.",
+      "properties": {
+        "fields": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        }
+      },
+      "required": [
+        "kind"
       ],
       "type": "object"
     },
@@ -1277,10 +1340,25 @@
     },
     "ReplicaIssue": {
       "additionalProperties": false,
-      "description": "An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23).",
+      "description": "An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23), and its lock as policy sets it (ENG-68).",
       "properties": {
         "body": {
           "type": "string"
+        },
+        "lock_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LockReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The reason a lock gives where the destination takes one, a value of the canonical model the destination connector puts in its forge's words: with the lock protection off, the source's reason. None gives the fixed signposting text: under the protection, and for a source locked with no reason. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22)."
+        },
+        "locked": {
+          "description": "Whether the copy is locked: always under the destination's lock protection, as the source is with it off (ENG-68, FJ-22).",
+          "type": "boolean"
         },
         "state": {
           "$ref": "#/$defs/IssueState"
@@ -1292,7 +1370,8 @@
       "required": [
         "title",
         "body",
-        "state"
+        "state",
+        "locked"
       ],
       "type": "object"
     },
@@ -1861,6 +1940,20 @@
           "$ref": "#/$defs/CopyKey",
           "description": "The copy an update of an object inside the replica writes to."
         },
+        "mask": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an object inside the replica, its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. The engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). A repository and its settings set every field they carry."
+        },
         "object": {
           "$ref": "#/$defs/ReplicaObject"
         },
@@ -1898,11 +1991,15 @@
           "description": "The item's fields that its own value kept the destination from holding exactly, such as a value over a length the destination takes: the engine logs one `degraded` entry for the object, naming each (ENG-39). A loss every value would meet is a capability's, never listed here (ADR 0014)."
         },
         "fingerprint": {
-          "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35).",
+          "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.",
           "type": "string"
         },
         "key": {
           "$ref": "#/$defs/ReplicaKey"
+        },
+        "unfinished": {
+          "$ref": "#/$defs/Outcome",
+          "description": "For an object the item created, the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83)."
         }
       },
       "required": [

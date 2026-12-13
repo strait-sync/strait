@@ -7,7 +7,10 @@
 
 use serde::Deserialize;
 use serde_json::json;
-use strait_sdk::protocol::{Account, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace};
+use strait_sdk::model::ObjectKind;
+use strait_sdk::protocol::{
+    Account, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace, Readable,
+};
 
 use crate::client::Client;
 use crate::endpoints::Endpoints;
@@ -70,8 +73,32 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
         namespace,
         repository_size_limit: None,
         title_limit: None,
+        readable: vec![Readable {
+            kind: ObjectKind::Issue,
+            fields: ISSUE_FIELDS.iter().map(|field| field.to_string()).collect(),
+        }],
     })
 }
+
+/// The fields of the model's issue the connector reads (GH-30), by their names in the model.
+/// Labels and reactions aren't read yet, so a destination's are never cleared (ENG-26).
+const ISSUE_FIELDS: [&str; 15] = [
+    "number",
+    "title",
+    "body",
+    "author",
+    "state",
+    "close_reason",
+    "closed_by",
+    "created_at",
+    "updated_at",
+    "closed_at",
+    "locked",
+    "lock_reason",
+    "assignees",
+    "milestone",
+    "issue_type",
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

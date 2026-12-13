@@ -5,17 +5,17 @@
 
 use bytes::Bytes;
 use forgejo_api::structs::{
-    CreateIssueOption, CreateRepoOption, EditIssueOption, EditRepoOption, Issue, ObjectFormatName,
-    Repository, StateType,
+    CreateIssueOption, CreateRepoOption, EditIssueOption, EditRepoOption, Issue, IssueLockOption,
+    ObjectFormatName, Repository, StateType,
 };
 use http::Request;
 use serde::Serialize;
 use serde_json::json;
-use strait_sdk::fingerprint;
-use strait_sdk::model::{IssueState, ObjectFormat};
+use strait_sdk::field_mask::FieldMask;
+use strait_sdk::model::{IssueState, LockReason, ObjectFormat};
 use strait_sdk::protocol::{
-    Action, CopyKey, NamespaceKind, Outcome, ReplicaIssue, ReplicaKey, ReplicaObject,
-    ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem, Written,
+    Action, CopyKey, LOCK_SIGNPOST, NamespaceKind, Outcome, ReplicaIssue, ReplicaKey,
+    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem, Written,
 };
 use strait_sdk::transport::HttpService;
 
@@ -34,6 +34,7 @@ pub(crate) async fn item(
         (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
             write_settings(transport, endpoints, &replica.path, settings).await?;
             Ok(Written {
+                unfinished: None,
                 key: replica,
                 degraded: Vec::new(),
                 copy: None,
@@ -41,20 +42,59 @@ pub(crate) async fn item(
             })
         }
         (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
-            let request = create_issue_request(endpoints, &replica.path, &issue);
+            let mask = FieldMask::new(&item.mask);
+            if !mask.has("title") {
+                // Forgejo creates no issue without one.
+                return Err(Outcome::Validation {
+                    field: Some("title".into()),
+                });
+            }
+            let lock = mask.has("locked") && issue.locked;
+            let request = create_issue_request(endpoints, &replica.path, &issue, mask);
             let created: Issue = decode(call(transport, request).await?)?;
-            let number = index(created.number, "number")?;
-            reread_issue(transport, endpoints, replica, number, &issue).await
+            let copy = CopyKey {
+                key: index(created.id, "id")?.to_string(),
+                number: Some(index(created.number, "number")?),
+            };
+            let number = copy.number.expect("just set");
+            // From here the issue exists: a call that fails leaves the item unfinished, never
+            // failed, so that it is never created again (ENG-83).
+            let finished = async {
+                if lock {
+                    lock_issue(transport, endpoints, &replica.path, number, &issue).await?;
+                }
+                reread_issue(transport, endpoints, replica.clone(), number, &issue, mask).await
+            };
+            Ok(finished.await.unwrap_or_else(|outcome| Written {
+                key: replica,
+                copy: Some(copy),
+                degraded: Vec::new(),
+                fingerprint: None,
+                unfinished: Some(outcome),
+            }))
         }
         (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
             let Some(number) = item.copy.and_then(|copy| copy.number) else {
                 return Err(Outcome::ProtocolError {
                     detail: "an issue update names no copy number".into(),
                 });
             };
-            let request = edit_issue_request(endpoints, &replica.path, number, &issue);
-            let _: Issue = decode(call(transport, request).await?)?;
-            reread_issue(transport, endpoints, replica, number, &issue).await
+            let request = edit_issue_request(endpoints, &replica.path, number, &issue, mask);
+            let edited: Issue = decode(call(transport, request).await?)?;
+            if mask.has("locked") {
+                // Locked or unlocked only when it isn't already: never locked again to
+                // change the reason (FJ-22).
+                let is_locked = edited.is_locked.ok_or_else(|| missing("is_locked"))?;
+                if issue.locked && !is_locked {
+                    lock_issue(transport, endpoints, &replica.path, number, &issue).await?;
+                } else if !issue.locked && is_locked {
+                    let request =
+                        endpoints.request(&Route::UnlockIssue(&replica.path, number), None);
+                    call(transport, request).await?;
+                }
+            }
+            reread_issue(transport, endpoints, replica, number, &issue, mask).await
         }
         _ => Err(Outcome::ProtocolError {
             detail: "a write item the Forgejo connector doesn't take".into(),
@@ -137,6 +177,7 @@ async fn create_repository(
         .and_then(|owner| owner.login)
         .unwrap_or(repository.namespace.login);
     Ok(Written {
+        unfinished: None,
         key: ReplicaKey {
             key: id.to_string(),
             path: RepositoryPath { owner, name },
@@ -147,19 +188,23 @@ async fn create_repository(
     })
 }
 
-/// Creates an issue: its title, body and state; a closed issue is created closed, with no
-/// reason, which Forgejo doesn't hold (FJ-20, FJ-23).
+/// Creates an issue: its title, and its body and state when the mask holds them; a closed
+/// issue is created closed, with no reason, which Forgejo doesn't hold (FJ-20, FJ-23). The
+/// lock is a second call (FJ-22).
 pub(crate) fn create_issue_request(
     endpoints: &Endpoints,
     replica: &RepositoryPath,
     issue: &ReplicaIssue,
+    mask: FieldMask<'_>,
 ) -> Request<Bytes> {
     #[allow(deprecated)]
     let option = CreateIssueOption {
         assignee: None,
         assignees: None,
-        body: Some(issue.body.clone()),
-        closed: Some(issue.state == IssueState::Closed),
+        body: mask.has("body").then(|| issue.body.clone()),
+        closed: mask
+            .has("state")
+            .then_some(issue.state == IssueState::Closed),
         due_date: None,
         labels: None,
         milestone: None,
@@ -169,33 +214,59 @@ pub(crate) fn create_issue_request(
     json_request(endpoints, &Route::CreateIssue(replica), &option)
 }
 
-/// Updates an issue's title, body and state, the fields in the mask, and nothing else.
+/// Updates an issue's title, body and state, those of them in the mask, and nothing else.
+/// The lock is a call of its own.
 pub(crate) fn edit_issue_request(
     endpoints: &Endpoints,
     replica: &RepositoryPath,
     number: u64,
     issue: &ReplicaIssue,
+    mask: FieldMask<'_>,
 ) -> Request<Bytes> {
-    let option = json!({
-        "title": issue.title,
-        "body": issue.body,
-        "state": issue.state.to_string(),
-    });
+    let mut option = json!({});
+    if mask.has("title") {
+        option["title"] = json!(issue.title);
+    }
+    if mask.has("body") {
+        option["body"] = json!(issue.body);
+    }
+    if mask.has("state") {
+        option["state"] = json!(issue.state.to_string());
+    }
     let option: EditIssueOption =
         serde_json::from_value(option).expect("every field of EditIssueOption is optional");
     json_request(endpoints, &Route::EditIssue(replica, number), &option)
 }
 
+/// Locks an issue with a reason, which Forgejo requires whatever its API description says:
+/// GitHub's words for the model's reason, the signposting text for none (FJ-22).
+async fn lock_issue(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: &RepositoryPath,
+    number: u64,
+    issue: &ReplicaIssue,
+) -> Result<(), Outcome> {
+    let option = IssueLockOption {
+        reason: Some(lock_words(issue.lock_reason).to_string()),
+    };
+    let request = json_request(endpoints, &Route::LockIssue(replica, number), &option);
+    call(transport, request).await?;
+    Ok(())
+}
+
 /// The written result from a re-read, never the write's response: a create response
-/// carried the Unix epoch for its dates (FJ-35). The fingerprint covers the fields Strait
-/// writes, as Forgejo stored them, and the result names each field in the mask Forgejo
-/// didn't store as sent (FJ-35, PROTO-29).
+/// carried the Unix epoch for its dates (FJ-35). The fingerprint covers the fields in the
+/// mask, as Forgejo stored them, and the result names each of them Forgejo didn't store as
+/// sent (FJ-35, PROTO-29). The lock reason is neither: Forgejo shows it only in a timeline
+/// comment, so it is never compared (FJ-22).
 async fn reread_issue(
     transport: &HttpService,
     endpoints: &Endpoints,
     replica: ReplicaKey,
     number: u64,
     sent: &ReplicaIssue,
+    mask: FieldMask<'_>,
 ) -> Result<Written, Outcome> {
     let request = endpoints.request(&Route::Issue(&replica.path, number), None);
     let stored: Issue = decode(call(transport, request).await?)?;
@@ -209,29 +280,31 @@ async fn reread_issue(
         title: stored.title.ok_or_else(|| missing("title"))?,
         body: stored.body.unwrap_or_default(),
         state,
+        locked: stored.is_locked.ok_or_else(|| missing("is_locked"))?,
+        lock_reason: None,
     };
     Ok(Written {
+        unfinished: None,
         key: replica,
-        degraded: changed_fields(sent, &written),
+        degraded: mask.differing(sent, &written),
         copy: Some(CopyKey {
             key: key.to_string(),
             number: Some(stored_number),
         }),
-        fingerprint: Some(fingerprint::of(&written)),
+        fingerprint: Some(mask.fingerprint(&written)),
     })
 }
 
-/// The fields of the mask a destination didn't store as they were sent.
-fn changed_fields(sent: &ReplicaIssue, stored: &ReplicaIssue) -> Vec<String> {
-    [
-        ("title", sent.title == stored.title),
-        ("body", sent.body == stored.body),
-        ("state", sent.state == stored.state),
-    ]
-    .into_iter()
-    .filter(|(_, kept)| !kept)
-    .map(|(field, _)| field.to_string())
-    .collect()
+/// The words a lock gives for a replica issue's reason: GitHub's, which Forgejo shows as
+/// they are, for the model's reason, and the signposting text for none (FJ-22).
+fn lock_words(reason: Option<LockReason>) -> &'static str {
+    match reason {
+        Some(LockReason::OffTopic) => "off-topic",
+        Some(LockReason::TooHeated) => "too heated",
+        Some(LockReason::Resolved) => "resolved",
+        Some(LockReason::Spam) => "spam",
+        None => LOCK_SIGNPOST,
+    }
 }
 
 /// A Forgejo id or number, which is never negative.

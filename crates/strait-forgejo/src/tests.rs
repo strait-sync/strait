@@ -109,6 +109,7 @@ fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
             object_format: ObjectFormat::Sha1,
             default_branch: Some("main".into()),
         }),
+        mask: Vec::new(),
     }
 }
 
@@ -127,6 +128,7 @@ fn settings(owner: &str, name: &str) -> WriteItem {
             features_off: true,
             signpost: Some("https://github.com/acme/widgets".to_string()),
         }),
+        mask: Vec::new(),
     }
 }
 
@@ -385,6 +387,8 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::CreateIssue(repository),
         Route::Issue(repository, 4),
         Route::EditIssue(repository, 4),
+        Route::LockIssue(repository, 4),
+        Route::UnlockIssue(repository, 4),
     ]
 }
 

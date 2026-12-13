@@ -315,6 +315,16 @@ pub mod types {
             Ok(Self(value.to_string()))
         }
     }
+    ///The arguments of `cursor_now`: a cursor at the present for a repository's objects of one kind, taken before a provisioning read so that what changes during it is read afterwards (GH-27, GIT-28).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct CursorNow {
+        pub kind: ObjectKind,
+        ///The repository's path on the source, as the last sweep read it.
+        pub path: RepositoryPath,
+        ///The repository's origin.
+        pub repository: Origin,
+    }
     ///What `detect` found in one source namespace: the repositories it owns (ENG-58).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -972,6 +982,13 @@ pub mod types {
         ///The namespace that answers to the configured login, of either kind; absent when none does.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub namespace: ::std::option::Option<ProbedNamespace>,
+        ///On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub readable: ::std::vec::Vec<Readable>,
         ///On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the probe read no limit (GIT-18, GIT-26).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository_size_limit: ::std::option::Option<u64>,
@@ -1003,6 +1020,18 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository: ::std::option::Option<Origin>,
     }
+    ///The fields of one object kind a source reads.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Readable {
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub fields: ::std::vec::Vec<::std::string::String>,
+        pub kind: ObjectKind,
+    }
     ///What a resolved span becomes on the destination, which the destination connector formats in its dialect.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "kind", deny_unknown_fields)]
@@ -1031,11 +1060,16 @@ pub mod types {
         #[serde(rename = "url")]
         Url { url: ::std::string::String },
     }
-    ///An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23).
+    ///An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23), and its lock as policy sets it (ENG-68).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReplicaIssue {
         pub body: ::std::string::String,
+        ///The reason a lock gives where the destination takes one, a value of the canonical model the destination connector puts in its forge's words: with the lock protection off, the source's reason. None gives the fixed signposting text: under the protection, and for a source locked with no reason. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub lock_reason: ::std::option::Option<LockReason>,
+        ///Whether the copy is locked: always under the destination's lock protection, as the source is with it off (ENG-68, FJ-22).
+        pub locked: bool,
         pub state: IssueState,
         pub title: ::std::string::String,
     }
@@ -1586,6 +1620,13 @@ pub mod types {
         ///The copy an update of an object inside the replica writes to.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub copy: ::std::option::Option<CopyKey>,
+        ///For an object inside the replica, its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. The engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). A repository and its settings set every field they carry.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub mask: ::std::vec::Vec<::std::string::String>,
         pub object: ReplicaObject,
         ///The replica the item writes to; absent only for a repository create.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -1605,10 +1646,13 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub degraded: ::std::vec::Vec<::std::string::String>,
-        ///For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35).
+        ///For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub fingerprint: ::std::option::Option<::std::string::String>,
         pub key: ReplicaKey,
+        ///For an object the item created, the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub unfinished: ::std::option::Option<Outcome>,
     }
     /// Error types.
     pub mod error {
@@ -1666,17 +1710,18 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 3,
+        minor: 4,
         patch: 0,
     };
     pub use super::types::{
         Account, Action, ByteRange, Changed, Compose, ComposeText, Composed, CopyKey,
-        CredentialKind, Cursor, Detection, Fallback, GitRemote, IncompleteObject, Known,
-        KnownCount, List, Listed, Manifest, Namespace, NamespaceKind, ObjectPath,
-        Outcome, Parse, Parsed, Presentation, Probe, ProbedNamespace, Read, Rendering,
-        ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
-        RepositoryPath, ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax,
-        Target, Technique, TextKind, Unreadable, WriteItem, Written,
+        CredentialKind, Cursor, CursorNow, Detection, Fallback, GitRemote,
+        IncompleteObject, Known, KnownCount, List, Listed, Manifest, Namespace,
+        NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe,
+        ProbedNamespace, Read, Readable, Rendering, ReplicaIssue, ReplicaKey,
+        ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, ResolvedSpan,
+        Role, Side, SourceText, Span, Swept, Syntax, Target, Technique, TextKind,
+        Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -1720,6 +1765,7 @@ pub fn round_trip(
             "CopyKey" => through::<types::CopyKey>(value),
             "CredentialKind" => through::<types::CredentialKind>(value),
             "Cursor" => through::<types::Cursor>(value),
+            "CursorNow" => through::<types::CursorNow>(value),
             "Detection" => through::<types::Detection>(value),
             "Dialect" => through::<types::Dialect>(value),
             "Fallback" => through::<types::Fallback>(value),
@@ -1749,6 +1795,7 @@ pub fn round_trip(
             "Probe" => through::<types::Probe>(value),
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),
             "Read" => through::<types::Read>(value),
+            "Readable" => through::<types::Readable>(value),
             "Rendering" => through::<types::Rendering>(value),
             "ReplicaIssue" => through::<types::ReplicaIssue>(value),
             "ReplicaKey" => through::<types::ReplicaKey>(value),

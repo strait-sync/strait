@@ -20,7 +20,7 @@ use strait_sdk::protocol::{Namespace, NamespaceKind, Outcome};
 
 use crate::client::Client;
 use crate::endpoints::Endpoints;
-use crate::graphql;
+use crate::{graphql, rest};
 
 /// Repositories per sweep page (GH-11).
 const PAGE_SIZE: u32 = 25;
@@ -88,11 +88,13 @@ pub(crate) struct Newest {
     pub(crate) stamp: Option<Timestamp>,
 }
 
-/// What a sweep read: the namespace's `databaseId`, and the repositories it owns.
+/// What a sweep read: the namespace's `databaseId`, the repositories it owns, and the
+/// server's time when it answered the first page (GH-41).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Swept {
     pub(crate) namespace_id: u64,
     pub(crate) repositories: Vec<SweptRepository>,
+    pub(crate) started: Timestamp,
 }
 
 /// Sweeps every repository `namespace` owns, page by page.
@@ -105,9 +107,13 @@ pub(crate) async fn sweep(
     let mut repositories = Vec::new();
     let mut namespace_id = None;
     let mut after: Option<String> = None;
+    let mut started = None;
     loop {
-        let body =
-            graphql::execute(client, request(endpoints, namespace, after.as_deref())).await?;
+        let (body, date) =
+            graphql::execute_dated(client, request(endpoints, namespace, after.as_deref())).await?;
+        if started.is_none() {
+            started = Some(rest::require_server_date(date)?);
+        }
         let page = parse_page(&body)?;
         if *namespace_id.get_or_insert(page.database_id) != page.database_id {
             return Err(Outcome::Incomplete {
@@ -143,6 +149,7 @@ pub(crate) async fn sweep(
                 return Ok(Swept {
                     namespace_id: page.database_id,
                     repositories,
+                    started: started.expect("the first page answered"),
                 });
             }
         }

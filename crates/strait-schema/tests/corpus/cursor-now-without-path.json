@@ -1,0 +1,14 @@
+{
+  "type": "CursorNow",
+  "about": "a cursor at the present for no path",
+  "value": {
+    "kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,10 @@
+{
+  "type": "Readable",
+  "about": "null for a kind's fields, read as none",
+  "value": {
+    "kind": "issue",
+    "fields": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

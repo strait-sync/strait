@@ -5,7 +5,7 @@
 //! (GH-28 to GH-30, GH-36), against recorded responses.
 
 use strait_sdk::model::{ObjectKind, Origin, Snapshot};
-use strait_sdk::protocol::{Changed, KnownCount, List, Listed, ObjectPath, Read};
+use strait_sdk::protocol::{Changed, CursorNow, KnownCount, List, Listed, ObjectPath, Read};
 
 use super::*;
 
@@ -107,6 +107,43 @@ async fn an_issue_deleted_while_another_is_created_is_a_shortfall_of_one() {
     assert_eq!(issues_changed(&detection), ["4242"]);
 }
 
+/// GH-A10: an issue updated in the second a sweep started, after the sweep read it, is
+/// flagged again by the next sweep, whose mark it doesn't pass.
+#[tokio::test]
+async fn an_issue_updated_in_the_second_a_sweep_started_is_flagged_again() {
+    let at_nine = |date| Replay::new([dated(PAGE_1, date), dated(PAGE_2, date)]);
+    let sweep = |replay: Replay, cursor: Option<Cursor>| async move {
+        connector(&replay, "https://github.com")
+            .detect(&org("acme"), cursor.as_ref(), &known(&[("4242", 3)]))
+            .await
+            .unwrap()
+    };
+    // The sweep starts at 09:00:00 by the server's clock, and reads the newest issue at
+    // 09:00:00: an edit later in that second keeps that stamp.
+    let first = sweep(at_nine("Mon, 30 Nov 2026 09:00:00 GMT"), None).await;
+    let next = sweep(at_nine("Mon, 30 Nov 2026 09:05:00 GMT"), Some(first.cursor)).await;
+    assert_eq!(issues_changed(&next), ["4242"]);
+    // The sweep after that started later than the stamp: nothing is flagged.
+    let after = sweep(at_nine("Mon, 30 Nov 2026 09:10:00 GMT"), Some(next.cursor)).await;
+    assert!(after.changed.is_empty(), "{:?}", after.changed);
+}
+
+#[tokio::test]
+async fn a_sweep_answered_without_the_servers_time_is_unreadable() {
+    let undated = |body: &str| Response::new(Bytes::from(body.to_string()));
+    let replay = Replay::new([undated(PAGE_1), undated(PAGE_2)]);
+    let outcome = connector(&replay, "https://github.com")
+        .detect(&org("acme"), None, &known(&[]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        outcome,
+        Outcome::from(Unreadable::MissingField {
+            field: "Date".into()
+        })
+    );
+}
+
 #[tokio::test]
 async fn a_new_pull_request_flags_nothing() {
     // GitHub's GraphQL `issues` connection excludes pull requests: a new one moves neither
@@ -138,6 +175,7 @@ fn list_arguments(cursor: Option<Cursor>) -> List {
 
 fn with_link(body: &str, link: &str) -> Response<Bytes> {
     Response::builder()
+        .header(http::header::DATE, DATE)
         .header("link", link)
         .body(Bytes::from(body.to_string()))
         .unwrap()
@@ -213,13 +251,29 @@ async fn delta_reads_map_to_golden_snapshots() {
     }
 }
 
+/// GH-A10: the next window starts at the server's time when the listing's first page was
+/// answered, never the local clock nor the newest issue read, so an issue updated after its
+/// page was served, even in that second, is read again.
 #[tokio::test]
-async fn the_next_delta_read_starts_at_the_newest_issue_it_read() {
-    let replay = recorded_listing();
+async fn the_next_delta_read_starts_when_the_server_answered_the_first_page() {
+    let replay = Replay::new([
+        Response::builder()
+            .header(http::header::DATE, "Tue, 01 Dec 2026 07:59:58 GMT")
+            .header(
+                "link",
+                r#"</repositories/4242/issues?state=all&page=2>; rel="next""#,
+            )
+            .body(Bytes::from(ISSUES_1))
+            .unwrap(),
+        ok(ISSUES_2),
+        ok(ISSUE_6),
+        ok(ISSUE_7),
+        ok(ISSUE_8),
+    ]);
     let github = connector(&replay, "https://github.com");
     let first = github.list(list_arguments(None)).await.unwrap();
 
-    let replay = Replay::new([ok("[]")]);
+    let replay = Replay::new([dated("[]", "Tue, 01 Dec 2026 09:00:00 GMT")]);
     let github = connector(&replay, "https://github.com");
     let next = github
         .list(list_arguments(Some(first.cursor.clone())))
@@ -227,13 +281,77 @@ async fn the_next_delta_read_starts_at_the_newest_issue_it_read() {
         .unwrap();
     assert!(next.snapshots.is_empty());
     let (_, uri, _, _) = replay.requests().remove(0);
-    // The newest issue read, #8, starts the next window: windows overlap with inclusive
-    // bounds, so an issue updated in that second is read again rather than missed.
-    assert!(uri.ends_with("&since=2026-11-30T12%3A00%3A00Z"), "{uri}");
-    // Nothing new keeps the window where it was.
-    assert_eq!(next.cursor, first.cursor);
+    // Windows overlap with inclusive bounds: GitHub's `since` is `updated_at >=`.
+    assert!(uri.ends_with("&since=2026-12-01T07%3A59%3A58Z"), "{uri}");
+    // Even with nothing new, the window moves to when the server answered.
+    let replay = Replay::new([ok("[]")]);
+    connector(&replay, "https://github.com")
+        .list(list_arguments(Some(next.cursor.clone())))
+        .await
+        .unwrap();
+    let (_, uri, _, _) = replay.requests().remove(0);
+    assert!(uri.ends_with("&since=2026-12-01T09%3A00%3A00Z"), "{uri}");
     // The cursor holds positions only.
     assert!(!first.cursor.0.contains("widgets") && !first.cursor.0.contains("octocat"));
+}
+
+#[tokio::test]
+async fn a_listing_answered_without_the_servers_time_is_unreadable() {
+    let replay = Replay::new([Response::new(Bytes::from("[]"))]);
+    let outcome = connector(&replay, "https://github.com")
+        .list(list_arguments(None))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        outcome,
+        Outcome::from(Unreadable::MissingField {
+            field: "Date".into()
+        })
+    );
+}
+
+/// GH-27, GH-A10: `cursor_now` asks the server its time, in a call that spends nothing of
+/// the rate limit, and the next delta read starts there.
+#[tokio::test]
+async fn cursor_now_is_a_window_starting_at_the_servers_time() {
+    let replay = Replay::new([dated(
+        r#"{"resources":{},"rate":{}}"#,
+        "Tue, 01 Dec 2026 06:30:00 GMT",
+    )]);
+    let cursor = connector(&replay, "https://github.com")
+        .cursor_now(CursorNow {
+            kind: ObjectKind::Issue,
+            repository: widgets(),
+            path: list_arguments(None).path,
+        })
+        .await
+        .unwrap();
+    let (method, uri, bucket, _) = replay.requests().remove(0);
+    assert_eq!(
+        (method.as_str(), uri.as_str(), bucket),
+        ("GET", "https://api.github.com/rate_limit", Some(REST))
+    );
+    assert!(!cursor.0.contains("widgets") && !cursor.0.contains("acme"));
+
+    let replay = Replay::new([ok("[]")]);
+    connector(&replay, "https://github.com")
+        .list(list_arguments(Some(cursor)))
+        .await
+        .unwrap();
+    let (_, uri, _, _) = replay.requests().remove(0);
+    assert!(uri.ends_with("&since=2026-12-01T06%3A30%3A00Z"), "{uri}");
+
+    // A kind it keeps no window for is refused.
+    let replay = Replay::new([]);
+    let outcome = connector(&replay, "https://github.com")
+        .cursor_now(CursorNow {
+            kind: ObjectKind::Milestone,
+            repository: widgets(),
+            path: list_arguments(None).path,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(outcome, Outcome::Refused { .. }), "{outcome:?}");
 }
 
 #[tokio::test]

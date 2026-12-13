@@ -32,7 +32,8 @@ use crate::pacing::clock::Clock;
 use crate::pacing::transport;
 use crate::registry::Registry;
 use crate::store::{
-    ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore, Sqlite, Store,
+    Authority, ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore,
+    RepositoryStore, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::{
@@ -200,7 +201,7 @@ impl Run<'_> {
             key: format!("syncs.{key}.source"),
             namespace: namespace.clone(),
         };
-        let (probed, _) = self
+        let (probed, declared) = self
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))
             .await?;
         let mut destinations = Vec::new();
@@ -211,15 +212,15 @@ impl Run<'_> {
                 key: format!("syncs.{key}.destinations.{name}"),
                 namespace: destination.namespace.clone(),
             };
-            let (_, limits) = self
+            let (_, declared) = self
                 .probe(
                     &destination.connected,
                     &destination_named,
                     NamespaceOf::Destination(destination.id.clone()),
                 )
                 .await?;
-            destination.size_limit = limits.size;
-            destination.title_limit = limits.title;
+            destination.size_limit = declared.size;
+            destination.title_limit = declared.title;
             destinations.push(destination);
         }
 
@@ -254,7 +255,7 @@ impl Run<'_> {
             .await?;
         // Read the objects detection reported changed, for exactly the pairs it reported
         // (ENG-16). The detection cursor advances only once every one is recorded (ENG-19).
-        let mut issues = IssuesRead::default();
+        let mut issues = IssuesRead::new(declared.readable(ObjectKind::Issue));
         for changed in &detection.changed {
             let Some(swept) = detection
                 .repositories
@@ -281,9 +282,12 @@ impl Run<'_> {
             )?;
         }
 
-        // Drain each destination's write queue, derived from the state (ENG-22).
+        // Drain each destination's write queue, derived from the state (ENG-22), in the
+        // order a new replica is provisioned in (GIT-28): the repository, its settings and
+        // its refs, then its issues; it is `replicating` once they all landed.
         for destination in &destinations {
             for swept in &detection.repositories {
+                let mut done = true;
                 if let Err(error) = self.drain_repository(&source, destination, swept).await {
                     tracing::warn!(
                         repository = %swept.repository.origin.key,
@@ -292,18 +296,35 @@ impl Run<'_> {
                         "the replica wasn't brought up to date: {error}"
                     );
                     self.report.failures += 1;
+                    done = false;
+                    // A replica still provisioning gets no issue before its repository's
+                    // own steps landed (GIT-28).
+                    if self
+                        .store
+                        .replica(&swept.repository.origin, &destination.id)?
+                        .is_none_or(|replica| replica.authority == Authority::Provisioning)
+                    {
+                        continue;
+                    }
                 }
-                if let Err(error) = self
+                match self
                     .drain_issues(&source, destination, swept, &issues)
                     .await
                 {
-                    tracing::warn!(
-                        repository = %swept.repository.origin.key,
-                        sync = %destination.id.sync,
-                        destination = %destination.id.destination,
-                        "the replica's issues weren't brought up to date: {error}"
-                    );
-                    self.report.failures += 1;
+                    Ok(issues_done) => done &= issues_done,
+                    Err(error) => {
+                        tracing::warn!(
+                            repository = %swept.repository.origin.key,
+                            sync = %destination.id.sync,
+                            destination = %destination.id.destination,
+                            "the replica's issues weren't brought up to date: {error}"
+                        );
+                        self.report.failures += 1;
+                        done = false;
+                    }
+                }
+                if done {
+                    self.provisioned(destination, swept)?;
                 }
             }
         }

@@ -39,9 +39,11 @@ const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
 const CREATE_ISSUE: Template = template("POST", "/repos/{owner}/{repo}/issues");
 const ISSUE: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}");
 const EDIT_ISSUE: Template = template("PATCH", "/repos/{owner}/{repo}/issues/{index}");
+const LOCK_ISSUE: Template = template("PUT", "/repos/{owner}/{repo}/issues/{index}/lock");
+const UNLOCK_ISSUE: Template = template("DELETE", "/repos/{owner}/{repo}/issues/{index}/lock");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 9] = [
+pub const ROUTES: [Template; 11] = [
     CURRENT_USER,
     CREATE_USER_REPOSITORY,
     USER,
@@ -51,6 +53,8 @@ pub const ROUTES: [Template; 9] = [
     CREATE_ISSUE,
     ISSUE,
     EDIT_ISSUE,
+    LOCK_ISSUE,
+    UNLOCK_ISSUE,
 ];
 
 /// The template on the list a request's method and path, under the API root, match.
@@ -91,6 +95,11 @@ pub(crate) enum Route<'a> {
     Issue(&'a RepositoryPath, u64),
     /// `PATCH /repos/{owner}/{repo}/issues/{index}`.
     EditIssue(&'a RepositoryPath, u64),
+    /// `PUT /repos/{owner}/{repo}/issues/{index}/lock`, with the reason Forgejo requires
+    /// (FJ-22).
+    LockIssue(&'a RepositoryPath, u64),
+    /// `DELETE /repos/{owner}/{repo}/issues/{index}/lock`.
+    UnlockIssue(&'a RepositoryPath, u64),
 }
 
 impl Route<'_> {
@@ -105,6 +114,8 @@ impl Route<'_> {
             Route::CreateIssue(_) => CREATE_ISSUE,
             Route::Issue(..) => ISSUE,
             Route::EditIssue(..) => EDIT_ISSUE,
+            Route::LockIssue(..) => LOCK_ISSUE,
+            Route::UnlockIssue(..) => UNLOCK_ISSUE,
         }
     }
 
@@ -133,6 +144,11 @@ impl Route<'_> {
             Route::Issue(path, index) | Route::EditIssue(path, index) => {
                 let mut segments = repository(path);
                 segments.extend(["issues".to_string(), index.to_string()]);
+                segments
+            }
+            Route::LockIssue(path, index) | Route::UnlockIssue(path, index) => {
+                let mut segments = repository(path);
+                segments.extend(["issues".to_string(), index.to_string(), "lock".into()]);
                 segments
             }
         }
