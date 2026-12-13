@@ -1,0 +1,10 @@
+{
+  "type": "Fallback",
+  "about": "a technique outside the closed set",
+  "value": {
+    "syntax": "pull",
+    "technique": "backslash"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

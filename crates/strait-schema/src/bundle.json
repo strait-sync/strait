@@ -26,10 +26,121 @@
       ],
       "type": "string"
     },
+    "ByteRange": {
+      "additionalProperties": false,
+      "description": "Byte offsets into a text's UTF-8, from `start` included to `end` excluded.",
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
     "CivilDate": {
       "description": "A calendar date with no time zone, as `YYYY-MM-DD`.",
       "format": "date",
       "type": "string"
+    },
+    "Compose": {
+      "additionalProperties": false,
+      "description": "The arguments of `compose`: every text of one replica object, batched (PROTO-26, ENG-42).",
+      "properties": {
+        "external_tracker": {
+          "description": "Whether the destination repository links an external tracker's `ABC-N` references (NEU-5, NEU-6). Absent means it doesn't.",
+          "type": "boolean"
+        },
+        "texts": {
+          "items": {
+            "$ref": "#/$defs/ComposeText"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "texts"
+      ],
+      "type": "object"
+    },
+    "ComposeText": {
+      "additionalProperties": false,
+      "description": "One text to compose: the source text with Strait's blocks around it, its resolved spans, and where its blocks' own lines are.",
+      "properties": {
+        "blocks": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ByteRange"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The lines of Strait's blocks in the text, found by position: copied as they are, nothing neutralised inside them (ENG-51)."
+        },
+        "kind": {
+          "$ref": "#/$defs/TextKind"
+        },
+        "spans": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ResolvedSpan"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The resolved spans, in text order, none overlapping another or a block line."
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Composed": {
+      "additionalProperties": false,
+      "description": "What `compose` made of one text, in the order of the arguments (NEU-2).",
+      "properties": {
+        "degraded": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Fallback"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18)."
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
     },
     "CredentialKind": {
       "additionalProperties": false,
@@ -84,6 +195,23 @@
       "required": [
         "namespace_id",
         "cursor"
+      ],
+      "type": "object"
+    },
+    "Fallback": {
+      "additionalProperties": false,
+      "description": "One occurrence of a syntax neutralised with a fallback that works by construction (NEU-18).",
+      "properties": {
+        "syntax": {
+          "$ref": "#/$defs/Syntax"
+        },
+        "technique": {
+          "$ref": "#/$defs/Technique"
+        }
+      },
+      "required": [
+        "syntax",
+        "technique"
       ],
       "type": "object"
     },
@@ -475,6 +603,55 @@
         }
       ]
     },
+    "Parse": {
+      "additionalProperties": false,
+      "description": "The arguments of `parse`: every text of one source object, batched (PROTO-26, ENG-42).",
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/RepositoryPath",
+          "description": "The source repository the object belongs to, which a reference without a repository points into."
+        },
+        "texts": {
+          "items": {
+            "$ref": "#/$defs/SourceText"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "repository",
+        "texts"
+      ],
+      "type": "object"
+    },
+    "Parsed": {
+      "additionalProperties": false,
+      "description": "What `parse` found in one text, in the order of the arguments (NEU-1).",
+      "properties": {
+        "closed": {
+          "description": "Whether the text is closed: nothing open at its end, such as a fence, an HTML comment, an HTML block or a `<details>`, and no unmatched `</details>` (ENG-46). A title is always closed.",
+          "type": "boolean"
+        },
+        "spans": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Span"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Every span the source forge autolinks, in text order, none overlapping another."
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "type": "object"
+    },
     "Presentation": {
       "description": "How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.",
       "oneOf": [
@@ -557,6 +734,109 @@
         "id"
       ],
       "type": "object"
+    },
+    "Rendering": {
+      "description": "What a resolved span becomes on the destination, which the destination connector formats in its dialect.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A native reference to an issue's copy: in the text's own repository when no repository is given.",
+          "properties": {
+            "kind": {
+              "const": "reference"
+            },
+            "number": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A native reference to a commit: the bare SHA when no repository is given.",
+          "properties": {
+            "kind": {
+              "const": "commit"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            },
+            "sha": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sha"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A link with this text: in a title, which takes no link, the text alone, neutralised.",
+          "properties": {
+            "kind": {
+              "const": "link"
+            },
+            "text": {
+              "type": "string"
+            },
+            "url": {
+              "format": "uri",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Plain text, neutralised, such as a deleted issue's `owner/repo#N`.",
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A URL, written as it is.",
+          "properties": {
+            "kind": {
+              "const": "url"
+            },
+            "url": {
+              "format": "uri",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ReplicaKey": {
       "additionalProperties": false,
@@ -748,6 +1028,29 @@
       ],
       "type": "object"
     },
+    "ResolvedSpan": {
+      "additionalProperties": false,
+      "description": "A span of the text, as the engine resolved it for this destination (ENG-43, ENG-44).",
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rendering": {
+          "$ref": "#/$defs/Rendering"
+        },
+        "start": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "rendering"
+      ],
+      "type": "object"
+    },
     "Role": {
       "description": "A connector's role.",
       "enum": [
@@ -763,6 +1066,46 @@
         "destination"
       ],
       "type": "string"
+    },
+    "SourceText": {
+      "additionalProperties": false,
+      "description": "One text of a source object, as the source wrote it.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/TextKind"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "A part of a source text its forge autolinks: byte offsets into the text's UTF-8, from `start` included to `end` excluded, and what it points at.",
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "target"
+      ],
+      "type": "object"
     },
     "Swept": {
       "additionalProperties": false,
@@ -784,6 +1127,142 @@
         "refs_moved"
       ],
       "type": "object"
+    },
+    "Syntax": {
+      "description": "A syntax a destination autolinks that the source didn't link there (NEU-5, NEU-6), or a reference or mention a title can't keep.",
+      "enum": [
+        "number",
+        "pull",
+        "cross_number",
+        "cross_pull",
+        "cross_commit",
+        "wiki_link",
+        "mention",
+        "federated_mention",
+        "federated_pull",
+        "external_reference"
+      ],
+      "type": "string"
+    },
+    "Target": {
+      "description": "What a span points at on the source (ADR 0007).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An issue or a pull request, by number: `#N`, `GH-N`, `owner/repo#N`.",
+          "properties": {
+            "kind": {
+              "const": "number"
+            },
+            "number": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            }
+          },
+          "required": [
+            "kind",
+            "repository",
+            "number"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A commit: a bare SHA, `user@SHA` or `owner/repo@SHA`.",
+          "properties": {
+            "kind": {
+              "const": "commit"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            },
+            "sha": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "repository",
+            "sha"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A URL the forge links.",
+          "properties": {
+            "kind": {
+              "const": "url"
+            },
+            "url": {
+              "format": "uri",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A mention of an account: `@login`.",
+          "properties": {
+            "kind": {
+              "const": "mention"
+            },
+            "login": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "login"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A mention of a team: `@org/team`.",
+          "properties": {
+            "kind": {
+              "const": "team"
+            },
+            "organization": {
+              "type": "string"
+            },
+            "team": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "organization",
+            "team"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Technique": {
+      "description": "How a syntax is neutralised (NEU-8 to NEU-14).",
+      "enum": [
+        "inline_code",
+        "fullwidth_sigil"
+      ],
+      "type": "string"
+    },
+    "TextKind": {
+      "description": "Where a text sits on its object: a body, which is Markdown, or a title, which isn't.",
+      "enum": [
+        "body",
+        "title"
+      ],
+      "type": "string"
     },
     "Timestamp": {
       "description": "An instant, in RFC 3339.",

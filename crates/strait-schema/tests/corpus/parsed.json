@@ -1,0 +1,60 @@
+{
+  "type": "Parsed",
+  "about": "a body's spans, one of each target",
+  "value": {
+    "closed": true,
+    "spans": [
+      {
+        "start": 0,
+        "end": 2,
+        "target": {
+          "kind": "number",
+          "repository": {
+            "owner": "o",
+            "name": "r"
+          },
+          "number": 1
+        }
+      },
+      {
+        "start": 3,
+        "end": 10,
+        "target": {
+          "kind": "commit",
+          "repository": {
+            "owner": "o",
+            "name": "r"
+          },
+          "sha": "abc1234"
+        }
+      },
+      {
+        "start": 11,
+        "end": 30,
+        "target": {
+          "kind": "url",
+          "url": "https://example.com/"
+        }
+      },
+      {
+        "start": 31,
+        "end": 37,
+        "target": {
+          "kind": "mention",
+          "login": "alice"
+        }
+      },
+      {
+        "start": 38,
+        "end": 45,
+        "target": {
+          "kind": "team",
+          "organization": "o",
+          "team": "t"
+        }
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

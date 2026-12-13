@@ -1,0 +1,11 @@
+{
+  "type": "Target",
+  "about": "a team",
+  "value": {
+    "kind": "team",
+    "organization": "o",
+    "team": "core"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,14 @@
+{
+  "type": "Span",
+  "about": "an offset below zero",
+  "value": {
+    "start": -1,
+    "end": 2,
+    "target": {
+      "kind": "mention",
+      "login": "alice"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

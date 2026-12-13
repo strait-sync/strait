@@ -1,0 +1,10 @@
+{
+  "type": "SourceText",
+  "about": "a body",
+  "value": {
+    "kind": "body",
+    "text": "See #1"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

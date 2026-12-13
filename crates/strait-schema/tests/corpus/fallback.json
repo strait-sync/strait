@@ -1,0 +1,10 @@
+{
+  "type": "Fallback",
+  "about": "an occurrence neutralised with inline code",
+  "value": {
+    "syntax": "cross_pull",
+    "technique": "inline_code"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

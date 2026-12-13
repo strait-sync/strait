@@ -7,6 +7,7 @@
 //! keeps its endpoints private: the endpoint layer here builds each request from a closed
 //! list of routes (FJ-41) and the engine's transport sends it (FJ-1).
 
+mod compose;
 mod endpoints;
 mod outcome;
 mod probe;
@@ -16,8 +17,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use http::Request;
 use strait_sdk::protocol::{
-    CredentialKind, GitRemote, Manifest, Namespace, Outcome, Presentation, Probe, RepositoryPath,
-    Role, Side, Unreadable, WriteItem, Written,
+    Compose, Composed, CredentialKind, GitRemote, Manifest, Namespace, Outcome, Presentation,
+    Probe, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::transport::{Bucket, HttpService, send};
 use strait_sdk::{Connector, ConnectorContext};
@@ -80,6 +81,15 @@ impl Connector for Forgejo {
             results.push(write::item(&self.transport, &self.endpoints, item).await);
         }
         results
+    }
+
+    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+        let tracker = arguments.external_tracker.unwrap_or(false);
+        arguments
+            .texts
+            .iter()
+            .map(|text| compose::compose(text, tracker))
+            .collect()
     }
 
     /// A replica's Git remote. Forgejo takes the token as the password of basic auth, under

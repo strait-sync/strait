@@ -1,0 +1,90 @@
+{
+  "type": "Compose",
+  "about": "a title and a body, with every rendering and a block line",
+  "value": {
+    "external_tracker": true,
+    "texts": [
+      {
+        "kind": "title",
+        "text": "Fix #1",
+        "spans": [
+          {
+            "start": 4,
+            "end": 6,
+            "rendering": {
+              "kind": "reference",
+              "number": 3
+            }
+          }
+        ]
+      },
+      {
+        "kind": "body",
+        "text": "<!-- strait:attribution -->\n#1 o/r@abc1234 @a x https://e.org/\n<!-- /strait -->\n",
+        "blocks": [
+          {
+            "start": 0,
+            "end": 28
+          },
+          {
+            "start": 64,
+            "end": 81
+          }
+        ],
+        "spans": [
+          {
+            "start": 28,
+            "end": 30,
+            "rendering": {
+              "kind": "reference",
+              "repository": {
+                "owner": "o",
+                "name": "r"
+              },
+              "number": 3
+            }
+          },
+          {
+            "start": 31,
+            "end": 42,
+            "rendering": {
+              "kind": "commit",
+              "repository": {
+                "owner": "o",
+                "name": "r"
+              },
+              "sha": "abc1234"
+            }
+          },
+          {
+            "start": 43,
+            "end": 45,
+            "rendering": {
+              "kind": "link",
+              "text": "@a",
+              "url": "https://github.com/a"
+            }
+          },
+          {
+            "start": 46,
+            "end": 47,
+            "rendering": {
+              "kind": "text",
+              "text": "x"
+            }
+          },
+          {
+            "start": 48,
+            "end": 63,
+            "rendering": {
+              "kind": "url",
+              "url": "https://e.org/"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

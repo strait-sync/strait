@@ -1,0 +1,10 @@
+{
+  "type": "Target",
+  "about": "a target kind outside the closed set",
+  "value": {
+    "kind": "label",
+    "name": "bug"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

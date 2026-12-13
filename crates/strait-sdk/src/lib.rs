@@ -11,6 +11,7 @@
 //! (PROTO-1 to PROTO-3) and re-exported here.
 
 mod connector;
+pub mod dialect;
 pub mod model;
 pub mod protocol;
 pub mod request;

@@ -1,0 +1,10 @@
+{
+  "type": "ByteRange",
+  "about": "a block line's offsets",
+  "value": {
+    "start": 0,
+    "end": 28
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,10 @@
+{
+  "type": "Rendering",
+  "about": "plain text, as for a deleted issue",
+  "value": {
+    "kind": "text",
+    "text": "o/r#1"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

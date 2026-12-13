@@ -8,8 +8,8 @@ use url::Url;
 
 use crate::model::Repository;
 use crate::protocol::{
-    Cursor, Detection, GitRemote, Known, Manifest, Namespace, Outcome, Probe, RepositoryPath, Side,
-    WriteItem, Written,
+    Compose, Composed, Cursor, Detection, GitRemote, Known, Manifest, Namespace, Outcome, Parse,
+    Parsed, Probe, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -62,6 +62,20 @@ pub trait Connector: Send + Sync {
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
         let _ = (repository, side);
         Err(not_in_role("git_remote"))
+    }
+
+    /// Source: the spans of every text of one object that the forge autolinks, and whether
+    /// each text is closed, one result per text in order (NEU-1, ENG-42).
+    fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("parse"))
+    }
+
+    /// Destination: every text of one object in the destination's dialect, its resolved spans
+    /// formatted and the rest neutralised, one result per text in order (NEU-2, ENG-42).
+    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("compose"))
     }
 
     /// Source: the URL of an object on the source, for signposting and link forms.

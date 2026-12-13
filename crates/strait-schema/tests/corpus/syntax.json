@@ -1,0 +1,7 @@
+{
+  "type": "Syntax",
+  "about": "a destination-only syntax",
+  "value": "federated_mention",
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,22 @@
+{
+  "type": "Parse",
+  "about": "a title and a body of one object",
+  "value": {
+    "repository": {
+      "owner": "o",
+      "name": "r"
+    },
+    "texts": [
+      {
+        "kind": "title",
+        "text": "Fix #1"
+      },
+      {
+        "kind": "body",
+        "text": "See @alice"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

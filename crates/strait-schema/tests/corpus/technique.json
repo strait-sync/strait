@@ -1,0 +1,7 @@
+{
+  "type": "Technique",
+  "about": "a title fallback",
+  "value": "fullwidth_sigil",
+  "validator": "accept",
+  "serde": "accept"
+}

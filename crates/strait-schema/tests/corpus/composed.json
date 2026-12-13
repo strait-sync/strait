@@ -1,0 +1,19 @@
+{
+  "type": "Composed",
+  "about": "a composed body with the fallbacks it took",
+  "value": {
+    "text": "`!3` and `[[Page]]`",
+    "degraded": [
+      {
+        "syntax": "pull",
+        "technique": "inline_code"
+      },
+      {
+        "syntax": "wiki_link",
+        "technique": "inline_code"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

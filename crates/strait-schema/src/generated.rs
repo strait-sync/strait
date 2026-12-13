@@ -70,6 +70,56 @@ pub mod types {
             value.parse()
         }
     }
+    ///Byte offsets into a text's UTF-8, from `start` included to `end` excluded.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ByteRange {
+        pub end: u64,
+        pub start: u64,
+    }
+    ///The arguments of `compose`: every text of one replica object, batched (PROTO-26, ENG-42).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Compose {
+        ///Whether the destination repository links an external tracker's `ABC-N` references (NEU-5, NEU-6). Absent means it doesn't.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub external_tracker: ::std::option::Option<bool>,
+        pub texts: ::std::vec::Vec<ComposeText>,
+    }
+    ///One text to compose: the source text with Strait's blocks around it, its resolved spans, and where its blocks' own lines are.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ComposeText {
+        ///The lines of Strait's blocks in the text, found by position: copied as they are, nothing neutralised inside them (ENG-51).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub blocks: ::std::vec::Vec<ByteRange>,
+        pub kind: TextKind,
+        ///The resolved spans, in text order, none overlapping another or a block line.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub spans: ::std::vec::Vec<ResolvedSpan>,
+        pub text: ::std::string::String,
+    }
+    ///What `compose` made of one text, in the order of the arguments (NEU-2).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Composed {
+        ///Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub degraded: ::std::vec::Vec<Fallback>,
+        pub text: ::std::string::String,
+    }
     ///One credential kind a connector accepts, and how its API requests present it.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -134,6 +184,13 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub repositories: ::std::vec::Vec<Swept>,
+    }
+    ///One occurrence of a syntax neutralised with a fallback that works by construction (NEU-18).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Fallback {
+        pub syntax: Syntax,
+        pub technique: Technique,
     }
     ///The source's repository features.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -420,6 +477,28 @@ pub mod types {
         #[serde(rename = "unavailable")]
         Unavailable,
     }
+    ///The arguments of `parse`: every text of one source object, batched (PROTO-26, ENG-42).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Parse {
+        ///The source repository the object belongs to, which a reference without a repository points into.
+        pub repository: RepositoryPath,
+        pub texts: ::std::vec::Vec<SourceText>,
+    }
+    ///What `parse` found in one text, in the order of the arguments (NEU-1).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Parsed {
+        ///Whether the text is closed: nothing open at its end, such as a fence, an HTML comment, an HTML block or a `<details>`, and no unmatched `</details>` (ENG-46). A title is always closed.
+        pub closed: bool,
+        ///Every span the source forge autolinks, in text order, none overlapping another.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub spans: ::std::vec::Vec<Span>,
+    }
     ///How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "kind", content = "username")]
@@ -453,6 +532,34 @@ pub mod types {
         ///GitHub's node id, which still resolves after a rename.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub node_id: ::std::option::Option<::std::string::String>,
+    }
+    ///What a resolved span becomes on the destination, which the destination connector formats in its dialect.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum Rendering {
+        ///A native reference to an issue's copy: in the text's own repository when no repository is given.
+        #[serde(rename = "reference")]
+        Reference {
+            number: u64,
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            repository: ::std::option::Option<RepositoryPath>,
+        },
+        ///A native reference to a commit: the bare SHA when no repository is given.
+        #[serde(rename = "commit")]
+        Commit {
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            repository: ::std::option::Option<RepositoryPath>,
+            sha: ::std::string::String,
+        },
+        ///A link with this text: in a title, which takes no link, the text alone, neutralised.
+        #[serde(rename = "link")]
+        Link { text: ::std::string::String, url: ::std::string::String },
+        ///Plain text, neutralised, such as a deleted issue's `owner/repo#N`.
+        #[serde(rename = "text")]
+        Text { text: ::std::string::String },
+        ///A URL, written as it is.
+        #[serde(rename = "url")]
+        Url { url: ::std::string::String },
     }
     ///A replica already on the destination, by its native key and its path.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -537,6 +644,14 @@ pub mod types {
     pub struct RepositoryPath {
         pub name: ::std::string::String,
         pub owner: ::std::string::String,
+    }
+    ///A span of the text, as the engine resolved it for this destination (ENG-43, ENG-44).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ResolvedSpan {
+        pub end: u64,
+        pub rendering: Rendering,
+        pub start: u64,
     }
     ///A connector's role.
     #[derive(
@@ -648,6 +763,21 @@ pub mod types {
             value.parse()
         }
     }
+    ///One text of a source object, as the source wrote it.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct SourceText {
+        pub kind: TextKind,
+        pub text: ::std::string::String,
+    }
+    ///A part of a source text its forge autolinks: byte offsets into the text's UTF-8, from `start` included to `end` excluded, and what it points at.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Span {
+        pub end: u64,
+        pub start: u64,
+        pub target: Target,
+    }
     ///One repository as the sweep saw it, with the facts outside the model the engine needs (GH-12).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -657,6 +787,223 @@ pub mod types {
         ///Whether the repository's refs may have moved since the cursor: a moved `pushedAt`, or a repository the cursor doesn't know (GH-17, GIT-6).
         pub refs_moved: bool,
         pub repository: Repository,
+    }
+    ///A syntax a destination autolinks that the source didn't link there (NEU-5, NEU-6), or a reference or mention a title can't keep.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum Syntax {
+        #[serde(rename = "number")]
+        Number,
+        #[serde(rename = "pull")]
+        Pull,
+        #[serde(rename = "cross_number")]
+        CrossNumber,
+        #[serde(rename = "cross_pull")]
+        CrossPull,
+        #[serde(rename = "cross_commit")]
+        CrossCommit,
+        #[serde(rename = "wiki_link")]
+        WikiLink,
+        #[serde(rename = "mention")]
+        Mention,
+        #[serde(rename = "federated_mention")]
+        FederatedMention,
+        #[serde(rename = "federated_pull")]
+        FederatedPull,
+        #[serde(rename = "external_reference")]
+        ExternalReference,
+    }
+    impl ::std::fmt::Display for Syntax {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Number => f.write_str("number"),
+                Self::Pull => f.write_str("pull"),
+                Self::CrossNumber => f.write_str("cross_number"),
+                Self::CrossPull => f.write_str("cross_pull"),
+                Self::CrossCommit => f.write_str("cross_commit"),
+                Self::WikiLink => f.write_str("wiki_link"),
+                Self::Mention => f.write_str("mention"),
+                Self::FederatedMention => f.write_str("federated_mention"),
+                Self::FederatedPull => f.write_str("federated_pull"),
+                Self::ExternalReference => f.write_str("external_reference"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for Syntax {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "number" => Ok(Self::Number),
+                "pull" => Ok(Self::Pull),
+                "cross_number" => Ok(Self::CrossNumber),
+                "cross_pull" => Ok(Self::CrossPull),
+                "cross_commit" => Ok(Self::CrossCommit),
+                "wiki_link" => Ok(Self::WikiLink),
+                "mention" => Ok(Self::Mention),
+                "federated_mention" => Ok(Self::FederatedMention),
+                "federated_pull" => Ok(Self::FederatedPull),
+                "external_reference" => Ok(Self::ExternalReference),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for Syntax {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for Syntax {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    ///What a span points at on the source (ADR 0007).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum Target {
+        ///An issue or a pull request, by number: `#N`, `GH-N`, `owner/repo#N`.
+        #[serde(rename = "number")]
+        Number { number: u64, repository: RepositoryPath },
+        ///A commit: a bare SHA, `user@SHA` or `owner/repo@SHA`.
+        #[serde(rename = "commit")]
+        Commit { repository: RepositoryPath, sha: ::std::string::String },
+        ///A URL the forge links.
+        #[serde(rename = "url")]
+        Url { url: ::std::string::String },
+        ///A mention of an account: `@login`.
+        #[serde(rename = "mention")]
+        Mention { login: ::std::string::String },
+        ///A mention of a team: `@org/team`.
+        #[serde(rename = "team")]
+        Team { organization: ::std::string::String, team: ::std::string::String },
+    }
+    ///How a syntax is neutralised (NEU-8 to NEU-14).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum Technique {
+        #[serde(rename = "inline_code")]
+        InlineCode,
+        #[serde(rename = "fullwidth_sigil")]
+        FullwidthSigil,
+    }
+    impl ::std::fmt::Display for Technique {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::InlineCode => f.write_str("inline_code"),
+                Self::FullwidthSigil => f.write_str("fullwidth_sigil"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for Technique {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "inline_code" => Ok(Self::InlineCode),
+                "fullwidth_sigil" => Ok(Self::FullwidthSigil),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for Technique {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for Technique {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    ///Where a text sits on its object: a body, which is Markdown, or a title, which isn't.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum TextKind {
+        #[serde(rename = "body")]
+        Body,
+        #[serde(rename = "title")]
+        Title,
+    }
+    impl ::std::fmt::Display for TextKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Body => f.write_str("body"),
+                Self::Title => f.write_str("title"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for TextKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "body" => Ok(Self::Body),
+                "title" => Ok(Self::Title),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for TextKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for TextKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///What a connector couldn't read in a forge's response, typed so that it can't carry the forge's text (PROTO-36, ADR 0016).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -806,19 +1153,21 @@ pub mod model {
 }
 /// Strait's connector protocol
 ///
-/// The arguments and results of the operations connectors serve (ADR 0011). Only those the first tracer uses so far.
+/// The arguments and results of the operations connectors serve (ADR 0011). Only those the connectors use so far.
 pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
         minor: 2,
-        patch: 1,
+        patch: 2,
     };
     pub use super::types::{
-        Account, Action, CredentialKind, Cursor, Detection, GitRemote, Known, KnownCount,
-        Manifest, Namespace, NamespaceKind, Outcome, Presentation, Probe,
-        ProbedNamespace, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
-        RepositoryPath, Role, Side, Swept, Unreadable, WriteItem, Written,
+        Account, Action, ByteRange, Compose, ComposeText, Composed, CredentialKind,
+        Cursor, Detection, Fallback, GitRemote, Known, KnownCount, Manifest, Namespace,
+        NamespaceKind, Outcome, Parse, Parsed, Presentation, Probe, ProbedNamespace,
+        Rendering, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
+        RepositoryPath, ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax,
+        Target, Technique, TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -850,10 +1199,15 @@ pub fn round_trip(
         match name {
             "Account" => through::<types::Account>(value),
             "Action" => through::<types::Action>(value),
+            "ByteRange" => through::<types::ByteRange>(value),
             "CivilDate" => through::<::jiff::civil::Date>(value),
+            "Compose" => through::<types::Compose>(value),
+            "ComposeText" => through::<types::ComposeText>(value),
+            "Composed" => through::<types::Composed>(value),
             "CredentialKind" => through::<types::CredentialKind>(value),
             "Cursor" => through::<types::Cursor>(value),
             "Detection" => through::<types::Detection>(value),
+            "Fallback" => through::<types::Fallback>(value),
             "Features" => through::<types::Features>(value),
             "GitRemote" => through::<types::GitRemote>(value),
             "Known" => through::<types::Known>(value),
@@ -865,18 +1219,28 @@ pub fn round_trip(
             "ObjectKind" => through::<types::ObjectKind>(value),
             "Origin" => through::<types::Origin>(value),
             "Outcome" => through::<types::Outcome>(value),
+            "Parse" => through::<types::Parse>(value),
+            "Parsed" => through::<types::Parsed>(value),
             "Presentation" => through::<types::Presentation>(value),
             "Probe" => through::<types::Probe>(value),
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),
+            "Rendering" => through::<types::Rendering>(value),
             "ReplicaKey" => through::<types::ReplicaKey>(value),
             "ReplicaObject" => through::<types::ReplicaObject>(value),
             "ReplicaRepository" => through::<types::ReplicaRepository>(value),
             "ReplicaSettings" => through::<types::ReplicaSettings>(value),
             "Repository" => through::<types::Repository>(value),
             "RepositoryPath" => through::<types::RepositoryPath>(value),
+            "ResolvedSpan" => through::<types::ResolvedSpan>(value),
             "Role" => through::<types::Role>(value),
             "Side" => through::<types::Side>(value),
+            "SourceText" => through::<types::SourceText>(value),
+            "Span" => through::<types::Span>(value),
             "Swept" => through::<types::Swept>(value),
+            "Syntax" => through::<types::Syntax>(value),
+            "Target" => through::<types::Target>(value),
+            "Technique" => through::<types::Technique>(value),
+            "TextKind" => through::<types::TextKind>(value),
             "Timestamp" => through::<::jiff::Timestamp>(value),
             "Unreadable" => through::<types::Unreadable>(value),
             "Visibility" => through::<types::Visibility>(value),
