@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use strait_engine::clock::SystemClock;
 use strait_engine::config::Config;
 use strait_engine::paths::Environment;
 use strait_engine::{DataDir, Error, Registry};
@@ -105,7 +106,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
                 .ok_or_else(|| Error::Config("no data directory: pass --data-dir".into()))?;
             let config = Config::load(&config_file)?;
             let data = DataDir::open(&data_dir)?;
-            let report = strait_engine::run_once(&config, &data, &registry()).await?;
+            let report = strait_engine::run_once(&config, &data, &registry(), &SystemClock).await?;
             tracing::info!(
                 repositories = report.repositories,
                 provisioned = report.provisioned,

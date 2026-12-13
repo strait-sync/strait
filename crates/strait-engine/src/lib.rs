@@ -7,6 +7,7 @@
 //! sweeps the repositories the source owns, provisions a replica for each repository with
 //! none, and replicates branches and tags.
 
+pub mod clock;
 pub mod config;
 mod data_dir;
 mod git;
