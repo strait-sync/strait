@@ -23,7 +23,7 @@ mod store;
 pub mod sync_log;
 
 pub use data_dir::DataDir;
-pub use error::{ConnectorError, Error, GitError, Operation};
+pub use error::{ConfiguredNamespace, ConnectorError, Error, GitError, NamespaceError, Operation};
 pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};
 pub use replicate::{Report, run_once};

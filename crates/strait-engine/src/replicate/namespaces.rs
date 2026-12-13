@@ -4,12 +4,12 @@
 //! The namespaces of a sync, probed before anything is read or written, and the rules a
 //! probe's answer must meet (GH-9, FJ-6, ADR 0017).
 
-use strait_sdk::protocol::{Namespace, NamespaceKind, Probe, ProbedNamespace, Side};
+use strait_sdk::protocol::{NamespaceKind, Probe, ProbedNamespace};
 
 use super::{Connected, Run};
-use crate::Error;
 use crate::pacing::budget::Account;
 use crate::store::{ConfigStore, NamespaceOf};
+use crate::{ConfiguredNamespace, Error, NamespaceError};
 
 impl Run<'_> {
     /// Probes a namespace with its credential and applies the rules (GH-9, FJ-6): it must
@@ -18,13 +18,13 @@ impl Run<'_> {
     pub(super) async fn probe(
         &mut self,
         connected: &Connected,
-        named: &Named<'_>,
+        named: &ConfiguredNamespace,
         of: NamespaceOf,
     ) -> Result<(ProbedNamespace, Limits), Error> {
-        let probed = connected.connector.probe(named.namespace).await;
-        let probe = self
-            .settle(connected, probed)?
-            .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
+        let probed = connected.connector.probe(&named.namespace).await;
+        let probe = self.settle(connected, probed)?.map_err(|outcome| {
+            Error::Namespace(NamespaceError::NotProbed(named.clone(), outcome))
+        })?;
         // Credentials of one account share its budgets (ENG-1). Every credential kind so
         // far is a user's token; an App installation will bind as an installation.
         self.pacing.budgets().bind(
@@ -37,30 +37,9 @@ impl Run<'_> {
             title: probe.title_limit.map(|limit| limit.get()),
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
-        self.store.record_namespace(&of, named.namespace, &probed)?;
+        self.store
+            .record_namespace(&of, &named.namespace, &probed)?;
         Ok((probed, limits))
-    }
-}
-
-/// A namespace of a sync, by the configuration key that names it.
-pub(super) struct Named<'a> {
-    pub(super) side: Side,
-    /// `syncs.<key>.source` or `syncs.<key>.destinations.<key>`.
-    pub(super) path: &'a str,
-    pub(super) namespace: &'a Namespace,
-}
-
-/// The namespace as a process log may name it: by its configuration key, and by its login
-/// only for an organization. A user's login identifies a person, and a log line never
-/// carries one (ADR 0016).
-impl std::fmt::Display for Named<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.namespace.kind {
-            NamespaceKind::Organization => {
-                write!(f, "{} (org {:?})", self.path, self.namespace.login)
-            }
-            NamespaceKind::User => write!(f, "{} (user)", self.path),
-        }
     }
 }
 
@@ -70,44 +49,28 @@ impl std::fmt::Display for Named<'_> {
 /// user's credential and a personal destination written only with its owner's, a site
 /// administrator's refused too (ADR 0017). An account is named by its id, never its login.
 fn check_probe(
-    named: &Named<'_>,
+    named: &ConfiguredNamespace,
     credential: &str,
     probe: Probe,
 ) -> Result<ProbedNamespace, Error> {
     let kind = named.namespace.kind;
     let Some(namespace) = probe.namespace else {
-        return Err(Error::Namespace(format!(
-            "{named} doesn't resolve; nothing was changed"
-        )));
+        return Err(Error::Namespace(NamespaceError::Unresolved(named.clone())));
     };
     if namespace.kind != kind {
-        return Err(Error::Namespace(format!(
-            "{}: {} names {}, not {}: name it with {}",
-            named.path,
-            kind.config_key(),
-            with_article(namespace.kind),
-            with_article(kind),
-            namespace.kind.config_key(),
-        )));
+        return Err(Error::Namespace(NamespaceError::OtherKind {
+            at: named.clone(),
+            found: namespace.kind,
+        }));
     }
     if kind == NamespaceKind::User && probe.account.id != namespace.id {
-        let rule = match named.side {
-            Side::Source => "is read only with that user's own credential",
-            Side::Destination => "is written only with its owner's own credential",
-        };
-        return Err(Error::Namespace(format!(
-            "{named} {rule}, and credentials.{credential} is another account (id {})",
-            probe.account.id
-        )));
+        return Err(Error::Namespace(NamespaceError::OtherAccount {
+            at: named.clone(),
+            credential: credential.to_string(),
+            account: probe.account.id,
+        }));
     }
     Ok(namespace)
-}
-
-fn with_article(kind: NamespaceKind) -> &'static str {
-    match kind {
-        NamespaceKind::Organization => "an organization",
-        NamespaceKind::User => "a user",
-    }
 }
 
 /// What a destination's probe reports it takes.
@@ -118,6 +81,8 @@ pub(crate) struct Limits {
 
 #[cfg(test)]
 mod tests {
+    use strait_sdk::protocol::{Namespace, Side};
+
     use super::*;
 
     fn probe(account: u64, namespace: Option<(NamespaceKind, u64)>) -> Probe {
@@ -144,15 +109,15 @@ mod tests {
         }
     }
 
-    fn named<'a>(side: Side, namespace: &'a Namespace) -> Named<'a> {
+    fn named(side: Side, namespace: &Namespace) -> ConfiguredNamespace {
         let path = match side {
             Side::Source => "syncs.main.source",
             Side::Destination => "syncs.main.destinations.home",
         };
-        Named {
+        ConfiguredNamespace {
             side,
-            path,
-            namespace,
+            key: path.to_string(),
+            namespace: namespace.clone(),
         }
     }
 

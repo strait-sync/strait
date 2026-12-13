@@ -18,7 +18,6 @@ pub(crate) mod repositories;
 
 pub(crate) use connect::{Connected, Destination};
 use issues::IssuesRead;
-use namespaces::Named;
 
 use std::path::PathBuf;
 
@@ -36,7 +35,7 @@ use crate::store::{
     ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
-use crate::{ConnectorError, DataDir, Error, Operation};
+use crate::{ConfiguredNamespace, ConnectorError, DataDir, Error, NamespaceError, Operation};
 
 /// What one run did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -194,11 +193,10 @@ impl Run<'_> {
         // that doesn't answer, or is refused, fails the sync and changes nothing.
         let source = self.connect(&sync.source.credential)?;
         let namespace = sync.source.namespace();
-        let source_path = format!("syncs.{key}.source");
-        let named = Named {
+        let named = ConfiguredNamespace {
             side: Side::Source,
-            path: &source_path,
-            namespace: &namespace,
+            key: format!("syncs.{key}.source"),
+            namespace: namespace.clone(),
         };
         let (probed, _) = self
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))
@@ -206,11 +204,10 @@ impl Run<'_> {
         let mut destinations = Vec::new();
         for name in sync.destinations.keys() {
             let mut destination = self.destination(key, name)?;
-            let path = format!("syncs.{key}.destinations.{name}");
-            let destination_named = Named {
+            let destination_named = ConfiguredNamespace {
                 side: Side::Destination,
-                path: &path,
-                namespace: &destination.namespace,
+                key: format!("syncs.{key}.destinations.{name}"),
+                namespace: destination.namespace.clone(),
             };
             let (_, limits) = self
                 .probe(
@@ -240,16 +237,11 @@ impl Run<'_> {
             .settle(&source, detected)?
             .map_err(|outcome| match outcome {
                 // Never read as every repository vanished (ENG-91).
-                Outcome::NotFound => {
-                    Error::Namespace(format!("{named} no longer resolves; nothing was changed"))
-                }
+                Outcome::NotFound => Error::Namespace(NamespaceError::Vanished(named.clone())),
                 outcome => outcome_error(Operation::Detect, outcome),
             })?;
         if detection.namespace_id != probed.id {
-            return Err(Error::Namespace(format!(
-                "{named} answered the sweep as another namespace than the probe's; nothing was \
-                 changed"
-            )));
+            return Err(Error::Namespace(NamespaceError::SweptAnother(named)));
         }
         self.report.repositories += detection.repositories.len();
 

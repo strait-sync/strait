@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use strait_sdk::protocol::Outcome;
+use strait_sdk::protocol::{Namespace, NamespaceKind, Outcome, Side};
 
 use crate::address::AddressError;
 
@@ -32,7 +32,7 @@ pub enum Error {
     Connector(#[from] ConnectorError),
     /// A namespace a probe refused, or found no longer there: the sync changes nothing.
     #[error("{0}")]
-    Namespace(String),
+    Namespace(#[from] NamespaceError),
     #[error("git: {0}")]
     Git(#[from] GitError),
     #[error("{context}: {source}")]
@@ -123,5 +123,109 @@ impl fmt::Display for Operation {
             Operation::UrlOf => "url_of",
             Operation::GitRemote => "git_remote",
         })
+    }
+}
+
+/// A namespace of a sync that a probe or a sweep refused, or found no longer there: the
+/// sync changes nothing (GH-9, FJ-6, ADR 0017).
+#[derive(Debug)]
+pub enum NamespaceError {
+    /// The probe didn't answer.
+    NotProbed(ConfiguredNamespace, Outcome),
+    /// The probe found no namespace by the configured login.
+    Unresolved(ConfiguredNamespace),
+    /// The sweep found the namespace gone, which is never read as every repository having
+    /// vanished (ENG-91).
+    Vanished(ConfiguredNamespace),
+    /// The sweep answered as another namespace than the one the probe found.
+    SweptAnother(ConfiguredNamespace),
+    /// The configured login names a namespace of the other kind.
+    OtherKind {
+        at: ConfiguredNamespace,
+        found: NamespaceKind,
+    },
+    /// A personal namespace reached with another account's credential, a site
+    /// administrator's included. The account is named by its id, never its login.
+    OtherAccount {
+        at: ConfiguredNamespace,
+        credential: String,
+        account: u64,
+    },
+}
+
+impl fmt::Display for NamespaceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NamespaceError::NotProbed(at, outcome) => write!(f, "{at} wasn't probed: {outcome}"),
+            NamespaceError::Unresolved(at) => {
+                write!(f, "{at} doesn't resolve; nothing was changed")
+            }
+            NamespaceError::Vanished(at) => {
+                write!(f, "{at} no longer resolves; nothing was changed")
+            }
+            NamespaceError::SweptAnother(at) => write!(
+                f,
+                "{at} answered the sweep as another namespace than the probe's; nothing was \
+                 changed"
+            ),
+            NamespaceError::OtherKind { at, found } => {
+                let kind = at.namespace.kind;
+                write!(
+                    f,
+                    "{}: {} names {}, not {}: name it with {}",
+                    at.key,
+                    kind.config_key(),
+                    with_article(*found),
+                    with_article(kind),
+                    found.config_key(),
+                )
+            }
+            NamespaceError::OtherAccount {
+                at,
+                credential,
+                account,
+            } => {
+                let rule = match at.side {
+                    Side::Source => "is read only with that user's own credential",
+                    Side::Destination => "is written only with its owner's own credential",
+                };
+                write!(
+                    f,
+                    "{at} {rule}, and credentials.{credential} is another account (id {account})"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for NamespaceError {}
+
+fn with_article(kind: NamespaceKind) -> &'static str {
+    match kind {
+        NamespaceKind::Organization => "an organization",
+        NamespaceKind::User => "a user",
+    }
+}
+
+/// A namespace of a sync, by the configuration key that names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredNamespace {
+    pub side: Side,
+    /// `syncs.<key>.source` or `syncs.<key>.destinations.<key>`.
+    pub key: String,
+    pub namespace: Namespace,
+}
+
+/// The namespace as a process log may name it: by its configuration key, and by its login
+/// only for an organization. A user's login identifies a person, and a log line never
+/// carries one (ADR 0016).
+impl fmt::Display for ConfiguredNamespace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.namespace.kind {
+            NamespaceKind::Organization => {
+                write!(f, "{} (org {:?})", self.key, self.namespace.login)
+            }
+            NamespaceKind::User => write!(f, "{} (user)", self.key),
+        }
     }
 }
