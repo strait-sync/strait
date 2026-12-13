@@ -16,6 +16,7 @@ async-trait.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true
 http.workspace = true
+jiff.workspace = true
 mime.workspace = true
 strait-schema.workspace = true
 thiserror.workspace = true

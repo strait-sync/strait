@@ -1,17 +1,26 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Where the engine reads the time. Every interval the engine keeps, such as the daily
-//! listing of a repository's refs (GIT-6), is measured on a [`Clock`]: the system's in a
+//! Where the engine reads the time, and waits. Every interval the engine keeps, such as the
+//! daily listing of a repository's refs (GIT-6), is measured on a [`Clock`], and every wait,
+//! for a budget's window or an origin's backoff, is a sleep on it: the system's clock in a
 //! deployment, a [`FakeClock`] in the tests, which never wait on the wall clock.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
 
+/// A sleep on a [`Clock`].
+pub type Sleep<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
 /// The time, as the engine reads it.
 pub trait Clock: Send + Sync {
     fn now(&self) -> Timestamp;
+
+    /// Waits until `at`; returns at once when it has passed.
+    fn sleep_until(&self, at: Timestamp) -> Sleep<'_>;
 }
 
 /// The system's clock.
@@ -22,9 +31,19 @@ impl Clock for SystemClock {
     fn now(&self) -> Timestamp {
         Timestamp::now()
     }
+
+    fn sleep_until(&self, at: Timestamp) -> Sleep<'_> {
+        Box::pin(async move {
+            let left = at.duration_since(Timestamp::now());
+            if let Ok(left) = std::time::Duration::try_from(left) {
+                tokio::time::sleep(left).await;
+            }
+        })
+    }
 }
 
-/// A clock that moves only when told to. Clones share one time.
+/// A clock that moves only when told to, or when something sleeps on it: a sleep moves it
+/// straight to the time slept until. Clones share one time.
 #[derive(Debug, Clone)]
 pub struct FakeClock(Arc<Mutex<Timestamp>>);
 
@@ -47,6 +66,14 @@ impl Clock for FakeClock {
     fn now(&self) -> Timestamp {
         *self.0.lock().unwrap()
     }
+
+    fn sleep_until(&self, at: Timestamp) -> Sleep<'_> {
+        let mut now = self.0.lock().unwrap();
+        if at > *now {
+            *now = at;
+        }
+        Box::pin(std::future::ready(()))
+    }
 }
 
 #[cfg(test)]
@@ -65,5 +92,16 @@ mod tests {
             shared.now(),
             Timestamp::from_second(1_000 + 86_400).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn a_sleep_on_a_fake_clock_moves_it_to_the_time_slept_until_and_never_back() {
+        let start = Timestamp::from_second(1_000).unwrap();
+        let clock = FakeClock::at(start);
+        let later = Timestamp::from_second(1_030).unwrap();
+        clock.sleep_until(later).await;
+        assert_eq!(clock.now(), later);
+        clock.sleep_until(start).await;
+        assert_eq!(clock.now(), later, "a time already passed doesn't move it");
     }
 }

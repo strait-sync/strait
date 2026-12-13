@@ -8,6 +8,7 @@
 //! and counts every request; the connector builds requests and reads responses.
 
 mod client;
+mod cost;
 mod cursor;
 mod endpoints;
 mod graphql;
@@ -24,7 +25,7 @@ use strait_sdk::protocol::{
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
-pub use client::{GRAPHQL, REST};
+pub use client::{GIT, GRAPHQL, REST, SEARCH};
 
 use endpoints::Endpoints;
 
@@ -40,7 +41,10 @@ pub fn manifest() -> Manifest {
             name: "github-pat".to_string(),
             presentation: Presentation::Bearer,
         }],
-        buckets: vec![REST.0.to_string(), GRAPHQL.0.to_string()],
+        buckets: [REST, GRAPHQL, SEARCH, GIT]
+            .iter()
+            .map(|bucket| bucket.0.to_string())
+            .collect(),
     }
 }
 

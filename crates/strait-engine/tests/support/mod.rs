@@ -12,6 +12,7 @@ use std::sync::Arc;
 use jiff::{SignedDuration, Timestamp};
 use strait_engine::clock::{Clock, FakeClock};
 use strait_engine::config::Config;
+use strait_engine::pacing::Pacing;
 use strait_engine::sync_log::{Logged, SyncLog};
 use strait_engine::{DataDir, Registry, Report, purge, run_once};
 use strait_fake_forge::{FakeForge, Forge};
@@ -29,6 +30,9 @@ pub struct World {
     pub source: Forge,
     pub destination: Forge,
     pub clock: FakeClock,
+    /// What paces the engine's requests, held across runs as a daemon holds it, its
+    /// backoffs at their ceiling.
+    pub pacing: Pacing,
     pub config: Config,
     /// The data directory, open for the world's life: its writer lock is taken once. A lock
     /// released and taken again at once may still be held by a child process another test
@@ -122,13 +126,14 @@ impl World {
             dir: root,
             source,
             destination,
+            pacing: Pacing::with_jitter(Arc::new(clock.clone()), Arc::new(|ceiling| ceiling)),
             clock,
             config,
         }
     }
 
     pub async fn run_once(&self) -> Report {
-        run_once(&self.config, &self.data, &registry(), &self.clock)
+        run_once(&self.config, &self.data, &registry(), &self.pacing)
             .await
             .unwrap()
     }
@@ -143,7 +148,7 @@ impl World {
             &self.config,
             &self.data,
             &registry(),
-            &self.clock,
+            &self.pacing,
             address,
             selector,
         )
@@ -152,7 +157,7 @@ impl World {
 
     /// Deletes what a plan lists.
     pub async fn purge(&self, plan: &purge::Plan) -> purge::Purged {
-        purge::purge(&self.config, &self.data, &registry(), &self.clock, plan)
+        purge::purge(&self.config, &self.data, &registry(), &self.pacing, plan)
             .await
             .unwrap()
     }

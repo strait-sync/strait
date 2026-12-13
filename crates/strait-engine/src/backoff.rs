@@ -1,0 +1,262 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The backoff of each instance origin (ENG-13, ADR 0015).
+//!
+//! A transient outcome, `unavailable` or `rate_limited`, backs off the origin it came from,
+//! sources included: two destinations on one forge fail together, and so do a source and a
+//! destination on one instance. The wait is the response's `Retry-After` when it has one,
+//! otherwise exponential from 30 seconds to a 30-minute cap with full jitter. A success
+//! resets it. The start of the current run of failures outlives a restart, in the sync
+//! state; the current delay stays in memory.
+
+use std::collections::BTreeMap;
+use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use jiff::{SignedDuration, Timestamp};
+
+/// An instance's backoff schedule: `[instances.<id>.backoff]`, `initial` and `max` (CLI-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    pub initial: SignedDuration,
+    pub max: SignedDuration,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Schedule {
+            initial: SignedDuration::from_secs(30),
+            max: SignedDuration::from_mins(30),
+        }
+    }
+}
+
+impl Schedule {
+    /// The longest wait after `failures` consecutive failures: `initial`, doubling with
+    /// each, never past `max`.
+    pub fn ceiling(&self, failures: u32) -> SignedDuration {
+        let mut ceiling = self.initial;
+        for _ in 1..failures {
+            if ceiling >= self.max {
+                break;
+            }
+            ceiling = ceiling.saturating_mul(2);
+        }
+        ceiling.min(self.max)
+    }
+}
+
+/// What a wait is drawn from, given its ceiling: a uniform draw in `[0, ceiling]`, full
+/// jitter, in a deployment.
+pub type Jitter = Arc<dyn Fn(SignedDuration) -> SignedDuration + Send + Sync>;
+
+/// Full jitter: a uniform draw in `[0, ceiling]`.
+pub fn full_jitter() -> Jitter {
+    let draws = AtomicU64::new(0);
+    let state = std::hash::RandomState::new();
+    Arc::new(move |ceiling: SignedDuration| {
+        let draw = state.hash_one(draws.fetch_add(1, Ordering::Relaxed));
+        let nanos = u128::try_from(ceiling.as_nanos()).unwrap_or(0);
+        let picked = (nanos * u128::from(draw)) >> 64;
+        SignedDuration::from_nanos(i128::try_from(picked).unwrap_or(0) as i64)
+    })
+}
+
+/// One origin's current run of failures.
+#[derive(Debug, Clone)]
+struct Failing {
+    /// Consecutive failures in this process; `0` for a run restored from the state.
+    failures: u32,
+    /// When the run started, kept across restarts.
+    since: Timestamp,
+    /// Nothing is sent to the origin before this.
+    until: Option<Timestamp>,
+}
+
+/// Every instance origin's backoff. Origins are keyed by their ASCII serialization.
+pub(crate) struct Backoff {
+    origins: Mutex<BTreeMap<String, Failing>>,
+    jitter: Jitter,
+}
+
+impl Backoff {
+    pub(crate) fn new(jitter: Jitter) -> Self {
+        Backoff {
+            origins: Mutex::default(),
+            jitter,
+        }
+    }
+
+    /// When the origin may be sent to again, if it is backing off.
+    pub(crate) fn until(&self, origin: &str) -> Option<Timestamp> {
+        self.origins.lock().unwrap().get(origin)?.until
+    }
+
+    /// Records a transient failure at `now`, and returns when the origin may be sent to
+    /// again: after `retry_after` when the response named it, otherwise after a draw under
+    /// the schedule's ceiling for this many consecutive failures.
+    pub(crate) fn fail(
+        &self,
+        origin: &str,
+        schedule: &Schedule,
+        now: Timestamp,
+        retry_after: Option<SignedDuration>,
+    ) -> Timestamp {
+        let mut origins = self.origins.lock().unwrap();
+        let failing = origins.entry(origin.to_string()).or_insert(Failing {
+            failures: 0,
+            since: now,
+            until: None,
+        });
+        failing.failures = failing.failures.saturating_add(1);
+        let wait = retry_after
+            .unwrap_or_else(|| (self.jitter)(schedule.ceiling(failing.failures)))
+            .max(SignedDuration::ZERO);
+        let until = now.saturating_add(wait).expect("a wait stays in range");
+        failing.until = Some(failing.until.map_or(until, |earlier| earlier.max(until)));
+        until
+    }
+
+    /// A success: the origin's run of failures ends, and its backoff resets.
+    pub(crate) fn succeed(&self, origin: &str) {
+        self.origins.lock().unwrap().remove(origin);
+    }
+
+    /// When each origin's current run of failures started.
+    pub(crate) fn starts(&self) -> BTreeMap<String, Timestamp> {
+        self.origins
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(origin, failing)| (origin.clone(), failing.since))
+            .collect()
+    }
+
+    /// Takes up the runs of failures a previous process recorded, keeping their starts. An
+    /// origin already failing in this process keeps its own run.
+    pub(crate) fn restore(&self, starts: BTreeMap<String, Timestamp>) {
+        let mut origins = self.origins.lock().unwrap();
+        for (origin, since) in starts {
+            origins.entry(origin).or_insert(Failing {
+                failures: 0,
+                since,
+                until: None,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORIGIN: &str = "https://forge.example";
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    /// The whole ceiling, every time: the schedule as it stands, without its jitter.
+    fn no_jitter() -> Jitter {
+        Arc::new(|ceiling| ceiling)
+    }
+
+    #[test]
+    fn the_ceiling_doubles_from_30_seconds_to_a_30_minute_cap() {
+        let schedule = Schedule::default();
+        let ceilings: Vec<_> = (1..=9)
+            .map(|failures| schedule.ceiling(failures).as_secs())
+            .collect();
+        assert_eq!(ceilings, [30, 60, 120, 240, 480, 960, 1_800, 1_800, 1_800]);
+        assert_eq!(schedule.ceiling(u32::MAX).as_secs(), 1_800);
+    }
+
+    #[test]
+    fn consecutive_failures_wait_the_ceiling_and_a_success_resets_it() {
+        let backoff = Backoff::new(no_jitter());
+        let schedule = Schedule::default();
+        let mut now = at(1_000);
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            let until = backoff.fail(ORIGIN, &schedule, now, None);
+            waits.push(until.duration_since(now).as_secs());
+            assert_eq!(backoff.until(ORIGIN), Some(until));
+            now = until;
+        }
+        assert_eq!(waits, [30, 60, 120, 240, 480, 960, 1_800, 1_800]);
+        assert_eq!(
+            backoff.starts()[ORIGIN],
+            at(1_000),
+            "the run's start is kept"
+        );
+
+        backoff.succeed(ORIGIN);
+        assert_eq!(backoff.until(ORIGIN), None);
+        assert!(backoff.starts().is_empty());
+        let until = backoff.fail(ORIGIN, &schedule, now, None);
+        assert_eq!(
+            until.duration_since(now).as_secs(),
+            30,
+            "from 30 seconds again"
+        );
+        assert_eq!(backoff.starts()[ORIGIN], now);
+    }
+
+    #[test]
+    fn retry_after_is_honoured_over_the_schedule() {
+        let backoff = Backoff::new(no_jitter());
+        let until = backoff.fail(
+            ORIGIN,
+            &Schedule::default(),
+            at(1_000),
+            Some(SignedDuration::from_secs(120)),
+        );
+        assert_eq!(until, at(1_120));
+    }
+
+    #[test]
+    fn a_schedule_is_configurable_per_instance() {
+        let backoff = Backoff::new(no_jitter());
+        let schedule = Schedule {
+            initial: SignedDuration::from_secs(5),
+            max: SignedDuration::from_secs(12),
+        };
+        let first = backoff.fail(ORIGIN, &schedule, at(0), None);
+        let second = backoff.fail(ORIGIN, &schedule, first, None);
+        let third = backoff.fail(ORIGIN, &schedule, second, None);
+        assert_eq!((first, second, third), (at(5), at(15), at(27)));
+    }
+
+    #[test]
+    fn origins_back_off_apart() {
+        let backoff = Backoff::new(no_jitter());
+        backoff.fail(ORIGIN, &Schedule::default(), at(0), None);
+        assert_eq!(backoff.until("https://other.example"), None);
+    }
+
+    #[test]
+    fn full_jitter_draws_within_the_ceiling() {
+        let jitter = full_jitter();
+        let ceiling = SignedDuration::from_secs(30);
+        let draws: Vec<_> = (0..200).map(|_| jitter(ceiling)).collect();
+        assert!(
+            draws
+                .iter()
+                .all(|draw| *draw >= SignedDuration::ZERO && *draw <= ceiling)
+        );
+        assert!(draws.iter().any(|draw| *draw != draws[0]), "the draws vary");
+        assert_eq!(jitter(SignedDuration::ZERO), SignedDuration::ZERO);
+    }
+
+    #[test]
+    fn a_restored_run_keeps_its_start_and_waits_for_nothing() {
+        let backoff = Backoff::new(no_jitter());
+        backoff.restore(BTreeMap::from([(ORIGIN.to_string(), at(500))]));
+        assert_eq!(backoff.until(ORIGIN), None);
+        backoff.fail(ORIGIN, &Schedule::default(), at(1_000), None);
+        assert_eq!(backoff.starts()[ORIGIN], at(500));
+        assert_eq!(backoff.until(ORIGIN), Some(at(1_030)));
+    }
+}

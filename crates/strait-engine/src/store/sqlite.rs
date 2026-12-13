@@ -20,7 +20,7 @@ use super::{
 };
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-const MIGRATIONS: [&str; 5] = [V1, V2, V3, V4, V5];
+const MIGRATIONS: [&str; 6] = [V1, V2, V3, V4, V5, V6];
 
 const V1: &str = "
 CREATE TABLE config_instances (
@@ -161,6 +161,14 @@ CREATE TABLE replica_tips (
 const V5: &str = "
 ALTER TABLE objects ADD COLUMN name TEXT;
 CREATE INDEX objects_name ON objects (lower(name));
+";
+
+/// When each instance origin's current run of transient failures started (ST-18, ENG-13).
+const V6: &str = "
+CREATE TABLE origin_failures (
+    origin TEXT PRIMARY KEY,
+    since TEXT NOT NULL
+);
 ";
 
 pub(crate) struct Sqlite {
@@ -760,6 +768,28 @@ impl Store for Sqlite {
         )?;
         Ok(())
     }
+
+    fn failure_starts(&self) -> Result<BTreeMap<String, Timestamp>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT origin, since FROM origin_failures")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, parse_time(row.get(1)?)?))
+        })?;
+        rows.collect()
+    }
+
+    fn record_failure_starts(&mut self, starts: &BTreeMap<String, Timestamp>) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM origin_failures", [])?;
+        for (origin, since) in starts {
+            transaction.execute(
+                "INSERT INTO origin_failures (origin, since) VALUES (?1, ?2)",
+                params![origin, time(*since)],
+            )?;
+        }
+        transaction.commit()
+    }
 }
 
 #[cfg(test)]
@@ -783,6 +813,30 @@ mod tests {
 
     fn open(dir: &tempfile::TempDir) -> Sqlite {
         Sqlite::open(&dir.path().join("state.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn the_starts_of_runs_of_failures_are_kept_as_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        let mut store = Sqlite::open(&path).unwrap();
+        assert!(store.failure_starts().unwrap().is_empty());
+        let starts = BTreeMap::from([
+            (
+                "https://a.example".to_string(),
+                Timestamp::from_second(1_000).unwrap(),
+            ),
+            (
+                "https://b.example:3000".to_string(),
+                Timestamp::from_second(2_000).unwrap(),
+            ),
+        ]);
+        store.record_failure_starts(&starts).unwrap();
+        drop(store);
+        let mut store = Sqlite::open(&path).unwrap();
+        assert_eq!(store.failure_starts().unwrap(), starts, "across a restart");
+        store.record_failure_starts(&BTreeMap::new()).unwrap();
+        assert!(store.failure_starts().unwrap().is_empty());
     }
 
     #[test]

@@ -62,13 +62,14 @@ macro_rules! sweep_query {
       }
     }
   }
+  rateLimit { cost limit remaining resetAt }
 }"#
         )
     };
 }
 
-const ORGANIZATION_QUERY: &str = sweep_query!("organization");
-const USER_QUERY: &str = sweep_query!("user");
+pub(crate) const ORGANIZATION_QUERY: &str = sweep_query!("organization");
+pub(crate) const USER_QUERY: &str = sweep_query!("user");
 
 /// One repository the sweep read.
 #[derive(Debug, Clone, PartialEq, Eq)]

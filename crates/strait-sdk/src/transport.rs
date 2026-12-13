@@ -4,10 +4,14 @@
 //! The engine's transport, as a connector sees it: a tower `Service` over `http` types
 //! (ADR 0003, PROTO-22). The connector builds a request and names its budget bucket; the
 //! engine checks the budget, presents the credential, sets the User-Agent, sends and
-//! counts.
+//! counts. The connector reports what each response says about its cost with [`report`]
+//! (ENG-4).
+
+use std::sync::Arc;
 
 use bytes::Bytes;
 use http::{Request, Response};
+use jiff::Timestamp;
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 
@@ -50,4 +54,91 @@ pub async fn send(
     request: Request<Bytes>,
 ) -> Result<Response<Bytes>, TransportError> {
     service.clone().oneshot(request).await
+}
+
+/// What a response says about its cost, as the connector reads it: that knowledge is the
+/// forge's, in its headers or its body (PROTO-22, ENG-4). Each figure is for the bucket the
+/// request named. The engine trusts each response's own figures, never differences between
+/// them, and its own count of requests stays a floor a report can't lower.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cost {
+    /// What the request cost in the bucket's units, when the response says: GitHub's GraphQL
+    /// points. A request costs at least one.
+    pub spent: Option<u64>,
+    /// The bucket's limit in its current window.
+    pub limit: Option<u64>,
+    /// What is left of it after this request.
+    pub remaining: Option<u64>,
+    /// When the current window resets.
+    pub reset: Option<Timestamp>,
+    /// The forge refused the request under a secondary limit, such as GitHub's `403` with
+    /// its particular message: the request is `rate_limited`.
+    pub secondary_limit: bool,
+}
+
+impl Cost {
+    /// Whether the report says anything.
+    pub fn is_empty(&self) -> bool {
+        *self == Cost::default()
+    }
+}
+
+/// Where a connector reports a response's [`Cost`]: the engine sets one in the extensions of
+/// every response its transport answers.
+#[derive(Clone)]
+pub struct Meter(Arc<dyn Fn(Cost) + Send + Sync>);
+
+impl Meter {
+    /// A meter that hands each report to `record`. The engine makes them.
+    pub fn new(record: impl Fn(Cost) + Send + Sync + 'static) -> Self {
+        Meter(Arc::new(record))
+    }
+
+    pub fn report(&self, cost: Cost) {
+        (self.0)(cost)
+    }
+}
+
+impl std::fmt::Debug for Meter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Meter")
+    }
+}
+
+/// Reports what `response` says about its cost, to the meter the engine set on it. A
+/// response that carries none, such as one a test builds, takes the report nowhere.
+pub fn report<B>(response: &Response<B>, cost: Cost) {
+    if cost.is_empty() {
+        return;
+    }
+    if let Some(meter) = response.extensions().get::<Meter>() {
+        meter.report(cost);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[test]
+    fn a_report_reaches_the_meter_on_the_response_and_an_empty_one_nothing() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = seen.clone();
+        let mut response = Response::new(Bytes::new());
+        response
+            .extensions_mut()
+            .insert(Meter::new(move |cost| recorder.lock().unwrap().push(cost)));
+        let cost = Cost {
+            remaining: Some(4_999),
+            ..Cost::default()
+        };
+        report(&response, cost.clone());
+        report(&response, Cost::default());
+        assert_eq!(*seen.lock().unwrap(), [cost]);
+
+        // No meter: nowhere to go, and no panic.
+        report(&Response::new(Bytes::new()), Cost::default());
+    }
 }

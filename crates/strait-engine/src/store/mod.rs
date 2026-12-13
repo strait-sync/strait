@@ -223,4 +223,10 @@ pub(crate) trait Store {
     fn record_unreadable(&mut self, instance: &str, at: Timestamp) -> Result<()>;
     /// Ends the instance's run of unreadable responses: an operation on it succeeded.
     fn clear_unreadable(&mut self, instance: &str) -> Result<()>;
+
+    /// When each instance origin's current run of transient failures started, by the
+    /// origin's ASCII serialization (ST-18, ENG-13).
+    fn failure_starts(&self) -> Result<BTreeMap<String, Timestamp>>;
+    /// Replaces the recorded starts: an origin left out has no run of failures going on.
+    fn record_failure_starts(&mut self, starts: &BTreeMap<String, Timestamp>) -> Result<()>;
 }

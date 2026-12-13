@@ -50,6 +50,18 @@ pub struct Recorded {
     /// The token the request presented, bearer or basic.
     pub token: Option<String>,
     pub user_agent: Option<String>,
+    /// When the forge received it, on its clock.
+    pub at: Timestamp,
+}
+
+/// What the forge answers an API request with instead of serving it, as a test scripts it
+/// to stand for a forge, or a proxy in front of it, that is limiting or failing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// `429 Too Many Requests`, with `Retry-After` in seconds.
+    RateLimited { retry_after: u64 },
+    /// A `5xx` status.
+    Unavailable(u16),
 }
 
 /// What the forge does with one push to a repository, as a test scripts it to stand for a
@@ -86,6 +98,10 @@ struct ForgeState {
     limits: api::Limits,
     /// What the next pushes to a repository meet, in order.
     push_faults: BTreeMap<(String, String), std::collections::VecDeque<PushFault>>,
+    /// What the next API requests meet, in order.
+    answers: std::collections::VecDeque<Answer>,
+    /// Every request answers `503`, API and Git alike.
+    down: bool,
     requests: Vec<Recorded>,
 }
 
@@ -136,6 +152,8 @@ impl Forge {
                     repositories: BTreeMap::new(),
                     limits: api::Limits::default(),
                     push_faults: BTreeMap::new(),
+                    answers: Default::default(),
+                    down: false,
                     requests: Vec::new(),
                 }),
             }),
@@ -205,6 +223,28 @@ impl Forge {
             .tokens
             .insert(token.to_string(), login.to_string());
         id
+    }
+
+    /// Gives the user `login` another token: both are the same account.
+    pub fn token(&self, login: &str, token: &str) {
+        let mut state = self.state();
+        assert!(
+            state.namespaces.get(login).map(|namespace| namespace.kind)
+                == Some(NamespaceKind::User),
+            "no user {login:?}"
+        );
+        state.tokens.insert(token.to_string(), login.to_string());
+    }
+
+    /// Scripts what the next API requests meet, one answer per request in order; requests
+    /// past the script are served.
+    pub fn answer_api(&self, answers: impl IntoIterator<Item = Answer>) {
+        self.state().answers.extend(answers);
+    }
+
+    /// Takes the forge down, every request answering `503`, or brings it back up.
+    pub fn set_down(&self, down: bool) {
+        self.state().down = down;
     }
 
     fn namespace(&self, login: &str, kind: NamespaceKind) -> u64 {
@@ -465,9 +505,31 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
             .get(http::header::USER_AGENT)
             .and_then(|value| value.to_str().ok())
             .map(str::to_string),
+        at: forge.now(),
     };
-    forge.state().requests.push(recorded);
-    next.run(request).await
+    let api = recorded.path.starts_with("/api/");
+    let answer = {
+        let mut state = forge.state();
+        state.requests.push(recorded);
+        if state.down {
+            Some(Answer::Unavailable(503))
+        } else if api {
+            state.answers.pop_front()
+        } else {
+            None
+        }
+    };
+    match answer {
+        None => next.run(request).await,
+        Some(Answer::RateLimited { retry_after }) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(http::header::RETRY_AFTER, retry_after.to_string())],
+        )
+            .into_response(),
+        Some(Answer::Unavailable(status)) => StatusCode::from_u16(status)
+            .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+            .into_response(),
+    }
 }
 
 /// The account the request's token is, or `401`.

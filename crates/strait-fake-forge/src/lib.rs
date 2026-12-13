@@ -37,16 +37,19 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 #[cfg(feature = "forge")]
-pub use forge::{Forge, PushFault, Recorded};
+pub use forge::{Answer, Forge, PushFault, Recorded};
 
 /// The `kind` of a fake-forge instance.
 pub const KIND: &str = "fake-forge";
 
-/// The fake forge's one budget bucket, its REST API.
+/// The fake forge's API bucket.
 pub const API: Bucket = Bucket("api");
+/// The fake forge's Git over HTTP bucket. The engine runs Git and counts it there, never on
+/// the API's (GIT-7).
+pub const GIT: Bucket = Bucket("git");
 
-/// What the example connector declares it can ever do: both roles, and one credential kind,
-/// a token in the `Authorization` header.
+/// What the example connector declares it can ever do: both roles, one credential kind, a
+/// token in the `Authorization` header, and two buckets, its API's and Git's.
 pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
@@ -55,7 +58,7 @@ pub fn manifest() -> Manifest {
             name: "token".to_string(),
             presentation: Presentation::Bearer,
         }],
-        buckets: vec![API.0.to_string()],
+        buckets: vec![API.0.to_string(), GIT.0.to_string()],
     }
 }
 
@@ -103,7 +106,7 @@ impl FakeForge {
         let response = send(&self.transport, request).await?;
         let status = response.status();
         if !status.is_success() {
-            return Err(outcome_of(status));
+            return Err(outcome_of(status, response.headers()));
         }
         serde_json::from_slice(response.body()).map_err(|error| {
             // Where decoding stopped, never serde's message, which quotes the forge's values.
@@ -309,8 +312,9 @@ impl Connector for FakeForge {
 }
 
 /// The outcome a non-2xx status stands for. A `5xx` never reaches a connector: the engine
-/// assigns it `unavailable`.
-fn outcome_of(status: StatusCode) -> Outcome {
+/// assigns it `unavailable`. A `429` is `rate_limited`, the engine waiting for its
+/// `Retry-After` itself.
+fn outcome_of(status: StatusCode, headers: &http::HeaderMap) -> Outcome {
     match status {
         StatusCode::UNAUTHORIZED => Outcome::NoAccess,
         StatusCode::FORBIDDEN => Outcome::Refused {
@@ -319,7 +323,12 @@ fn outcome_of(status: StatusCode) -> Outcome {
         StatusCode::NOT_FOUND => Outcome::NotFound,
         StatusCode::CONFLICT => Outcome::PathTaken,
         StatusCode::UNPROCESSABLE_ENTITY => Outcome::Validation { field: None },
-        StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited { retry_after: None },
+        StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited {
+            retry_after: headers
+                .get(http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse().ok()),
+        },
         status => Outcome::from(Unreadable::Status {
             status: status.as_u16(),
         }),

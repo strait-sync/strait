@@ -6,9 +6,12 @@
 use http::{HeaderMap, StatusCode};
 use strait_sdk::protocol::{Outcome, Unreadable};
 
+use crate::cost;
+
 /// The outcome a non-success response stands for. A `5xx` never reaches the connector:
-/// the engine assigns it `unavailable` (PROTO-27).
-pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
+/// the engine assigns it `unavailable` (PROTO-27). A secondary-limit hit is a `403` whose
+/// message says so, with or without `Retry-After` (GH-6).
+pub(crate) fn from_response(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> Outcome {
     let retry_after = headers
         .get(http::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
@@ -18,7 +21,9 @@ pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
         .is_some_and(|value| value.as_bytes() == b"0");
     match status {
         StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited { retry_after },
-        StatusCode::FORBIDDEN if retry_after.is_some() || exhausted => {
+        StatusCode::FORBIDDEN
+            if retry_after.is_some() || exhausted || cost::is_secondary_limit(status, body) =>
+        {
             Outcome::RateLimited { retry_after }
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Outcome::NoAccess,

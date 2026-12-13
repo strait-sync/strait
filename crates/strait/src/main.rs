@@ -10,6 +10,7 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use strait_engine::clock::SystemClock;
 use strait_engine::config::Config;
+use strait_engine::pacing::Pacing;
 use strait_engine::paths::Environment;
 use strait_engine::purge::{self, Place, Selector};
 use strait_engine::{DataDir, Error, Registry};
@@ -84,6 +85,11 @@ fn registry() -> Registry {
         Arc::new(strait_fake_forge::FakeForge::new(context))
     });
     registry
+}
+
+/// What paces every request of the process, on the system's clock (ENG-1 to ENG-5, ENG-13).
+fn pacing() -> Pacing {
+    Pacing::new(Arc::new(SystemClock))
 }
 
 fn main() -> ExitCode {
@@ -169,7 +175,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
         }
         Command::Run { once: true } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
-            let report = strait_engine::run_once(&config, &data, &registry(), &SystemClock).await?;
+            let report = strait_engine::run_once(&config, &data, &registry(), &pacing()).await?;
             tracing::info!(
                 repositories = report.repositories,
                 provisioned = report.provisioned,
@@ -201,7 +207,8 @@ async fn refs_purge(
     yes: bool,
 ) -> Result<(), Error> {
     let registry = registry();
-    let plan = purge::plan(config, data, &registry, &SystemClock, address, selector).await?;
+    let pacing = pacing();
+    let plan = purge::plan(config, data, &registry, &pacing, address, selector).await?;
     let repository = &plan.repository;
     if plan.targets.is_empty() {
         println!(
@@ -227,7 +234,7 @@ async fn refs_purge(
     if !yes && !confirm()? {
         return Err(Error::NotConfirmed);
     }
-    let purged = purge::purge(config, data, &registry, &SystemClock, &plan).await?;
+    let purged = purge::purge(config, data, &registry, &pacing, &plan).await?;
     println!("Deleted {} ref(s).", purged.deleted);
     if !purged.kept.is_empty() {
         for target in &purged.kept {
