@@ -14,6 +14,7 @@ use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{Cursor, Namespace, ProbedNamespace, ReplicaKey};
 
 use crate::address::Repository;
+use crate::budget::Saved;
 
 pub(crate) use sqlite::Sqlite;
 
@@ -223,4 +224,16 @@ pub(crate) trait Store {
     fn record_unreadable(&mut self, instance: &str, at: Timestamp) -> Result<()>;
     /// Ends the instance's run of unreadable responses: an operation on it succeeded.
     fn clear_unreadable(&mut self, instance: &str) -> Result<()>;
+
+    /// When each instance origin's current run of transient failures started, by the
+    /// origin's ASCII serialization (ST-18, ENG-13).
+    fn failure_starts(&self) -> Result<BTreeMap<String, Timestamp>>;
+    /// Replaces the recorded starts: an origin left out has no run of failures going on.
+    fn record_failure_starts(&mut self, starts: &BTreeMap<String, Timestamp>) -> Result<()>;
+
+    /// What each budget spent in its current windows, and the account each credential was
+    /// last probed as (ST-18, ENG-1).
+    fn budgets(&self) -> Result<Saved>;
+    /// Replaces what the state holds of the budgets.
+    fn record_budgets(&mut self, saved: &Saved) -> Result<()>;
 }

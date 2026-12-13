@@ -58,13 +58,15 @@ impl Run<'_> {
             return Ok(());
         }
         // The tip's objects are on the replica only: fetched into the cache first.
-        let (remote, auth) = destination
+        let remote = destination
             .connected
-            .git_remote(&replica.key.path, Side::Destination)?;
+            .git_remote(&replica.key.path, Side::Destination)
+            .await?;
         let fetched = self
             .git
-            .fetch_ref(cache, &remote, auth.as_ref(), name, INCOMING_REF)
+            .fetch_ref(cache, &remote.url, remote.auth.as_ref(), name, INCOMING_REF)
             .await?;
+        drop(remote);
         self.git.set_ref(cache, INCOMING_REF, None).await?;
         if fetched != tip {
             return Err(Error::Git(format!(

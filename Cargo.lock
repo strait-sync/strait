@@ -2611,6 +2611,7 @@ dependencies = [
  "bytes",
  "data-encoding",
  "http",
+ "jiff 0.2.46",
  "mime",
  "strait-schema",
  "thiserror",

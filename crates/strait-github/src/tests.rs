@@ -14,7 +14,7 @@ use strait_sdk::protocol::{
     Account, Cursor, Known, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace,
     RepositoryPath, Side, Unreadable,
 };
-use strait_sdk::transport::{Bucket, HttpService, TransportError};
+use strait_sdk::transport::{Bucket, Cost, HttpService, Meter, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
 use tower::util::BoxCloneSyncService;
@@ -30,6 +30,9 @@ const USER_SWEEP: &str = include_str!("../tests/fixtures/user-sweep.json");
 const PROBE_USER: &str = include_str!("../tests/fixtures/probe-user.json");
 const PROBE_ORGANIZATION: &str = include_str!("../tests/fixtures/probe-organization.json");
 const PROBE_UNKNOWN: &str = include_str!("../tests/fixtures/probe-unknown.json");
+const PROBE_WITH_RATE_LIMIT: &str = include_str!("../tests/fixtures/probe-with-rate-limit.json");
+const SECONDARY_LIMIT: &str = include_str!("../tests/fixtures/secondary-limit.json");
+const FORBIDDEN: &str = include_str!("../tests/fixtures/forbidden.json");
 
 fn org(login: &str) -> Namespace {
     Namespace {
@@ -48,22 +51,26 @@ fn user(login: &str) -> Namespace {
 /// A request as the fake transport saw it, with its bucket.
 type Seen = (Request<Bytes>, Option<Bucket>);
 
+/// A cost the connector reported, with the bucket of the request it was for.
+type Reported = (Option<Bucket>, Cost);
+
 /// A request's method, URI, bucket and headers.
 type Summary = (String, String, Option<Bucket>, http::HeaderMap);
 
-/// A fake engine transport: answers scripted responses in order, and records each request
-/// with its bucket.
+/// A fake engine transport: answers scripted responses in order, each with a meter as the
+/// engine sets one, and records each request with its bucket and each cost reported.
 #[derive(Clone, Default)]
 struct Replay {
     responses: Arc<Mutex<VecDeque<Response<Bytes>>>>,
     requests: Arc<Mutex<Vec<Seen>>>,
+    reports: Arc<Mutex<Vec<Reported>>>,
 }
 
 impl Replay {
     fn new(responses: impl IntoIterator<Item = Response<Bytes>>) -> Self {
         Replay {
             responses: Arc::new(Mutex::new(responses.into_iter().collect())),
-            requests: Arc::default(),
+            ..Replay::default()
         }
     }
 
@@ -74,14 +81,23 @@ impl Replay {
             async move {
                 let bucket = request.extensions().get::<Bucket>().copied();
                 replay.requests.lock().unwrap().push((request, bucket));
-                replay
+                let mut response = replay
                     .responses
                     .lock()
                     .unwrap()
                     .pop_front()
-                    .ok_or(TransportError::Unavailable)
+                    .ok_or(TransportError::Unavailable)?;
+                let reports = replay.reports.clone();
+                response.extensions_mut().insert(Meter::new(move |cost| {
+                    reports.lock().unwrap().push((bucket, cost));
+                }));
+                Ok(response)
             }
         }))
+    }
+
+    fn reports(&self) -> Vec<Reported> {
+        self.reports.lock().unwrap().clone()
     }
 
     fn requests(&self) -> Vec<Summary> {
@@ -423,7 +439,7 @@ async fn relative_requests_resolve_under_an_api_root_with_a_path() {
 fn the_manifest_names_its_buckets_and_the_pat() {
     let manifest = manifest();
     assert_eq!(manifest.id, "github");
-    assert_eq!(manifest.buckets, ["rest", "graphql"]);
+    assert_eq!(manifest.buckets, ["rest", "graphql", "search", "git"]);
     assert_eq!(
         manifest.credential_kind("github-pat").unwrap().presentation,
         Presentation::Bearer
@@ -581,4 +597,108 @@ async fn a_login_that_resolves_to_nothing_probes_as_no_namespace() {
         .unwrap();
     assert_eq!(probe.namespace, None);
     assert_eq!(probe.account.login, "ada");
+}
+
+/// GH-A3 (part): the REST rate-limit headers are reported for the request's bucket.
+#[tokio::test]
+async fn the_rest_rate_limit_headers_are_reported() {
+    let page = |resource: &str| {
+        Response::builder()
+            .header("x-ratelimit-limit", "5000")
+            .header("x-ratelimit-remaining", "4321")
+            .header("x-ratelimit-used", "679")
+            .header("x-ratelimit-reset", "1781003600")
+            .header("x-ratelimit-resource", resource)
+            .body(Bytes::from(ORG_REPOS))
+            .unwrap()
+    };
+    let replay = Replay::new([page("core"), page("search")]);
+    let github = connector(&replay, "https://github.com");
+    for _ in 0..2 {
+        github
+            .client
+            .octocrab
+            .orgs("acme")
+            .list_repos()
+            .send()
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        replay.reports(),
+        [(
+            Some(REST),
+            Cost {
+                limit: Some(5_000),
+                remaining: Some(4_321),
+                reset: Some(jiff::Timestamp::from_second(1_781_003_600).unwrap()),
+                ..Cost::default()
+            }
+        )],
+        "figures for another resource than the bucket's aren't the bucket's"
+    );
+}
+
+/// GH-A3 (part): a GraphQL answer's cost and remaining, from its body, are reported; every
+/// query asks for them.
+#[tokio::test]
+async fn the_graphql_cost_in_the_body_is_reported() {
+    let replay = Replay::new([ok(PROBE_WITH_RATE_LIMIT)]);
+    let github = connector(&replay, "https://github.com");
+    github.probe(&user("ada")).await.unwrap();
+    assert_eq!(
+        replay.reports(),
+        [(
+            Some(GRAPHQL),
+            Cost {
+                spent: Some(1),
+                limit: Some(5_000),
+                remaining: Some(4_987),
+                reset: Some("2026-12-13T18:30:00Z".parse().unwrap()),
+                secondary_limit: false,
+            }
+        )]
+    );
+    for query in [probe::QUERY, sweep::ORGANIZATION_QUERY, sweep::USER_QUERY] {
+        assert!(
+            query.contains("rateLimit { cost limit remaining resetAt }"),
+            "{query}"
+        );
+    }
+}
+
+/// GH-A3 (part): a secondary-limit `403` is `rate_limited` and reported as a secondary-limit
+/// hit; another `403` is neither.
+#[tokio::test]
+async fn a_secondary_limit_403_is_rate_limited_and_reported() {
+    let forbidden = |body: &str| {
+        Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .header("content-type", "application/json")
+            .body(Bytes::from(body.to_string()))
+            .unwrap()
+    };
+    let replay = Replay::new([forbidden(SECONDARY_LIMIT), forbidden(FORBIDDEN)]);
+    let github = connector(&replay, "https://github.com");
+
+    let outcome = github
+        .detect(&org("acme"), None, &Known::default())
+        .await
+        .unwrap_err();
+    assert_eq!(outcome, Outcome::RateLimited { retry_after: None });
+    let outcome = github
+        .detect(&org("acme"), None, &Known::default())
+        .await
+        .unwrap_err();
+    assert_eq!(outcome, Outcome::NoAccess);
+    assert_eq!(
+        replay.reports(),
+        [(
+            Some(GRAPHQL),
+            Cost {
+                secondary_limit: true,
+                ..Cost::default()
+            }
+        )]
+    );
 }

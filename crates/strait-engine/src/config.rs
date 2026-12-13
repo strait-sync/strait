@@ -3,9 +3,9 @@
 
 //! The configuration file: one TOML file, the deployment's only declarative input (CLI-1).
 //!
-//! The keys of this first tracer only: instances, credentials, and syncs with one source and
-//! their destinations, each a namespace named with `org` or `user` (ADR 0017). Secrets are
-//! referenced, never inline: an unknown key, an inline `token` among them, is refused.
+//! The keys so far: instances with every key of CLI-6, credentials, and syncs with one source
+//! and their destinations, each a namespace named with `org` or `user` (ADR 0017). Secrets
+//! are referenced, never inline: an unknown key, an inline `token` among them, is refused.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,12 +16,18 @@ use strait_sdk::protocol::{Namespace, NamespaceKind};
 use url::Url;
 
 use crate::Error;
+use crate::backoff::Schedule;
+use crate::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
 use crate::secret::Secret;
 
 /// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).
 const GITLAB: &str = "gitlab";
+/// The `kind` of a Forgejo instance, which sends no rate-limit headers (FJ-4).
+const FORGEJO: &str = "forgejo";
+/// The `kind` of a GitHub instance, which recommends at most 15 Git reads a second (GIT-7).
+const GITHUB: &str = "github";
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Where the bare caches live, `<data dir>/git` by default (GIT-4).
@@ -34,8 +40,8 @@ pub struct Config {
     pub syncs: BTreeMap<String, Sync>,
 }
 
-/// A forge instance, keyed by its instance id.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// A forge instance, keyed by its instance id (CLI-6). A key left out takes its default.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
     pub kind: String,
@@ -44,6 +50,65 @@ pub struct Instance {
     /// three for `https://github.com`, the origin of `url` otherwise (CLI-6).
     #[serde(default)]
     pub origins: Vec<String>,
+    /// Whether the instance tolerates repeated full listings: by default not on GitLab.com
+    /// and Codeberg, and so everywhere else (ENG-11). See [`Instance::repeated_listings`].
+    pub repeated_listings: Option<bool>,
+    /// The share of every window never spent, `0.2` by default (ENG-3).
+    #[serde(default, deserialize_with = "reserve")]
+    pub reserve: Reserve,
+    /// Budgets per bucket, over what the forge's headers say (ENG-2, FJ-4). See
+    /// [`Instance::bucket`].
+    #[serde(default)]
+    pub budgets: BTreeMap<String, BucketKeys>,
+    /// The backoff of the instance's origins, `30s` doubling to `30m` by default (ENG-13).
+    #[serde(default)]
+    pub backoff: BackoffKeys,
+    /// Where neutralisation is proven: none by default, so no scratch proofs (NEU-19).
+    pub scratch_namespace: Option<String>,
+    /// A plugin's own settings (PROTO-16): empty by default.
+    #[serde(default)]
+    pub settings: toml::Table,
+}
+
+/// `[instances.<id>.budgets.<bucket>]`: a key left out takes the bucket's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BucketKeys {
+    pub windows: Option<Vec<WindowKeys>>,
+    pub serial: Option<bool>,
+}
+
+/// One window, `{ limit, period }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowKeys {
+    pub limit: u64,
+    #[serde(deserialize_with = "duration")]
+    pub period: SignedDuration,
+}
+
+/// `[instances.<id>.backoff]`: a key left out takes its default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackoffKeys {
+    #[serde(default, deserialize_with = "some_duration")]
+    pub initial: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub max: Option<SignedDuration>,
+}
+
+fn reserve<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Reserve, D::Error> {
+    Reserve::new(f64::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
+fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<SignedDuration, D::Error> {
+    parse_duration(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
+fn some_duration<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SignedDuration>, D::Error> {
+    duration(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -248,6 +313,23 @@ impl Config {
             instance
                 .origins()
                 .map_err(|error| Error::Config(format!("instances.{key}.origins: {error}")))?;
+            for (bucket, keys) in &instance.budgets {
+                for window in keys.windows.iter().flatten() {
+                    if window.limit == 0 || window.period <= SignedDuration::ZERO {
+                        return Err(Error::Config(format!(
+                            "instances.{key}.budgets.{bucket}: a window takes a limit of at \
+                             least 1 and a period longer than 0"
+                        )));
+                    }
+                }
+            }
+            let schedule = instance.backoff();
+            if schedule.initial <= SignedDuration::ZERO || schedule.max < schedule.initial {
+                return Err(Error::Config(format!(
+                    "instances.{key}.backoff: initial must be longer than 0, and max no \
+                     shorter than initial"
+                )));
+            }
         }
         for (key, sync) in &self.syncs {
             let credentials =
@@ -350,6 +432,78 @@ impl Instance {
                     .map_err(|error| format!("{origin:?}: {error}"))
             })
             .collect()
+    }
+}
+
+impl Instance {
+    /// Whether the instance tolerates repeated full listings: as configured, otherwise not
+    /// on GitLab.com and Codeberg, and so on every other host (CLI-6, CLI-10).
+    pub fn repeated_listings(&self) -> bool {
+        self.repeated_listings
+            .unwrap_or_else(|| !matches!(self.url.host_str(), Some("gitlab.com" | "codeberg.org")))
+    }
+
+    /// How a bucket is budgeted beyond the forge's headers: as configured, otherwise its
+    /// default. Forgejo sends no headers: its `api` gets 5,000 requests an hour, serial, and
+    /// its `git` no limit until one is set (FJ-4). GitHub's `git` sends none either: it gets
+    /// GitHub's recommended 15 Git reads a second, so that it holds even with Git commands
+    /// in parallel (GIT-7). Every other bucket's limits come from the forge's headers
+    /// (ENG-2).
+    pub fn bucket(&self, name: &str) -> BucketLimits {
+        let default = match (self.kind.as_str(), name) {
+            (FORGEJO, "api") => BucketLimits {
+                windows: vec![Window {
+                    limit: 5_000,
+                    period: SignedDuration::from_hours(1),
+                }],
+                serial: true,
+            },
+            (GITHUB, "git") => BucketLimits {
+                windows: vec![Window {
+                    limit: 15,
+                    period: SignedDuration::from_secs(1),
+                }],
+                serial: false,
+            },
+            _ => BucketLimits::default(),
+        };
+        let Some(keys) = self.budgets.get(name) else {
+            return default;
+        };
+        BucketLimits {
+            windows: match &keys.windows {
+                Some(windows) => windows
+                    .iter()
+                    .map(|window| Window {
+                        limit: window.limit,
+                        period: window.period,
+                    })
+                    .collect(),
+                None => default.windows,
+            },
+            serial: keys.serial.unwrap_or(default.serial),
+        }
+    }
+
+    /// The budgets of the instance's buckets, named by its connector's manifest, and its
+    /// reserve.
+    pub(crate) fn budgets(&self, buckets: &[String]) -> InstanceBudgets {
+        InstanceBudgets {
+            reserve: self.reserve,
+            buckets: buckets
+                .iter()
+                .map(|bucket| (bucket.clone(), self.bucket(bucket)))
+                .collect(),
+        }
+    }
+
+    /// The backoff of the instance's origins (ENG-13).
+    pub fn backoff(&self) -> Schedule {
+        let default = Schedule::default();
+        Schedule {
+            initial: self.backoff.initial.unwrap_or(default.initial),
+            max: self.backoff.max.unwrap_or(default.max),
+        }
     }
 }
 
@@ -620,6 +774,159 @@ mod tests {
         assert!(Config::parse(&text).is_err());
         let text = VALID.replace("instance = \"home\"", "instance = \"nowhere\"");
         assert!(Config::parse(&text).is_err());
+    }
+
+    /// Every key of CLI-6 left out takes its stated default.
+    #[test]
+    fn every_instance_key_left_out_takes_its_default() {
+        let config = Config::parse(VALID).unwrap();
+        for instance in config.instances.values() {
+            assert!(instance.repeated_listings());
+            assert_eq!(instance.reserve, Reserve::new(0.2).unwrap());
+            assert_eq!(
+                instance.backoff(),
+                Schedule {
+                    initial: SignedDuration::from_secs(30),
+                    max: SignedDuration::from_mins(30),
+                }
+            );
+            assert_eq!(instance.scratch_namespace, None);
+            assert!(instance.settings.is_empty());
+            assert!(instance.budgets.is_empty());
+        }
+
+        // GitHub's limits come from its headers: no configured window but Git's, which
+        // sends none: 15 reads a second.
+        let github = &config.instances["github"];
+        for bucket in ["rest", "graphql", "search"] {
+            assert_eq!(github.bucket(bucket), BucketLimits::default(), "{bucket}");
+        }
+        assert_eq!(
+            github.bucket("git"),
+            BucketLimits {
+                windows: vec![Window {
+                    limit: 15,
+                    period: SignedDuration::from_secs(1)
+                }],
+                serial: false,
+            }
+        );
+        // Forgejo's `api`: 5,000 an hour, serial; its `git`: no limit.
+        let forgejo = &config.instances["home"];
+        assert_eq!(
+            forgejo.bucket("api"),
+            BucketLimits {
+                windows: vec![Window {
+                    limit: 5_000,
+                    period: SignedDuration::from_hours(1)
+                }],
+                serial: true,
+            }
+        );
+        assert_eq!(forgejo.bucket("git"), BucketLimits::default());
+
+        // Repeated listings are off by default on GitLab.com and Codeberg only.
+        for (url, expected) in [
+            ("https://gitlab.com", false),
+            ("https://codeberg.org/", false),
+            ("https://gitlab.example", true),
+        ] {
+            let text = VALID.replace("https://forgejo.example:3000/", url);
+            let config = Config::parse(&text).unwrap();
+            assert_eq!(
+                config.instances["home"].repeated_listings(),
+                expected,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_instance_key_is_configurable() {
+        let text = VALID.replace(
+            "url = \"https://forgejo.example:3000/\"",
+            "url = \"https://codeberg.org/\"
+            repeated_listings = true
+            reserve = 0.1
+            scratch_namespace = \"strait-scratch\"
+            budgets.api = { windows = [{ limit = 10, period = \"1h\" }, { limit = 2, period = \"1s\" }] }
+            budgets.git = { serial = true }
+            backoff = { initial = \"5s\" }
+            settings = { anything = [1, \"two\"] }",
+        );
+        let config = Config::parse(&text).unwrap();
+        let home = &config.instances["home"];
+        assert!(home.repeated_listings());
+        assert_eq!(home.reserve, Reserve::new(0.1).unwrap());
+        assert_eq!(home.scratch_namespace.as_deref(), Some("strait-scratch"));
+        assert_eq!(
+            home.bucket("api"),
+            BucketLimits {
+                windows: vec![
+                    Window {
+                        limit: 10,
+                        period: SignedDuration::from_hours(1)
+                    },
+                    Window {
+                        limit: 2,
+                        period: SignedDuration::from_secs(1)
+                    },
+                ],
+                serial: true,
+            },
+            "serial keeps Forgejo's default"
+        );
+        assert_eq!(
+            home.bucket("git"),
+            BucketLimits {
+                windows: Vec::new(),
+                serial: true
+            }
+        );
+        assert_eq!(
+            home.backoff(),
+            Schedule {
+                initial: SignedDuration::from_secs(5),
+                max: SignedDuration::from_mins(30),
+            }
+        );
+        assert!(home.settings.contains_key("anything"));
+    }
+
+    #[test]
+    fn instance_keys_out_of_range_are_refused() {
+        for (keys, expected) in [
+            ("reserve = 1.0", "a reserve is a share in [0, 1)"),
+            ("reserve = -0.5", "a reserve is a share in [0, 1)"),
+            (
+                "budgets.api = { windows = [{ limit = 0, period = \"1h\" }] }",
+                "instances.home.budgets.api: a window takes a limit of at least 1",
+            ),
+            (
+                "budgets.api = { windows = [{ limit = 1, period = \"0\" }] }",
+                "instances.home.budgets.api: a window takes a limit of at least 1",
+            ),
+            (
+                "budgets.api = { windows = [{ limit = 1, period = \"1x\" }] }",
+                "isn't a duration",
+            ),
+            ("budgets.api = { limit = 1 }", "unknown field `limit`"),
+            (
+                "backoff = { initial = \"1h\" }",
+                "instances.home.backoff: initial must be longer than 0",
+            ),
+            (
+                "backoff = { initial = \"0\" }",
+                "instances.home.backoff: initial must be longer than 0",
+            ),
+        ] {
+            let text = VALID.replace(
+                "url = \"https://forgejo.example:3000/\"",
+                &format!("url = \"https://forgejo.example:3000/\"\n{keys}"),
+            );
+            let error = Config::parse(&text).unwrap_err().to_string();
+            assert!(error.contains(expected), "{keys}: {error}");
+        }
     }
 
     #[test]

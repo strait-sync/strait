@@ -16,7 +16,7 @@ The engine moves Git data itself with the `git` CLI, between a bare cache of eac
 ## Detecting and fetching
 
 - **GIT-6.** A moved `pushedAt` in the sweep makes the engine run `git ls-remote` on that repository and diff it with the refs it pushed; only then does it fetch and push. Every repository also gets one `ls-remote` a day, as a safety net [ADR 0008](../adr/0008-change-detection.md#repositories-and-git-refs).
-- **GIT-7.** Git over HTTPS is its own budget bucket and costs no REST points; fetches of one repository stay under GitHub's recommended 15 Git reads a second [ADR 0008](../adr/0008-change-detection.md#budgets) [ADR 0008](../adr/0008-change-detection.md#budget-a-personal-access-token-500-repositories-5-minute-cycle).
+- **GIT-7.** Git over HTTPS is its own budget bucket and costs no REST points; Git stays under GitHub's recommended 15 Git reads a second, a window of 15 a second on GitHub's `git` bucket by default, so it holds even with Git commands in parallel [ADR 0008](../adr/0008-change-detection.md#budgets) [ADR 0008](../adr/0008-change-detection.md#budget-a-personal-access-token-500-repositories-5-minute-cycle).
 - **GIT-8.** The fetch is `git fetch --prune --porcelain <source> '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'`: branches and tags only, forced so tag updates are accepted. Never `clone --mirror`, and `refs/pull/*` is never fetched or pushed [ADR 0009](../adr/0009-organization-lifecycle.md#kept-tips) [ADR 0003](../adr/0003-rust-for-engine-and-core-connectors.md#consequences) (background: research note, private).
 
 ## Pushing

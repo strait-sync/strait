@@ -42,14 +42,15 @@ pub(crate) async fn execute(client: &Client, request: Request<Bytes>) -> Result<
         .await
         .map_err(client::outcome_of)?;
     let (parts, body) = response.into_parts();
-    if !parts.status.is_success() {
-        return Err(outcome::from_status(parts.status, &parts.headers));
-    }
-    Ok(body
+    let body = body
         .collect()
         .await
         .map_err(|_| Outcome::from(Unreadable::Truncated))?
-        .to_bytes())
+        .to_bytes();
+    if !parts.status.is_success() {
+        return Err(outcome::from_response(parts.status, &parts.headers, &body));
+    }
+    Ok(body)
 }
 
 /// What a `NOT_FOUND` error means to the query that got it.

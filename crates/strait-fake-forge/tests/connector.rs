@@ -79,6 +79,7 @@ fn the_manifest_declares_both_roles_and_a_bearer_token() {
     assert_eq!(manifest.roles, [Role::Source, Role::Destination]);
     let token = manifest.credential_kind("token").unwrap();
     assert_eq!(token.presentation, Presentation::Bearer);
+    assert_eq!(manifest.buckets, ["api", "git"]);
 }
 
 #[tokio::test]

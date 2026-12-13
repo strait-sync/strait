@@ -20,15 +20,18 @@ use strait_sdk::protocol::{
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
+use crate::backoff::Failure;
+use crate::budget::{Account, Ticket};
 use crate::clock::Clock;
 use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
+use crate::pacing::{Paced, Pacing};
 use crate::registry::Registry;
 use crate::store::{
     Authority, ConfigKeys, DestinationId, NamespaceOf, Refs, Replica, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
-use crate::transport::{self, Counts, Credential, Transport};
+use crate::transport::{self, Credential, Transport};
 use crate::{DataDir, Error, marker};
 
 /// Every repository's refs are listed at least this often, as a safety net for a ref change
@@ -55,19 +58,21 @@ pub struct Report {
     pub failures: usize,
 }
 
-/// Sweeps every sync once and drains its write queues, reading the time from `clock`.
+/// Sweeps every sync once and drains its write queues, every request paced by `pacing`
+/// and the time read from its clock.
 pub async fn run_once(
     config: &Config,
     data: &DataDir,
     registry: &Registry,
-    clock: &dyn Clock,
+    pacing: &Pacing,
 ) -> Result<Report, Error> {
-    let mut run = Run::open(config, data, registry, clock).await?;
+    let mut run = Run::open(config, data, registry, pacing).await?;
     for key in config.syncs.keys() {
         if let Err(error) = run.sync(key).await {
             tracing::error!(sync = %key, "the sync failed: {error}");
             run.report.failures += 1;
         }
+        run.record_pacing()?;
     }
     Ok(run.report)
 }
@@ -107,16 +112,34 @@ pub(crate) struct Connected {
     credential_key: String,
     connector: Arc<dyn Connector>,
     credential: Credential,
+    /// The pacing of the credential's requests, Git's included.
+    paced: Paced,
+    /// Whether the connector's manifest names a `git` bucket, which Git over HTTPS draws on
+    /// (GIT-7).
+    git_bucket: bool,
+}
+
+/// The bucket Git over HTTPS draws on, where a connector's manifest names it (GIT-7, GH-7,
+/// FJ-4).
+const GIT_BUCKET: &str = "git";
+
+/// A Git remote, ready for one Git command: its origin out of its backoff, and the command
+/// counted on the `git` bucket, which it holds until dropped.
+pub(crate) struct GitRemote {
+    pub(crate) url: Url,
+    pub(crate) auth: Option<GitAuth>,
+    _ticket: Option<Ticket>,
 }
 
 impl Connected {
     /// A repository's Git remote on the connector's forge, and the `Authorization` git
-    /// sends to it, if the remote is one of the instance's origins.
-    pub(crate) fn git_remote(
+    /// sends to it, if the remote is one of the instance's origins, once the command may
+    /// go: Git draws on its own bucket, never on the API's (GIT-7).
+    pub(crate) async fn git_remote(
         &self,
         repository: &RepositoryPath,
         side: Side,
-    ) -> Result<(Url, Option<GitAuth>), Error> {
+    ) -> Result<GitRemote, Error> {
         let remote = self
             .connector
             .git_remote(repository, side)
@@ -129,7 +152,27 @@ impl Connected {
             .credential
             .authorization(&url, &remote.presentation)
             .and_then(|value| Some(GitAuth::new(&url, value.to_str().ok()?)));
-        Ok((url, auth))
+        let origin = url.origin().ascii_serialization();
+        let ticket = if self.git_bucket {
+            Some(self.paced.ticket(&origin, GIT_BUCKET).await)
+        } else {
+            self.paced.ready(&origin).await;
+            None
+        };
+        Ok(GitRemote {
+            url,
+            auth,
+            _ticket: ticket,
+        })
+    }
+
+    /// A response the connector couldn't read is `unavailable`: the instance's origins back
+    /// off (ENG-88, ENG-13).
+    fn unreadable(&self) {
+        for origin in self.credential.origins.iter() {
+            self.paced
+                .fail(&origin.ascii_serialization(), Failure::Unavailable, None);
+        }
     }
 }
 
@@ -152,41 +195,43 @@ pub(crate) struct Destination {
 pub(crate) struct Run<'a> {
     pub(crate) config: &'a Config,
     registry: &'a Registry,
+    pacing: &'a Pacing,
     pub(crate) clock: &'a dyn Clock,
     pub(crate) git: Git,
     pub(crate) store: Sqlite,
     pub(crate) log: SyncLog,
     cache_root: PathBuf,
     http: reqwest::Client,
-    counts: Counts,
     pub(crate) report: Report,
 }
 
 impl<'a> Run<'a> {
     /// Checks Git, and opens the state, recording the configuration keys it knows, and the
-    /// sync log.
+    /// sync log. The runs of failures the state records are taken up.
     pub(crate) async fn open(
         config: &'a Config,
         data: &DataDir,
         registry: &'a Registry,
-        clock: &'a dyn Clock,
+        pacing: &'a Pacing,
     ) -> Result<Run<'a>, Error> {
         let git = Git::new();
         git.check_version().await?;
         let mut store = Sqlite::open(&data.state_file())?;
         store.record_config_keys(&config_keys(config))?;
+        pacing.backoff().restore(store.failure_starts()?);
+        pacing.budgets().restore(store.budgets()?);
         // Opened, or created again if it was lost: losing it never stops sync (ST-30).
         let log = SyncLog::open(&data.log_file()).map_err(Error::Log)?;
         Ok(Run {
             config,
             registry,
-            clock,
+            pacing,
+            clock: pacing.clock(),
             git,
             store,
             log,
             cache_root: data.git_cache(config.git_cache_dir.as_deref()),
             http: transport::client(),
-            counts: Counts::default(),
             report: Report::default(),
         })
     }
@@ -225,16 +270,32 @@ impl Run<'_> {
                 manifest.id, credential.kind
             ))
         })?;
+        if let Some(bucket) = instance
+            .budgets
+            .keys()
+            .find(|bucket| !manifest.buckets.contains(bucket))
+        {
+            return Err(Error::Config(format!(
+                "instances.{instance_id}.budgets.{bucket}: a {} instance has no bucket {bucket:?}",
+                manifest.id
+            )));
+        }
         let credential = Credential {
             origins: instance.origins().map_err(Error::Config)?,
             secret: credential.secret(credential_key)?,
         };
+        let paced = self.pacing.paced(
+            instance_id,
+            credential_key,
+            instance.budgets(&manifest.buckets),
+            instance.backoff(),
+        );
         let transport = Transport::new(
             self.http.clone(),
             credential.clone(),
             kind.presentation.clone(),
             &manifest.buckets,
-            self.counts.clone(),
+            paced.clone(),
         );
         let connector = (entry.start)(ConnectorContext {
             instance: instance_id.to_string(),
@@ -246,7 +307,37 @@ impl Run<'_> {
             credential_key: credential_key.to_string(),
             connector,
             credential,
+            paced,
+            git_bucket: manifest.buckets.iter().any(|bucket| bucket == GIT_BUCKET),
         })
+    }
+
+    /// Records when each origin's current run of failures started, so that a restart keeps
+    /// it (ENG-13), and what each budget spent in its current windows, so that the next
+    /// run shares them (ST-18).
+    pub(crate) fn record_pacing(&mut self) -> Result<(), Error> {
+        self.store
+            .record_failure_starts(&self.pacing.backoff().starts())?;
+        self.store.record_budgets(&self.pacing.budgets().save())?;
+        Ok(())
+    }
+
+    /// An operation's result, settled: an unreadable response is `unavailable`, recorded in
+    /// the instance's run of them, and backs the instance's origins off (ENG-88, ENG-13).
+    fn settle<T>(
+        &mut self,
+        connected: &Connected,
+        result: Result<T, Outcome>,
+    ) -> Result<Result<T, Outcome>, Error> {
+        if matches!(result, Err(Outcome::UnreadableResponse { .. })) {
+            connected.unreadable();
+        }
+        settle(
+            &mut self.store,
+            &connected.instance,
+            result,
+            self.clock.now(),
+        )
     }
 
     /// Probes a namespace with its credential and applies the rules (GH-9, FJ-6): it must
@@ -259,13 +350,16 @@ impl Run<'_> {
         of: NamespaceOf,
     ) -> Result<(ProbedNamespace, Option<u64>), Error> {
         let probed = connected.connector.probe(named.namespace).await;
-        let probe = settle(
-            &mut self.store,
+        let probe = self
+            .settle(connected, probed)?
+            .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
+        // Credentials of one account share its budgets (ENG-1). Every credential kind so
+        // far is a user's token; an App installation will bind as an installation.
+        self.pacing.budgets().bind(
             &connected.instance,
-            probed,
-            self.clock.now(),
-        )?
-        .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
+            &connected.credential_key,
+            Account::User(probe.account.id),
+        );
         let size_limit = probe.repository_size_limit;
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store.record_namespace(&of, named.namespace, &probed)?;
@@ -317,19 +411,15 @@ impl Run<'_> {
             .connector
             .detect(&namespace, cursor.as_ref(), &Known::default())
             .await;
-        let detection = settle(
-            &mut self.store,
-            &source.instance,
-            detected,
-            self.clock.now(),
-        )?
-        .map_err(|outcome| match outcome {
-            // Never read as every repository vanished (ENG-91).
-            Outcome::NotFound => {
-                Error::Namespace(format!("{named} no longer resolves; nothing was changed"))
-            }
-            outcome => outcome_error("detect", &outcome),
-        })?;
+        let detection = self
+            .settle(&source, detected)?
+            .map_err(|outcome| match outcome {
+                // Never read as every repository vanished (ENG-91).
+                Outcome::NotFound => {
+                    Error::Namespace(format!("{named} no longer resolves; nothing was changed"))
+                }
+                outcome => outcome_error("detect", &outcome),
+            })?;
         if detection.namespace_id != probed.id {
             return Err(Error::Namespace(format!(
                 "{named} answered the sweep as another namespace than the probe's; nothing was \
@@ -417,8 +507,14 @@ impl Run<'_> {
         if !due {
             return Ok(());
         }
-        let (remote, auth) = source.git_remote(&path_of(repository), Side::Source)?;
-        let listed = self.git.ls_remote(&remote, auth.as_ref()).await?;
+        let remote = source
+            .git_remote(&path_of(repository), Side::Source)
+            .await?;
+        let listed = self
+            .git
+            .ls_remote(&remote.url, remote.auth.as_ref())
+            .await?;
+        drop(remote);
         if cache_exists
             && recorded
                 .as_ref()
@@ -434,7 +530,13 @@ impl Run<'_> {
             }
             self.git.init_bare(&cache, repository.object_format).await?;
         }
-        self.git.fetch(&cache, &remote, auth.as_ref()).await?;
+        let remote = source
+            .git_remote(&path_of(repository), Side::Source)
+            .await?;
+        self.git
+            .fetch(&cache, &remote.url, remote.auth.as_ref())
+            .await?;
+        drop(remote);
         let fetched = self.git.local_refs(&cache).await?;
         self.store
             .set_source_refs(&repository.origin, &fetched, now)?;
@@ -501,8 +603,7 @@ impl Run<'_> {
             }),
         };
         let written = write_one(&destination.connected, item).await;
-        let instance = &destination.connected.instance;
-        let written = match settle(&mut self.store, instance, written, self.clock.now())? {
+        let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
             Err(Outcome::PathTaken) => {
                 tracing::warn!(
@@ -604,8 +705,8 @@ impl Run<'_> {
             object: ReplicaObject::ReplicaSettings(settings),
         };
         let written = write_one(&destination.connected, item).await;
-        let instance = &destination.connected.instance;
-        let written = settle(&mut self.store, instance, written, self.clock.now())?
+        let written = self
+            .settle(&destination.connected, written)?
             .map_err(|outcome| outcome_error("write", &outcome))?;
         self.log_degraded(&swept.repository.origin, destination, replica, &written)
     }
@@ -871,10 +972,13 @@ impl Run<'_> {
         destination: &Destination,
         replica: &Replica,
     ) -> Result<Refs, Error> {
-        let (remote, auth) = destination
+        let remote = destination
             .connected
-            .git_remote(&replica.key.path, Side::Destination)?;
-        self.git.ls_remote_all(&remote, auth.as_ref()).await
+            .git_remote(&replica.key.path, Side::Destination)
+            .await?;
+        self.git
+            .ls_remote_all(&remote.url, remote.auth.as_ref())
+            .await
     }
 
     pub(crate) async fn push(
@@ -884,10 +988,13 @@ impl Run<'_> {
         replica: &Replica,
         updates: &[RefUpdate],
     ) -> Result<std::collections::BTreeMap<String, Pushed>, Error> {
-        let (remote, auth) = destination
+        let remote = destination
             .connected
-            .git_remote(&replica.key.path, Side::Destination)?;
-        self.git.push(cache, &remote, auth.as_ref(), updates).await
+            .git_remote(&replica.key.path, Side::Destination)
+            .await?;
+        self.git
+            .push(cache, &remote.url, remote.auth.as_ref(), updates)
+            .await
     }
 }
 

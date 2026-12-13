@@ -18,14 +18,21 @@ use http_body_util::{BodyExt, Full};
 use octocrab::OctoBody;
 use octocrab::{AuthState, Octocrab, OctocrabBuilder};
 use strait_sdk::protocol::Outcome;
-use strait_sdk::transport::{Bucket, HttpService, TransportError};
+use strait_sdk::transport::{Bucket, HttpService, TransportError, report};
 use tower::{BoxError, Service, ServiceExt};
 use url::Url;
+
+use crate::cost;
 
 /// GitHub's REST `core` bucket.
 pub const REST: Bucket = Bucket("rest");
 /// GitHub's GraphQL bucket.
 pub const GRAPHQL: Bucket = Bucket("graphql");
+/// GitHub's search bucket.
+pub const SEARCH: Bucket = Bucket("search");
+/// Git over HTTPS, its own bucket, which costs no REST points (GIT-7). The engine runs Git
+/// and counts it there.
+pub const GIT: Bucket = Bucket("git");
 
 /// The REST API version the connector is written against.
 const API_VERSION: HeaderValue = HeaderValue::from_static("2022-11-28");
@@ -91,14 +98,12 @@ impl Service<Request<OctoBody>> for EngineService {
         let resolved = self.resolve(&parts.uri);
         Box::pin(async move {
             parts.uri = resolved?;
-            if parts.extensions.get::<Bucket>().is_none() {
-                let bucket = if parts.uri.path().ends_with("/graphql") {
-                    GRAPHQL
-                } else {
-                    REST
-                };
-                parts.extensions.insert(bucket);
-            }
+            let bucket = match parts.extensions.get::<Bucket>() {
+                Some(bucket) => *bucket,
+                None if parts.uri.path().ends_with("/graphql") => GRAPHQL,
+                None => REST,
+            };
+            parts.extensions.insert(bucket);
             if !parts.headers.contains_key(http::header::ACCEPT) {
                 parts.headers.insert(
                     http::header::ACCEPT,
@@ -108,6 +113,8 @@ impl Service<Request<OctoBody>> for EngineService {
             parts.headers.insert("x-github-api-version", API_VERSION);
             let body = body.collect().await?.to_bytes();
             let response = transport.oneshot(Request::from_parts(parts, body)).await?;
+            // Every response's cost is reported here, before octocrab reads it (GH-6).
+            report(&response, cost::of(bucket, &response));
             Ok(response.map(Full::new))
         })
     }

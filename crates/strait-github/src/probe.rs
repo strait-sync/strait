@@ -15,7 +15,7 @@ use crate::graphql;
 
 /// `repositoryOwner(login:)` answers for a user and an organization alike, so a login
 /// configured as the wrong kind is told apart from one that doesn't resolve.
-const QUERY: &str = r#"query Probe($login: String!) {
+pub(crate) const QUERY: &str = r#"query Probe($login: String!) {
   viewer { databaseId login }
   repositoryOwner(login: $login) {
     __typename
@@ -23,6 +23,7 @@ const QUERY: &str = r#"query Probe($login: String!) {
     ... on User { databaseId id }
     ... on Organization { databaseId id }
   }
+  rateLimit { cost limit remaining resetAt }
 }"#;
 
 pub(crate) async fn probe(

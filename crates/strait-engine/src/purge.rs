@@ -14,10 +14,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::address::{self, Repository};
-use crate::clock::Clock;
 use crate::config::Config;
 use crate::git::{MARKER_REF, Pushed, RefUpdate};
 use crate::kept_tips::{KeptTip, on_replica};
+use crate::pacing::Pacing;
 use crate::run::{Run, copy_of};
 use crate::store::{DestinationId, Store};
 use crate::sync_log::{Entry, Kind};
@@ -126,11 +126,11 @@ pub async fn plan(
     config: &Config,
     data: &DataDir,
     registry: &Registry,
-    clock: &dyn Clock,
+    pacing: &Pacing,
     address: &str,
     selector: &Selector,
 ) -> Result<Plan, Error> {
-    let run = Run::open(config, data, registry, clock).await?;
+    let run = Run::open(config, data, registry, pacing).await?;
     let repository = address::resolve(&run.store, address)?;
     let origin = &repository.origin;
     let cache = run.cache(origin);
@@ -194,10 +194,10 @@ pub async fn purge(
     config: &Config,
     data: &DataDir,
     registry: &Registry,
-    clock: &dyn Clock,
+    pacing: &Pacing,
     plan: &Plan,
 ) -> Result<Purged, Error> {
-    let mut run = Run::open(config, data, registry, clock).await?;
+    let mut run = Run::open(config, data, registry, pacing).await?;
     let origin = &plan.repository.origin;
     let cache = run.cache(origin);
     let mut by_place: BTreeMap<&Place, Vec<&Target>> = BTreeMap::new();
