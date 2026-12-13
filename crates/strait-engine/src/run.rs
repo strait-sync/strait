@@ -21,7 +21,7 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 use crate::clock::Clock;
-use crate::config::{Config, Protections};
+use crate::config::{Config, KeepTips, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
 use crate::registry::Registry;
 use crate::store::{
@@ -620,8 +620,8 @@ impl Run<'_> {
         self.log_degraded(&swept.repository.origin, destination, replica, &written)
     }
 
-    /// One `degraded` entry per field a write's own value kept the destination from holding
-    /// exactly (ENG-39).
+    /// One `degraded` entry for an object whose own values the destination couldn't hold
+    /// exactly, naming those fields (ENG-39).
     fn log_degraded(
         &mut self,
         origin: &Origin,
@@ -629,21 +629,24 @@ impl Run<'_> {
         replica: &Replica,
         written: &Written,
     ) -> Result<(), Error> {
-        for field in &written.degraded {
-            let entry = Entry {
-                origin: Some(origin.clone()),
-                copy: Some(copy_of(destination, replica)),
-                field: Some(field.clone()),
-                ..Entry::new(Kind::Degraded, self.clock.now())
-            };
-            self.log.append(&entry).map_err(Error::Log)?;
-            tracing::warn!(
-                repository = %origin.key,
-                destination = %destination.id.destination,
-                field,
-                "degraded: the destination couldn't hold this value exactly"
-            );
+        if written.degraded.is_empty() {
+            return Ok(());
         }
+        // One entry per object, naming each of its fields the destination lost (ENG-39).
+        let fields = written.degraded.join(", ");
+        let entry = Entry {
+            origin: Some(origin.clone()),
+            copy: Some(copy_of(destination, replica)),
+            field: Some(fields.clone()),
+            ..Entry::new(Kind::Degraded, self.clock.now())
+        };
+        self.log.append(&entry).map_err(Error::Log)?;
+        tracing::warn!(
+            repository = %origin.key,
+            destination = %destination.id.destination,
+            fields,
+            "degraded: the destination couldn't hold these values exactly"
+        );
         Ok(())
     }
 
@@ -842,7 +845,10 @@ impl Run<'_> {
                     );
                 }
                 Pushed::Stale => {
-                    // Moved again meanwhile: the next run finds it, its intent still pending.
+                    // Moved again meanwhile: a lease that fails is never sent, so nothing
+                    // was written, and no crash. The next run finds the drift by its lease.
+                    self.store
+                        .clear_intent(origin, &destination.id, &restore.name)?;
                     tracing::warn!(
                         repository = %origin.key,
                         destination = %destination.id.destination,
@@ -1063,10 +1069,12 @@ impl Run<'_> {
         if !due {
             return Ok(());
         }
+        // A kind turned off keeps no new tip, and its kept ones expire as they would have
+        // by default: a configuration change never deletes a backup at once.
         let expired = |name: &str| {
-            KeptTip::parse(name).is_some_and(|tip| match destination.keep(tip.kind) {
-                None => true,
-                Some(keep) => now.duration_since(tip.at) >= keep,
+            KeptTip::parse(name).is_some_and(|tip| {
+                let keep = destination.keep(tip.kind).unwrap_or(KeepTips::DEFAULT);
+                now.duration_since(tip.at) >= keep
             })
         };
         let found = self.list_replica(destination, replica).await?;
@@ -1215,7 +1223,7 @@ fn tracked(name: &str) -> bool {
 }
 
 /// A replica, as a sync-log entry names its copy.
-fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
+pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
     CopyOf {
         sync: destination.id.sync.clone(),
         destination: destination.id.destination.clone(),

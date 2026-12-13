@@ -250,6 +250,30 @@ impl Git {
         }
     }
 
+    /// The full id of the commit that `id`, an id or a prefix of one, names in a local
+    /// repository, if it holds exactly one such commit.
+    pub(crate) async fn resolve_commit(
+        &self,
+        repository: &Path,
+        id: &str,
+    ) -> Result<Option<String>, Error> {
+        let mut command = self.command(None);
+        command.arg("-C").arg(repository).args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{id}^{{commit}}"),
+        ]);
+        let output = command
+            .output()
+            .await
+            .map_err(Error::io("running git to resolve a commit"))?;
+        Ok(output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
+    }
+
     /// Whether a local repository holds the object `id`.
     pub(crate) async fn has_object(&self, repository: &Path, id: &str) -> Result<bool, Error> {
         let mut command = self.command(None);

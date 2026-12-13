@@ -13,6 +13,8 @@ use jiff::Timestamp;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{Cursor, Namespace, ProbedNamespace, ReplicaKey};
 
+use crate::address::Repository;
+
 pub(crate) use sqlite::Sqlite;
 
 pub(crate) type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -87,11 +89,14 @@ pub(crate) struct SourceRefs {
     pub(crate) checked_at: Timestamp,
 }
 
-/// A repository by its origin and its last-known source full name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Named {
-    pub origin: Origin,
-    pub name: String,
+/// How a command looks a repository up (CLI-23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lookup<'a> {
+    /// By its last-known source full name, compared without case, as the forges compare
+    /// names.
+    Name(&'a str),
+    /// By its source id.
+    Id(&'a str),
 }
 
 /// A push to one ref that Strait recorded it intended and never saw land (GIT-12): the
@@ -132,9 +137,8 @@ pub(crate) trait Store {
         name: &str,
         detected_at: Timestamp,
     ) -> Result<()>;
-    /// The repositories whose last-known full name is `name`, compared without case, and
-    /// whose key is `key`, where each is given.
-    fn repositories(&self, name: Option<&str>, key: Option<&str>) -> Result<Vec<Named>>;
+    /// The repositories a lookup finds, with their last-known source full names.
+    fn repositories(&self, lookup: Lookup<'_>) -> Result<Vec<Repository>>;
 
     /// The source refs of a repository, `None` if they were never fetched.
     fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>>;

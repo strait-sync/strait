@@ -12,6 +12,7 @@ mod support;
 use std::collections::BTreeMap;
 
 use jiff::SignedDuration;
+use strait_engine::config::KeepTips;
 use strait_engine::purge::{Place, Selector};
 use strait_engine::sync_log::Kind;
 use strait_fake_forge::PushFault;
@@ -172,6 +173,80 @@ async fn a_crash_between_the_backup_and_the_restore_backs_up_once() {
     assert_eq!(crashes, [false, true], "{log:#?}");
 }
 
+/// A crash on either side of the backup push keeps one backup: the next run finds it, or
+/// pushes it, and marks its correction "after a crash" (ENG-A19).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_around_the_backup_push_backs_up_once() {
+    for fault in [PushFault::Before, PushFault::After] {
+        let world = World::new().await;
+        world.run_once().await;
+
+        let drifted = world.drift("main", "native");
+        world.commit_on_source("two");
+        world
+            .destination
+            .fail_pushes("replicas", "widgets", [fault]);
+        assert_eq!(world.run_once().await.failures, 1, "{fault:?}");
+        assert_eq!(replicated(&world)["refs/heads/main"], drifted, "{fault:?}");
+
+        let report = world.run_once().await;
+        assert_eq!((report.corrections, report.failures), (1, 0), "{fault:?}");
+        assert_eq!(replicated(&world), source(&world), "{fault:?}");
+        assert_eq!(
+            kept(&world).values().collect::<Vec<_>>(),
+            [&drifted],
+            "{fault:?}"
+        );
+        let crashes: Vec<bool> = world
+            .log()
+            .iter()
+            .map(|logged| logged.entry.after_crash)
+            .collect();
+        assert_eq!(crashes, [false, true], "{fault:?}");
+    }
+}
+
+/// A restore that loses a race with another writer is no crash: its intent is settled,
+/// and the next run corrects the ref again with no "after a crash" mark (ST-25).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_that_loses_a_race_is_not_a_crash() {
+    let world = World::new().await;
+    world.run_once().await;
+    let raced = world.drift("main", "raced");
+    let drifted = world.drift("main", "native");
+    world.commit_on_source("two");
+    // Another writer moves main once the backup lands, before the restore.
+    support::sh(
+        &world.replica(),
+        &format!(
+            "printf '#!/bin/sh\\nwhile read old new name; do\\n  case \"$name\" in \\
+               refs/strait/overwritten/*) git update-ref refs/heads/main {raced};; esac\\ndone\\n' \\
+               > hooks/post-receive
+             chmod +x hooks/post-receive"
+        ),
+    );
+    assert_eq!(world.run_once().await.failures, 1);
+    assert_eq!(replicated(&world)["refs/heads/main"], raced);
+    support::sh(&world.replica(), "rm hooks/post-receive");
+    // A kept tip is named by the second it was kept in.
+    world.clock.advance(SignedDuration::from_secs(1));
+
+    let report = world.run_once().await;
+    assert_eq!((report.corrections, report.failures), (1, 0), "{report:?}");
+    assert_eq!(replicated(&world), source(&world));
+    let mut backed_up: Vec<String> = kept(&world).into_values().collect();
+    backed_up.sort();
+    let mut expected = vec![drifted, raced];
+    expected.sort();
+    assert_eq!(backed_up, expected);
+    let crashes: Vec<bool> = world
+        .log()
+        .iter()
+        .map(|logged| logged.entry.after_crash)
+        .collect();
+    assert_eq!(crashes, [false, false]);
+}
+
 /// A crash after the restore landed is Strait's own write: the correction it logged before
 /// writing stays the only one, and the destination shows no correction without an entry
 /// (ST-A8).
@@ -253,6 +328,34 @@ async fn overwritten_tips_expire_after_90_days() {
     assert_eq!(report.failures, 0, "{report:?}");
     assert!(kept(&world).is_empty(), "gone after 90 days");
     assert_eq!(replicated(&world), source(&world));
+}
+
+/// Turning kept tips off keeps no new ones, and deletes none already kept before they
+/// would have expired: a configuration change never deletes a backup at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_kept_tips_off_lets_the_kept_ones_expire() {
+    let mut world = World::new().await;
+    world.run_once().await;
+    world.drift("main", "native");
+    world.commit_on_source("two");
+    world.run_once().await;
+    assert_eq!(kept(&world).len(), 1);
+
+    for destination in world
+        .config
+        .syncs
+        .values_mut()
+        .flat_map(|sync| sync.destinations.values_mut())
+    {
+        destination.keep_overwritten_tips = KeepTips(None);
+    }
+    world.clock.advance(SignedDuration::from_hours(2 * 24));
+    world.run_once().await;
+    assert_eq!(kept(&world).len(), 1, "kept until it expires");
+
+    world.clock.advance(SignedDuration::from_hours(89 * 24));
+    world.run_once().await;
+    assert!(kept(&world).is_empty(), "gone after 90 days");
 }
 
 /// With `keep_overwritten_tips = 0`, drift is corrected and logged, and no tip is kept.
@@ -481,6 +584,18 @@ async fn a_purge_by_commit_reaches_the_cache() {
     world.run_once().await;
 
     let address = format!("id:{}", world.origin("widgets").key);
+    // A tip that reaches the commit is kept with it: the commit's parent finds it too.
+    let parent = support::sh(
+        &world.dir.join("work"),
+        &format!("git rev-parse {drifted}^"),
+    );
+    let plan = world
+        .plan_purge(&address, &Selector::commit(parent.trim()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(plan.targets.len(), 1, "{plan:#?}");
+    assert_eq!(plan.targets[0].value, drifted);
+
     let plan = world
         .plan_purge(&address, &Selector::commit(&drifted[..10]).unwrap())
         .await

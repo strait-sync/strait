@@ -11,24 +11,27 @@
 //! Strait's refs, never the objects, a stated limit.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::address::{self, Repository};
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::git::{MARKER_REF, Pushed, RefUpdate};
-use crate::run::{KeptTip, Run, cache_kept_root};
+use crate::run::{KeptTip, Run, cache_kept_root, copy_of};
 use crate::store::{DestinationId, Store};
-use crate::sync_log::{CopyOf, Entry, Kind};
+use crate::sync_log::{Entry, Kind};
 use crate::{DataDir, Error, Registry};
 
 /// What a purge deletes: the kept tips of one branch or tag, or every ref of Strait's that
-/// points at one commit.
+/// reaches one commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selector {
-    /// A branch or a tag: `main`, `heads/main` or `refs/heads/main`. A bare name is a
-    /// branch's or a tag's, whichever has kept tips.
+    /// A branch or a tag: `main`, `heads/main` or `refs/heads/main`. A bare name names the
+    /// branch and the tag of that name.
     Ref(String),
-    /// A commit, by at least 7 hexadecimal digits of its id.
+    /// A commit, by at least 7 hexadecimal digits of its id: every ref of Strait's that
+    /// points at it, or at a commit that has it in its history, since a purge is how a
+    /// leaked commit is taken off the replicas.
     Commit(String),
 }
 
@@ -44,10 +47,32 @@ impl Selector {
     }
 
     /// Whether the ref `name` of Strait's, which points at `value`, is to be deleted.
-    /// `name` is as a replica holds it, `refs/strait/<kind>/<ref>/<timestamp>`.
-    fn matches(&self, name: &str, value: &str) -> bool {
-        match self {
-            Selector::Commit(id) => value.starts_with(id.as_str()),
+    /// `name` is as a replica holds it, `refs/strait/<kind>/<ref>/<timestamp>`. A commit is
+    /// looked up in the cache, whose fetches hold what the replicas' kept tips reach; a
+    /// tip whose objects the cache lacks matches by its own id only.
+    async fn matches(
+        &self,
+        run: &Run<'_>,
+        cache: &Path,
+        name: &str,
+        value: &str,
+    ) -> Result<bool, Error> {
+        if !strait_ref(name) {
+            return Ok(false);
+        }
+        Ok(match self {
+            Selector::Commit(id) => {
+                if value.starts_with(id.as_str()) {
+                    return Ok(true);
+                }
+                if !cache.join("HEAD").exists() || !run.git.has_object(cache, value).await? {
+                    return Ok(false);
+                }
+                match run.git.resolve_commit(cache, id).await? {
+                    Some(commit) => run.git.is_ancestor(cache, &commit, value).await?,
+                    None => false,
+                }
+            }
             Selector::Ref(of) => KeptTip::parse(name).is_some_and(|tip| {
                 let candidates = match of.strip_prefix("refs/") {
                     Some(_) => vec![of.clone()],
@@ -58,7 +83,7 @@ impl Selector {
                 };
                 candidates.contains(&tip.of)
             }),
-        }
+        })
     }
 }
 
@@ -107,6 +132,7 @@ pub async fn plan(
     let run = Run::open(config, data, registry, clock).await?;
     let repository = address::resolve(&run.store, address)?;
     let origin = &repository.origin;
+    let cache = run.cache(origin);
     let mut targets = Vec::new();
     for (key, name) in destinations(config) {
         let id = DestinationId {
@@ -117,24 +143,19 @@ pub async fn plan(
             continue;
         };
         let destination = run.destination(&key, &name)?;
-        let found = run.list_replica(&destination, &replica).await?;
-        targets.extend(
-            found
-                .into_iter()
-                .filter(|(ref_name, value)| {
-                    strait_ref(ref_name) && selector.matches(ref_name, value)
-                })
-                .map(|(ref_name, value)| Target {
+        for (ref_name, value) in run.list_replica(&destination, &replica).await? {
+            if selector.matches(&run, &cache, &ref_name, &value).await? {
+                targets.push(Target {
                     place: Place::Replica {
                         sync: key.clone(),
                         destination: name.clone(),
                     },
                     name: ref_name,
                     value,
-                }),
-        );
+                });
+            }
+        }
     }
-    let cache = run.cache(origin);
     if cache.join("HEAD").exists() {
         let roots: Vec<String> = destinations(config)
             .map(|(key, name)| cache_kept_root(&key, &name))
@@ -147,7 +168,11 @@ pub async fn plan(
                 .find_map(|root| ref_name.strip_prefix(root.as_str()))
                 .map(|rest| format!("refs/strait/{rest}"))
                 .unwrap_or_else(|| ref_name.clone());
-            if strait_ref(&ref_name) && selector.matches(&as_on_replica, &value) {
+            if strait_ref(&ref_name)
+                && selector
+                    .matches(&run, &cache, &as_on_replica, &value)
+                    .await?
+            {
                 targets.push(Target {
                     place: Place::Cache,
                     name: ref_name,
@@ -200,11 +225,9 @@ pub async fn purge(
         for target in &targets {
             let entry = Entry {
                 origin: Some(origin.clone()),
-                copy: copy.as_ref().map(|(destination, replica)| CopyOf {
-                    sync: destination.id.sync.clone(),
-                    destination: destination.id.destination.clone(),
-                    key: replica.key.key.clone(),
-                }),
+                copy: copy
+                    .as_ref()
+                    .map(|(destination, replica)| copy_of(destination, replica)),
                 r#ref: Some(target.name.clone()),
                 before: Some(target.value.clone()),
                 ..Entry::new(Kind::RefPurge, run.clock.now())

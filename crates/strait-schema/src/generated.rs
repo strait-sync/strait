@@ -748,7 +748,7 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Written {
-        ///The item's fields that its own value kept the destination from holding exactly, such as a value over a length the destination takes: the engine logs one `degraded` entry per field of the object (ENG-39). A loss every value would meet is a capability's, never listed here (ADR 0014).
+        ///The item's fields that its own value kept the destination from holding exactly, such as a value over a length the destination takes: the engine logs one `degraded` entry for the object, naming each (ENG-39). A loss every value would meet is a capability's, never listed here (ADR 0014).
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",

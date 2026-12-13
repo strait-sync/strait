@@ -9,7 +9,7 @@
 use strait_sdk::model::Origin;
 
 use crate::Error;
-use crate::store::{Named, Store};
+use crate::store::{Lookup, Store};
 
 /// A repository the state knows, by its origin and its last-known source full name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,14 +49,11 @@ fn list(candidates: &[Repository]) -> String {
 
 /// The one repository `address` names.
 pub(crate) fn resolve(store: &impl Store, address: &str) -> Result<Repository, Error> {
-    let found = match address.strip_prefix("id:") {
-        Some(id) => store.repositories(None, Some(id))?,
-        None => store.repositories(Some(address), None)?,
+    let lookup = match address.strip_prefix("id:") {
+        Some(id) => Lookup::Id(id),
+        None => Lookup::Name(address),
     };
-    let mut candidates: Vec<Repository> = found
-        .into_iter()
-        .map(|Named { origin, name }| Repository { origin, name })
-        .collect();
+    let mut candidates = store.repositories(lookup)?;
     match candidates.len() {
         0 => Err(AddressError::Unknown(address.to_string()).into()),
         1 => Ok(candidates.remove(0)),

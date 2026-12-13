@@ -177,6 +177,8 @@ async fn run(cli: Cli) -> Result<(), Error> {
                 refs_pushed = report.refs_pushed,
                 refs_deleted = report.refs_deleted,
                 refs_refused = report.refs_refused,
+                corrections = report.corrections,
+                tips_pruned = report.tips_pruned,
                 failures = report.failures,
                 "run done"
             );

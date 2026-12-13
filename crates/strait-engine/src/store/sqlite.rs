@@ -12,8 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{Cursor, Namespace, ProbedNamespace, ReplicaKey, RepositoryPath};
 
+use crate::address::Repository;
+
 use super::{
-    Authority, ConfigKeys, DestinationId, Intent, Named, NamespaceOf, Refs, Replica, Result,
+    Authority, ConfigKeys, DestinationId, Intent, Lookup, NamespaceOf, Refs, Replica, Result,
     SourceRefs, Store,
 };
 
@@ -327,7 +329,11 @@ impl Store for Sqlite {
         Ok(())
     }
 
-    fn repositories(&self, name: Option<&str>, key: Option<&str>) -> Result<Vec<Named>> {
+    fn repositories(&self, lookup: Lookup<'_>) -> Result<Vec<Repository>> {
+        let (name, key) = match lookup {
+            Lookup::Name(name) => (Some(name), None),
+            Lookup::Id(key) => (None, Some(key)),
+        };
         let mut statement = self.connection.prepare(
             "SELECT instance, key, name FROM objects
              WHERE kind = ?1 AND name IS NOT NULL
@@ -337,7 +343,7 @@ impl Store for Sqlite {
         )?;
         statement
             .query_map(params![ObjectKind::Repository.as_str(), name, key], |row| {
-                Ok(Named {
+                Ok(Repository {
                     origin: Origin {
                         instance: row.get(0)?,
                         kind: ObjectKind::Repository,
