@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "strait-fake-forge"
+description = "Strait's example connector, and the fake forge it targets"
+license = "Apache-2.0"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[features]
+# The fake forge itself, which the connector targets: for tests, never a deployment.
+forge = ["dep:axum", "dep:base64", "dep:tokio", "dep:tower"]
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+http.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strait-sdk.workspace = true
+url.workspace = true
+
+axum = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tower = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The crate's own tests run the connector against the fake forge.
+strait-fake-forge = { path = ".", features = ["forge"] }
+tempfile.workspace = true
+tokio.workspace = true

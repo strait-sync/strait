@@ -1,0 +1,371 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The example connector against the fake forge, in process: every request goes through a
+//! stand-in for the engine's transport, which presents the token, and no socket is opened.
+
+use std::sync::{Arc, Mutex};
+
+use jiff::Timestamp;
+use strait_fake_forge::{FakeForge, Forge, KIND, manifest};
+use strait_sdk::model::{ObjectFormat, ObjectKind, Origin, Visibility};
+use strait_sdk::protocol::{
+    Action, Cursor, Known, Namespace, NamespaceKind, Outcome, Presentation, ReplicaKey,
+    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, WriteItem,
+};
+use strait_sdk::{Connector, ConnectorContext};
+
+const ADA_TOKEN: &str = "fake-SENTINEL-ada-token";
+const BOT_TOKEN: &str = "fake-SENTINEL-bot-token";
+
+fn organization(login: &str) -> Namespace {
+    Namespace {
+        kind: NamespaceKind::Organization,
+        login: login.into(),
+    }
+}
+
+fn user(login: &str) -> Namespace {
+    Namespace {
+        kind: NamespaceKind::User,
+        login: login.into(),
+    }
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    forge: Forge,
+    /// The forge's clock, which moves only when a test sets it.
+    time: Arc<Mutex<Timestamp>>,
+}
+
+impl World {
+    /// A forge with the organization `acme`, the users `ada` and `strait-bot`, and acme's
+    /// `widgets`.
+    fn new() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let time = Arc::new(Mutex::new(Timestamp::UNIX_EPOCH));
+        let clock = time.clone();
+        let forge = Forge::new(dir.path(), move || *clock.lock().unwrap());
+        forge.organization("acme");
+        forge.user("ada", ADA_TOKEN);
+        forge.user("strait-bot", BOT_TOKEN);
+        forge.repository("acme", "widgets");
+        World {
+            _dir: dir,
+            forge,
+            time,
+        }
+    }
+
+    fn set_time(&self, to: Timestamp) {
+        *self.time.lock().unwrap() = to;
+    }
+
+    /// The connector for the instance `fake`, with `token`'s credential.
+    fn connector(&self, token: &str) -> FakeForge {
+        FakeForge::new(ConnectorContext {
+            instance: "fake".into(),
+            url: self.forge.url().clone(),
+            transport: self.forge.transport(token),
+        })
+    }
+}
+
+#[test]
+fn the_manifest_declares_both_roles_and_a_bearer_token() {
+    let manifest = manifest();
+    assert_eq!(manifest.id, KIND);
+    assert_eq!(manifest.roles, [Role::Source, Role::Destination]);
+    let token = manifest.credential_kind("token").unwrap();
+    assert_eq!(token.presentation, Presentation::Bearer);
+}
+
+#[tokio::test]
+async fn the_probe_reports_the_account_and_the_namespace_of_either_kind() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let ada = world.forge.id("ada");
+
+    let probe = connector.probe(&organization("acme")).await.unwrap();
+    assert_eq!(
+        (probe.account.id, probe.account.login.as_str()),
+        (ada, "ada")
+    );
+    let acme = probe.namespace.unwrap();
+    assert_eq!(acme.kind, NamespaceKind::Organization);
+    assert_eq!(
+        (acme.id, acme.login.as_str()),
+        (world.forge.id("acme"), "acme")
+    );
+
+    let probe = connector.probe(&organization("strait-bot")).await.unwrap();
+    let bot = probe.namespace.unwrap();
+    assert_eq!(bot.kind, NamespaceKind::User, "reported, never refused");
+
+    let probe = connector.probe(&organization("nobody")).await.unwrap();
+    assert_eq!(probe.namespace, None);
+}
+
+#[tokio::test]
+async fn a_token_the_forge_doesnt_take_has_no_access() {
+    let world = World::new();
+    let connector = world.connector("not-a-token");
+    let outcome = connector.probe(&organization("acme")).await.unwrap_err();
+    assert_eq!(outcome, Outcome::NoAccess);
+}
+
+#[tokio::test]
+async fn detect_reads_the_repositories_a_namespace_owns_and_which_refs_moved() {
+    let world = World::new();
+    world.forge.repository("ada", "dotfiles");
+    let created = Timestamp::from_second(1_700_000_000).unwrap();
+    world.set_time(created);
+    world.forge.repository("acme", "gadgets");
+    let connector = world.connector(ADA_TOKEN);
+    let acme = organization("acme");
+
+    let first = connector
+        .detect(&acme, None, &Known::default())
+        .await
+        .unwrap();
+    assert_eq!(first.namespace_id, world.forge.id("acme"));
+    let names: Vec<_> = first
+        .repositories
+        .iter()
+        .map(|swept| swept.repository.name.as_str())
+        .collect();
+    assert_eq!(names, ["gadgets", "widgets"], "acme's own, never ada's");
+    let gadgets = &first.repositories[0];
+    assert_eq!(
+        gadgets.repository.origin,
+        Origin {
+            instance: "fake".into(),
+            key: world.forge.get("acme", "gadgets").unwrap().id.to_string(),
+            kind: ObjectKind::Repository,
+        }
+    );
+    assert_eq!(gadgets.repository.owner, "acme");
+    assert_eq!(gadgets.repository.created_at, created);
+    assert_eq!(gadgets.repository.object_format, ObjectFormat::Sha1);
+    assert_eq!(gadgets.repository.visibility, Visibility::Public);
+    assert_eq!(gadgets.repository.default_branch.as_deref(), Some("main"));
+    assert!(first.repositories.iter().all(|swept| swept.refs_moved));
+
+    // Nothing pushed since: no refs moved. A push moves the refs of that repository alone.
+    let second = connector
+        .detect(&acme, Some(&first.cursor), &Known::default())
+        .await
+        .unwrap();
+    assert!(second.repositories.iter().all(|swept| !swept.refs_moved));
+    world.forge.pushed("acme", "widgets");
+    let third = connector
+        .detect(&acme, Some(&second.cursor), &Known::default())
+        .await
+        .unwrap();
+    let moved: Vec<_> = third
+        .repositories
+        .iter()
+        .map(|swept| (swept.repository.name.as_str(), swept.refs_moved))
+        .collect();
+    assert_eq!(moved, [("gadgets", false), ("widgets", true)]);
+}
+
+#[tokio::test]
+async fn a_cursor_holds_no_name_and_one_it_cant_read_is_unusable() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let acme = organization("acme");
+    let detection = connector
+        .detect(&acme, None, &Known::default())
+        .await
+        .unwrap();
+    assert!(!detection.cursor.0.contains("widgets") && !detection.cursor.0.contains("acme"));
+
+    let garbage = Cursor("not a cursor".into());
+    let outcome = connector
+        .detect(&acme, Some(&garbage), &Known::default())
+        .await
+        .unwrap_err();
+    assert_eq!(outcome, Outcome::CursorUnusable);
+}
+
+#[tokio::test]
+async fn detect_over_a_namespace_that_doesnt_resolve_is_not_found() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    for namespace in [organization("nobody"), user("acme")] {
+        let outcome = connector
+            .detect(&namespace, None, &Known::default())
+            .await
+            .unwrap_err();
+        assert_eq!(outcome, Outcome::NotFound, "{namespace:?}");
+    }
+}
+
+fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
+    WriteItem {
+        action: Action::Create,
+        replica: None,
+        object: ReplicaObject::Repository(ReplicaRepository {
+            namespace,
+            name: name.into(),
+            private: true,
+            object_format: format,
+            default_branch: Some("main".into()),
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_created_replica_is_empty_private_and_in_the_sources_format() {
+    let world = World::new();
+    world.forge.organization("replicas");
+    let connector = world.connector(BOT_TOKEN);
+
+    let results = connector
+        .write(vec![create(
+            organization("replicas"),
+            "widgets",
+            ObjectFormat::Sha256,
+        )])
+        .await;
+    let written = results.into_iter().next().unwrap().unwrap();
+    assert_eq!(
+        written.key,
+        ReplicaKey {
+            key: world
+                .forge
+                .get("replicas", "widgets")
+                .unwrap()
+                .id
+                .to_string(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "widgets".into(),
+            },
+        }
+    );
+    let replica = world.forge.get("replicas", "widgets").unwrap();
+    assert_eq!(replica.visibility, Visibility::Private);
+    assert_eq!(replica.object_format, ObjectFormat::Sha256);
+    let path = world.forge.path("replicas", "widgets");
+    let format = std::process::Command::new("git")
+        .args(["rev-parse", "--show-object-format"])
+        .env("GIT_DIR", &path)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&format.stdout).trim(), "sha256");
+}
+
+#[tokio::test]
+async fn a_path_taken_and_a_personal_namespace_of_another_account_are_refused() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let results = connector
+        .write(vec![
+            create(organization("acme"), "widgets", ObjectFormat::Sha1),
+            create(user("ada"), "widgets", ObjectFormat::Sha1),
+            create(user("strait-bot"), "widgets", ObjectFormat::Sha1),
+        ])
+        .await;
+    assert_eq!(results[0], Err(Outcome::PathTaken));
+    assert!(
+        matches!(results[1], Err(Outcome::Refused { .. })),
+        "{:?}",
+        results[1]
+    );
+    assert!(results[2].is_ok(), "{:?}", results[2]);
+    assert!(world.forge.get("ada", "widgets").is_none());
+}
+
+#[tokio::test]
+async fn replica_settings_switch_features_off_and_signpost_the_source() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let replica = ReplicaKey {
+        key: world.forge.get("acme", "widgets").unwrap().id.to_string(),
+        path: RepositoryPath {
+            owner: "acme".into(),
+            name: "widgets".into(),
+        },
+    };
+    let settings = |features_off, signpost: Option<&str>| WriteItem {
+        action: Action::Update,
+        replica: Some(replica.clone()),
+        object: ReplicaObject::ReplicaSettings(ReplicaSettings {
+            features_off,
+            signpost: signpost.map(str::to_string),
+        }),
+    };
+    let results = connector
+        .write(vec![settings(
+            true,
+            Some("https://source.example/acme/widgets"),
+        )])
+        .await;
+    assert_eq!(results[0].as_ref().unwrap().key, replica);
+    let written = world.forge.get("acme", "widgets").unwrap();
+    assert!(written.features_off);
+    assert_eq!(
+        written.website.as_deref(),
+        Some("https://source.example/acme/widgets")
+    );
+
+    // A replayed write converges on the same end state.
+    connector
+        .write(vec![settings(
+            true,
+            Some("https://source.example/acme/widgets"),
+        )])
+        .await[0]
+        .as_ref()
+        .unwrap();
+    assert_eq!(world.forge.get("acme", "widgets").unwrap(), written);
+}
+
+#[tokio::test]
+async fn git_remotes_and_pages_are_under_the_forges_url() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let path = RepositoryPath {
+        owner: "acme".into(),
+        name: "widgets".into(),
+    };
+    for side in [Side::Source, Side::Destination] {
+        let remote = connector.git_remote(&path, side).unwrap();
+        assert_eq!(
+            remote.url,
+            format!("{}git/acme/widgets.git", world.forge.url())
+        );
+        assert_eq!(remote.presentation, Presentation::Basic("strait".into()));
+    }
+    let detection = connector
+        .detect(&organization("acme"), None, &Known::default())
+        .await
+        .unwrap();
+    let page = connector
+        .url_of(&detection.repositories[0].repository)
+        .unwrap();
+    assert_eq!(page.as_str(), format!("{}acme/widgets", world.forge.url()));
+}
+
+#[tokio::test]
+async fn every_request_names_the_api_bucket_and_carries_the_token_the_transport_presents() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    connector.probe(&organization("acme")).await.unwrap();
+    let requests = world.forge.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.path))
+            .collect::<Vec<_>>(),
+        ["GET /api/account", "GET /api/namespaces/acme"]
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.token.as_deref() == Some(ADA_TOKEN))
+    );
+}

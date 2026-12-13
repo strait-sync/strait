@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use strait_engine::clock::SystemClock;
 use strait_engine::config::Config;
 use strait_engine::paths::Environment;
 use strait_engine::{DataDir, Error, Registry};
@@ -40,15 +41,22 @@ enum Command {
     },
 }
 
-/// The core connectors linked into this binary (PROTO-18).
+/// The connectors linked into this binary, all of them workspace crates (PROTO-18): the
+/// core connectors, and with the `fake-forge` feature the example connector, which targets
+/// only a fake forge (PROTO-34). Tests and CI build with it; a release doesn't.
 fn registry() -> Registry {
-    Registry::new()
+    let registry = Registry::new()
         .with(strait_github::manifest, |context| {
             Arc::new(strait_github::GitHub::new(context))
         })
         .with(strait_forgejo::manifest, |context| {
             Arc::new(strait_forgejo::Forgejo::new(context))
-        })
+        });
+    #[cfg(feature = "fake-forge")]
+    let registry = registry.with(strait_fake_forge::manifest, |context| {
+        Arc::new(strait_fake_forge::FakeForge::new(context))
+    });
+    registry
 }
 
 fn main() -> ExitCode {
@@ -105,7 +113,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
                 .ok_or_else(|| Error::Config("no data directory: pass --data-dir".into()))?;
             let config = Config::load(&config_file)?;
             let data = DataDir::open(&data_dir)?;
-            let report = strait_engine::run_once(&config, &data, &registry()).await?;
+            let report = strait_engine::run_once(&config, &data, &registry(), &SystemClock).await?;
             tracing::info!(
                 repositories = report.repositories,
                 provisioned = report.provisioned,

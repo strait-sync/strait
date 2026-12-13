@@ -19,6 +19,7 @@ use strait_sdk::protocol::{
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
+use crate::clock::Clock;
 use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
 use crate::registry::Registry;
@@ -47,11 +48,12 @@ pub struct Report {
     pub failures: usize,
 }
 
-/// Sweeps every sync once and drains its write queues.
+/// Sweeps every sync once and drains its write queues, reading the time from `clock`.
 pub async fn run_once(
     config: &Config,
     data: &DataDir,
     registry: &Registry,
+    clock: &dyn Clock,
 ) -> Result<Report, Error> {
     let git = Git::new();
     git.check_version().await?;
@@ -60,6 +62,7 @@ pub async fn run_once(
     let mut run = Run {
         config,
         registry,
+        clock,
         git,
         store,
         cache_root: data.git_cache(config.git_cache_dir.as_deref()),
@@ -148,6 +151,7 @@ struct Destination {
 struct Run<'a> {
     config: &'a Config,
     registry: &'a Registry,
+    clock: &'a dyn Clock,
     git: Git,
     store: Sqlite,
     cache_root: PathBuf,
@@ -210,7 +214,7 @@ impl Run<'_> {
             &mut self.store,
             &connected.instance,
             probed,
-            Timestamp::now(),
+            self.clock.now(),
         )?
         .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
         let probed = check_probe(named, &connected.credential_key, probe)?;
@@ -275,7 +279,7 @@ impl Run<'_> {
             &mut self.store,
             &source.instance,
             detected,
-            Timestamp::now(),
+            self.clock.now(),
         )?
         .map_err(|outcome| match outcome {
             // Never read as every repository vanished (ENG-91).
@@ -294,7 +298,7 @@ impl Run<'_> {
 
         // Read the source's refs. The cursor advances only once every repository it covers
         // has its refs recorded (ENG-19).
-        let now = Timestamp::now();
+        let now = self.clock.now();
         let mut all_recorded = true;
         for swept in &detection.repositories {
             self.store.record_object(&swept.repository.origin, now)?;
@@ -423,7 +427,7 @@ impl Run<'_> {
                 origin,
                 &destination.id,
                 Authority::Replicating,
-                Timestamp::now(),
+                self.clock.now(),
             )?;
         }
         Ok(())
@@ -450,7 +454,7 @@ impl Run<'_> {
         };
         let written = write_one(&destination.connected, item).await;
         let instance = &destination.connected.instance;
-        let written = match settle(&mut self.store, instance, written, Timestamp::now())? {
+        let written = match settle(&mut self.store, instance, written, self.clock.now())? {
             Ok(written) => written,
             Err(Outcome::PathTaken) => {
                 tracing::warn!(
@@ -468,7 +472,7 @@ impl Run<'_> {
             &destination.id,
             &destination.connected.instance,
             &written.key,
-            Timestamp::now(),
+            self.clock.now(),
         )?;
         self.report.provisioned += 1;
         tracing::info!(
@@ -540,7 +544,7 @@ impl Run<'_> {
         };
         let written = write_one(&destination.connected, item).await;
         let instance = &destination.connected.instance;
-        settle(&mut self.store, instance, written, Timestamp::now())?
+        settle(&mut self.store, instance, written, self.clock.now())?
             .map(drop)
             .map_err(|outcome| outcome_error("write", &outcome))
     }

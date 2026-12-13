@@ -13,9 +13,15 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# The example connector, under the kind `fake-forge`: it targets only a fake forge, so tests
+# and CI build with it and a release doesn't (PROTO-34).
+fake-forge = ["dep:strait-fake-forge"]
+
 [dependencies]
 clap.workspace = true
 strait-engine.workspace = true
+strait-fake-forge = { workspace = true, optional = true }
 strait-forgejo.workspace = true
 strait-github.workspace = true
 tokio.workspace = true
@@ -29,5 +35,11 @@ bytes.workspace = true
 fs4.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
+strait-fake-forge = { workspace = true, features = ["forge"] }
 tempfile.workspace = true
 tokio.workspace = true
+
+# `strait run --once` with the example connector, which only a build with it can run.
+[[test]]
+name = "fake_forge"
+required-features = ["fake-forge"]

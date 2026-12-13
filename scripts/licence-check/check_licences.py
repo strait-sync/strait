@@ -29,6 +29,7 @@ ROLE_LICENCES = {
 CRATE_ROLES = {
     "strait-schema": BUILDING_CONNECTORS,  # canonical model, connector protocol, control messages
     "strait-sdk": BUILDING_CONNECTORS,
+    "strait-fake-forge": BUILDING_CONNECTORS,  # the example connector (PROTO-34)
     "strait-engine": PERFORMING_SYNC,
     "strait-github": PERFORMING_SYNC,  # core connector
     "strait-forgejo": PERFORMING_SYNC,  # core connector
