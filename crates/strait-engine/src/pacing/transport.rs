@@ -29,8 +29,8 @@ use tower::util::BoxCloneSyncService;
 use url::Url;
 
 use crate::USER_AGENT;
-use crate::backoff::Failure;
 use crate::pacing::Paced;
+use crate::pacing::backoff::Failure;
 use crate::secret::Secret;
 
 /// A credential bound to the origins it may be presented to.
@@ -241,10 +241,10 @@ mod tests {
     use strait_sdk::transport::{Cost, report, send};
 
     use super::*;
-    use crate::backoff::Schedule;
-    use crate::budget::InstanceBudgets;
-    use crate::clock::{Clock, FakeClock};
     use crate::pacing::Pacing;
+    use crate::pacing::backoff::Schedule;
+    use crate::pacing::budget::InstanceBudgets;
+    use crate::pacing::clock::{Clock, FakeClock};
 
     const T0: Timestamp = Timestamp::constant(1_000_000, 0);
 

@@ -14,7 +14,7 @@ use strait_sdk::model::{Actor, ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Cursor, KnownCount, Namespace, ProbedNamespace, ReplicaKey};
 
 use crate::address::Repository;
-use crate::budget::Saved;
+use crate::pacing::budget::Saved;
 
 pub(crate) use sqlite::Sqlite;
 

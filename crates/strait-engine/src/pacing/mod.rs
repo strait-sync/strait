@@ -9,13 +9,18 @@
 //! The start of each origin's run of failures is also kept in the sync state, so that a
 //! restart doesn't forget it; the budgets and the current delays aren't.
 
+pub mod backoff;
+pub mod budget;
+pub mod clock;
+pub(crate) mod transport;
+
 use std::sync::Arc;
 
 use jiff::SignedDuration;
 
-use crate::backoff::{self, Backoff, Failure, Jitter, Schedule};
-use crate::budget::{Budgets, InstanceBudgets, Ticket};
-use crate::clock::Clock;
+use backoff::{Backoff, Failure, Jitter, Schedule};
+use budget::{Budgets, InstanceBudgets, Ticket};
+use clock::Clock;
 
 /// The budgets and backoffs of a deployment. Clones share them.
 #[derive(Clone)]

@@ -16,8 +16,8 @@ use strait_sdk::protocol::{Namespace, NamespaceKind};
 use url::Url;
 
 use crate::Error;
-use crate::backoff::Schedule;
-use crate::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
+use crate::pacing::backoff::Schedule;
+use crate::pacing::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
 use crate::secret::Secret;
 
 /// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).

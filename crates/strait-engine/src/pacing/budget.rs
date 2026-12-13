@@ -35,7 +35,7 @@ use jiff::{RoundMode, SignedDuration, Timestamp, TimestampRound, Unit};
 use strait_sdk::transport::Cost;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::clock::Clock;
+use crate::pacing::clock::Clock;
 
 /// One window of a bucket: at most `limit` in any `period`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -671,7 +671,7 @@ impl Charge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::FakeClock;
+    use crate::pacing::clock::FakeClock;
 
     fn at(second: i64) -> Timestamp {
         Timestamp::from_second(second).unwrap()

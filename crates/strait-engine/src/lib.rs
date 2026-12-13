@@ -8,9 +8,6 @@
 //! none, and replicates branches and tags.
 
 pub mod address;
-pub mod backoff;
-pub mod budget;
-pub mod clock;
 pub mod config;
 mod data_dir;
 mod git;
@@ -25,9 +22,9 @@ mod run;
 mod secret;
 mod store;
 pub mod sync_log;
-mod transport;
 
 pub use data_dir::DataDir;
+pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};
 pub use run::{Report, run_once};
 

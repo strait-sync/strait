@@ -22,11 +22,12 @@ use strait_sdk::protocol::{
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
-use crate::backoff::Failure;
-use crate::budget::{Account, Ticket};
-use crate::clock::Clock;
 use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
+use crate::pacing::backoff::Failure;
+use crate::pacing::budget::{Account, Ticket};
+use crate::pacing::clock::Clock;
+use crate::pacing::transport::{self, Credential, Transport};
 use crate::pacing::{Paced, Pacing};
 use crate::registry::Registry;
 use crate::render::{self, ISSUE_FIELD_MASK, RENDERING_VERSION};
@@ -35,7 +36,6 @@ use crate::store::{
     Replica, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
-use crate::transport::{self, Credential, Transport};
 use crate::{DataDir, Error, marker};
 
 /// Every repository's refs are listed at least this often, as a safety net for a ref change

@@ -15,7 +15,7 @@ use strait_sdk::protocol::{
 };
 
 use crate::address::Repository;
-use crate::budget::{Saved, SavedBudget};
+use crate::pacing::budget::{Saved, SavedBudget};
 
 use super::{
     Authority, ConfigKeys, CopyRecord, DestinationId, Intent, Lookup, NamespaceOf, ObjectRecord,
