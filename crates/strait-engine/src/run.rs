@@ -21,7 +21,7 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 use crate::clock::Clock;
-use crate::config::{Config, KeepTips, Protections};
+use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
 use crate::registry::Registry;
 use crate::store::{
@@ -33,7 +33,7 @@ use crate::{DataDir, Error, marker};
 
 /// Every repository's refs are listed at least this often, as a safety net for a ref change
 /// the `pushedAt` trigger misses (GIT-6).
-const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
+pub(crate) const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
 
 /// What one run did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -101,7 +101,7 @@ fn config_keys(config: &Config) -> ConfigKeys {
 }
 
 /// A connector started for one credential, with the credential the engine keeps.
-struct Connected {
+pub(crate) struct Connected {
     instance: String,
     /// The credential's key in the configuration.
     credential_key: String,
@@ -112,7 +112,7 @@ struct Connected {
 impl Connected {
     /// A repository's Git remote on the connector's forge, and the `Authorization` git
     /// sends to it, if the remote is one of the instance's origins.
-    fn git_remote(
+    pub(crate) fn git_remote(
         &self,
         repository: &RepositoryPath,
         side: Side,
@@ -140,21 +140,11 @@ pub(crate) struct Destination {
     protections: Protections,
     /// How long overwritten and rewritten tips stay on its replicas, `None` for not at all
     /// (GIT-16, GIT-17).
-    keep_overwritten: Option<SignedDuration>,
-    keep_rewritten: Option<SignedDuration>,
+    pub(crate) keep_overwritten: Option<SignedDuration>,
+    pub(crate) keep_rewritten: Option<SignedDuration>,
     /// The largest repository it takes, as its probe read it (GIT-18).
-    size_limit: Option<u64>,
-    connected: Connected,
-}
-
-impl Destination {
-    /// How long a kept tip of `kind` stays on this destination's replicas.
-    fn keep(&self, kind: KeptKind) -> Option<SignedDuration> {
-        match kind {
-            KeptKind::Overwritten => self.keep_overwritten,
-            KeptKind::Rewritten => self.keep_rewritten,
-        }
-    }
+    pub(crate) size_limit: Option<u64>,
+    pub(crate) connected: Connected,
 }
 
 /// What a command works with: the configuration, the state and the sync log of an open
@@ -169,7 +159,7 @@ pub(crate) struct Run<'a> {
     cache_root: PathBuf,
     http: reqwest::Client,
     counts: Counts,
-    report: Report,
+    pub(crate) report: Report,
 }
 
 impl<'a> Run<'a> {
@@ -875,244 +865,6 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Keeps a tip a correction overwrites, once (GIT-13): pushed to the replica under
-    /// `refs/strait/overwritten/<ref>/<timestamp>` unless a kept tip of that ref already
-    /// points at it there or in the cache, and kept in the cache instead if the forge
-    /// refuses pushes to `refs/strait/*`.
-    async fn keep_overwritten(
-        &mut self,
-        destination: &Destination,
-        replica: &Replica,
-        cache: &Path,
-        found: &Refs,
-        name: &str,
-        tip: &str,
-    ) -> Result<(), Error> {
-        if destination.keep_overwritten.is_none() {
-            return Ok(());
-        }
-        let prefix = kept_prefix(KeptKind::Overwritten, name);
-        let cache_prefix = format!(
-            "{}{}",
-            cache_kept_root(&destination.id.sync, &destination.id.destination),
-            &prefix["refs/strait/".len()..]
-        );
-        let in_cache = self.git.refs_under(cache, &cache_prefix).await?;
-        if found
-            .iter()
-            .filter(|(kept, _)| kept.starts_with(&prefix))
-            .chain(&in_cache)
-            .any(|(_, value)| value == tip)
-        {
-            return Ok(());
-        }
-        // The tip's objects are on the replica only: fetched into the cache first.
-        let (remote, auth) = destination
-            .connected
-            .git_remote(&replica.key.path, Side::Destination)?;
-        let fetched = self
-            .git
-            .fetch_ref(cache, &remote, auth.as_ref(), name, INCOMING_REF)
-            .await?;
-        self.git.set_ref(cache, INCOMING_REF, None).await?;
-        if fetched != tip {
-            return Err(Error::Git(format!(
-                "{name} moved on the replica while its tip was being kept"
-            )));
-        }
-        let at = stamp(self.clock.now());
-        let kept = format!("{prefix}{at}");
-        let backup = RefUpdate {
-            name: kept.clone(),
-            new: Some(tip.to_string()),
-            lease: None,
-        };
-        let results = self
-            .push(destination, cache, replica, std::slice::from_ref(&backup))
-            .await?;
-        match &results[&kept] {
-            Pushed::Done => Ok(()),
-            Pushed::Refused(_) => {
-                let in_cache = format!("{cache_prefix}{at}");
-                self.git.set_ref(cache, &in_cache, Some(tip)).await
-            }
-            Pushed::Stale => Err(Error::Git(format!("{kept} already exists on the replica"))),
-        }
-    }
-
-    /// The kept tips that keep what a source force push or deletion replaces, when the
-    /// destination opts in (GIT-17): one per ref whose update isn't a fast forward, unless a
-    /// rewritten tip of that ref already points at the same commit. A tip whose objects the
-    /// cache no longer holds can't be pushed, and isn't kept.
-    async fn rewritten_backups(
-        &self,
-        destination: &Destination,
-        replica: &Replica,
-        cache: &Path,
-        updates: &[RefUpdate],
-    ) -> Result<Vec<RefUpdate>, Error> {
-        if destination.keep_rewritten.is_none() {
-            return Ok(Vec::new());
-        }
-        let mut rewritten = Vec::new();
-        for update in updates {
-            let Some(old) = &update.lease else { continue };
-            let fast_forward = match &update.new {
-                None => false,
-                Some(_) if update.name.starts_with("refs/tags/") => false,
-                Some(new) => self.git.is_ancestor(cache, old, new).await?,
-            };
-            if !fast_forward && self.git.has_object(cache, old).await? {
-                rewritten.push((update.name.as_str(), old.clone()));
-            }
-        }
-        if rewritten.is_empty() {
-            return Ok(Vec::new());
-        }
-        let found = self.list_replica(destination, replica).await?;
-        let at = stamp(self.clock.now());
-        Ok(rewritten
-            .into_iter()
-            .filter_map(|(name, old)| {
-                let prefix = kept_prefix(KeptKind::Rewritten, name);
-                let kept = found
-                    .iter()
-                    .any(|(kept, value)| kept.starts_with(&prefix) && *value == old);
-                (!kept).then(|| RefUpdate {
-                    name: format!("{prefix}{at}"),
-                    new: Some(old),
-                    lease: None,
-                })
-            })
-            .collect())
-    }
-
-    /// Before a push could take a replica past the destination's size limit, prunes the
-    /// oldest kept tips until it fits, and reports it (GIT-18). The size is the cache's,
-    /// on disk, of every object reachable from what the replica will hold.
-    async fn prune_for_size(
-        &mut self,
-        destination: &Destination,
-        replica: &Replica,
-        cache: &Path,
-        source: &Refs,
-    ) -> Result<(), Error> {
-        let Some(limit) = destination.size_limit else {
-            return Ok(());
-        };
-        let found = self.list_replica(destination, replica).await?;
-        let mut kept: Vec<(KeptTip, &String)> = found
-            .iter()
-            .filter_map(|(name, value)| Some((KeptTip::parse(name)?, value)))
-            .collect();
-        if kept.is_empty() {
-            return Ok(());
-        }
-        kept.sort_by_key(|(tip, _)| tip.at);
-        let mut base: Vec<&str> = source.values().map(String::as_str).collect();
-        base.extend(
-            found
-                .iter()
-                .filter(|(name, _)| !tracked(name) && KeptTip::parse(name).is_none())
-                .map(|(_, value)| value.as_str()),
-        );
-        let mut pruned = Vec::new();
-        while !kept.is_empty() {
-            let tips: Vec<&str> = base
-                .iter()
-                .copied()
-                .chain(kept.iter().map(|(_, value)| value.as_str()))
-                .collect();
-            if self.git.disk_usage(cache, &tips).await? <= limit {
-                break;
-            }
-            let (oldest, value) = kept.remove(0);
-            pruned.push(RefUpdate {
-                name: oldest.name,
-                new: None,
-                lease: Some(value.clone()),
-            });
-        }
-        if pruned.is_empty() {
-            return Ok(());
-        }
-        let results = self.push(destination, cache, replica, &pruned).await?;
-        let done = pruned
-            .iter()
-            .filter(|update| results.get(&update.name) == Some(&Pushed::Done))
-            .count();
-        self.report.tips_pruned += done;
-        tracing::warn!(
-            repository = %replica.key.key,
-            destination = %destination.id.destination,
-            pruned = done,
-            "the oldest kept tips were pruned, so that the replica stays within the \
-             destination's size limit"
-        );
-        Ok(())
-    }
-
-    /// Deletes the kept tips past their time on a replica, and in the cache, in the daily
-    /// listing of its refs (GIT-16, GIT-17, GIT-18). A kind the destination keeps none of
-    /// is past its time at once.
-    async fn expire_tips(
-        &mut self,
-        destination: &Destination,
-        origin: &Origin,
-        replica: &Replica,
-    ) -> Result<(), Error> {
-        let now = self.clock.now();
-        let due = self
-            .store
-            .tips_checked(origin, &destination.id)?
-            .is_none_or(|checked| now.duration_since(checked) >= LS_REMOTE_INTERVAL);
-        if !due {
-            return Ok(());
-        }
-        // A kind turned off keeps no new tip, and its kept ones expire as they would have
-        // by default: a configuration change never deletes a backup at once.
-        let expired = |name: &str| {
-            KeptTip::parse(name).is_some_and(|tip| {
-                let keep = destination.keep(tip.kind).unwrap_or(KeepTips::DEFAULT);
-                now.duration_since(tip.at) >= keep
-            })
-        };
-        let found = self.list_replica(destination, replica).await?;
-        let deletions: Vec<RefUpdate> = found
-            .iter()
-            .filter(|(name, _)| expired(name))
-            .map(|(name, value)| RefUpdate {
-                name: name.clone(),
-                new: None,
-                lease: Some(value.clone()),
-            })
-            .collect();
-        let cache = self.cache(origin);
-        if !deletions.is_empty() {
-            let results = self.push(destination, &cache, replica, &deletions).await?;
-            for deletion in &deletions {
-                if results.get(&deletion.name) != Some(&Pushed::Done) {
-                    tracing::warn!(
-                        repository = %origin.key,
-                        destination = %destination.id.destination,
-                        r#ref = %deletion.name,
-                        "an expired kept tip wasn't deleted from the replica"
-                    );
-                }
-            }
-        }
-        if cache.join("HEAD").exists() {
-            let root = cache_kept_root(&destination.id.sync, &destination.id.destination);
-            for name in self.git.refs_under(&cache, &root).await?.into_keys() {
-                if expired(&format!("refs/strait/{}", &name[root.len()..])) {
-                    self.git.set_ref(&cache, &name, None).await?;
-                }
-            }
-        }
-        self.store.mark_tips_checked(origin, &destination.id, now)?;
-        Ok(())
-    }
-
     /// Every ref the replica holds, Strait's own included.
     pub(crate) async fn list_replica(
         &self,
@@ -1139,86 +891,8 @@ impl Run<'_> {
     }
 }
 
-/// Where a correction brings a replica's tip into the cache, for as long as it is kept.
-const INCOMING_REF: &str = "refs/strait/incoming";
-
-/// The kinds of kept tips (GIT-16, GIT-17).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeptKind {
-    /// What a drift correction overwrote on a replica.
-    Overwritten,
-    /// What a source force push or deletion replaced.
-    Rewritten,
-}
-
-impl KeptKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            KeptKind::Overwritten => "overwritten",
-            KeptKind::Rewritten => "rewritten",
-        }
-    }
-}
-
-/// A kept tip, by its ref name: `refs/strait/<kind>/<ref>/<timestamp>`, the ref without its
-/// `refs/`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct KeptTip {
-    pub(crate) name: String,
-    pub(crate) kind: KeptKind,
-    /// The branch or tag it kept a tip of.
-    pub(crate) of: String,
-    pub(crate) at: Timestamp,
-}
-
-impl KeptTip {
-    /// The kept tip `name` is, if it is one.
-    pub(crate) fn parse(name: &str) -> Option<KeptTip> {
-        let rest = name.strip_prefix("refs/strait/")?;
-        let (kind, rest) = rest.split_once('/')?;
-        let kind = [KeptKind::Overwritten, KeptKind::Rewritten]
-            .into_iter()
-            .find(|candidate| candidate.as_str() == kind)?;
-        let (of, at) = rest.rsplit_once('/')?;
-        let at = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", at)
-            .ok()?
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .ok()?
-            .timestamp();
-        Some(KeptTip {
-            name: name.to_string(),
-            kind,
-            of: format!("refs/{of}"),
-            at,
-        })
-    }
-}
-
-/// `refs/strait/<kind>/<ref>/`, the ref without its `refs/`, under which each kept tip of
-/// `name` is named by its timestamp.
-fn kept_prefix(kind: KeptKind, name: &str) -> String {
-    format!(
-        "refs/strait/{}/{}/",
-        kind.as_str(),
-        name.strip_prefix("refs/").unwrap_or(name)
-    )
-}
-
-/// Where the cache keeps a destination's tips when its forge refuses `refs/strait/*`
-/// (GIT-13): `refs/strait/kept/<sync>/<destination>/`, then the kept tip's name after
-/// `refs/strait/`. The cache serves every destination of the source repository, and each
-/// keeps its tips for its own time.
-pub(crate) fn cache_kept_root(sync: &str, destination: &str) -> String {
-    format!("refs/strait/kept/{sync}/{destination}/")
-}
-
-/// A kept tip's timestamp, as its ref name ends: `20261213T101500Z`, in UTC.
-fn stamp(at: Timestamp) -> String {
-    at.strftime("%Y%m%dT%H%M%SZ").to_string()
-}
-
 /// A branch or a tag: a ref Strait replicates from the source (GIT-10).
-fn tracked(name: &str) -> bool {
+pub(crate) fn tracked(name: &str) -> bool {
     name.starts_with("refs/heads/") || name.starts_with("refs/tags/")
 }
 
@@ -1629,44 +1303,6 @@ mod tests {
             error,
             "syncs.main.source (org \"ada\") doesn't resolve; nothing was changed"
         );
-    }
-
-    #[test]
-    fn a_kept_tip_is_named_by_its_kind_its_ref_and_its_time_in_utc() {
-        let at = Timestamp::from_second(1_780_000_000).unwrap();
-        let name = format!(
-            "{}{}",
-            kept_prefix(KeptKind::Overwritten, "refs/heads/feature/x"),
-            stamp(at)
-        );
-        assert_eq!(
-            name,
-            "refs/strait/overwritten/heads/feature/x/20260528T202640Z"
-        );
-        assert_eq!(
-            KeptTip::parse(&name),
-            Some(KeptTip {
-                name: name.clone(),
-                kind: KeptKind::Overwritten,
-                of: "refs/heads/feature/x".into(),
-                at,
-            })
-        );
-        let rewritten = KeptTip::parse("refs/strait/rewritten/tags/v1/20260528T202640Z").unwrap();
-        assert_eq!(
-            (rewritten.kind, rewritten.of.as_str()),
-            (KeptKind::Rewritten, "refs/tags/v1")
-        );
-        for not_kept in [
-            "refs/strait/replica",
-            "refs/strait/incoming",
-            "refs/strait/overwritten/heads/main",
-            "refs/strait/overwritten/heads/main/yesterday",
-            "refs/strait/elsewhere/heads/main/20260528T202640Z",
-            "refs/heads/main",
-        ] {
-            assert_eq!(KeptTip::parse(not_kept), None, "{not_kept}");
-        }
     }
 
     #[test]

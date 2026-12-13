@@ -12,6 +12,7 @@ pub mod clock;
 pub mod config;
 mod data_dir;
 mod git;
+mod kept_tips;
 mod marker;
 pub mod paths;
 pub mod purge;

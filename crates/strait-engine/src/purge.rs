@@ -17,7 +17,8 @@ use crate::address::{self, Repository};
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::git::{MARKER_REF, Pushed, RefUpdate};
-use crate::run::{KeptTip, Run, cache_kept_root, copy_of};
+use crate::kept_tips::{KeptTip, on_replica};
+use crate::run::{Run, copy_of};
 use crate::store::{DestinationId, Store};
 use crate::sync_log::{Entry, Kind};
 use crate::{DataDir, Error, Registry};
@@ -157,16 +158,15 @@ pub async fn plan(
         }
     }
     if cache.join("HEAD").exists() {
-        let roots: Vec<String> = destinations(config)
-            .map(|(key, name)| cache_kept_root(&key, &name))
+        let ids: Vec<DestinationId> = destinations(config)
+            .map(|(sync, destination)| DestinationId { sync, destination })
             .collect();
         for (ref_name, value) in run.git.refs_under(&cache, "refs/strait/").await? {
             // A tip kept in the cache for a destination is matched as the replica would
             // hold it.
-            let as_on_replica = roots
+            let as_on_replica = ids
                 .iter()
-                .find_map(|root| ref_name.strip_prefix(root.as_str()))
-                .map(|rest| format!("refs/strait/{rest}"))
+                .find_map(|id| on_replica(id, &ref_name))
                 .unwrap_or_else(|| ref_name.clone());
             if strait_ref(&ref_name)
                 && selector
