@@ -17,6 +17,7 @@ mod registry;
 mod run;
 mod secret;
 mod store;
+pub mod sync_log;
 mod transport;
 
 pub use data_dir::DataDir;
@@ -41,6 +42,8 @@ pub enum Error {
     AlreadyRunning(std::path::PathBuf),
     #[error("the sync state: {0}")]
     Store(#[from] rusqlite::Error),
+    #[error("the sync log: {0}")]
+    Log(rusqlite::Error),
     #[error("{0}")]
     Connector(String),
     /// A namespace a probe refused, or found no longer there: the sync changes nothing.

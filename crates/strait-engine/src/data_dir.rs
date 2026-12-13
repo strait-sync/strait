@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The data directory: `state.sqlite`, `git/` and the `lock` file (CLI-32), with one
+//! The data directory: `state.sqlite`, `log.sqlite`, `git/` and the `lock` file (CLI-32), with one
 //! writer per deployment, held by an exclusive lock on `lock` (ST-3).
 
 use std::fs::{File, OpenOptions};
@@ -55,6 +55,12 @@ impl DataDir {
         self.root.join("state.sqlite")
     }
 
+    /// The sync log, `log.sqlite`, apart from the state so that a backup can leave it out
+    /// (ST-23).
+    pub fn log_file(&self) -> PathBuf {
+        self.root.join("log.sqlite")
+    }
+
     /// The bare caches, `git/` unless `git_cache_dir` moves them (GIT-4).
     pub fn git_cache(&self, configured: Option<&Path>) -> PathBuf {
         configured
@@ -83,6 +89,7 @@ mod tests {
         let data = DataDir::open(&dir.path().join("nested/data")).unwrap();
         assert!(data.root().join("lock").is_file());
         assert_eq!(data.state_file(), data.root().join("state.sqlite"));
+        assert_eq!(data.log_file(), data.root().join("log.sqlite"));
         assert_eq!(data.git_cache(None), data.root().join("git"));
         assert_eq!(
             data.git_cache(Some(Path::new("/big/disk"))),
