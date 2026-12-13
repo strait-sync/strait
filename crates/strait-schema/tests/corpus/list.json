@@ -1,0 +1,19 @@
+{
+  "type": "List",
+  "about": "a delta read of a repository's issues from a cursor",
+  "value": {
+    "kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "cursor": "opaque"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

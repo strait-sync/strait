@@ -1,0 +1,7 @@
+{
+  "type": "IssueState",
+  "about": "a closed issue",
+  "value": "closed",
+  "validator": "accept",
+  "serde": "accept"
+}

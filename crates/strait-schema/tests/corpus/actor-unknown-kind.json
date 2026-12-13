@@ -1,0 +1,13 @@
+{
+  "type": "Actor",
+  "about": "an Actor of a kind the model doesn't have",
+  "value": {
+    "instance": "github",
+    "id": 1,
+    "login": "octocat",
+    "url": "https://github.com/octocat",
+    "kind": "organization"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

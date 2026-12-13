@@ -12,6 +12,7 @@
 
 mod connector;
 pub mod dialect;
+pub mod fingerprint;
 pub mod model;
 pub mod protocol;
 pub mod request;

@@ -1,0 +1,13 @@
+{
+  "type": "Actor",
+  "about": "a user Actor: id, login, profile URL and kind, never an email or a name",
+  "value": {
+    "instance": "github",
+    "id": 583231,
+    "login": "octocat",
+    "url": "https://github.com/octocat",
+    "kind": "user"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

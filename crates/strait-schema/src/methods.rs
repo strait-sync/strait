@@ -11,6 +11,8 @@ impl ObjectKind {
     pub fn as_str(self) -> &'static str {
         match self {
             ObjectKind::Repository => "repository",
+            ObjectKind::Issue => "issue",
+            ObjectKind::Milestone => "milestone",
         }
     }
 
@@ -18,6 +20,8 @@ impl ObjectKind {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "repository" => Some(ObjectKind::Repository),
+            "issue" => Some(ObjectKind::Issue),
+            "milestone" => Some(ObjectKind::Milestone),
             _ => None,
         }
     }
@@ -70,10 +74,15 @@ mod tests {
 
     #[test]
     fn a_kind_s_name_is_its_schema_value() {
-        let kind = ObjectKind::Repository;
-        assert_eq!(kind.as_str(), kind.to_string());
-        assert_eq!(ObjectKind::parse(kind.as_str()), Some(kind));
-        assert_eq!(ObjectKind::parse("issue"), None);
+        for kind in [
+            ObjectKind::Repository,
+            ObjectKind::Issue,
+            ObjectKind::Milestone,
+        ] {
+            assert_eq!(kind.as_str(), kind.to_string());
+            assert_eq!(ObjectKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(ObjectKind::parse("comment"), None);
     }
 
     #[test]

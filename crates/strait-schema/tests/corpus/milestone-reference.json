@@ -1,0 +1,14 @@
+{
+  "type": "MilestoneReference",
+  "about": "an issue's milestone, by id, with its title",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "milestone",
+      "key": "7001"
+    },
+    "title": "v1.0"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

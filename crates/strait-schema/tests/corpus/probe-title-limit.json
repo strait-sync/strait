@@ -1,0 +1,13 @@
+{
+  "type": "Probe",
+  "about": "a destination that reports its title limit",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "title_limit": 255
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

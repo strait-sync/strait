@@ -1,0 +1,11 @@
+{
+  "type": "ObjectPath",
+  "about": "a path of a kind the protocol doesn't have",
+  "value": {
+    "kind": "wiki",
+    "owner": "acme",
+    "name": "widgets"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

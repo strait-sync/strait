@@ -1,0 +1,7 @@
+{
+  "type": "ActorKind",
+  "about": "GitHub's shared deleted account",
+  "value": "ghost",
+  "validator": "accept",
+  "serde": "accept"
+}

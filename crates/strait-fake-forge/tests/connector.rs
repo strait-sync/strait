@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use strait_fake_forge::{FakeForge, Forge, KIND, manifest};
 use strait_sdk::model::{ObjectFormat, ObjectKind, Origin, Visibility};
 use strait_sdk::protocol::{
-    Action, Cursor, Known, Namespace, NamespaceKind, Outcome, Presentation, ReplicaKey,
+    Action, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome, Presentation, ReplicaKey,
     ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
@@ -220,6 +220,7 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
     WriteItem {
         action: Action::Create,
         replica: None,
+        copy: None,
         object: ReplicaObject::Repository(ReplicaRepository {
             namespace,
             name: name.into(),
@@ -306,6 +307,7 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
     let settings = |features_off, signpost: Option<&str>| WriteItem {
         action: Action::Update,
         replica: Some(replica.clone()),
+        copy: None,
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off,
             signpost: signpost.map(str::to_string),
@@ -365,8 +367,12 @@ async fn git_remotes_and_pages_are_under_the_forges_url() {
         .detect(&organization("acme"), None, &Known::default())
         .await
         .unwrap();
+    let repository = &detection.repositories[0].repository;
     let page = connector
-        .url_of(&detection.repositories[0].repository)
+        .url_of(&ObjectPath::Repository {
+            owner: repository.owner.clone(),
+            name: repository.name.clone(),
+        })
         .unwrap();
     assert_eq!(page.as_str(), format!("{}acme/widgets", world.forge.url()));
 }
@@ -392,5 +398,339 @@ async fn every_request_names_the_api_bucket_and_carries_the_token_the_transport_
         requests
             .iter()
             .all(|r| r.token.as_deref() == Some(ADA_TOKEN))
+    );
+}
+
+fn widgets_origin(world: &World) -> Origin {
+    Origin {
+        instance: "fake".into(),
+        kind: ObjectKind::Repository,
+        key: world.forge.get("acme", "widgets").unwrap().id.to_string(),
+    }
+}
+
+fn widgets_path() -> RepositoryPath {
+    RepositoryPath {
+        owner: "acme".into(),
+        name: "widgets".into(),
+    }
+}
+
+fn known_issues(world: &World, count: u64) -> Known {
+    Known {
+        counts: vec![strait_sdk::protocol::KnownCount {
+            repository: widgets_origin(world).key,
+            kind: ObjectKind::Issue,
+            count,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn issues_are_flagged_by_their_newest_update_and_their_count() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let acme = organization("acme");
+
+    let first = connector
+        .detect(&acme, None, &Known::default())
+        .await
+        .unwrap();
+    assert!(first.changed.is_empty(), "no issues yet");
+
+    world.set_time("2026-12-01T10:00:00Z".parse().unwrap());
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Widgets break", Some("Steps"));
+    let second = connector
+        .detect(&acme, Some(&first.cursor), &Known::default())
+        .await
+        .unwrap();
+    assert_eq!(second.changed.len(), 1);
+    assert_eq!(second.changed[0].repository, widgets_origin(&world).key);
+    assert_eq!(second.changed[0].kind, ObjectKind::Issue);
+
+    // Once the engine knows the one issue, nothing changed.
+    let third = connector
+        .detect(&acme, Some(&second.cursor), &known_issues(&world, 1))
+        .await
+        .unwrap();
+    assert!(third.changed.is_empty());
+
+    // An edit moves the newest update.
+    world.set_time("2026-12-01T11:00:00Z".parse().unwrap());
+    world.forge.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "Widgets break badly".into();
+    });
+    let fourth = connector
+        .detect(&acme, Some(&third.cursor), &known_issues(&world, 1))
+        .await
+        .unwrap();
+    assert_eq!(fourth.changed.len(), 1);
+}
+
+#[tokio::test]
+async fn issues_are_listed_since_the_window_and_read_by_number() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    world.set_time("2026-12-01T10:00:00Z".parse().unwrap());
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "One", Some("first"));
+    world.set_time("2026-12-01T11:00:00Z".parse().unwrap());
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Two", None);
+
+    let list = |cursor| strait_sdk::protocol::List {
+        kind: ObjectKind::Issue,
+        repository: widgets_origin(&world),
+        path: widgets_path(),
+        cursor,
+    };
+    let listed = connector.list(list(None)).await.unwrap();
+    let titles: Vec<_> = listed
+        .snapshots
+        .iter()
+        .map(|strait_sdk::model::Snapshot::Issue(issue)| issue.title.as_str())
+        .collect();
+    assert_eq!(titles, ["One", "Two"]);
+    let strait_sdk::model::Snapshot::Issue(one) = &listed.snapshots[0];
+    assert_eq!(one.author.login, "ada");
+    assert_eq!(one.repository, widgets_origin(&world));
+    assert!(!listed.cursor.0.contains("One") && !listed.cursor.0.contains("ada"));
+
+    // The next window starts at the newest update read, inclusive.
+    let again = connector
+        .list(list(Some(listed.cursor.clone())))
+        .await
+        .unwrap();
+    assert_eq!(again.snapshots.len(), 1);
+
+    let read = connector
+        .read(strait_sdk::protocol::Read {
+            origin: one.origin.clone(),
+            repository: Some(widgets_origin(&world)),
+            path: widgets_path(),
+            number: Some(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(read, listed.snapshots[0]);
+    let another = connector
+        .read(strait_sdk::protocol::Read {
+            origin: one.origin.clone(),
+            repository: Some(widgets_origin(&world)),
+            path: widgets_path(),
+            number: Some(2),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(another, Outcome::NotFound);
+}
+
+#[tokio::test]
+async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let replica = ReplicaKey {
+        key: widgets_origin(&world).key,
+        path: widgets_path(),
+    };
+    let issue = |title: &str, state| strait_sdk::protocol::ReplicaIssue {
+        title: title.into(),
+        body: "body".into(),
+        state,
+    };
+    let created = connector
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(replica.clone()),
+            copy: None,
+            object: ReplicaObject::Issue(issue("One", strait_sdk::model::IssueState::Closed)),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    let copy = created.copy.clone().unwrap();
+    assert_eq!(copy.number, Some(1));
+    let stored = &world.forge.issues("acme", "widgets")[0];
+    assert_eq!(copy.key, stored.id.to_string());
+    assert_eq!(stored.state, strait_sdk::model::IssueState::Closed);
+    assert_eq!(stored.author.as_ref().unwrap().login, "strait-bot");
+    assert_eq!(
+        created.fingerprint,
+        Some(strait_sdk::fingerprint::of(&issue(
+            "One",
+            strait_sdk::model::IssueState::Closed
+        )))
+    );
+
+    let updated = connector
+        .write(vec![WriteItem {
+            action: Action::Update,
+            replica: Some(replica),
+            copy: Some(copy),
+            object: ReplicaObject::Issue(issue("Uno", strait_sdk::model::IssueState::Open)),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(world.forge.issues("acme", "widgets")[0].title, "Uno");
+    assert_ne!(updated.fingerprint, created.fingerprint);
+}
+
+#[tokio::test]
+async fn the_probe_reports_the_forges_title_limit() {
+    let world = World::new();
+    world.forge.set_title_limit(Some(40));
+    let probe = world
+        .connector(ADA_TOKEN)
+        .probe(&organization("acme"))
+        .await
+        .unwrap();
+    assert_eq!(probe.title_limit.map(|limit| limit.get()), Some(40));
+}
+
+fn list_widgets(world: &World, cursor: Option<Cursor>) -> strait_sdk::protocol::List {
+    strait_sdk::protocol::List {
+        kind: ObjectKind::Issue,
+        repository: widgets_origin(world),
+        path: widgets_path(),
+        cursor,
+    }
+}
+
+#[tokio::test]
+async fn a_listing_reads_every_page_and_one_cut_off_is_incomplete() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    world.forge.set_issue_page_size(1);
+    for title in ["One", "Two", "Three"] {
+        world
+            .forge
+            .open_issue("acme", "widgets", "ada", title, None);
+    }
+    let listed = connector.list(list_widgets(&world, None)).await.unwrap();
+    assert_eq!(listed.snapshots.len(), 3);
+
+    world.forge.cut_off_issue_listings("acme", "widgets", 1);
+    let outcome = connector
+        .list(list_widgets(&world, None))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        outcome,
+        Outcome::Incomplete {
+            reason: "the listing was cut off mid-pagination".into(),
+            fields: vec!["issues".into()],
+        }
+    );
+    // The fault is spent: the next listing is whole.
+    assert_eq!(
+        connector
+            .list(list_widgets(&world, None))
+            .await
+            .unwrap()
+            .snapshots
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_issue_is_incomplete_never_an_issue_with_no_author() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "One", None);
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Two", None);
+    world.forge.set_issue_unreadable("acme", "widgets", 1, true);
+
+    let listed = connector.list(list_widgets(&world, None)).await.unwrap();
+    assert_eq!(listed.snapshots.len(), 1);
+    assert_eq!(listed.incomplete.len(), 1);
+    assert_eq!(listed.incomplete[0].fields, ["author"]);
+    let one = &world.forge.issues("acme", "widgets")[0];
+    assert_eq!(listed.incomplete[0].origin.key, one.id.to_string());
+
+    let outcome = connector
+        .read(strait_sdk::protocol::Read {
+            origin: listed.incomplete[0].origin.clone(),
+            repository: Some(widgets_origin(&world)),
+            path: widgets_path(),
+            number: Some(1),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&outcome, Outcome::Incomplete { fields, .. } if fields == &["author"]),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_create_is_a_validation_outcome() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    world.forge.refuse_issue_creates("acme", "widgets", 1);
+    let item = || WriteItem {
+        action: Action::Create,
+        replica: Some(ReplicaKey {
+            key: widgets_origin(&world).key,
+            path: widgets_path(),
+        }),
+        copy: None,
+        object: ReplicaObject::Issue(strait_sdk::protocol::ReplicaIssue {
+            title: "One".into(),
+            body: String::new(),
+            state: strait_sdk::model::IssueState::Open,
+        }),
+    };
+    let refused = connector.write(vec![item()]).await.remove(0).unwrap_err();
+    assert_eq!(refused, Outcome::Validation { field: None });
+    assert!(world.forge.issues("acme", "widgets").is_empty());
+    assert!(connector.write(vec![item()]).await.remove(0).is_ok());
+}
+
+#[tokio::test]
+async fn a_deletion_a_complete_read_explained_flags_its_repository_once() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let acme = organization("acme");
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "One", None);
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Two", None);
+    let first = connector
+        .detect(&acme, None, &known_issues(&world, 0))
+        .await
+        .unwrap();
+
+    world.forge.delete_issue("acme", "widgets", 1);
+    // The engine still holds both: the count flags the repository...
+    let flagged = connector
+        .detect(&acme, Some(&first.cursor), &known_issues(&world, 2))
+        .await
+        .unwrap();
+    assert_eq!(flagged.changed.len(), 1);
+    // ...and once the engine recorded the cursor after a complete read, not again.
+    let after = connector
+        .detect(&acme, Some(&flagged.cursor), &known_issues(&world, 2))
+        .await
+        .unwrap();
+    assert!(after.changed.is_empty());
+
+    // A deleted issue's number is never given again.
+    assert_eq!(
+        world
+            .forge
+            .open_issue("acme", "widgets", "ada", "Three", None),
+        3
     );
 }

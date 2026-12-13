@@ -1,0 +1,9 @@
+{
+  "type": "Listed",
+  "about": "a listing must give the next cursor",
+  "value": {
+    "snapshots": []
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

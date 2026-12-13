@@ -1,0 +1,14 @@
+{
+  "type": "Actor",
+  "about": "an Actor whose profile URL isn't a URI",
+  "value": {
+    "instance": "github",
+    "id": 1,
+    "login": "octocat",
+    "url": "not a url",
+    "kind": "user"
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "a URI is a string to the types; only the validator asserts format: uri (PROTO-1)"
+}

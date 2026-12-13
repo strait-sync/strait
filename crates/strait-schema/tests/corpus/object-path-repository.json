@@ -1,0 +1,11 @@
+{
+  "type": "ObjectPath",
+  "about": "a repository by its owner and name",
+  "value": {
+    "kind": "repository",
+    "owner": "acme",
+    "name": "widgets"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

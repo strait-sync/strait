@@ -1,0 +1,24 @@
+{
+  "type": "Manifest",
+  "about": "a manifest naming its forge for attribution lines",
+  "value": {
+    "id": "github",
+    "name": "GitHub",
+    "roles": [
+      "source"
+    ],
+    "credential_kinds": [
+      {
+        "name": "token",
+        "presentation": {
+          "kind": "bearer"
+        }
+      }
+    ],
+    "buckets": [
+      "rest"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

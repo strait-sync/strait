@@ -6,10 +6,10 @@
 use async_trait::async_trait;
 use url::Url;
 
-use crate::model::Repository;
+use crate::model::Snapshot;
 use crate::protocol::{
-    Compose, Composed, Cursor, Detection, GitRemote, Known, Manifest, Namespace, Outcome, Parse,
-    Parsed, Probe, RepositoryPath, Side, WriteItem, Written,
+    Compose, Composed, Cursor, Detection, GitRemote, Known, List, Listed, Manifest, Namespace,
+    ObjectPath, Outcome, Parse, Parsed, Probe, Read, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -52,6 +52,21 @@ pub trait Connector: Send + Sync {
         Err(not_in_role("detect"))
     }
 
+    /// Source: a repository's objects of one kind that changed since the cursor, or all of
+    /// them without one, as canonical snapshots, and the next cursor (ADR 0011, GH-18). An
+    /// object it couldn't read whole is listed as incomplete, never as an empty value
+    /// (GH-36).
+    async fn list(&self, arguments: List) -> Result<Listed, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("list"))
+    }
+
+    /// Source: one object, as a canonical snapshot (ADR 0011).
+    async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("read"))
+    }
+
     /// Destination: writes one repository's batch, one result per item, in order. A
     /// replayed batch converges on the same end state.
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
@@ -78,9 +93,10 @@ pub trait Connector: Send + Sync {
         Err(not_in_role("compose"))
     }
 
-    /// Source: the URL of an object on the source, for signposting and link forms.
-    fn url_of(&self, repository: &Repository) -> Result<Url, Outcome> {
-        let _ = repository;
+    /// Source: the URL of an object on the source, for signposting, link forms and the
+    /// attribution line (GH-39, ENG-47).
+    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+        let _ = object;
         Err(not_in_role("url_of"))
     }
 }

@@ -15,7 +15,12 @@ impl fmt::Display for Outcome {
             Outcome::NoAccess => f.write_str("no access"),
             Outcome::Moved => f.write_str("moved"),
             Outcome::Deleted => f.write_str("deleted"),
-            Outcome::Incomplete { reason } => write!(f, "incomplete: {reason}"),
+            Outcome::Incomplete { reason, fields } if fields.is_empty() => {
+                write!(f, "incomplete: {reason}")
+            }
+            Outcome::Incomplete { reason, fields } => {
+                write!(f, "incomplete ({}): {reason}", fields.join(", "))
+            }
             Outcome::Validation { field: None } => f.write_str("validation failed"),
             Outcome::Validation { field: Some(field) } => {
                 write!(f, "validation failed on {field}")

@@ -1,0 +1,10 @@
+{
+  "type": "Markdown",
+  "about": "a GFM body",
+  "value": {
+    "dialect": "gfm",
+    "text": "Hello **world**"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

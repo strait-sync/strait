@@ -1,0 +1,7 @@
+{
+  "type": "ObjectKind",
+  "about": "an issue",
+  "value": "issue",
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path as Segments, Request, State};
+use axum::extract::{Path as Segments, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -25,7 +25,7 @@ use axum::routing::{get, patch};
 use base64::Engine as _;
 use bytes::Bytes;
 use jiff::Timestamp;
-use strait_sdk::model::{ObjectFormat, Visibility};
+use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
 use strait_sdk::protocol::NamespaceKind;
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use tokio::io::AsyncWriteExt;
@@ -95,6 +95,17 @@ struct ForgeState {
     /// Each token, and the login of the user it is.
     tokens: BTreeMap<String, String>,
     repositories: BTreeMap<(String, String), api::Repository>,
+    /// Each repository's issues, by repository id and number.
+    issues: BTreeMap<u64, BTreeMap<u64, api::Issue>>,
+    /// Issues a listing serves per page.
+    issue_page_size: usize,
+    /// The number each repository's next issue takes: a deleted issue's is never reused.
+    next_numbers: BTreeMap<u64, u64>,
+    /// Issue faults a test scripts, by repository id: listings cut off after their first
+    /// page, issues served without their author, and creates refused.
+    cut_off_listings: BTreeMap<u64, usize>,
+    unreadable_issues: std::collections::BTreeSet<(u64, u64)>,
+    refused_creates: BTreeMap<u64, usize>,
     limits: api::Limits,
     /// What the next pushes to a repository meet, in order.
     push_faults: BTreeMap<(String, String), std::collections::VecDeque<PushFault>>,
@@ -150,6 +161,12 @@ impl Forge {
                     namespaces: BTreeMap::new(),
                     tokens: BTreeMap::new(),
                     repositories: BTreeMap::new(),
+                    issues: BTreeMap::new(),
+                    issue_page_size: 100,
+                    next_numbers: BTreeMap::new(),
+                    cut_off_listings: BTreeMap::new(),
+                    unreadable_issues: Default::default(),
+                    refused_creates: BTreeMap::new(),
                     limits: api::Limits::default(),
                     push_faults: BTreeMap::new(),
                     answers: Default::default(),
@@ -322,6 +339,119 @@ impl Forge {
         self.state().limits.repository_size = bytes;
     }
 
+    /// Sets the longest issue title the forge takes, in characters; a longer one is refused.
+    pub fn set_title_limit(&self, characters: Option<u64>) {
+        self.state().limits.title = characters;
+    }
+
+    /// Opens an issue on `owner/name` by the user `author`, dated by the clock, and returns
+    /// its number.
+    pub fn open_issue(
+        &self,
+        owner: &str,
+        name: &str,
+        author: &str,
+        title: &str,
+        body: Option<&str>,
+    ) -> u64 {
+        let now = self.now();
+        let mut state = self.state();
+        let author = state
+            .namespaces
+            .get(author)
+            .map(|namespace| api::User {
+                id: namespace.id,
+                login: namespace.login.clone(),
+            })
+            .unwrap_or_else(|| panic!("no user {author:?}"));
+        let author = Some(author);
+        let repository = state.repository_id(owner, name);
+        let create = api::CreateIssue {
+            title: title.to_string(),
+            body: body.map(str::to_string),
+            state: IssueState::Open,
+        };
+        state.create_issue(repository, author, create, now).number
+    }
+
+    /// Changes the issue `number` of `owner/name`, which moves its update date to the clock's
+    /// time.
+    pub fn edit_issue(
+        &self,
+        owner: &str,
+        name: &str,
+        number: u64,
+        edit: impl FnOnce(&mut api::Issue),
+    ) {
+        let now = self.now();
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        let issue = state
+            .issues
+            .get_mut(&repository)
+            .and_then(|issues| issues.get_mut(&number))
+            .unwrap_or_else(|| panic!("no issue {owner}/{name}#{number}"));
+        edit(issue);
+        issue.updated_at = now;
+    }
+
+    /// Sets how many issues a listing serves per page.
+    pub fn set_issue_page_size(&self, issues: usize) {
+        assert!(issues > 0, "a page holds at least one issue");
+        self.state().issue_page_size = issues;
+    }
+
+    /// Cuts off the next `count` listings of `owner/name`'s issues after their first page:
+    /// the next page answers `404`, as a page gone mid-pagination does.
+    pub fn cut_off_issue_listings(&self, owner: &str, name: &str, count: usize) {
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        *state.cut_off_listings.entry(repository).or_default() += count;
+    }
+
+    /// Serves the issue `number` of `owner/name` without its author, in listings and on its
+    /// own, until set readable again: an issue a source can't read whole.
+    pub fn set_issue_unreadable(&self, owner: &str, name: &str, number: u64, unreadable: bool) {
+        let mut state = self.state();
+        let key = (state.repository_id(owner, name), number);
+        if unreadable {
+            state.unreadable_issues.insert(key);
+        } else {
+            state.unreadable_issues.remove(&key);
+        }
+    }
+
+    /// Refuses the next `count` issue creates on `owner/name` with `422`.
+    pub fn refuse_issue_creates(&self, owner: &str, name: &str, count: usize) {
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        *state.refused_creates.entry(repository).or_default() += count;
+    }
+
+    /// Deletes the issue `number` of `owner/name`; its number is never given again.
+    pub fn delete_issue(&self, owner: &str, name: &str, number: u64) {
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        let removed = state
+            .issues
+            .get_mut(&repository)
+            .and_then(|issues| issues.remove(&number));
+        assert!(removed.is_some(), "no issue {owner}/{name}#{number}");
+        let next = state.next_numbers.entry(repository).or_default();
+        *next = (*next).max(number + 1);
+    }
+
+    /// The issues of `owner/name`, by number.
+    pub fn issues(&self, owner: &str, name: &str) -> Vec<api::Issue> {
+        let state = self.state();
+        let repository = state.repository_id(owner, name);
+        state
+            .issues
+            .get(&repository)
+            .map(|issues| issues.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// Scripts what the next pushes to `owner/name` meet, one fault per push in order;
     /// pushes past the script pass.
     pub fn fail_pushes(
@@ -433,6 +563,8 @@ impl Forge {
             pushed_at: None,
             features_off: false,
             website: None,
+            issue_count: 0,
+            issues_updated_at: None,
         };
         state.repositories.insert(key, repository.clone());
         Ok(repository)
@@ -448,6 +580,14 @@ impl Forge {
                 get(repositories).post(create),
             )
             .route("/api/repositories/{owner}/{name}", patch(edit))
+            .route(
+                "/api/repositories/{owner}/{name}/issues",
+                get(list_issues).post(create_issue),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/issues/{number}",
+                get(get_issue).patch(edit_issue),
+            )
             .fallback(git)
             .layer(middleware::from_fn_with_state(self.clone(), record))
             .with_state(self.clone())
@@ -463,6 +603,61 @@ impl ForgeState {
 
     fn namespace(&self, login: &str) -> Option<api::Namespace> {
         self.namespaces.get(login).cloned()
+    }
+
+    fn repository_id(&self, owner: &str, name: &str) -> u64 {
+        self.repositories
+            .get(&(owner.to_string(), name.to_string()))
+            .unwrap_or_else(|| panic!("no repository {owner}/{name}"))
+            .id
+    }
+
+    /// A repository as the API answers it: with its issues' count and newest update.
+    fn listed(&self, repository: &api::Repository) -> api::Repository {
+        let issues = self.issues.get(&repository.id);
+        api::Repository {
+            issue_count: issues.map_or(0, |issues| issues.len() as u64),
+            issues_updated_at: issues
+                .and_then(|issues| issues.values().map(|issue| issue.updated_at).max()),
+            ..repository.clone()
+        }
+    }
+
+    /// An issue as the API serves it: without its author when a test made it unreadable.
+    fn served(&self, repository: u64, issue: &api::Issue) -> api::Issue {
+        let mut served = issue.clone();
+        if self.unreadable_issues.contains(&(repository, issue.number)) {
+            served.author = None;
+        }
+        served
+    }
+
+    fn create_issue(
+        &mut self,
+        repository: u64,
+        author: Option<api::User>,
+        create: api::CreateIssue,
+        now: Timestamp,
+    ) -> api::Issue {
+        let id = self.next_id();
+        let next_number = self.next_numbers.get(&repository).copied().unwrap_or(1);
+        let issues = self.issues.entry(repository).or_default();
+        let after_last = issues.keys().next_back().map_or(1, |last| last + 1);
+        let number = after_last.max(next_number);
+        let issue = api::Issue {
+            id,
+            number,
+            title: create.title,
+            body: create.body,
+            author,
+            state: create.state,
+            created_at: now,
+            updated_at: now,
+            closed_at: (create.state == IssueState::Closed).then_some(now),
+        };
+        issues.insert(number, issue.clone());
+        self.next_numbers.insert(repository, number + 1);
+        issue
     }
 }
 
@@ -591,7 +786,7 @@ async fn repositories(
         .repositories
         .values()
         .filter(|repository| repository.owner == login)
-        .cloned()
+        .map(|repository| state.listed(repository))
         .collect();
     Json(api::Repositories {
         namespace,
@@ -644,6 +839,161 @@ async fn edit(
         repository.website = (website.chars().count() <= api::WEBSITE_LIMIT).then_some(website);
     }
     Json(repository.clone()).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct Since {
+    since: Option<Timestamp>,
+    page: Option<u32>,
+}
+
+/// The repository id of `owner/name` for an authenticated request, or the response.
+fn issues_of(
+    forge: &Forge,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+) -> Result<(api::Account, u64), Response> {
+    let account = authenticated(forge, headers)?;
+    let state = forge.state();
+    let repository = state
+        .repositories
+        .get(&(owner.to_string(), name.to_string()))
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    Ok((account, repository.id))
+}
+
+async fn list_issues(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    Query(since): Query<Since>,
+    headers: HeaderMap,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let mut state = forge.state();
+    let page = since.page.unwrap_or(1).max(1);
+    if page > 1
+        && let Some(cut_offs) = state.cut_off_listings.get_mut(&repository)
+        && *cut_offs > 0
+    {
+        *cut_offs -= 1;
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut issues: Vec<api::Issue> = state
+        .issues
+        .get(&repository)
+        .into_iter()
+        .flat_map(|issues| issues.values())
+        .filter(|issue| since.since.is_none_or(|since| issue.updated_at >= since))
+        .map(|issue| state.served(repository, issue))
+        .collect();
+    issues.sort_by_key(|issue| (issue.updated_at, issue.number));
+    let size = state.issue_page_size;
+    let start = (page as usize - 1) * size;
+    let next_page = (issues.len() > start + size).then_some(page + 1);
+    let issues = issues.into_iter().skip(start).take(size).collect();
+    Json(api::IssuePage { issues, next_page }).into_response()
+}
+
+async fn create_issue(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+    Json(create): Json<api::CreateIssue>,
+) -> Response {
+    let (account, repository) = match issues_of(&forge, &headers, &owner, &name) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let now = forge.now();
+    let mut state = forge.state();
+    if !fits(&state.limits, &create.title) {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    if let Some(refused) = state.refused_creates.get_mut(&repository)
+        && *refused > 0
+    {
+        *refused -= 1;
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    let author = Some(api::User {
+        id: account.id,
+        login: account.login,
+    });
+    let issue = state.create_issue(repository, author, create, now);
+    (StatusCode::CREATED, Json(issue)).into_response()
+}
+
+async fn get_issue(
+    State(forge): State<Forge>,
+    Segments((owner, name, number)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let state = forge.state();
+    match state
+        .issues
+        .get(&repository)
+        .and_then(|issues| issues.get(&number))
+    {
+        Some(issue) => Json(state.served(repository, issue)).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn edit_issue(
+    State(forge): State<Forge>,
+    Segments((owner, name, number)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+    Json(edit): Json<api::EditIssue>,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let now = forge.now();
+    let mut state = forge.state();
+    if edit
+        .title
+        .as_ref()
+        .is_some_and(|title| !fits(&state.limits, title))
+    {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    let Some(issue) = state
+        .issues
+        .get_mut(&repository)
+        .and_then(|issues| issues.get_mut(&number))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Some(title) = edit.title {
+        issue.title = title;
+    }
+    if let Some(body) = edit.body {
+        issue.body = Some(body);
+    }
+    if let Some(state) = edit.state {
+        if state != issue.state {
+            issue.closed_at = (state == IssueState::Closed).then_some(now);
+        }
+        issue.state = state;
+    }
+    issue.updated_at = now;
+    Json(issue.clone()).into_response()
+}
+
+/// Whether a title is within the forge's limit.
+fn fits(limits: &api::Limits, title: &str) -> bool {
+    limits
+        .title
+        .is_none_or(|limit| title.chars().count() as u64 <= limit)
 }
 
 /// Git's smart HTTP under `/git/`, through `git http-backend`. A push into a user's

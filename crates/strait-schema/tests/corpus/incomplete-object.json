@@ -1,0 +1,17 @@
+{
+  "type": "IncompleteObject",
+  "about": "an issue whose closer couldn't be read",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900006"
+    },
+    "fields": [
+      "closed_by"
+    ],
+    "reason": "not found"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -41,6 +41,7 @@ pub const GIT: Bucket = Bucket("git");
 pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
+        name: Some("Forgejo".to_string()),
         roles: vec![Role::Destination],
         credential_kinds: vec![CredentialKind {
             name: "token".to_string(),

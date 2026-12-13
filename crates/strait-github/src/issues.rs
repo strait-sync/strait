@@ -1,0 +1,387 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Reading issues (GH-18, GH-29, GH-30, GH-36).
+//!
+//! A delta read is `GET /repos/{o}/{r}/issues?since=…&state=all&sort=updated`, every page;
+//! items carrying `pull_request` are dropped, since pull requests are rollout step 2. The
+//! listing doesn't carry `closed_by`, so each closed issue is read once more on its own. A
+//! field the connector failed to read makes the issue incomplete, never an empty value.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use strait_sdk::model::{
+    Actor, ActorKind, CloseReason, Dialect, Issue, IssueState, LockReason, Markdown,
+    MilestoneReference, ObjectKind, Origin, Snapshot,
+};
+use strait_sdk::protocol::{Cursor, IncompleteObject, List, Listed, Outcome, Read, RepositoryPath};
+use strait_sdk::request::{url_with_segments, with_query};
+use url::Url;
+
+use crate::client::Client;
+use crate::endpoints::Endpoints;
+use crate::rest;
+
+/// The shared account GitHub credits a deleted account's objects to (GH-29).
+const GHOST_ID: u64 = 10137;
+
+/// Issues per page, GitHub's most.
+const PER_PAGE: &str = "100";
+
+/// The cursor of one repository's issues: positions only, never a text (ST-14). The next
+/// delta read asks for issues updated at or after `since`, so windows overlap with
+/// inclusive bounds and an issue updated in the second the last read ended is read again
+/// (GH-42).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct IssueCursor {
+    version: u32,
+    since: Option<Timestamp>,
+}
+
+const CURSOR_VERSION: u32 = 1;
+
+impl IssueCursor {
+    fn decode(blob: Option<&Cursor>) -> Result<Self, Outcome> {
+        let Some(Cursor(text)) = blob else {
+            return Ok(IssueCursor {
+                version: CURSOR_VERSION,
+                since: None,
+            });
+        };
+        match serde_json::from_str::<IssueCursor>(text) {
+            Ok(cursor) if cursor.version == CURSOR_VERSION => Ok(cursor),
+            _ => Err(Outcome::CursorUnusable),
+        }
+    }
+
+    fn encode(&self) -> Cursor {
+        Cursor(serde_json::to_string(self).expect("a cursor always serializes"))
+    }
+}
+
+/// The delta read of one repository's issues, from the cursor's window, or all of them.
+pub(crate) async fn list(
+    client: &Client,
+    endpoints: &Endpoints,
+    instance: &str,
+    arguments: List,
+) -> Result<Listed, Outcome> {
+    if arguments.kind != ObjectKind::Issue {
+        return Err(Outcome::Refused {
+            lacking: format!("a listing of {}", arguments.kind),
+        });
+    }
+    let cursor = IssueCursor::decode(arguments.cursor.as_ref())?;
+    let mut url = issues_url(endpoints, &arguments.path);
+    for (name, value) in [
+        ("state", "all"),
+        ("sort", "updated"),
+        ("direction", "asc"),
+        ("per_page", PER_PAGE),
+    ] {
+        url = with_query(url, name, value);
+    }
+    if let Some(since) = cursor.since {
+        url = with_query(url, "since", &since.to_string());
+    }
+    let items: Vec<RestIssue> = rest::all_pages(client, url.as_str(), "issues").await?;
+
+    let mut listed = Listed {
+        snapshots: Vec::new(),
+        incomplete: Vec::new(),
+        cursor: cursor.encode(),
+    };
+    let mut next = cursor;
+    for item in items {
+        // Pull requests are rollout step 2 (GH-18, SCOPE-23).
+        if item.pull_request.is_some() {
+            continue;
+        }
+        next.since = next.since.max(Some(item.updated_at));
+        let closed_by = if item.state == "closed" {
+            match closer(client, endpoints, &arguments.path, item.number, item.id).await {
+                Ok(closed_by) => closed_by,
+                Err(outcome @ (Outcome::RateLimited { .. } | Outcome::Unavailable)) => {
+                    return Err(outcome);
+                }
+                Err(outcome) => {
+                    listed.incomplete.push(IncompleteObject {
+                        origin: origin(instance, item.id),
+                        fields: vec!["closed_by".into()],
+                        reason: outcome.to_string(),
+                    });
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        match item.into_issue(instance, &arguments.repository, closed_by) {
+            Ok(issue) => listed.snapshots.push(Snapshot::Issue(issue)),
+            Err(incomplete) => listed.incomplete.push(incomplete),
+        }
+    }
+    listed.cursor = next.encode();
+    Ok(listed)
+}
+
+/// One issue, by the number the sync state recorded for it. Another issue at that number,
+/// or a pull request, is `not_found`: deletions and transfers are confirmed apart (GH-22).
+pub(crate) async fn read(
+    client: &Client,
+    endpoints: &Endpoints,
+    instance: &str,
+    arguments: Read,
+) -> Result<Snapshot, Outcome> {
+    let (Some(repository), Some(number), ObjectKind::Issue) = (
+        arguments.repository.as_ref(),
+        arguments.number,
+        arguments.origin.kind,
+    ) else {
+        return Err(Outcome::Refused {
+            lacking: format!("a read of {} by its key", arguments.origin.kind),
+        });
+    };
+    let url = url_with_segments(
+        &issues_url(endpoints, &arguments.path),
+        [&*number.to_string()],
+    );
+    let (body, _) = rest::get(client, url.as_str()).await?;
+    let item: RestIssue = rest::decode(&body)?;
+    if item.pull_request.is_some() || item.id.to_string() != arguments.origin.key {
+        return Err(Outcome::NotFound);
+    }
+    let closed_by = if item.state == "closed" {
+        item.closed_by.clone().flatten()
+    } else {
+        None
+    };
+    match item.into_issue(instance, repository, closed_by) {
+        Ok(issue) => Ok(Snapshot::Issue(issue)),
+        Err(incomplete) => Err(Outcome::Incomplete {
+            reason: incomplete.reason,
+            fields: incomplete.fields,
+        }),
+    }
+}
+
+/// Who closed a closed issue: the listing doesn't say, its own GET does.
+async fn closer(
+    client: &Client,
+    endpoints: &Endpoints,
+    path: &RepositoryPath,
+    number: u64,
+    id: u64,
+) -> Result<Option<RestUser>, Outcome> {
+    let url = url_with_segments(&issues_url(endpoints, path), [&*number.to_string()]);
+    let (body, _) = rest::get(client, url.as_str()).await?;
+    let item: RestIssue = rest::decode(&body)?;
+    if item.id != id {
+        return Err(Outcome::Incomplete {
+            reason: "another issue answered at its number".into(),
+            fields: vec!["closed_by".into()],
+        });
+    }
+    Ok(item.closed_by.flatten())
+}
+
+fn issues_url(endpoints: &Endpoints, path: &RepositoryPath) -> Url {
+    url_with_segments(
+        &endpoints.api,
+        ["repos", path.owner.as_str(), &path.name, "issues"],
+    )
+}
+
+fn origin(instance: &str, id: u64) -> Origin {
+    Origin {
+        instance: instance.to_string(),
+        kind: ObjectKind::Issue,
+        key: id.to_string(),
+    }
+}
+
+/// An issue as GitHub's REST API answers it, with only the fields the model reads.
+#[derive(Debug, Clone, Deserialize)]
+struct RestIssue {
+    id: u64,
+    number: u64,
+    title: String,
+    body: Option<String>,
+    user: Option<RestUser>,
+    state: String,
+    state_reason: Option<String>,
+    locked: bool,
+    active_lock_reason: Option<String>,
+    #[serde(default)]
+    assignees: Option<Vec<RestUser>>,
+    milestone: Option<RestMilestone>,
+    #[serde(rename = "type")]
+    issue_type: Option<RestType>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    closed_at: Option<Timestamp>,
+    /// Present only on a single issue's GET: absent is `None`, `null` is `Some(None)`.
+    #[serde(default, deserialize_with = "present")]
+    closed_by: Option<Option<RestUser>>,
+    pull_request: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RestUser {
+    login: String,
+    id: u64,
+    html_url: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RestMilestone {
+    id: u64,
+    title: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RestType {
+    name: String,
+}
+
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+impl RestUser {
+    /// The Actor: `{ instance, id, login, url, kind }`, with no email, display name or avatar.
+    /// The shared `ghost` is kind `ghost`, an app kind `bot` (GH-29).
+    fn actor(&self, instance: &str) -> Result<Actor, String> {
+        let kind = match self.kind.as_str() {
+            "Bot" => ActorKind::Bot,
+            _ if self.id == GHOST_ID => ActorKind::Ghost,
+            _ => ActorKind::User,
+        };
+        let url = Url::parse(&self.html_url).map_err(|_| "url".to_string())?;
+        Ok(Actor {
+            instance: instance.to_string(),
+            id: self.id,
+            login: self.login.clone(),
+            url: url.to_string(),
+            kind,
+        })
+    }
+}
+
+impl RestIssue {
+    /// The issue's snapshot, or the fields that keep it from being one (GH-36).
+    fn into_issue(
+        self,
+        instance: &str,
+        repository: &Origin,
+        closed_by: Option<RestUser>,
+    ) -> Result<Issue, IncompleteObject> {
+        let mut unread = Vec::new();
+        let mut actor = |user: &RestUser, field: &str| match user.actor(instance) {
+            Ok(actor) => Some(actor),
+            Err(_) => {
+                unread.push(field.to_string());
+                None
+            }
+        };
+        let author = match &self.user {
+            Some(user) => actor(user, "author"),
+            None => None,
+        };
+        let assignees: Vec<Actor> = self
+            .assignees
+            .iter()
+            .flatten()
+            .filter_map(|user| actor(user, "assignees"))
+            .collect();
+        let closed_by = closed_by.as_ref().and_then(|user| actor(user, "closed_by"));
+        if self.user.is_none() {
+            unread.push("author".into());
+        }
+        let state = match self.state.as_str() {
+            "open" => Some(IssueState::Open),
+            "closed" => Some(IssueState::Closed),
+            _ => {
+                unread.push("state".into());
+                None
+            }
+        };
+        let (Some(author), Some(state), true) = (author, state, unread.is_empty()) else {
+            unread.dedup();
+            return Err(IncompleteObject {
+                origin: origin(instance, self.id),
+                fields: unread,
+                reason: "GitHub answered values the model can't read".into(),
+            });
+        };
+        let close_reason = match (state, self.state_reason.as_deref()) {
+            (IssueState::Closed, Some("completed")) => Some(CloseReason::Completed),
+            (IssueState::Closed, Some("not_planned")) => Some(CloseReason::NotPlanned),
+            (IssueState::Closed, Some("duplicate")) => Some(CloseReason::Duplicate),
+            (IssueState::Closed, Some(other)) if other != "reopened" => {
+                // The forge's value itself is never logged (ADR 0016).
+                tracing::warn!(issue = self.id, "an unknown close reason isn't read");
+                None
+            }
+            _ => None,
+        };
+        let lock_reason = match self.active_lock_reason.as_deref() {
+            None => None,
+            Some("off-topic") => Some(LockReason::OffTopic),
+            Some("too heated") => Some(LockReason::TooHeated),
+            Some("resolved") => Some(LockReason::Resolved),
+            Some("spam") => Some(LockReason::Spam),
+            Some(_) => {
+                // The forge's value itself is never logged (ADR 0016).
+                tracing::warn!(issue = self.id, "an unknown lock reason isn't read");
+                None
+            }
+        };
+        Ok(Issue {
+            origin: origin(instance, self.id),
+            repository: repository.clone(),
+            number: self.number,
+            title: self.title,
+            body: self
+                .body
+                .filter(|text| !text.is_empty())
+                .map(|text| Markdown {
+                    dialect: Dialect::Gfm,
+                    text,
+                }),
+            author,
+            state,
+            close_reason,
+            closed_by: if state == IssueState::Closed {
+                closed_by
+            } else {
+                None
+            },
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            closed_at: if state == IssueState::Closed {
+                self.closed_at
+            } else {
+                None
+            },
+            locked: self.locked,
+            lock_reason: if self.locked { lock_reason } else { None },
+            assignees,
+            milestone: self.milestone.map(|milestone| MilestoneReference {
+                origin: Origin {
+                    instance: instance.to_string(),
+                    kind: ObjectKind::Milestone,
+                    key: milestone.id.to_string(),
+                },
+                title: milestone.title,
+            }),
+            issue_type: self.issue_type.map(|kind| kind.name),
+        })
+    }
+}

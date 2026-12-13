@@ -1,0 +1,10 @@
+{
+  "type": "Changed",
+  "about": "a repository whose issues changed, by its key",
+  "value": {
+    "repository": "4242",
+    "kind": "issue"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

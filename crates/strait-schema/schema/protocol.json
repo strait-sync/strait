@@ -55,6 +55,10 @@
           "description": "The `kind` of the instances it serves.",
           "type": "string"
         },
+        "name": {
+          "description": "The forge's name as people know it, which an attribution line names (ENG-47). Absent, the id stands for it.",
+          "type": "string"
+        },
         "roles": {
           "type": "array",
           "items": { "$ref": "protocol.json#/$defs/Role" },
@@ -128,6 +132,11 @@
           "description": "On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the probe read no limit (GIT-18, GIT-26).",
           "type": "integer",
           "minimum": 0
+        },
+        "title_limit": {
+          "description": "On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
@@ -195,11 +204,134 @@
             { "type": "null" }
           ]
         },
+        "changed": {
+          "description": "The (repository, kind) pairs whose objects changed since the cursor, for each of which the engine schedules a read (ENG-16, GH-13).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Changed" } },
+            { "type": "null" }
+          ]
+        },
         "cursor": {
           "description": "The cursor to pass to the next `detect`, once the engine has recorded what this one reported.",
           "$ref": "protocol.json#/$defs/Cursor"
         }
       }
+    },
+    "Changed": {
+      "description": "One repository whose objects of one kind changed since the cursor.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "kind"],
+      "properties": {
+        "repository": {
+          "description": "The repository's native key.",
+          "type": "string"
+        },
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" }
+      }
+    },
+    "List": {
+      "description": "The arguments of `list`: a repository's objects of one kind that changed since the cursor, or all of them without one (ADR 0011).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "repository", "path"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "repository": {
+          "description": "The repository's origin.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "path": {
+          "description": "The repository's path on the source, as the last sweep read it.",
+          "$ref": "protocol.json#/$defs/RepositoryPath"
+        },
+        "cursor": {
+          "description": "The cursor the last `list` of this repository and kind returned; absent for a full read.",
+          "$ref": "protocol.json#/$defs/Cursor"
+        }
+      }
+    },
+    "Listed": {
+      "description": "What `list` read: every object it read whole, those it couldn't, and the cursor to pass to the next `list` once the engine has recorded them (ENG-18, ENG-19).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cursor"],
+      "properties": {
+        "snapshots": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "model.json#/$defs/Snapshot" } },
+            { "type": "null" }
+          ]
+        },
+        "incomplete": {
+          "description": "The objects it couldn't read whole: never propagated, and no cursor moves past them (GH-36, ENG-18).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/IncompleteObject" } },
+            { "type": "null" }
+          ]
+        },
+        "cursor": { "$ref": "protocol.json#/$defs/Cursor" }
+      }
+    },
+    "IncompleteObject": {
+      "description": "An object a connector couldn't read in full: the fields it couldn't read and why, never an empty value (PROTO-9).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "fields", "reason"],
+      "properties": {
+        "origin": { "$ref": "model.json#/$defs/Origin" },
+        "fields": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        },
+        "reason": { "type": "string" }
+      }
+    },
+    "Read": {
+      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "path"],
+      "properties": {
+        "origin": { "$ref": "model.json#/$defs/Origin" },
+        "repository": {
+          "description": "The origin of the repository the object belongs to.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "path": {
+          "description": "The repository's path on the source.",
+          "$ref": "protocol.json#/$defs/RepositoryPath"
+        },
+        "number": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ObjectPath": {
+      "description": "An object by where it is on its forge, for `url_of`.",
+      "oneOf": [
+        {
+          "description": "A repository.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "owner", "name"],
+          "properties": {
+            "kind": { "const": "repository" },
+            "owner": { "type": "string" },
+            "name": { "type": "string" }
+          }
+        },
+        {
+          "description": "An issue, by its repository and number.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository", "number"],
+          "properties": {
+            "kind": { "const": "issue" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "number": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
     },
     "Side": {
       "description": "The side of a sync a repository is on.",
@@ -264,6 +396,17 @@
         }
       }
     },
+    "ReplicaIssue": {
+      "description": "An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "body", "state"],
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "state": { "$ref": "model.json#/$defs/IssueState" }
+      }
+    },
     "ReplicaObject": {
       "description": "A replica object: what the engine writes to one destination.",
       "oneOf": [
@@ -284,8 +427,27 @@
             "tag": { "const": "replica_settings" },
             "data": { "$ref": "protocol.json#/$defs/ReplicaSettings" }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "issue" },
+            "data": { "$ref": "protocol.json#/$defs/ReplicaIssue" }
+          }
         }
       ]
+    },
+    "CopyKey": {
+      "description": "An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": { "type": "string" },
+        "number": { "type": "integer", "minimum": 0 }
+      }
     },
     "ReplicaKey": {
       "description": "A replica already on the destination, by its native key and its path.",
@@ -308,6 +470,10 @@
           "description": "The replica the item writes to; absent only for a repository create.",
           "$ref": "protocol.json#/$defs/ReplicaKey"
         },
+        "copy": {
+          "description": "The copy an update of an object inside the replica writes to.",
+          "$ref": "protocol.json#/$defs/CopyKey"
+        },
         "object": { "$ref": "protocol.json#/$defs/ReplicaObject" }
       }
     },
@@ -318,6 +484,14 @@
       "required": ["key"],
       "properties": {
         "key": { "$ref": "protocol.json#/$defs/ReplicaKey" },
+        "copy": {
+          "description": "For an object inside the replica, its copy as the destination now holds it.",
+          "$ref": "protocol.json#/$defs/CopyKey"
+        },
+        "fingerprint": {
+          "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35).",
+          "type": "string"
+        },
         "degraded": {
           "description": "The item's fields that its own value kept the destination from holding exactly, such as a value over a length the destination takes: the engine logs one `degraded` entry for the object, naming each (ENG-39). A loss every value would meet is a capability's, never listed here (ADR 0014).",
           "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }]
@@ -357,7 +531,11 @@
           "required": ["kind", "reason"],
           "properties": {
             "kind": { "const": "incomplete" },
-            "reason": { "type": "string" }
+            "reason": { "type": "string" },
+            "fields": {
+              "description": "The fields the connector couldn't read, when it knows them (PROTO-9).",
+              "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }]
+            }
           }
         },
         {

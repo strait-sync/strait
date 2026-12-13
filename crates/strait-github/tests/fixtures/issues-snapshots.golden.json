@@ -1,0 +1,175 @@
+[
+  {
+    "tag": "issue",
+    "data": {
+      "assignees": [
+        {
+          "id": 480938,
+          "instance": "gh",
+          "kind": "user",
+          "login": "hubot",
+          "url": "https://github.com/hubot"
+        },
+        {
+          "id": 2,
+          "instance": "gh",
+          "kind": "user",
+          "login": "monalisa",
+          "url": "https://github.com/monalisa"
+        }
+      ],
+      "author": {
+        "id": 583231,
+        "instance": "gh",
+        "kind": "user",
+        "login": "octocat",
+        "url": "https://github.com/octocat"
+      },
+      "body": {
+        "dialect": "gfm",
+        "text": "Steps:\r\n\r\n1. See #4\r\n2. Ping @octocat\r\n"
+      },
+      "created_at": "2026-11-01T08:00:00Z",
+      "issue_type": "Bug",
+      "locked": false,
+      "milestone": {
+        "origin": {
+          "instance": "gh",
+          "key": "7001",
+          "kind": "milestone"
+        },
+        "title": "v1.0"
+      },
+      "number": 3,
+      "origin": {
+        "instance": "gh",
+        "key": "900003",
+        "kind": "issue"
+      },
+      "repository": {
+        "instance": "gh",
+        "key": "4242",
+        "kind": "repository"
+      },
+      "state": "open",
+      "title": "Widgets break on #4 and @octocat's input",
+      "updated_at": "2026-11-30T09:00:00.123Z"
+    }
+  },
+  {
+    "tag": "issue",
+    "data": {
+      "author": {
+        "id": 49699333,
+        "instance": "gh",
+        "kind": "bot",
+        "login": "dependabot[bot]",
+        "url": "https://github.com/apps/dependabot"
+      },
+      "close_reason": "completed",
+      "closed_at": "2026-11-30T10:00:00Z",
+      "closed_by": {
+        "id": 49699333,
+        "instance": "gh",
+        "kind": "bot",
+        "login": "dependabot[bot]",
+        "url": "https://github.com/apps/dependabot"
+      },
+      "created_at": "2026-11-03T08:00:00Z",
+      "lock_reason": "too_heated",
+      "locked": true,
+      "number": 6,
+      "origin": {
+        "instance": "gh",
+        "key": "900006",
+        "kind": "issue"
+      },
+      "repository": {
+        "instance": "gh",
+        "key": "4242",
+        "kind": "repository"
+      },
+      "state": "closed",
+      "title": "Bump the widget crate",
+      "updated_at": "2026-11-30T10:00:00Z"
+    }
+  },
+  {
+    "tag": "issue",
+    "data": {
+      "author": {
+        "id": 10137,
+        "instance": "gh",
+        "kind": "ghost",
+        "login": "ghost",
+        "url": "https://github.com/ghost"
+      },
+      "close_reason": "not_planned",
+      "closed_at": "2026-11-30T11:00:00Z",
+      "closed_by": {
+        "id": 583231,
+        "instance": "gh",
+        "kind": "user",
+        "login": "octocat",
+        "url": "https://github.com/octocat"
+      },
+      "created_at": "2026-11-04T08:00:00Z",
+      "locked": false,
+      "number": 7,
+      "origin": {
+        "instance": "gh",
+        "key": "900007",
+        "kind": "issue"
+      },
+      "repository": {
+        "instance": "gh",
+        "key": "4242",
+        "kind": "repository"
+      },
+      "state": "closed",
+      "title": "A deleted user's report",
+      "updated_at": "2026-11-30T11:00:00Z"
+    }
+  },
+  {
+    "tag": "issue",
+    "data": {
+      "author": {
+        "id": 2,
+        "instance": "gh",
+        "kind": "user",
+        "login": "monalisa",
+        "url": "https://github.com/monalisa"
+      },
+      "body": {
+        "dialect": "gfm",
+        "text": "Duplicate of #3"
+      },
+      "close_reason": "duplicate",
+      "closed_at": "2026-11-30T12:00:00Z",
+      "closed_by": {
+        "id": 10137,
+        "instance": "gh",
+        "kind": "ghost",
+        "login": "ghost",
+        "url": "https://github.com/ghost"
+      },
+      "created_at": "2026-11-05T08:00:00Z",
+      "locked": false,
+      "number": 8,
+      "origin": {
+        "instance": "gh",
+        "key": "900008",
+        "kind": "issue"
+      },
+      "repository": {
+        "instance": "gh",
+        "key": "4242",
+        "kind": "repository"
+      },
+      "state": "closed",
+      "title": "Same as #3",
+      "updated_at": "2026-11-30T12:00:00Z"
+    }
+  }
+]

@@ -20,6 +20,7 @@ pub mod pacing;
 pub mod paths;
 pub mod purge;
 mod registry;
+mod render;
 mod run;
 mod secret;
 mod store;

@@ -1,0 +1,14 @@
+{
+  "type": "ReplicaObject",
+  "about": "an issue to write",
+  "value": {
+    "tag": "issue",
+    "data": {
+      "title": "Widgets break",
+      "body": "",
+      "state": "open"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

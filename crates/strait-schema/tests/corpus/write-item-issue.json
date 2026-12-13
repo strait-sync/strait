@@ -1,0 +1,28 @@
+{
+  "type": "WriteItem",
+  "about": "an issue update naming its copy",
+  "value": {
+    "action": "update",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "301",
+      "number": 4
+    },
+    "object": {
+      "tag": "issue",
+      "data": {
+        "title": "T",
+        "body": "B",
+        "state": "open"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

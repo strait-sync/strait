@@ -1,0 +1,13 @@
+{
+  "type": "Outcome",
+  "about": "an incomplete read naming the fields it couldn't read (PROTO-9)",
+  "value": {
+    "kind": "incomplete",
+    "reason": "the listing was cut off mid-pagination",
+    "fields": [
+      "issues"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

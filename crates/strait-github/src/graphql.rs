@@ -82,6 +82,7 @@ pub(crate) fn data<T: DeserializeOwned>(
     if envelope.errors.iter().any(|error| !is_not_found(error)) {
         return Err(Outcome::Incomplete {
             reason: "the query answered GraphQL errors".into(),
+            fields: Vec::new(),
         });
     }
     Ok(envelope.data)

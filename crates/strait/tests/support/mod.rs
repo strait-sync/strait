@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Offline forges for the end-to-end tests: a GitHub answering GraphQL in its recorded
-//! shapes, a mocked Forgejo API, and both serving local bare repositories over smart HTTP
-//! through `git http-backend`.
+//! shapes and its issues in REST, a mocked Forgejo API, and both serving local bare
+//! repositories over smart HTTP through `git http-backend`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -94,6 +94,9 @@ pub struct Mock {
     /// Forgejo answers the next repository create with a proxy's HTML page, creating
     /// nothing.
     pub html_once: std::sync::atomic::AtomicBool,
+    /// Each repository's issues, by `owner/name`, as the forge's REST API serves them:
+    /// GitHub's with its pull requests among them, which the sweep's count leaves out.
+    pub issues: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
 }
 
 impl Mock {
@@ -136,6 +139,7 @@ impl Mock {
             repositories: Mutex::default(),
             gone_by_the_sweep: Mutex::default(),
             html_once: Default::default(),
+            issues: Mutex::default(),
         }
     }
 }
@@ -185,7 +189,8 @@ fn json(code: StatusCode, value: serde_json::Value) -> Response {
     response
 }
 
-/// A GitHub: `POST /api/graphql` answers the probe and the sweep, every other path is Git.
+/// A GitHub: `POST /api/graphql` answers the probe and the sweep, `/api/v3/repos/…/issues`
+/// a repository's issues, and every other path is Git.
 pub async fn github(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
     let mock = Arc::new(Mock::new(root, events));
     let app = Router::new()
@@ -210,7 +215,50 @@ async fn github_handler(State(mock): State<Arc<Mock>>, request: Request) -> Resp
         };
         return json(StatusCode::OK, answer);
     }
+    if let Some(rest) = recorded.path.strip_prefix("/api/v3/") {
+        return github_rest(&mock, &recorded.method, rest);
+    }
     git_http_backend(&mock.root, &recorded).await
+}
+
+/// A repository's issues, every state, updated at or after `since`, oldest update first,
+/// on one page; and one issue by its number, with `closed_by`.
+fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let segments: Vec<&str> = path.split('/').collect();
+    let issues = mock.issues.lock().unwrap();
+    match (method, segments.as_slice()) {
+        (&Method::GET, ["repos", owner, name, "issues"]) => {
+            let since = query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("since="))
+                .map(|since| since.replace("%3A", ":"));
+            let mut listed: Vec<_> = issues
+                .get(&format!("{owner}/{name}"))
+                .into_iter()
+                .flatten()
+                .filter(|issue| {
+                    since
+                        .as_deref()
+                        .is_none_or(|since| issue["updated_at"].as_str().unwrap() >= since)
+                })
+                .cloned()
+                .collect();
+            listed.sort_by_key(|issue| issue["updated_at"].as_str().unwrap().to_string());
+            json(StatusCode::OK, serde_json::Value::Array(listed))
+        }
+        (&Method::GET, ["repos", owner, name, "issues", number]) => issues
+            .get(&format!("{owner}/{name}"))
+            .into_iter()
+            .flatten()
+            .find(|issue| numbered(issue, number))
+            .map_or(status(StatusCode::NOT_FOUND), |issue| {
+                let mut issue = issue.clone();
+                issue["closed_by"] = serde_json::Value::Null;
+                json(StatusCode::OK, issue)
+            }),
+        _ => status(StatusCode::NOT_FOUND),
+    }
 }
 
 /// `viewer` and `repositoryOwner(login:)`, which answers `null` for an unknown login.
@@ -257,6 +305,7 @@ fn github_sweep(mock: &Mock, query: &str, login: &str) -> serde_json::Value {
         });
     };
     let owned_only = query.contains("ownerAffiliations: [OWNER]");
+    let issues = mock.issues.lock().unwrap();
     let nodes: Vec<_> = mock
         .repositories
         .lock()
@@ -266,6 +315,29 @@ fn github_sweep(mock: &Mock, query: &str, login: &str) -> serde_json::Value {
         .unwrap_or_default()
         .into_iter()
         .filter(|node| !owned_only || node["owner"]["login"] == login)
+        .map(|mut node| {
+            // GitHub's issue count and newest update leave pull requests out.
+            let full_name = format!(
+                "{}/{}",
+                node["owner"]["login"].as_str().unwrap(),
+                node["name"].as_str().unwrap()
+            );
+            if let Some(issues) = issues.get(&full_name) {
+                let issues: Vec<_> = issues
+                    .iter()
+                    .filter(|issue| issue.get("pull_request").is_none())
+                    .collect();
+                let newest = issues
+                    .iter()
+                    .map(|issue| issue["updated_at"].as_str().unwrap())
+                    .max();
+                node["issues"] = serde_json::json!({
+                    "totalCount": issues.len(),
+                    "nodes": newest.map(|newest| vec![serde_json::json!({ "updatedAt": newest })]).unwrap_or_default(),
+                });
+            }
+            node
+        })
         .collect();
     serde_json::json!({
         "data": {
@@ -281,8 +353,8 @@ fn github_sweep(mock: &Mock, query: &str, login: &str) -> serde_json::Value {
     })
 }
 
-/// A Forgejo: the account, namespace, repository create and edit endpoints, and Git for
-/// every other path. A created repository gets an `update` hook that logs each ref it
+/// A Forgejo: the account, namespace, repository create and edit endpoints, issue create,
+/// read and edit, and Git for every other path. A created repository gets an `update` hook that logs each ref it
 /// accepts and refuses `refs/heads/blocked`.
 pub async fn forgejo(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
     let mock = Arc::new(Mock::new(root, events));
@@ -351,6 +423,23 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
                 }),
             )
         }
+        (&Method::POST, ["api", "v1", "repos", owner, name, "issues"]) => {
+            forgejo_create_issue(&mock, &format!("{owner}/{name}"), &recorded.body)
+        }
+        (&Method::GET, ["api", "v1", "repos", owner, name, "issues", number]) => mock
+            .issues
+            .lock()
+            .unwrap()
+            .get(&format!("{owner}/{name}"))
+            .into_iter()
+            .flatten()
+            .find(|issue| numbered(issue, number))
+            .map_or(status(StatusCode::NOT_FOUND), |issue| {
+                json(StatusCode::OK, issue.clone())
+            }),
+        (&Method::PATCH, ["api", "v1", "repos", owner, name, "issues", number]) => {
+            forgejo_edit_issue(&mock, &format!("{owner}/{name}"), number, &recorded.body)
+        }
         (_, ["api", ..]) => status(StatusCode::NOT_FOUND),
         _ => git_http_backend(&mock.root, &recorded).await,
     }
@@ -406,6 +495,59 @@ HOOK
             "created_at": "1970-01-01T00:00:00Z",
         }),
     )
+}
+
+const NOW: &str = "2026-12-13T10:00:00Z";
+
+/// Creates an issue, the next number in its repository.
+fn forgejo_create_issue(mock: &Mock, repository: &str, body: &[u8]) -> Response {
+    let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let mut issues = mock.issues.lock().unwrap();
+    let issues = issues.entry(repository.to_string()).or_default();
+    let number = issues.len() as u64 + 1;
+    let closed = option["closed"].as_bool().unwrap_or(false);
+    let issue = serde_json::json!({
+        "id": 500 + number,
+        "number": number,
+        "title": option["title"],
+        "body": option["body"],
+        "state": if closed { "closed" } else { "open" },
+        "is_locked": false,
+        "created_at": NOW,
+        "updated_at": NOW,
+    });
+    issues.push(issue.clone());
+    let mut answered = issue;
+    // Forgejo's create response can't be trusted for dates.
+    answered["created_at"] = "1970-01-01T00:00:00Z".into();
+    json(StatusCode::CREATED, answered)
+}
+
+/// Sets the fields an edit option sets: forgejo-api writes `null` for the others.
+fn forgejo_edit_issue(mock: &Mock, repository: &str, number: &str, body: &[u8]) -> Response {
+    let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let mut issues = mock.issues.lock().unwrap();
+    let Some(issue) = issues
+        .get_mut(repository)
+        .into_iter()
+        .flatten()
+        .find(|issue| numbered(issue, number))
+    else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    for field in ["title", "body", "state"] {
+        if !option[field].is_null() {
+            issue[field] = option[field].clone();
+        }
+    }
+    json(StatusCode::CREATED, issue.clone())
+}
+
+/// Whether `issue` is the one numbered `number`, as a path segment gives it.
+fn numbered(issue: &serde_json::Value, number: &str) -> bool {
+    number
+        .parse::<u64>()
+        .is_ok_and(|number| issue["number"] == number)
 }
 
 /// Runs `git http-backend` as a CGI program on one request.
