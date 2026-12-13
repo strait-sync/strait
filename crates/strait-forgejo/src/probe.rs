@@ -9,7 +9,10 @@
 //! administrator's included.
 
 use forgejo_api::structs::{Organization, OrganizationPermissions, User};
-use strait_sdk::protocol::{Account, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace};
+use strait_sdk::model::ObjectKind;
+use strait_sdk::protocol::{
+    Account, KindFields, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace,
+};
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
@@ -65,6 +68,11 @@ pub(crate) async fn probe(
         title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.
         readable: Vec::new(),
+        // Forgejo records when Strait closes a milestone, never the source's time (FJ-33).
+        degraded: vec![KindFields {
+            kind: ObjectKind::Milestone,
+            fields: vec!["closed_at".to_string()],
+        }],
     })
 }
 

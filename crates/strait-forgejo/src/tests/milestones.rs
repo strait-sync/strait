@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Milestone writes (FJ-33, FJ-35): by id, a cleared due date written as Forgejo's "no
+//! date" and read back as cleared, `closed_at` declared degraded by the probe.
+
+use jiff::civil::Date;
+use strait_sdk::field_mask::FieldMask;
+use strait_sdk::model::{MilestoneState, ObjectKind};
+use strait_sdk::protocol::{CopyKey, KindFields, ReadCopy, ReplicaMilestone};
+
+use super::*;
+
+fn replica() -> ReplicaKey {
+    ReplicaKey {
+        key: "17".into(),
+        path: RepositoryPath {
+            owner: "replicas".into(),
+            name: "widgets".into(),
+        },
+    }
+}
+
+fn milestone(state: MilestoneState, due: Option<Date>) -> ReplicaMilestone {
+    ReplicaMilestone {
+        title: "v1.0".into(),
+        description: "The first release".into(),
+        state,
+        due,
+    }
+}
+
+fn mask() -> Vec<String> {
+    ["title", "description", "state", "due"]
+        .map(String::from)
+        .to_vec()
+}
+
+/// A milestone as Forgejo 17.0 answers it: no `due_on` for its "no date", the year 9999.
+fn milestone_json(id: i64, state: &str, due_on: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "title": "v1.0",
+        "description": "The first release",
+        "state": state,
+        "open_issues": 0,
+        "closed_issues": 0,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z",
+        "closed_at": (state == "closed").then_some("2026-12-13T10:00:00Z"),
+        "due_on": due_on,
+    })
+}
+
+fn copy() -> CopyKey {
+    CopyKey {
+        key: "21".into(),
+        number: None,
+    }
+}
+
+fn update(milestone: ReplicaMilestone) -> WriteItem {
+    WriteItem {
+        action: Action::Update,
+        replica: Some(replica()),
+        copy: Some(copy()),
+        parent: None,
+        object: ReplicaObject::Milestone(milestone),
+        mask: mask(),
+    }
+}
+
+#[tokio::test]
+async fn a_milestone_is_created_with_its_due_date_then_re_read() {
+    let due = Date::constant(2026, 12, 24);
+    let replay = Replay::new([
+        respond(StatusCode::CREATED, milestone_json(21, "open", None)),
+        respond(
+            StatusCode::OK,
+            milestone_json(21, "open", Some("2026-12-24T23:59:59Z")),
+        ),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(replica()),
+            copy: None,
+            parent: None,
+            object: ReplicaObject::Milestone(milestone(MilestoneState::Open, Some(due))),
+            mask: mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    let request = replay.request(0);
+    assert_eq!(request.method(), "POST");
+    assert_eq!(
+        request.uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/milestones"
+    );
+    let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
+    assert_eq!(body["title"], "v1.0");
+    assert_eq!(body["state"], "open");
+    assert_eq!(body["due_on"], "2026-12-24T23:59:59Z");
+    assert_eq!(
+        replay.request(1).uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/milestones/21"
+    );
+    assert_eq!(written.copy, Some(copy()));
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+    assert_eq!(
+        written.fingerprint.as_deref(),
+        Some(
+            FieldMask::new(&mask())
+                .fingerprint(&milestone(MilestoneState::Open, Some(due)))
+                .as_str()
+        )
+    );
+}
+
+/// FJ-A7 (part): clearing a milestone's due date writes 9999-12-31, since an edit without
+/// one leaves the date stored, and Forgejo's answer without one reads back as cleared.
+#[tokio::test]
+async fn clearing_a_due_date_writes_9999_12_31_and_reads_back_as_cleared() {
+    let replay = Replay::new([
+        respond(StatusCode::OK, milestone_json(21, "open", None)),
+        respond(StatusCode::OK, milestone_json(21, "open", None)),
+    ]);
+    let cleared = milestone(MilestoneState::Open, None);
+    let written = forgejo(&replay)
+        .write(vec![update(cleared.clone())])
+        .await
+        .remove(0)
+        .unwrap();
+    let request = replay.request(0);
+    assert_eq!(request.method(), "PATCH");
+    assert_eq!(
+        request.uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/milestones/21"
+    );
+    let body: serde_json::Value = serde_json::from_slice(request.body()).unwrap();
+    assert_eq!(body["due_on"], "9999-12-31T23:59:59Z");
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+    assert_eq!(
+        written.fingerprint.as_deref(),
+        Some(FieldMask::new(&mask()).fingerprint(&cleared).as_str())
+    );
+
+    // Read before write: the same "no date" is no date.
+    let replay = Replay::new([respond(
+        StatusCode::OK,
+        milestone_json(21, "open", Some("9999-12-31T23:59:59Z")),
+    )]);
+    let read = forgejo(&replay)
+        .read_copy(ReadCopy {
+            kind: ObjectKind::Milestone,
+            replica: replica(),
+            copy: Some(copy()),
+        })
+        .await;
+    assert_eq!(read, Ok(ReplicaObject::Milestone(cleared)));
+}
+
+/// A milestone the source closed is created, then closed by an edit when Forgejo created
+/// it open.
+#[tokio::test]
+async fn a_closed_milestone_created_open_is_closed_by_an_edit() {
+    let replay = Replay::new([
+        respond(StatusCode::CREATED, milestone_json(21, "open", None)),
+        respond(StatusCode::OK, milestone_json(21, "closed", None)),
+        respond(StatusCode::OK, milestone_json(21, "closed", None)),
+    ]);
+    let closed = milestone(MilestoneState::Closed, None);
+    let written = forgejo(&replay)
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(replica()),
+            copy: None,
+            parent: None,
+            object: ReplicaObject::Milestone(closed),
+            mask: mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    let edit = replay.request(1);
+    assert_eq!(edit.method(), "PATCH");
+    let body: serde_json::Value = serde_json::from_slice(edit.body()).unwrap();
+    assert_eq!(body["state"], "closed");
+    assert!(
+        body["title"].is_null() && body["due_on"].is_null(),
+        "{body}"
+    );
+    assert_eq!(replay.request(2).method(), "GET");
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+}
+
+/// A failed edit or re-read after the create still names the copy, never created again.
+#[tokio::test]
+async fn a_create_whose_re_read_fails_still_names_its_copy() {
+    let replay = Replay::new([respond(
+        StatusCode::CREATED,
+        milestone_json(21, "open", None),
+    )]);
+    let written = forgejo(&replay)
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(replica()),
+            copy: None,
+            parent: None,
+            object: ReplicaObject::Milestone(milestone(MilestoneState::Open, None)),
+            mask: mask(),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(written.copy, Some(copy()));
+    assert!(written.unfinished.is_some());
+}
+
+/// FJ-33: Forgejo records when Strait closes a milestone, so the probe declares `closed_at`
+/// degraded, for the engine to log once per capability scope.
+#[tokio::test]
+async fn the_probe_declares_closed_at_degraded() {
+    let replay = Replay::new([
+        respond(StatusCode::OK, user_json(5, "ada")),
+        not_found(),
+        respond(StatusCode::OK, user_json(5, "ada")),
+    ]);
+    let probe = forgejo(&replay)
+        .probe(&namespace(NamespaceKind::User, "ada"))
+        .await
+        .unwrap();
+    assert_eq!(
+        probe.degraded,
+        [KindFields {
+            kind: ObjectKind::Milestone,
+            fields: vec!["closed_at".into()],
+        }]
+    );
+}

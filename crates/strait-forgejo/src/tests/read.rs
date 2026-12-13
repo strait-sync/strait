@@ -68,6 +68,8 @@ async fn an_issue_copy_is_read_as_stored_by_its_number() {
     assert_eq!(
         read,
         Ok(ReplicaObject::Issue(ReplicaIssue {
+            labels: Vec::new(),
+            milestone: None,
             title: "Widgets break".into(),
             body: "edited on the replica".into(),
             state: IssueState::Closed,

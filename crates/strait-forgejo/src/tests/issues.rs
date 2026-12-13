@@ -22,6 +22,8 @@ fn replica() -> ReplicaKey {
 
 fn issue(title: &str, state: IssueState) -> ReplicaIssue {
     ReplicaIssue {
+        labels: Vec::new(),
+        milestone: None,
         title: title.into(),
         body: "<!-- strait:attribution -->\\nbody".into(),
         state,
@@ -537,4 +539,130 @@ async fn a_lock_forgejo_didnt_keep_is_reported() {
         .remove(0)
         .unwrap();
     assert_eq!(written.degraded, ["locked"]);
+}
+
+/// An issue's labels and milestone in the mask, as the engine sends them once their copies
+/// exist.
+fn labelled(mut issue: ReplicaIssue, labels: &[&str], milestone: Option<&str>) -> ReplicaIssue {
+    issue.labels = labels.iter().map(|label| label.to_string()).collect();
+    issue.milestone = milestone.map(String::from);
+    issue
+}
+
+/// Every field of an issue the connector writes, its labels and milestone included.
+fn with_collections() -> Vec<String> {
+    let mut mask = full_mask();
+    mask.extend(["labels".to_string(), "milestone".to_string()]);
+    mask
+}
+
+/// The issue as [`issue_json`] answers it, carrying these labels and milestone.
+fn carrying(
+    mut json: serde_json::Value,
+    labels: &[i64],
+    milestone: Option<i64>,
+) -> serde_json::Value {
+    json["labels"] = labels
+        .iter()
+        .map(|id| serde_json::json!({ "id": id, "name": format!("label {id}"), "color": "ededed" }))
+        .collect();
+    json["milestone"] = match milestone {
+        Some(id) => serde_json::json!({ "id": id, "title": "v1.0", "state": "open" }),
+        None => serde_json::Value::Null,
+    };
+    json
+}
+
+/// FJ-23: an issue is created carrying its labels and milestone natively, by their copies'
+/// ids, and they are read back from the issue.
+#[tokio::test]
+async fn an_issue_is_created_with_its_labels_and_milestone_by_id() {
+    let mask = with_collections();
+    let sent = labelled(issue("A", IssueState::Open), &["11", "12"], Some("21"));
+    let replay = Replay::new([
+        respond(
+            StatusCode::CREATED,
+            carrying(issue_json(301, 4, "A", "open", EPOCH), &[11, 12], Some(21)),
+        ),
+        respond(
+            StatusCode::OK,
+            carrying(issue_json(301, 4, "A", "open", NOW), &[12, 11], Some(21)),
+        ),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![WriteItem {
+            mask: mask.clone(),
+            ..create_issue(sent.clone())
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(replay.request(0).body()).unwrap();
+    assert_eq!(body["labels"], serde_json::json!([11, 12]));
+    assert_eq!(body["milestone"], 21);
+    // Read back in Forgejo's order, held sorted: stored as sent.
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+    assert_eq!(
+        written.fingerprint.as_deref(),
+        Some(FieldMask::new(&mask).fingerprint(&sent).as_str())
+    );
+}
+
+/// FJ-23: an update replaces the labels, all of them, by id, when the edit's answer carries
+/// others, and clears the milestone with `0`.
+#[tokio::test]
+async fn an_update_replaces_the_labels_and_clears_the_milestone() {
+    let mask = with_collections();
+    let sent = labelled(issue("A", IssueState::Open), &["12"], None);
+    let replay = Replay::new([
+        respond(
+            StatusCode::CREATED,
+            carrying(issue_json(301, 4, "A", "open", NOW), &[11], None),
+        ),
+        respond(StatusCode::OK, serde_json::json!([])),
+        respond(
+            StatusCode::OK,
+            carrying(issue_json(301, 4, "A", "open", NOW), &[12], None),
+        ),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![update_issue(sent.clone(), mask.clone())])
+        .await
+        .remove(0)
+        .unwrap();
+    let edit: serde_json::Value = serde_json::from_slice(replay.request(0).body()).unwrap();
+    assert_eq!(edit["milestone"], 0);
+    let replace = replay.request(1);
+    assert_eq!(replace.method(), "PUT");
+    assert_eq!(
+        replace.uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/issues/4/labels"
+    );
+    let body: serde_json::Value = serde_json::from_slice(replace.body()).unwrap();
+    assert_eq!(body["labels"], serde_json::json!([12]));
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+}
+
+/// Labels the edit's answer already carries take no call of their own.
+#[tokio::test]
+async fn labels_already_carried_are_not_replaced() {
+    let mask = with_collections();
+    let sent = labelled(issue("A", IssueState::Open), &["11"], Some("21"));
+    let replay = Replay::new([
+        respond(
+            StatusCode::OK,
+            carrying(issue_json(301, 4, "A", "open", NOW), &[11], Some(21)),
+        ),
+        respond(
+            StatusCode::OK,
+            carrying(issue_json(301, 4, "A", "open", NOW), &[11], Some(21)),
+        ),
+    ]);
+    forgejo(&replay)
+        .write(vec![update_issue(sent, mask)])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(replay.request(1).method(), "GET");
+    assert_eq!(replay.requests.lock().unwrap().len(), 2);
 }

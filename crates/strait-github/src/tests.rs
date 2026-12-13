@@ -132,6 +132,34 @@ fn dated(body: &str, date: &str) -> Response<Bytes> {
         .unwrap()
 }
 
+/// The collection listing's answer for repositories by `databaseId`, each with its first
+/// labels' `updatedAt` and no releases (GH-15).
+fn collections_of(repositories: &[(u64, &[&str])]) -> String {
+    let nodes: Vec<_> = repositories
+        .iter()
+        .map(|(id, labels)| {
+            serde_json::json!({
+                "databaseId": id,
+                "labels": {
+                    "pageInfo": { "hasNextPage": false, "endCursor": null },
+                    "nodes": labels.iter().map(|at| serde_json::json!({ "updatedAt": at })).collect::<Vec<_>>(),
+                },
+                "releases": { "totalCount": 0, "nodes": [] },
+            })
+        })
+        .collect();
+    serde_json::json!({ "data": { "nodes": nodes } }).to_string()
+}
+
+/// The collection listing of the recorded sweep's widgets (4242), whose labels were last
+/// edited when they were created, and gadgets (4343), which has none.
+fn collections() -> Response<Bytes> {
+    ok(&collections_of(&[
+        (4242, &["2024-03-04T05:06:08Z"]),
+        (4343, &[]),
+    ]))
+}
+
 fn status(status: StatusCode) -> Response<Bytes> {
     Response::builder()
         .status(status)
@@ -149,7 +177,7 @@ fn connector(replay: &Replay, url: &str) -> GitHub {
 
 #[tokio::test]
 async fn the_sweep_reads_every_page_into_snapshots_keyed_by_id() {
-    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2)]);
+    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2), collections()]);
     let github = connector(&replay, "https://github.com");
 
     let detection = github
@@ -187,8 +215,9 @@ async fn the_sweep_reads_every_page_into_snapshots_keyed_by_id() {
     assert_eq!(gadgets.repository.default_branch, None);
     assert_eq!(gadgets.pushed_at, None);
 
+    // Two sweep pages, then one collection listing (GH-15).
     let requests = replay.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     for (method, uri, bucket, headers) in &requests {
         assert_eq!(method, "POST");
         assert_eq!(uri, "https://api.github.com/graphql");
@@ -200,7 +229,7 @@ async fn the_sweep_reads_every_page_into_snapshots_keyed_by_id() {
 
 #[tokio::test]
 async fn the_second_page_is_asked_after_the_first_pages_cursor() {
-    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2)]);
+    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2), collections()]);
     let github = connector(&replay, "https://github.com");
     github
         .detect(&org("acme"), None, &Known::default())
@@ -221,7 +250,14 @@ async fn the_second_page_is_asked_after_the_first_pages_cursor() {
 
 #[tokio::test]
 async fn only_a_moved_pushed_at_reports_refs_moved() {
-    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2), ok(PAGE_1), ok(PAGE_2)]);
+    let replay = Replay::new([
+        ok(PAGE_1),
+        ok(PAGE_2),
+        collections(),
+        ok(PAGE_1),
+        ok(PAGE_2),
+        collections(),
+    ]);
     let github = connector(&replay, "https://github.com");
     let first = github
         .detect(&org("acme"), None, &Known::default())
@@ -235,7 +271,7 @@ async fn only_a_moved_pushed_at_reports_refs_moved() {
     assert!(second.repositories.iter().all(|swept| !swept.refs_moved));
 
     let moved = PAGE_1.replace("2026-12-01T10:00:00Z", "2026-12-02T08:00:00Z");
-    let replay = Replay::new([ok(&moved), ok(PAGE_2)]);
+    let replay = Replay::new([ok(&moved), ok(PAGE_2), collections()]);
     let github = connector(&replay, "https://github.com");
     let third = github
         .detect(&org("acme"), Some(&second.cursor), &Known::default())
@@ -251,7 +287,7 @@ async fn only_a_moved_pushed_at_reports_refs_moved() {
 
 #[tokio::test]
 async fn the_cursor_holds_positions_only() {
-    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2)]);
+    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2), collections()]);
     let github = connector(&replay, "https://github.com");
     let detection = github
         .detect(&org("acme"), None, &Known::default())
@@ -492,7 +528,7 @@ fn query(request: &Request<Bytes>) -> String {
 
 #[tokio::test]
 async fn a_user_source_sweeps_user_login_over_the_repositories_it_owns() {
-    let replay = Replay::new([ok(USER_SWEEP)]);
+    let replay = Replay::new([ok(USER_SWEEP), ok(&collections_of(&[(5151, &[])]))]);
     let github = connector(&replay, "https://github.com");
     let detection = github
         .detect(&user("ada"), None, &Known::default())
@@ -522,14 +558,14 @@ async fn a_user_source_sweeps_user_login_over_the_repositories_it_owns() {
 
 #[tokio::test]
 async fn an_organization_source_asks_only_for_the_repositories_it_owns_too() {
-    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2)]);
+    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2), collections()]);
     let github = connector(&replay, "https://github.com");
     let detection = github
         .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap();
     assert_eq!(detection.namespace_id, 1001);
-    for (request, _) in replay.requests.lock().unwrap().iter() {
+    for (request, _) in replay.requests.lock().unwrap().iter().take(2) {
         let sent = query(request);
         assert!(
             sent.contains("namespace: organization(login: $login)"),
@@ -584,7 +620,7 @@ async fn the_probe_reports_the_viewer_and_the_namespace_with_its_kind_and_ids() 
 }
 
 #[tokio::test]
-async fn the_probe_declares_the_issue_and_comment_fields_it_reads() {
+async fn the_probe_declares_the_fields_it_reads() {
     let replay = Replay::new([ok(PROBE_ORGANIZATION)]);
     let probe = connector(&replay, "https://api.github.com/")
         .probe(&org("acme"))
@@ -595,8 +631,8 @@ async fn the_probe_declares_the_issue_and_comment_fields_it_reads() {
         .iter()
         .map(|readable| (readable.kind, readable.fields.clone()))
         .collect();
-    // Every field of the model's issue and comment it reads (GH-30, GH-31); labels come
-    // with their ticket, so a destination's are never cleared meanwhile (ENG-26).
+    // Every field of the model's issue, comment, label and milestone it reads (GH-30,
+    // GH-31, GH-34).
     let issue = [
         "number",
         "title",
@@ -611,6 +647,7 @@ async fn the_probe_declares_the_issue_and_comment_fields_it_reads() {
         "locked",
         "lock_reason",
         "assignees",
+        "labels",
         "milestone",
         "issue_type",
         "reactions",
@@ -633,6 +670,25 @@ async fn the_probe_declares_the_issue_and_comment_fields_it_reads() {
             (
                 ObjectKind::Comment,
                 comment.iter().map(|field| field.to_string()).collect()
+            ),
+            (
+                ObjectKind::Label,
+                ["name", "color", "description"].map(String::from).to_vec()
+            ),
+            (
+                ObjectKind::Milestone,
+                [
+                    "number",
+                    "title",
+                    "description",
+                    "state",
+                    "due",
+                    "created_at",
+                    "updated_at",
+                    "closed_at"
+                ]
+                .map(String::from)
+                .to_vec()
             ),
         ]
     );
@@ -725,7 +781,13 @@ async fn the_graphql_cost_in_the_body_is_reported() {
             }
         )]
     );
-    for query in [probe::QUERY, sweep::ORGANIZATION_QUERY, sweep::USER_QUERY] {
+    for query in [
+        probe::QUERY,
+        sweep::ORGANIZATION_QUERY,
+        sweep::USER_QUERY,
+        crate::collections::COLLECTIONS_QUERY,
+        crate::collections::LABEL_PAGE_QUERY,
+    ] {
         assert!(
             query.contains("rateLimit { cost limit remaining resetAt }"),
             "{query}"
@@ -769,4 +831,5 @@ async fn a_secondary_limit_403_is_rate_limited_and_reported() {
     );
 }
 
+mod collections;
 mod issues;

@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Changed, Cursor, Detection, Known, Outcome, Swept};
 
-use crate::sweep::Swept as SweptNamespace;
+use crate::collections::Collections;
+use crate::sweep::{Newest, Swept as SweptNamespace};
 
 const VERSION: u32 = 1;
 
@@ -23,6 +24,11 @@ pub(crate) struct GitHubCursor {
     /// before it was kept has none.
     #[serde(default)]
     window_start: Option<Timestamp>,
+    /// The server's time when the sweep before the last listing of labels past the first
+    /// 100 started: a label edited at or after it is flagged by the next such listing, as
+    /// for the window start (GH-15).
+    #[serde(default)]
+    beyond_start: Option<Timestamp>,
     /// Per repository `databaseId`, the marks the sweep compares against.
     repositories: BTreeMap<String, Marks>,
 }
@@ -40,6 +46,30 @@ struct Marks {
     /// never every cycle, until deletions are reconciled (GH-13, GH-41).
     #[serde(default)]
     issue_count: Option<u64>,
+    /// The newest milestone's `updatedAt` and the milestones' `totalCount` as the last
+    /// recorded sweep read them (GH-14).
+    #[serde(default)]
+    milestones: Option<Timestamp>,
+    #[serde(default)]
+    milestone_count: Option<u64>,
+    /// The newest label's `createdAt` and the labels' `totalCount` as the last recorded
+    /// sweep read them (GH-15).
+    #[serde(default)]
+    labels: Option<Timestamp>,
+    #[serde(default)]
+    label_count: Option<u64>,
+    /// The newest `updatedAt` among the first 100 labels, and among those past them, as the
+    /// last recorded collection listings read them (GH-15).
+    #[serde(default)]
+    labels_edited: Option<Timestamp>,
+    #[serde(default)]
+    labels_edited_beyond: Option<Timestamp>,
+    /// The releases' `totalCount` and the newest `updatedAt` among the first 100, which the
+    /// detection of releases compares (GH-15, #36).
+    #[serde(default)]
+    releases: Option<Timestamp>,
+    #[serde(default)]
+    release_count: Option<u64>,
 }
 
 impl GitHubCursor {
@@ -62,17 +92,32 @@ impl GitHubCursor {
         Cursor(serde_json::to_string(self).expect("a cursor always serializes"))
     }
 
-    /// What a sweep found against this cursor and what the engine knows, and the cursor
-    /// after it: a repository whose `pushedAt` moved, or that the cursor doesn't know, has
-    /// its refs reported moved (GH-17); a repository whose newest issue passed the cursor's
-    /// mark or was updated at or after the window start, or whose issue count isn't the
-    /// count the engine knows, has its issues reported changed (GH-13, GH-41), unless the
-    /// cursor's count, which a complete read explained, is the sweep's. Pull requests count
-    /// on neither side.
-    pub(crate) fn detection(&self, swept: SweptNamespace, known: &Known) -> Detection {
+    /// What a sweep and the collection listing after it found against this cursor and what
+    /// the engine knows, and the cursor after them: a repository whose `pushedAt` moved, or
+    /// that the cursor doesn't know, has its refs reported moved (GH-17); a repository whose
+    /// newest issue passed the cursor's mark or was updated at or after the window start, or
+    /// whose issue count isn't the count the engine knows, has its issues reported changed
+    /// (GH-13, GH-41), unless the cursor's count, which a complete read explained, is the
+    /// sweep's. Pull requests count on neither side. Milestones and labels are flagged by
+    /// [`milestones_changed`] and [`labels_changed`].
+    pub(crate) fn detection(
+        &self,
+        swept: SweptNamespace,
+        collections: &BTreeMap<String, Collections>,
+        known: &Known,
+    ) -> Detection {
+        // Labels past the first 100 were listed this cycle if any repository's were.
+        let beyond_listed = collections
+            .values()
+            .any(|listed| listed.labels_edited_beyond.is_some());
         let mut next = GitHubCursor {
             version: VERSION,
             window_start: Some(swept.started),
+            beyond_start: if beyond_listed {
+                Some(swept.started)
+            } else {
+                self.beyond_start
+            },
             repositories: BTreeMap::new(),
         };
         let mut changed = Vec::new();
@@ -96,12 +141,50 @@ impl GitHubCursor {
                         kind: ObjectKind::Issue,
                     });
                 }
+                let empty = Marks::default();
+                let previous = previous.unwrap_or(&empty);
+                if milestones_changed(previous, swept.milestones, self.window_start) {
+                    changed.push(Changed {
+                        repository: key.clone(),
+                        kind: ObjectKind::Milestone,
+                    });
+                }
+                let listed = collections.get(&key);
+                let starts = (self.window_start, self.beyond_start);
+                if labels_changed(previous, swept.labels, listed, starts) {
+                    changed.push(Changed {
+                        repository: key.clone(),
+                        kind: ObjectKind::Label,
+                    });
+                }
+                // A repository the collection listing missed keeps its marks.
+                let beyond = listed.and_then(|listed| listed.labels_edited_beyond);
                 next.repositories.insert(
                     key,
                     Marks {
                         pushed_at: swept.pushed_at,
                         issues: swept.issues.stamp.max(mark),
                         issue_count: Some(swept.issues.count),
+                        milestones: swept.milestones.stamp,
+                        milestone_count: Some(swept.milestones.count),
+                        labels: swept.labels.stamp,
+                        label_count: Some(swept.labels.count),
+                        labels_edited: match listed {
+                            Some(listed) => listed.labels_edited,
+                            None => previous.labels_edited,
+                        },
+                        labels_edited_beyond: match beyond {
+                            Some(beyond) => beyond,
+                            None => previous.labels_edited_beyond,
+                        },
+                        releases: match listed {
+                            Some(listed) => listed.releases.stamp,
+                            None => previous.releases,
+                        },
+                        release_count: match listed {
+                            Some(listed) => Some(listed.releases.count),
+                            None => previous.release_count,
+                        },
                     },
                 );
                 Swept {
@@ -118,6 +201,47 @@ impl GitHubCursor {
             cursor: next.encode(),
         }
     }
+}
+
+/// Whether a repository's milestones changed: the newest milestone's `updatedAt` moved, a
+/// creation or an edit, or came at or after the window start, or the count went down, a
+/// deletion. Either flags an ids-and-stamps listing, which the engine diffs against the
+/// sync state (GH-14).
+fn milestones_changed(previous: &Marks, swept: Newest, window_start: Option<Timestamp>) -> bool {
+    let moved = swept.stamp != previous.milestones;
+    let recent = swept
+        .stamp
+        .zip(window_start)
+        .is_some_and(|(newest, start)| newest >= start);
+    let fewer = previous
+        .milestone_count
+        .is_some_and(|count| swept.count < count);
+    moved || recent || fewer
+}
+
+/// Whether a repository's labels changed (GH-15): the newest label or the label count
+/// changed, a creation or a deletion, a deletion and a creation in one window included;
+/// or an edit the collection listing saw, among the first 100 every cycle and past them at
+/// the collection-listing cadence, by an `updatedAt` past the last listing's newest or at
+/// or after the start of the sweep before it.
+fn labels_changed(
+    previous: &Marks,
+    swept: Newest,
+    listed: Option<&Collections>,
+    (window_start, beyond_start): (Option<Timestamp>, Option<Timestamp>),
+) -> bool {
+    let edited = |newest: Option<Timestamp>, mark: Option<Timestamp>, start: Option<Timestamp>| {
+        newest
+            .is_some_and(|newest| Some(newest) > mark || start.is_some_and(|start| newest >= start))
+    };
+    let created_or_deleted =
+        swept.stamp != previous.labels || swept.count != previous.label_count.unwrap_or(0);
+    let edited_first = listed
+        .is_some_and(|listed| edited(listed.labels_edited, previous.labels_edited, window_start));
+    let edited_beyond = listed
+        .and_then(|listed| listed.labels_edited_beyond)
+        .is_some_and(|newest| edited(newest, previous.labels_edited_beyond, beyond_start));
+    created_or_deleted || edited_first || edited_beyond
 }
 
 /// How many objects of `kind` the engine knows in a repository; none when it names none.

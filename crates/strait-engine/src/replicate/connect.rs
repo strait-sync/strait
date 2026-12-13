@@ -4,9 +4,11 @@
 //! The connectors a run starts, one per credential, with the pacing of their requests, and
 //! the destinations of a sync.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use jiff::SignedDuration;
+use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Namespace, Outcome, RepositoryPath, Side};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -113,6 +115,9 @@ pub(crate) struct Destination {
     pub(crate) size_limit: Option<u64>,
     /// The longest title it takes, in characters, as its probe read it (FJ-21).
     pub(crate) title_limit: Option<u64>,
+    /// The fields of each kind it holds degraded whatever their value, as its probe
+    /// declared them, each recorded once per capability scope (ADR 0014).
+    pub(crate) degraded: BTreeSet<(ObjectKind, String)>,
     pub(crate) connected: Connected,
 }
 
@@ -143,6 +148,7 @@ impl Run<'_> {
             namespace_owner: false,
             size_limit: None,
             title_limit: None,
+            degraded: BTreeSet::new(),
             connected: self.connect(&destination.credential)?,
         })
     }

@@ -85,6 +85,7 @@ fn plain(title: &str, body: Option<&str>) -> Issue {
         locked: false,
         lock_reason: None,
         assignees: Vec::new(),
+        labels: Vec::new(),
         milestone: None,
         issue_type: None,
         reactions: Vec::new(),

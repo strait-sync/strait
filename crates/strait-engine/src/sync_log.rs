@@ -211,6 +211,16 @@ impl SyncLog {
         Ok(self.connection.last_insert_rowid())
     }
 
+    /// Whether an entry of `kind` names `scope` and `field`: a loss recorded once per
+    /// capability scope is recorded only if none is (ADR 0014).
+    pub fn has_scoped(&self, kind: Kind, scope: &str, field: &str) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries WHERE kind = ?1 AND scope = ?2 AND field = ?3)",
+            rusqlite::params![kind.as_str(), scope, field],
+            |row| row.get(0),
+        )
+    }
+
     /// Every entry, oldest first.
     pub fn entries(&self) -> rusqlite::Result<Vec<Logged>> {
         let mut statement = self.connection.prepare(

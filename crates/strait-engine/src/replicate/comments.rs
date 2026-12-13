@@ -39,7 +39,7 @@ impl Run<'_> {
         let record = ObjectRecord {
             origin: &comment.origin,
             repository: &comment.repository,
-            number,
+            number: Some(number),
             parent: Some(&comment.issue),
             created_at: Some(comment.created_at),
             fingerprint: &fingerprint,
@@ -92,7 +92,7 @@ impl Run<'_> {
         let mut issue_copies = BTreeMap::new();
         for queued in queue {
             let copy = queued.copy.as_ref();
-            let Some(issue_key) = queued.parent.clone() else {
+            let (Some(issue_key), Some(number)) = (queued.parent.clone(), queued.number) else {
                 return Err(outcome_error(
                     ConnectorOperation::List,
                     Outcome::ProtocolError {
@@ -137,9 +137,9 @@ impl Run<'_> {
                     continue;
                 }
             };
-            let source_fingerprint = self.record_comment(&comment, queued.number)?;
+            let source_fingerprint = self.record_comment(&comment, number)?;
             let (object, degraded) =
-                self.render_comment(source, destination, swept, &comment, queued.number)?;
+                self.render_comment(source, destination, swept, &comment, number)?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -195,16 +195,16 @@ impl Run<'_> {
                 origin: queued.origin.clone(),
                 repository: Some(swept.repository.origin.clone()),
                 path: path_of(&swept.repository),
-                number: Some(queued.number),
+                number: queued.number,
                 parent: Some(issue.clone()),
             })
             .await;
         match self.settle(source, read)? {
             Ok(Snapshot::Comment(comment)) => Ok(Fetched::Found(comment)),
-            Ok(Snapshot::Issue(_)) => Err(outcome_error(
+            Ok(_) => Err(outcome_error(
                 ConnectorOperation::Read,
                 Outcome::ProtocolError {
-                    detail: "a comment's read answered an issue".into(),
+                    detail: "a comment's read answered another kind".into(),
                 },
             )),
             Err(Outcome::NotFound) => {

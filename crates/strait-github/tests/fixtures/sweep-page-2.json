@@ -8,6 +8,7 @@
         "nodes": [
           {
             "databaseId": 4343,
+            "id": "R_kgDO4343",
             "name": "gadgets",
             "owner": { "login": "acme", "id": "O_kgDOAAAD6Q" },
             "isArchived": true,
@@ -31,6 +32,7 @@
           },
           {
             "databaseId": 4444,
+            "id": "R_kgDO4444",
             "name": "mystery",
             "owner": { "login": "acme", "id": "O_kgDOAAAD6Q" },
             "isArchived": false,

@@ -100,6 +100,10 @@ pub struct Mock {
     /// GitHub: the server's time, as its `Date` header gives it on every answer, which a
     /// cursor keeps in place of the local clock (GH-41).
     pub date: Mutex<String>,
+    /// Each repository's labels and milestones, by `owner/name`, as the forge's REST API
+    /// serves them.
+    pub labels: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    pub milestones: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
 }
 
 impl Mock {
@@ -144,6 +148,8 @@ impl Mock {
             html_once: Default::default(),
             issues: Mutex::default(),
             date: Mutex::new("Wed, 02 Dec 2026 13:00:00 GMT".into()),
+            labels: Mutex::default(),
+            milestones: Mutex::default(),
         }
     }
 }
@@ -220,6 +226,12 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
     if recorded.path == "/api/graphql" && recorded.method == Method::POST {
         let body: serde_json::Value = serde_json::from_slice(&recorded.body).unwrap();
         let query = body["query"].as_str().unwrap();
+        if query.starts_with("query Collections") {
+            return json(
+                StatusCode::OK,
+                github_collections(&mock, &body["variables"]["ids"]),
+            );
+        }
         let login = body["variables"]["login"].as_str().unwrap();
         let answer = if query.starts_with("query Probe") {
             github_probe(&mock, &viewer, &account, login)
@@ -263,6 +275,20 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
                 .cloned()
                 .collect();
             listed.sort_by_key(|issue| issue["updated_at"].as_str().unwrap().to_string());
+            json(StatusCode::OK, serde_json::Value::Array(listed))
+        }
+        (&Method::GET, ["repos", owner, name, kind @ ("labels" | "milestones")]) => {
+            let collection = if *kind == "labels" {
+                &mock.labels
+            } else {
+                &mock.milestones
+            };
+            let listed = collection
+                .lock()
+                .unwrap()
+                .get(&format!("{owner}/{name}"))
+                .cloned()
+                .unwrap_or_default();
             json(StatusCode::OK, serde_json::Value::Array(listed))
         }
         (&Method::GET, ["repos", owner, name, "issues", number]) => issues
@@ -354,6 +380,19 @@ fn github_sweep(mock: &Mock, query: &str, login: &str) -> serde_json::Value {
                     "nodes": newest.map(|newest| vec![serde_json::json!({ "updatedAt": newest })]).unwrap_or_default(),
                 });
             }
+            // Labels stamped by their newest creation, milestones by their newest update.
+            for (field, collection, stamp, key) in [
+                ("labels", &mock.labels, "created_at", "createdAt"),
+                ("milestones", &mock.milestones, "updated_at", "updatedAt"),
+            ] {
+                if let Some(items) = collection.lock().unwrap().get(&full_name) {
+                    let newest = items.iter().map(|item| item[stamp].as_str().unwrap()).max();
+                    node[field] = serde_json::json!({
+                        "totalCount": items.len(),
+                        "nodes": newest.map(|newest| vec![serde_json::json!({ key: newest })]).unwrap_or_default(),
+                    });
+                }
+            }
             node
         })
         .collect();
@@ -369,6 +408,45 @@ fn github_sweep(mock: &Mock, query: &str, login: &str) -> serde_json::Value {
             },
         },
     })
+}
+
+/// The collection listing: for each repository node id, its first 100 labels' `updatedAt`
+/// in creation order, and no release.
+fn github_collections(mock: &Mock, ids: &serde_json::Value) -> serde_json::Value {
+    let repositories = mock.repositories.lock().unwrap();
+    let labels = mock.labels.lock().unwrap();
+    let nodes: Vec<_> = ids
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| {
+            let node = repositories
+                .values()
+                .flatten()
+                .find(|node| node["id"] == *id)?;
+            let full_name = format!(
+                "{}/{}",
+                node["owner"]["login"].as_str().unwrap(),
+                node["name"].as_str().unwrap()
+            );
+            let mut listed = labels.get(&full_name).cloned().unwrap_or_default();
+            listed.sort_by_key(|label| label["created_at"].as_str().unwrap().to_string());
+            let edited: Vec<_> = listed
+                .iter()
+                .take(100)
+                .map(|label| serde_json::json!({ "updatedAt": label["updated_at"] }))
+                .collect();
+            Some(serde_json::json!({
+                "databaseId": node["databaseId"],
+                "labels": {
+                    "pageInfo": { "hasNextPage": listed.len() > 100, "endCursor": null },
+                    "nodes": edited,
+                },
+                "releases": { "totalCount": 0, "nodes": [] },
+            }))
+        })
+        .collect();
+    serde_json::json!({ "data": { "nodes": nodes } })
 }
 
 /// A Forgejo: the account, namespace, repository create and edit endpoints, issue create,
@@ -477,6 +555,38 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             number,
             (method == Method::PUT).then_some(&recorded.body[..]),
         ),
+        (
+            &Method::PUT,
+            [
+                "api",
+                "v1",
+                "repos",
+                owner,
+                name,
+                "issues",
+                number,
+                "labels",
+            ],
+        ) => forgejo_replace_labels(&mock, &format!("{owner}/{name}"), number, &recorded.body),
+        (
+            method,
+            [
+                "api",
+                "v1",
+                "repos",
+                owner,
+                name,
+                kind @ ("labels" | "milestones"),
+                rest @ ..,
+            ],
+        ) => forgejo_collection(
+            &mock,
+            method,
+            &format!("{owner}/{name}"),
+            kind,
+            rest.first().copied(),
+            &recorded.body,
+        ),
         (_, ["api", ..]) => status(StatusCode::NOT_FOUND),
         _ => git_http_backend(&mock.root, &recorded).await,
     }
@@ -543,7 +653,7 @@ fn forgejo_create_issue(mock: &Mock, repository: &str, body: &[u8]) -> Response 
     let issues = issues.entry(repository.to_string()).or_default();
     let number = issues.len() as u64 + 1;
     let closed = option["closed"].as_bool().unwrap_or(false);
-    let issue = serde_json::json!({
+    let mut issue = serde_json::json!({
         "id": 500 + number,
         "number": number,
         "title": option["title"],
@@ -553,6 +663,8 @@ fn forgejo_create_issue(mock: &Mock, repository: &str, body: &[u8]) -> Response 
         "created_at": NOW,
         "updated_at": NOW,
     });
+    set_labels(&mut issue, &option["labels"]);
+    set_milestone(&mut issue, &option["milestone"]);
     issues.push(issue.clone());
     let mut answered = issue;
     // Forgejo's create response can't be trusted for dates.
@@ -577,7 +689,111 @@ fn forgejo_edit_issue(mock: &Mock, repository: &str, number: &str, body: &[u8]) 
             issue[field] = option[field].clone();
         }
     }
+    set_milestone(issue, &option["milestone"]);
     json(StatusCode::CREATED, issue.clone())
+}
+
+/// An issue's labels, as Forgejo serves them, from the ids an option gives.
+fn set_labels(issue: &mut serde_json::Value, ids: &serde_json::Value) {
+    let labels: Vec<_> = ids
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|id| serde_json::json!({ "id": id, "name": format!("label {id}"), "color": "ededed" }))
+        .collect();
+    issue["labels"] = labels.into();
+}
+
+/// An issue's milestone, as Forgejo serves it, from the id an option gives: `0` clears it,
+/// and `null` leaves it.
+fn set_milestone(issue: &mut serde_json::Value, id: &serde_json::Value) {
+    match id.as_u64() {
+        Some(0) => issue["milestone"] = serde_json::Value::Null,
+        Some(id) => issue["milestone"] = serde_json::json!({ "id": id, "state": "open" }),
+        None => {}
+    }
+}
+
+/// Replaces an issue's labels with those the option names, by id.
+fn forgejo_replace_labels(mock: &Mock, repository: &str, number: &str, body: &[u8]) -> Response {
+    let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let mut issues = mock.issues.lock().unwrap();
+    let Some(issue) = issues
+        .get_mut(repository)
+        .into_iter()
+        .flatten()
+        .find(|issue| numbered(issue, number))
+    else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    set_labels(issue, &option["labels"]);
+    json(StatusCode::OK, issue["labels"].clone())
+}
+
+/// A repository's labels or milestones: created with the next id, read and edited by it. A
+/// milestone closed takes the forge's time, and one with a 9999 due date is served with
+/// none, as Forgejo does.
+fn forgejo_collection(
+    mock: &Mock,
+    method: &Method,
+    repository: &str,
+    kind: &str,
+    id: Option<&str>,
+    body: &[u8],
+) -> Response {
+    let collection = if kind == "labels" {
+        &mock.labels
+    } else {
+        &mock.milestones
+    };
+    let mut collection = collection.lock().unwrap();
+    let items = collection.entry(repository.to_string()).or_default();
+    let served = |item: &serde_json::Value| {
+        let mut item = item.clone();
+        if item["due_on"]
+            .as_str()
+            .is_some_and(|due| due.starts_with("9999"))
+        {
+            item["due_on"] = serde_json::Value::Null;
+        }
+        item
+    };
+    match (method, id) {
+        (&Method::POST, None) => {
+            let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+            let mut item = option.clone();
+            item["id"] = (if kind == "labels" { 11 } else { 21 } + items.len() as u64).into();
+            if kind == "milestones" {
+                let state = option["state"].as_str().unwrap_or("open").to_string();
+                item["closed_at"] = (state == "closed").then_some(NOW).into();
+                item["state"] = state.into();
+            }
+            items.push(item.clone());
+            json(StatusCode::CREATED, served(&item))
+        }
+        (_, Some(id)) => {
+            let Some(item) = items
+                .iter_mut()
+                .find(|item| item["id"].as_u64().is_some_and(|key| key.to_string() == id))
+            else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            if method == Method::PATCH {
+                let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+                for (field, value) in option.as_object().unwrap() {
+                    if value.is_null() {
+                        continue;
+                    }
+                    if field == "state" && *value != item["state"] {
+                        item["closed_at"] = (value == "closed").then_some(NOW).into();
+                    }
+                    item[field] = value.clone();
+                }
+            }
+            json(StatusCode::OK, served(item))
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
 }
 
 /// Locks an issue with the reason its option gives, refusing one with none as Forgejo does

@@ -7,8 +7,11 @@
 //! items carrying `pull_request` are dropped, since pull requests are rollout step 2. The
 //! listing doesn't carry `closed_by`, so each closed issue is read once more on its own,
 //! and each issue's comments are read in one paginated call, which an issue with none
-//! skips (GH-18). A field the connector failed to read makes the issue incomplete, never
-//! an empty value.
+//! skips (GH-18). The labels the issues carry are reported whole after them, each once, so
+//! that an edit an issue read reveals reaches the replica in the same pass (GH-20). A field
+//! the connector failed to read makes the issue incomplete, never an empty value.
+
+use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -26,6 +29,7 @@ use crate::actor::RestUser;
 use crate::client::Client;
 use crate::comments::{self, OfIssue};
 use crate::endpoints::Endpoints;
+use crate::labels::RestLabel;
 use crate::reactions::RestReactions;
 use crate::rest;
 
@@ -99,6 +103,8 @@ pub(crate) async fn list(
         incomplete: Vec::new(),
         cursor: next.encode(),
     };
+    // The labels the issues carry, each once, by id (GH-20).
+    let mut labels = BTreeMap::new();
     for item in listing.items {
         // Pull requests are rollout step 2 (GH-18, SCOPE-23).
         if item.pull_request.is_some() {
@@ -123,6 +129,7 @@ pub(crate) async fn list(
             None
         };
         let commented = item.comments.is_some_and(|comments| comments > 0);
+        let carried = item.labels.clone();
         let issue = match item.into_issue(instance, &arguments.repository, closed_by) {
             Ok(issue) => issue,
             Err(incomplete) => {
@@ -173,6 +180,15 @@ pub(crate) async fn list(
         // The issue, then its comments in the order GitHub created them.
         listed.snapshots.push(Snapshot::Issue(issue));
         listed.snapshots.extend(read_comments);
+        for label in carried.into_iter().flatten() {
+            labels.entry(label.id).or_insert(label);
+        }
+    }
+    for label in labels.into_values() {
+        match label.into_label(instance, &arguments.repository) {
+            Ok(label) => listed.snapshots.push(Snapshot::Label(label)),
+            Err(incomplete) => listed.incomplete.push(incomplete),
+        }
     }
     Ok(listed)
 }
@@ -285,6 +301,10 @@ struct RestIssue {
     active_lock_reason: Option<String>,
     #[serde(default)]
     assignees: Option<Vec<RestUser>>,
+    /// The labels it carries, whole; absent from an answer that cut it, which leaves the
+    /// issue incomplete (GH-36).
+    #[serde(default)]
+    labels: Option<Vec<RestLabel>>,
     milestone: Option<RestMilestone>,
     #[serde(rename = "type")]
     issue_type: Option<RestType>,
@@ -353,9 +373,12 @@ impl RestIssue {
         if self.user.is_none() {
             unread.push("author".into());
         }
-        // A missing count or rollup is never read as none (GH-36).
+        // A missing count, rollup or list is never read as none (GH-36).
         if self.comments.is_none() {
             unread.push("comments".into());
+        }
+        if self.labels.is_none() {
+            unread.push("labels".into());
         }
         let reactions = match &self.reactions {
             Some(reactions) => reactions.counts(),
@@ -433,6 +456,12 @@ impl RestIssue {
             locked: self.locked,
             lock_reason: if self.locked { lock_reason } else { None },
             assignees,
+            labels: self
+                .labels
+                .iter()
+                .flatten()
+                .map(|label| label.origin(instance))
+                .collect(),
             milestone: self.milestone.map(|milestone| MilestoneReference {
                 origin: Origin {
                     instance: instance.to_string(),

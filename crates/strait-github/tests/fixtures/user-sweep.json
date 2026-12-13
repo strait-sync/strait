@@ -11,6 +11,7 @@
         "nodes": [
           {
             "databaseId": 5151,
+            "id": "R_kgDO5151",
             "name": "dotfiles",
             "owner": {
               "login": "ada",
@@ -50,6 +51,7 @@
           },
           {
             "databaseId": 6161,
+            "id": "R_kgDO6161",
             "name": "bobs-project",
             "owner": {
               "login": "bob",

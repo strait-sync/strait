@@ -50,6 +50,33 @@ impl ObjectStore for Sqlite {
         Ok(())
     }
 
+    fn cadence(&self, instance: &str, scope: &str, cadence: &str) -> Result<Option<Timestamp>> {
+        let at: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT at FROM cadences WHERE instance = ?1 AND scope = ?2 AND cadence = ?3",
+                params![instance, scope, cadence],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(at.and_then(|at| at.parse().ok()))
+    }
+
+    fn set_cadence(
+        &mut self,
+        instance: &str,
+        scope: &str,
+        cadence: &str,
+        at: Timestamp,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO cadences (instance, scope, cadence, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (instance, scope, cadence) DO UPDATE SET at = excluded.at",
+            params![instance, scope, cadence, time(at)],
+        )?;
+        Ok(())
+    }
+
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>> {
         let mut statement = self.connection.prepare(
             "SELECT repository, kind, count(*) FROM objects
@@ -115,7 +142,7 @@ impl ObjectStore for Sqlite {
                 origin.key,
                 time(at),
                 record.repository.key,
-                stored(record.number),
+                record.number.map(stored),
                 record.fingerprint,
                 record.parent.map(|parent| &parent.key),
                 record.created_at.map(|created_at| created_at.as_second())
@@ -172,7 +199,7 @@ impl ObjectStore for Sqlite {
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?4 AND c.destination = ?5
              WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?3
-               AND o.fingerprint IS NOT NULL AND o.number IS NOT NULL
+               AND o.fingerprint IS NOT NULL AND (o.number IS NOT NULL OR o.kind = 'label')
                AND (c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
                     OR c.rendering_version IS NOT ?6 OR c.written_fingerprint IS NULL)
              ORDER BY o.number, o.created_at, o.rowid",
@@ -195,7 +222,7 @@ impl ObjectStore for Sqlite {
                             kind,
                             key: row.get(0)?,
                         },
-                        number: count(row.get(1)?),
+                        number: row.get::<_, Option<i64>>(1)?.map(count),
                         parent: row.get(6)?,
                         fingerprint: row.get(2)?,
                         copy: match copy_key {
@@ -439,7 +466,8 @@ mod tests {
                 .queue(&repository(), ObjectKind::Issue, &destination(), version)
                 .unwrap()
         };
-        let numbers = |queued: Vec<Queued>| queued.iter().map(|q| q.number).collect::<Vec<_>>();
+        let numbers =
+            |queued: Vec<Queued>| queued.iter().map(|q| q.number.unwrap()).collect::<Vec<_>>();
         assert_eq!(numbers(queue(&store, 1)), [3, 4]);
         assert!(queue(&store, 1).iter().all(|queued| queued.copy.is_none()));
 
@@ -524,7 +552,7 @@ mod tests {
                     &ObjectRecord {
                         origin: &origin,
                         repository: &repository,
-                        number,
+                        number: Some(number),
                         parent: Some(&issue),
                         created_at: Some(Timestamp::from_second(created).unwrap()),
                         fingerprint: &format!("{key}-{created}"),
@@ -624,7 +652,7 @@ mod tests {
                 &ObjectRecord {
                     origin: &comment,
                     repository: &repository,
-                    number: 3,
+                    number: Some(3),
                     parent: Some(&issue_origin),
                     created_at: Some(Timestamp::UNIX_EPOCH),
                     fingerprint: "c",

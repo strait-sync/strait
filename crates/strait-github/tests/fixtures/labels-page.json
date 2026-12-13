@@ -1,0 +1,29 @@
+[
+  {
+    "id": 208045946,
+    "node_id": "MDU6TGFiZWwyMDgwNDU5NDY=",
+    "url": "https://api.github.com/repos/acme/widgets/labels/bug",
+    "name": "bug",
+    "color": "d73a4a",
+    "default": true,
+    "description": "Something isn't working"
+  },
+  {
+    "id": 208045947,
+    "node_id": "MDU6TGFiZWwyMDgwNDU5NDc=",
+    "url": "https://api.github.com/repos/acme/widgets/labels/area/ui",
+    "name": "area/ui",
+    "color": "C5DEF5",
+    "default": false,
+    "description": null
+  },
+  {
+    "id": 208045948,
+    "node_id": "MDU6TGFiZWwyMDgwNDU5NDg=",
+    "url": "https://api.github.com/repos/acme/widgets/labels/wontfix",
+    "name": "wontfix",
+    "color": "ffffff",
+    "default": true,
+    "description": ""
+  }
+]

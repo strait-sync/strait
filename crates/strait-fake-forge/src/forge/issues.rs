@@ -41,6 +41,8 @@ impl Forge {
             title: title.to_string(),
             body: body.map(str::to_string),
             state: IssueState::Open,
+            labels: Vec::new(),
+            milestone: None,
         };
         state.create_issue(repository, author, create, now).number
     }
@@ -129,9 +131,19 @@ impl Forge {
 }
 
 impl ForgeState {
-    /// An issue as the API serves it: without its author when a test made it unreadable.
+    /// An issue as the API serves it: with its milestone's title, and without its author
+    /// when a test made it unreadable. A label or milestone deleted since is left out.
     fn served(&self, repository: u64, issue: &api::Issue) -> api::Issue {
         let mut served = issue.clone();
+        let labels = self.labels.get(&repository);
+        served
+            .labels
+            .retain(|id| labels.is_some_and(|labels| labels.contains_key(id)));
+        let milestone = issue
+            .milestone
+            .and_then(|id| self.milestones.get(&repository)?.get(&id));
+        served.milestone = milestone.map(|milestone| milestone.id);
+        served.milestone_title = milestone.map(|milestone| milestone.title.clone());
         served.comments = self.comments_on(repository, issue.number).len() as u64;
         if self.unreadable_issues.contains(&(repository, issue.number)) {
             served.author = None;
@@ -165,6 +177,9 @@ impl ForgeState {
             lock_reason: None,
             reactions: Vec::new(),
             comments: 0,
+            labels: create.labels,
+            milestone: create.milestone,
+            milestone_title: None,
         };
         issues.insert(number, issue.clone());
         self.next_numbers.insert(repository, number + 1);
@@ -255,7 +270,8 @@ pub(super) async fn create_issue(
         login: account.login,
     });
     let issue = state.create_issue(repository, author, create, now);
-    (StatusCode::CREATED, Json(issue)).into_response()
+    let served = state.served(repository, &issue);
+    (StatusCode::CREATED, Json(served)).into_response()
 }
 
 pub(super) async fn get_issue(
@@ -316,8 +332,15 @@ pub(super) async fn edit_issue(
         }
         issue.state = state;
     }
+    if let Some(labels) = edit.labels {
+        issue.labels = labels;
+    }
+    if let Some(milestone) = edit.milestone {
+        issue.milestone = (milestone != 0).then_some(milestone);
+    }
     issue.updated_at = now;
-    Json(issue.clone()).into_response()
+    let issue = issue.clone();
+    Json(state.served(repository, &issue)).into_response()
 }
 
 /// Whether a title is within the forge's limit.

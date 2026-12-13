@@ -7,7 +7,7 @@
 //! once the replica answers (FJ-36). The replica's own `404` is `not_found`: whether it was
 //! deleted or lost, the engine tells by the account's role in the namespace (ENG-32).
 
-use forgejo_api::structs::{Comment, Issue, Repository};
+use forgejo_api::structs::{Comment, Issue, Label, Milestone, Repository};
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
     CopyKey, Outcome, ReadCopy, ReplicaKey, ReplicaObject, ReplicaSettings,
@@ -16,6 +16,8 @@ use strait_sdk::transport::HttpService;
 
 use crate::comments::stored_comment;
 use crate::endpoints::{Endpoints, Route};
+use crate::labels::stored_label;
+use crate::milestones::stored_milestone;
 use crate::write::stored_issue;
 use crate::{call, decode, missing};
 
@@ -37,6 +39,8 @@ pub(crate) async fn copy(
     let read = match kind {
         ObjectKind::Issue => issue(transport, endpoints, &replica, &copy).await,
         ObjectKind::Comment => comment(transport, endpoints, &replica, &copy).await,
+        ObjectKind::Label => label(transport, endpoints, &replica, &copy).await,
+        ObjectKind::Milestone => milestone(transport, endpoints, &replica, &copy).await,
         kind => {
             return Err(Outcome::Refused {
                 lacking: format!("a read of a {kind} copy"),
@@ -88,6 +92,40 @@ async fn comment(
     let stored: Comment = decode(call(transport, request).await?)?;
     let (_, comment) = stored_comment(stored)?;
     Ok(ReplicaObject::Comment(comment))
+}
+
+/// A label's copy by its id.
+async fn label(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: &ReplicaKey,
+    copy: &CopyKey,
+) -> Result<ReplicaObject, Outcome> {
+    let id = copy_id(copy, "label")?;
+    let request = endpoints.request(&Route::Label(&replica.path, id), None);
+    let stored: Label = decode(call(transport, request).await?)?;
+    let (_, label) = stored_label(stored)?;
+    Ok(ReplicaObject::Label(label))
+}
+
+/// A milestone's copy by its id (FJ-33).
+async fn milestone(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: &ReplicaKey,
+    copy: &CopyKey,
+) -> Result<ReplicaObject, Outcome> {
+    let id = copy_id(copy, "milestone")?;
+    let request = endpoints.request(&Route::Milestone(&replica.path, id), None);
+    let stored: Milestone = decode(call(transport, request).await?)?;
+    let (_, milestone) = stored_milestone(stored)?;
+    Ok(ReplicaObject::Milestone(milestone))
+}
+
+fn copy_id(copy: &CopyKey, kind: &str) -> Result<u64, Outcome> {
+    copy.key.parse().map_err(|_| Outcome::ProtocolError {
+        detail: format!("a {kind} read names no copy id"),
+    })
 }
 
 /// What a copy's `404` means once the replica is checked (FJ-36): `not_found` while the

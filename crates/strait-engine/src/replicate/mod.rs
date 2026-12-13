@@ -9,25 +9,30 @@
 //! A sync runs in phases: probe its namespaces, detect what changed, read, then drain. Each
 //! object kind has its own module with a read phase, which records what the source changed,
 //! and a drain phase, which brings one repository's replica on one destination up to date:
-//! `repositories` (the replica itself, its settings and its refs), `issues` and `comments`,
-//! whose read is their issues' and whose copies are written through `copies`.
+//! `repositories` (the replica itself, its settings and its refs), `labels`, `milestones`,
+//! `issues` and `comments`, whose read is their issues' and whose copies are written
+//! through `copies`.
 
 mod comments;
 mod connect;
 mod copies;
 mod drift;
 mod issues;
+mod labels;
+mod milestones;
 mod namespaces;
 pub(crate) mod repositories;
 
 pub(crate) use connect::{Connected, Destination};
 use issues::IssuesRead;
+use labels::LabelsRead;
+use milestones::MilestonesRead;
 
 use std::path::PathBuf;
 
 use jiff::Timestamp;
 use strait_sdk::model::{ObjectKind, Origin};
-use strait_sdk::protocol::{Known, Outcome, RepositoryPath, Side, WriteItem, Written};
+use strait_sdk::protocol::{Known, Outcome, RepositoryPath, Side, Swept, WriteItem, Written};
 
 use crate::config::Config;
 use crate::git::Git;
@@ -83,6 +88,15 @@ pub struct Report {
     /// Comment copies created and updated on destinations.
     pub comments_created: usize,
     pub comments_updated: usize,
+    /// Labels and milestones read from a source whose source fingerprint changed, new ones
+    /// included (ENG-17).
+    pub labels_read: usize,
+    pub milestones_read: usize,
+    /// Label and milestone copies created and updated on destinations.
+    pub labels_created: usize,
+    pub labels_updated: usize,
+    pub milestones_created: usize,
+    pub milestones_updated: usize,
     /// Repositories or syncs that failed, each logged.
     pub failures: usize,
 }
@@ -93,6 +107,8 @@ impl Report {
         let (created_count, updated_count) = match kind {
             ObjectKind::Issue => (&mut self.issues_created, &mut self.issues_updated),
             ObjectKind::Comment => (&mut self.comments_created, &mut self.comments_updated),
+            ObjectKind::Label => (&mut self.labels_created, &mut self.labels_updated),
+            ObjectKind::Milestone => (&mut self.milestones_created, &mut self.milestones_updated),
             _ => return,
         };
         *if created {
@@ -259,6 +275,7 @@ impl Run<'_> {
             destination.namespace_owner = declared.namespace_owner;
             destination.size_limit = declared.size;
             destination.title_limit = declared.title;
+            destination.degraded = declared.degraded.clone();
             destinations.push(destination);
         }
 
@@ -267,8 +284,17 @@ impl Run<'_> {
         let cursor = self
             .store
             .cursor(&source.instance, scope, ObjectKind::Repository)?;
+        // Collections past their first 100 items are listed at their own cadence (ENG-10).
+        let started = self.clock.now();
+        let collections_due = self
+            .store
+            .cadence(&source.instance, scope, COLLECTION_LISTING)?
+            .is_none_or(|last| {
+                started.duration_since(last) >= self.config.collection_listing_interval()
+            });
         let known = Known {
             counts: self.store.known(&source.instance)?,
+            collections_due: Some(collections_due),
         };
         let detected = source
             .connector
@@ -297,6 +323,8 @@ impl Run<'_> {
             declared.readable(ObjectKind::Issue),
             declared.readable(ObjectKind::Comment),
         );
+        let mut labels = LabelsRead::new(declared.readable(ObjectKind::Label));
+        let mut milestones = MilestonesRead::new(declared.readable(ObjectKind::Milestone));
         for changed in &detection.changed {
             let Some(swept) = detection
                 .repositories
@@ -309,10 +337,17 @@ impl Run<'_> {
                 );
                 continue;
             };
-            if changed.kind != ObjectKind::Issue {
-                continue;
-            }
-            all_recorded &= self.read_issues(&source, swept, &mut issues).await;
+            all_recorded &= match changed.kind {
+                ObjectKind::Issue => {
+                    self.read_issues(&source, swept, &mut issues, &mut labels)
+                        .await
+                }
+                ObjectKind::Label => self.read_labels(&source, swept, &mut labels).await,
+                ObjectKind::Milestone => {
+                    self.read_milestones(&source, swept, &mut milestones).await
+                }
+                _ => true,
+            };
         }
         if all_recorded {
             self.store.set_cursor(
@@ -321,12 +356,16 @@ impl Run<'_> {
                 ObjectKind::Repository,
                 &detection.cursor,
             )?;
+            if collections_due {
+                self.store
+                    .set_cadence(&source.instance, scope, COLLECTION_LISTING, started)?;
+            }
         }
 
         // Drain each destination's write queue, derived from the state (ENG-22), in the
         // order a new replica is provisioned in (GIT-28): the repository, its settings and
-        // its refs, then its issues, then their comments; it is `replicating` once they all
-        // landed.
+        // its refs, then its labels and milestones, then its issues, then their comments;
+        // it is `replicating` once they all landed.
         for destination in &destinations {
             for swept in &detection.repositories {
                 // A replica Strait lost is written to only once it is readable again, and
@@ -364,38 +403,22 @@ impl Run<'_> {
                         continue;
                     }
                 }
-                match self
+                let drained = self
+                    .drain_labels(&source, destination, swept, &mut labels)
+                    .await;
+                done &= self.drained("labels", destination, swept, drained);
+                let drained = self
+                    .drain_milestones(&source, destination, swept, &mut milestones)
+                    .await;
+                done &= self.drained("milestones", destination, swept, drained);
+                let drained = self
                     .drain_issues(&source, destination, swept, &issues)
-                    .await
-                {
-                    Ok(issues_done) => done &= issues_done,
-                    Err(error) => {
-                        tracing::warn!(
-                            repository = %swept.repository.origin.key,
-                            sync = %destination.id.sync,
-                            destination = %destination.id.destination,
-                            "the replica's issues weren't brought up to date: {error}"
-                        );
-                        self.report.failures += 1;
-                        done = false;
-                    }
-                }
-                match self
+                    .await;
+                done &= self.drained("issues", destination, swept, drained);
+                let drained = self
                     .drain_comments(&source, destination, swept, &issues)
-                    .await
-                {
-                    Ok(comments_done) => done &= comments_done,
-                    Err(error) => {
-                        tracing::warn!(
-                            repository = %swept.repository.origin.key,
-                            sync = %destination.id.sync,
-                            destination = %destination.id.destination,
-                            "the replica's comments weren't brought up to date: {error}"
-                        );
-                        self.report.failures += 1;
-                        done = false;
-                    }
-                }
+                    .await;
+                done &= self.drained("comments", destination, swept, drained);
                 if done {
                     self.provisioned(destination, swept)?;
                 }
@@ -407,6 +430,30 @@ impl Run<'_> {
             "sweep done"
         );
         Ok(())
+    }
+
+    /// Whether one kind's drain brought a replica up to date; a failure is logged and
+    /// counted, and the next kinds are drained all the same.
+    fn drained(
+        &mut self,
+        kind: &str,
+        destination: &Destination,
+        swept: &Swept,
+        result: Result<bool, Error>,
+    ) -> bool {
+        match result {
+            Ok(done) => done,
+            Err(error) => {
+                tracing::warn!(
+                    repository = %swept.repository.origin.key,
+                    sync = %destination.id.sync,
+                    destination = %destination.id.destination,
+                    "the replica's {kind} weren't brought up to date: {error}"
+                );
+                self.report.failures += 1;
+                false
+            }
+        }
     }
 
     pub(crate) fn cache(&self, repository: &Origin) -> PathBuf {
@@ -446,6 +493,20 @@ impl Run<'_> {
         Ok(())
     }
 }
+
+/// A copy's field mask (ENG-26): each field the engine writes whose source field the source
+/// connector declares readable, so that a field it can't read is never cleared on a
+/// destination.
+fn mask(fields: &[(&str, &str)], readable: &std::collections::BTreeSet<String>) -> Vec<String> {
+    fields
+        .iter()
+        .filter(|(_, source)| readable.contains(*source))
+        .map(|(field, _)| field.to_string())
+        .collect()
+}
+
+/// The cadence of collection listings past their first 100 items (ENG-10).
+const COLLECTION_LISTING: &str = "collection_listing";
 
 /// A time truncated to seconds, as fingerprints take it: a different precision is never a
 /// change (ADR 0004).

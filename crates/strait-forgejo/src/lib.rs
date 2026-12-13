@@ -10,6 +10,8 @@
 mod comments;
 mod compose;
 mod endpoints;
+mod labels;
+mod milestones;
 mod outcome;
 mod probe;
 mod read;

@@ -1,0 +1,21 @@
+{
+  "type": "Label",
+  "about": "a label, its colour normalised",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "label",
+      "key": "208045946"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "name": "area/ui",
+    "color": "#d73a4a",
+    "description": "Something isn't working"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

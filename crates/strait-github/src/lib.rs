@@ -9,12 +9,15 @@
 
 mod actor;
 mod client;
+mod collections;
 mod comments;
 mod cost;
 mod cursor;
 mod endpoints;
 mod graphql;
 mod issues;
+mod labels;
+mod milestones;
 mod outcome;
 mod parse;
 mod probe;
@@ -35,6 +38,10 @@ use url::Url;
 pub use client::{GIT, GRAPHQL, REST, SEARCH};
 
 use endpoints::Endpoints;
+
+/// The cursor of a listing that needs no position, labels' and milestones': whole every
+/// time.
+const WHOLE_LISTING: &str = r#"{"version":1}"#;
 
 /// The `kind` of a GitHub instance.
 pub const KIND: &str = "github";
@@ -94,11 +101,30 @@ impl Connector for GitHub {
     ) -> Result<Detection, Outcome> {
         let previous = cursor::GitHubCursor::decode(cursor)?;
         let swept = sweep::sweep(&self.client, &self.endpoints, &self.instance, namespace).await?;
-        Ok(previous.detection(swept, known))
+        let beyond = known.collections_due.unwrap_or(false);
+        // The collection listing adds to the sweep and never holds it back: one that fails
+        // leaves each repository's label marks where they were, for the next cycle to
+        // compare (GH-15).
+        let collections =
+            match collections::list(&self.client, &self.endpoints, &swept.repositories, beyond)
+                .await
+            {
+                Ok(collections) => collections,
+                Err(outcome) => {
+                    tracing::warn!("the collection listing failed, read next cycle: {outcome}");
+                    Default::default()
+                }
+            };
+        Ok(previous.detection(swept, &collections, known))
     }
 
     async fn list(&self, arguments: List) -> Result<Listed, Outcome> {
-        issues::list(&self.client, &self.endpoints, &self.instance, arguments).await
+        let (client, endpoints, instance) = (&self.client, &self.endpoints, &self.instance);
+        match arguments.kind {
+            ObjectKind::Label => labels::list(client, endpoints, instance, arguments).await,
+            ObjectKind::Milestone => milestones::list(client, endpoints, instance, arguments).await,
+            _ => issues::list(client, endpoints, instance, arguments).await,
+        }
     }
 
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {

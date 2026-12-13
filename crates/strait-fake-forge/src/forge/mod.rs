@@ -10,7 +10,8 @@
 //! with the engine, so the forge's dates and the engine's intervals are on one clock.
 //!
 //! Each object kind has its own module, with what a test does to it and its API routes:
-//! [`repositories`], [`issues`] and [`comments`]; [`git`] serves Git's smart HTTP.
+//! [`repositories`], [`issues`], [`comments`], [`labels`] and [`milestones`]; [`git`]
+//! serves Git's smart HTTP.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -38,6 +39,8 @@ use crate::api;
 mod comments;
 mod git;
 mod issues;
+mod labels;
+mod milestones;
 mod repositories;
 
 /// The forge's URL when it is reached in process: nothing ever resolves it.
@@ -116,6 +119,9 @@ struct ForgeState {
     /// Each repository's comments, by repository id and comment id, which orders them as
     /// they were created.
     comments: BTreeMap<u64, BTreeMap<u64, api::Comment>>,
+    /// Each repository's labels and milestones, by repository id and their own.
+    labels: BTreeMap<u64, BTreeMap<u64, api::Label>>,
+    milestones: BTreeMap<u64, BTreeMap<u64, api::Milestone>>,
     /// Comment creates refused, by repository id.
     refused_comments: BTreeMap<u64, usize>,
     /// Issues a listing serves per page.
@@ -190,6 +196,8 @@ impl Forge {
                     repositories: BTreeMap::new(),
                     issues: BTreeMap::new(),
                     comments: BTreeMap::new(),
+                    labels: BTreeMap::new(),
+                    milestones: BTreeMap::new(),
                     refused_comments: BTreeMap::new(),
                     issue_page_size: 100,
                     next_numbers: BTreeMap::new(),
@@ -443,6 +451,22 @@ impl Forge {
             .route(
                 "/api/repositories/{owner}/{name}/comments/{id}",
                 get(comments::get_comment).patch(comments::edit_comment),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/labels",
+                get(labels::list_labels).post(labels::create_label),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/labels/{id}",
+                get(labels::get_label).patch(labels::edit_label),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/milestones",
+                get(milestones::list_milestones).post(milestones::create_milestone),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/milestones/{id}",
+                get(milestones::get_milestone).patch(milestones::edit_milestone),
             )
             .fallback(git::git)
             .layer(middleware::from_fn_with_state(self.clone(), record))

@@ -1,0 +1,12 @@
+{
+  "type": "KindFields",
+  "about": "the fields of one kind a destination holds only approximately",
+  "value": {
+    "kind": "milestone",
+    "fields": [
+      "closed_at"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

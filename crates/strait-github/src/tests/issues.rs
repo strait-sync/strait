@@ -30,23 +30,24 @@ fn known(counts: &[(&str, u64)]) -> Known {
                 count: *count,
             })
             .collect(),
+        collections_due: None,
     }
 }
 
+/// The repositories whose issues a detection flagged; labels and milestones, which these
+/// tests don't change, are flagged once, on the first sweep.
 fn issues_changed(detection: &Detection) -> Vec<String> {
     detection
         .changed
         .iter()
-        .map(|Changed { repository, kind }| {
-            assert_eq!(*kind, ObjectKind::Issue);
-            repository.clone()
-        })
+        .filter(|Changed { kind, .. }| *kind == ObjectKind::Issue)
+        .map(|Changed { repository, .. }| repository.clone())
         .collect()
 }
 
 /// widgets (4242) holds 3 issues, its newest updated at 09:00; gadgets (4243) none.
 async fn detect(page_1: &str, cursor: Option<&Cursor>, known: &Known) -> Detection {
-    let replay = Replay::new([ok(page_1), ok(PAGE_2)]);
+    let replay = Replay::new([ok(page_1), ok(PAGE_2), collections()]);
     connector(&replay, "https://github.com")
         .detect(&org("acme"), cursor, known)
         .await
@@ -114,7 +115,16 @@ async fn an_issue_deleted_while_another_is_created_is_a_shortfall_of_one() {
 /// flagged again by the next sweep, whose mark it doesn't pass.
 #[tokio::test]
 async fn an_issue_updated_in_the_second_a_sweep_started_is_flagged_again() {
-    let at_nine = |date| Replay::new([dated(PAGE_1, date), dated(PAGE_2, date)]);
+    let at_nine = |date| {
+        Replay::new([
+            dated(PAGE_1, date),
+            dated(PAGE_2, date),
+            dated(
+                &collections_of(&[(4242, &["2024-03-04T05:06:08Z"]), (4343, &[])]),
+                date,
+            ),
+        ])
+    };
     let sweep = |replay: Replay, cursor: Option<Cursor>| async move {
         connector(&replay, "https://github.com")
             .detect(&org("acme"), cursor.as_ref(), &known(&[("4242", 3)]))
@@ -153,7 +163,7 @@ async fn a_new_pull_request_flags_nothing() {
     // the newest issue's stamp nor the count.
     let first = detect(PAGE_1, None, &known(&[])).await;
     let detection = detect(PAGE_1, Some(&first.cursor), &known(&[("4242", 3)])).await;
-    assert!(detection.changed.is_empty());
+    assert!(detection.changed.is_empty(), "{:?}", detection.changed);
 }
 
 fn widgets() -> Origin {
@@ -187,12 +197,17 @@ fn with_link(body: &str, link: &str) -> Response<Bytes> {
 /// Two pages, the second through a relative `Link`, then, issue by issue, each closed
 /// issue's own GET and the comments of each issue that has any.
 fn recorded_listing() -> Replay {
+    recorded_listing_of(ISSUES_1, ISSUES_2)
+}
+
+/// The recorded listing, its two pages answered with these bodies.
+fn recorded_listing_of(page_1: &str, page_2: &str) -> Replay {
     Replay::new([
         with_link(
-            ISSUES_1,
+            page_1,
             r#"</repositories/4242/issues?state=all&page=2>; rel="next""#,
         ),
-        ok(ISSUES_2),
+        ok(page_2),
         ok(COMMENTS_3),
         ok(ISSUE_6),
         ok(ISSUE_7),
@@ -207,7 +222,7 @@ fn issue_numbers(listed: &Listed) -> Vec<u64> {
         .iter()
         .filter_map(|snapshot| match snapshot {
             Snapshot::Issue(issue) => Some(issue.number),
-            Snapshot::Comment(_) => None,
+            _ => None,
         })
         .collect()
 }
@@ -263,7 +278,7 @@ async fn each_changed_issues_comments_are_read_once() {
             Snapshot::Comment(comment) => {
                 Some((comment.issue.key.clone(), comment.origin.key.clone()))
             }
-            Snapshot::Issue(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(
@@ -624,4 +639,94 @@ async fn a_read_gets_one_comment_on_its_recorded_issue() {
         .await
         .unwrap_err();
     assert_eq!(outcome, Outcome::NotFound);
+}
+
+/// GH-A6 (part), GH-20: the labels an issue read finds are reported in the same pass,
+/// whole, each once however many issues carry it, after the issues; each issue carries its
+/// labels by origin.
+#[tokio::test]
+async fn an_issue_read_reports_the_labels_it_carries() {
+    let bug = r#"{ "id": 208045946, "node_id": "LA_1", "url": "https://api.github.com/repos/acme/widgets/labels/bug", "name": "bug", "color": "D73A4A", "default": true, "description": "Something isn't working" }"#;
+    let ui = r#"{ "id": 208045947, "node_id": "LA_2", "url": "https://api.github.com/repos/acme/widgets/labels/area/ui", "name": "area/ui", "color": "c5def5", "default": false, "description": null }"#;
+    let page_1 = ISSUES_1.replacen(r#""labels": [],"#, &format!(r#""labels": [{bug}],"#), 1);
+    let page_2 = ISSUES_2.replacen(
+        r#""labels": [],"#,
+        &format!(r#""labels": [{ui}, {bug}],"#),
+        1,
+    );
+    let replay = recorded_listing_of(&page_1, &page_2);
+    let listed = connector(&replay, "https://github.com")
+        .list(list_arguments(None))
+        .await
+        .unwrap();
+    assert!(listed.incomplete.is_empty(), "{:?}", listed.incomplete);
+
+    let carried: Vec<(u64, Vec<String>)> = listed
+        .snapshots
+        .iter()
+        .filter_map(|snapshot| match snapshot {
+            Snapshot::Issue(issue) => Some((
+                issue.number,
+                issue.labels.iter().map(|label| label.key.clone()).collect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        carried,
+        [
+            (3, vec!["208045946".to_string()]),
+            (6, vec![]),
+            (7, vec!["208045947".to_string(), "208045946".to_string()]),
+            (8, vec![]),
+        ]
+    );
+    // Each label once, after every issue and comment, its colour normalised.
+    let labels: Vec<_> = listed
+        .snapshots
+        .iter()
+        .skip_while(|snapshot| !matches!(snapshot, Snapshot::Label(_)))
+        .map(|snapshot| match snapshot {
+            Snapshot::Label(label) => (
+                label.origin.key.as_str(),
+                label.name.as_str(),
+                label.color.as_str(),
+                label.description.as_deref(),
+            ),
+            other => panic!("a {other:?} after the labels"),
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (
+                "208045946",
+                "bug",
+                "#d73a4a",
+                Some("Something isn't working")
+            ),
+            ("208045947", "area/ui", "#c5def5", None),
+        ]
+    );
+    // Nothing more was asked than the issues' own listing.
+    assert_eq!(replay.requests().len(), 7);
+}
+
+/// GH-36: an issue answered without its labels is incomplete, never read as carrying none.
+#[tokio::test]
+async fn an_issue_without_its_labels_is_incomplete() {
+    // Issue #8, the last one read, answered without its labels.
+    let at = ISSUES_2.rfind("\"labels\": [],").unwrap();
+    let page_2 = format!(
+        "{}{}",
+        &ISSUES_2[..at],
+        &ISSUES_2[at + "\"labels\": [],".len()..]
+    );
+    let replay = recorded_listing_of(ISSUES_1, &page_2);
+    let listed = connector(&replay, "https://github.com")
+        .list(list_arguments(None))
+        .await
+        .unwrap();
+    assert_eq!(issue_numbers(&listed), [3, 6, 7]);
+    assert_eq!(listed.incomplete[0].fields, ["labels"]);
 }

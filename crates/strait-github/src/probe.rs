@@ -87,13 +87,24 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
                     .map(|field| field.to_string())
                     .collect(),
             },
+            Readable {
+                kind: ObjectKind::Label,
+                fields: LABEL_FIELDS.iter().map(|field| field.to_string()).collect(),
+            },
+            Readable {
+                kind: ObjectKind::Milestone,
+                fields: MILESTONE_FIELDS
+                    .iter()
+                    .map(|field| field.to_string())
+                    .collect(),
+            },
         ],
+        degraded: Vec::new(),
     })
 }
 
 /// The fields of the model's issue the connector reads (GH-30), by their names in the model.
-/// Labels aren't read yet, so a destination's are never cleared (ENG-26).
-const ISSUE_FIELDS: [&str; 16] = [
+const ISSUE_FIELDS: [&str; 17] = [
     "number",
     "title",
     "body",
@@ -107,6 +118,7 @@ const ISSUE_FIELDS: [&str; 16] = [
     "locked",
     "lock_reason",
     "assignees",
+    "labels",
     "milestone",
     "issue_type",
     "reactions",
@@ -121,6 +133,22 @@ const COMMENT_FIELDS: [&str; 6] = [
     "updated_at",
     "minimized",
     "reactions",
+];
+
+/// The fields of the model's label the connector reads (GH-34).
+const LABEL_FIELDS: [&str; 3] = ["name", "color", "description"];
+
+/// The fields of the model's milestone the connector reads (GH-34). `start` isn't, since
+/// GitHub has none.
+const MILESTONE_FIELDS: [&str; 8] = [
+    "number",
+    "title",
+    "description",
+    "state",
+    "due",
+    "created_at",
+    "updated_at",
+    "closed_at",
 ];
 
 #[derive(Deserialize)]

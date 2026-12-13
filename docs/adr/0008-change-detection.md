@@ -96,7 +96,7 @@ organization(login: $org) {
 
 ### Labels, milestones and releases
 
-- **Milestones are exact from the sweep.** They order by `UPDATED_AT`: a creation or an edit moves the newest stamp, and a deletion lowers the count. Either flags the repository, and an ids-and-stamps listing of its milestones (1 point per 100) is diffed against the sync state.
+- **Milestones are exact from the sweep.** They order by `UPDATED_AT`: a creation or an edit moves the newest stamp, and a deletion lowers the count. Either flags the repository, and an ids-and-stamps listing of its milestones (1 point per 100) is diffed against the sync state. _Amended after [the milestone spec](../spec/README.md): the flagged repository's milestones are listed in full over REST (`state=all`, 1 request per 100), not by ids and stamps. A repository holds few milestones, usually under 100, so a full listing is one request, and it is flagged only when a milestone changed. An ids-and-stamps listing costs the same per 100 and still needs a read of each changed milestone after it; the full listing needs none. It is spent from REST `core`, about 50 requests an hour with the label listings (Budget, below)._
 - **Label creations and deletions are exact from the sweep.** Labels order by `CREATED_AT`: a creation changes the newest label, a deletion lowers the count, and a deletion plus a creation in one window still changes the newest label. Either flags a listing. Creating or deleting a label moves neither the repository's `updatedAt` nor its `pushedAt` (measured).
 - **Label edits and release changes are invisible to the sweep.** Labels and releases can't be ordered by update time. A release's `createdAt` is even its target commit's date, which can move backwards when a draft is published (measured).
 - **So a collection listing reads label and release keys with their `updatedAt`, every cycle, for the first 100 of each:** about 25 repositories per query, 1 point each, about 20 points a cycle for 500 repositories. That catches every label and release edit within one cycle in a repository with at most 100 of each. It also reads each repository's release `totalCount`, which the sweep no longer carries. It took 1 to 3.5 seconds per query on `rust-lang` and `kubernetes` (measured).
@@ -211,9 +211,10 @@ An illustrative load from the research note (private): 1,000 changed objects an 
 | --- | --- |
 | Delta reads: a `since` page per flagged repository, a comment page per changed issue, about 2 per changed object | 2,000 |
 | Deletion confirmations and their access checks | ≤ 50 |
+| Milestone and label listings flagged by the sweep, 1 request per 100 items. _Amended after [the milestone spec](../spec/README.md): moved here from GraphQL (Labels, milestones and releases, above)._ | about 50 |
 | Relation probes: 500 conditional GETs, `304`s free; a `200` for each repository with any issue or pull request event in the hour, plus a page per further 100 events | ≤ 500 |
-| **Subtotal** | **about 2,550 (51%)** |
-| Left for catch-up and the gradual queue, at about 2 reads per object | about 1,450 |
+| **Subtotal** | **about 2,600 (52%)** |
+| Left for catch-up and the gradual queue, at about 2 reads per object | about 1,400 |
 
 **GitHub GraphQL:** 5,000 points an hour, 4,000 spendable.
 
@@ -222,7 +223,7 @@ An illustrative load from the research note (private): 1,000 changed objects an 
 | Sweep: about 20 points × 12 cycles | about 240 |
 | Collection listing, first 100 labels and releases: about 20 points × 12 cycles | about 240 |
 | Collection listing beyond 100, hourly | 0 to about 600 (`kubernetes`-like: every repository over 100 labels) |
-| Listings flagged by the sweep (issue ids, milestones, labels) | about 50 |
+| Listings flagged by the sweep (issue ids, milestones, labels). _Amended after [the milestone spec](../spec/README.md): issue ids only; milestones and labels are listed over REST (above)._ | about 50 |
 | Relation reads: about 1,000 changed issues and probe hits ÷ 100 × 2 points | about 20 |
 | Reconciliation pass: 500 repositories × 2 pages a day, issue and relation keys at 2 points a page | about 84 |
 | Actor checks: 20,000 ÷ 100 × 4 per hour | 800 |

@@ -33,8 +33,10 @@ use layout::{After, Layout, Part, fixed, text_span};
 
 /// The rendering version: a copy rendered by another is queued again (ST-6). Version 2
 /// locks every copy, and fingerprints the fields of its mask alone (ENG-68, ENG-26).
-/// Version 3 adds the reactions footer (ENG-45).
-pub(crate) const RENDERING_VERSION: u64 = 3;
+/// Version 3 adds the reactions footer (ENG-45). Version 4 sets an issue's labels and
+/// milestone natively, and renders a milestone on the fields line only where it has no copy
+/// (FJ-23, ENG-48).
+pub(crate) const RENDERING_VERSION: u64 = 4;
 
 /// What the attribution line names of the source.
 pub(crate) struct Source<'a> {
@@ -155,6 +157,8 @@ pub(crate) fn deleted_issue_stub(origin: &Origin) -> ReplicaIssue {
         |_, _| Vec::new(),
     );
     ReplicaIssue {
+        labels: Vec::new(),
+        milestone: None,
         title: DELETED_TITLE.to_string(),
         body: laid_out.body.text,
         state: IssueState::Closed,

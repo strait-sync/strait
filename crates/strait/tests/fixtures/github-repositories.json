@@ -2,6 +2,7 @@
   "acme": [
     {
       "databaseId": 4242,
+      "id": "R_kgDO4242",
       "name": "widgets",
       "owner": {
         "login": "acme",
@@ -43,6 +44,7 @@
   "ada": [
     {
       "databaseId": 4343,
+      "id": "R_kgDO4343",
       "name": "dotfiles",
       "owner": {
         "login": "ada",
@@ -82,6 +84,7 @@
     },
     {
       "databaseId": 6161,
+      "id": "R_kgDO6161",
       "name": "shared",
       "owner": {
         "login": "bob",

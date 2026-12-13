@@ -171,5 +171,5 @@ async fn a_field_the_source_cant_read_is_never_written_nor_cleared() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(mask, "title,body,state");
+    assert_eq!(mask, "title,body,state,labels,milestone");
 }

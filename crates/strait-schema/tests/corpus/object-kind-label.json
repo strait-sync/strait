@@ -1,0 +1,7 @@
+{
+  "type": "ObjectKind",
+  "about": "a label",
+  "value": "label",
+  "validator": "accept",
+  "serde": "accept"
+}
