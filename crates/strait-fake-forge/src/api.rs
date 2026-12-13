@@ -16,7 +16,7 @@
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
 //! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] is dropped |
-//! | `GET /api/repositories/{owner}/{name}/issues?since=…` | every [`Issue`] updated at or after `since`, oldest update first |
+//! | `GET /api/repositories/{owner}/{name}/issues?since=…&page=…` | an [`IssuePage`]: the issues updated at or after `since`, oldest update first, a page at a time |
 //! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |
 //! | `GET /api/repositories/{owner}/{name}/issues/{number}` | the [`Issue`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/issues/{number}` | [`EditIssue`] → `200` [`Issue`] |
@@ -122,11 +122,20 @@ pub struct Issue {
     pub number: u64,
     pub title: String,
     pub body: Option<String>,
-    pub author: User,
+    /// Absent when the forge can't say who opened it, as a test scripts to stand for an
+    /// issue a source can't read whole.
+    pub author: Option<User>,
     pub state: IssueState,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub closed_at: Option<Timestamp>,
+}
+
+/// One page of a listing of issues, and the next page's number if there is one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuePage {
+    pub issues: Vec<Issue>,
+    pub next_page: Option<u32>,
 }
 
 /// An issue to create, by the token's account.

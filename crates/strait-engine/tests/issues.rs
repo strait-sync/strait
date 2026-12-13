@@ -10,7 +10,7 @@ mod support;
 
 use jiff::SignedDuration;
 use rusqlite::{Connection, params};
-use strait_fake_forge::{Answer, Recorded};
+use strait_fake_forge::Recorded;
 use strait_sdk::model::IssueState;
 use support::World;
 
@@ -158,8 +158,23 @@ async fn only_the_repositories_detect_reports_are_read_and_an_unchanged_issue_wr
     );
 }
 
+fn copies(world: &World) -> Vec<(u64, String)> {
+    world
+        .destination
+        .issues("replicas", "widgets")
+        .into_iter()
+        .map(|copy| (copy.number, copy.title))
+        .collect()
+}
+
+fn numbered(titles: &[&str]) -> Vec<(u64, String)> {
+    (1..)
+        .zip(titles.iter().map(|title| title.to_string()))
+        .collect()
+}
+
 /// A create the destination refuses stops the creates after it, so copies keep the source's
-/// order (FJ-20); updates go on, and the next run creates them all in order.
+/// order (FJ-20), and the next run creates them all in order.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_create_stops_the_creates_after_it() {
     let world = World::new().await;
@@ -169,20 +184,16 @@ async fn a_refused_create_stops_the_creates_after_it() {
             .source
             .open_issue("acme", "widgets", "ada", title, None);
     }
-    // The probe's three requests are served; the first issue's create is refused.
-    world.destination.answer_api([
-        Answer::Serve,
-        Answer::Serve,
-        Answer::Serve,
-        Answer::Status(422),
-    ]);
+    world
+        .destination
+        .refuse_issue_creates("replicas", "widgets", 1);
     let report = world.run_once().await;
     assert_eq!(
         (report.issues_created, report.failures),
         (0, 1),
         "{report:?}"
     );
-    assert!(world.destination.issues("replicas", "widgets").is_empty());
+    assert!(copies(&world).is_empty());
 
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
@@ -191,16 +202,105 @@ async fn a_refused_create_stops_the_creates_after_it() {
         (3, 0),
         "{report:?}"
     );
-    let titles: Vec<_> = world
-        .destination
-        .issues("replicas", "widgets")
-        .into_iter()
-        .map(|copy| (copy.number, copy.title))
-        .collect();
+    assert_eq!(copies(&world), numbered(&["One", "Two", "Three"]));
+}
+
+/// While a listing leaves an issue unread, the issues after it aren't created: neither
+/// when one issue can't be read whole nor when the listing is cut off mid-pagination. Once
+/// a listing is whole, they all are, in order (FJ-20).
+#[tokio::test(flavor = "multi_thread")]
+async fn creates_wait_while_a_listing_leaves_an_issue_unread() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.source.set_issue_page_size(1);
+    for title in ["One", "Two", "Three"] {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", title, None);
+    }
+    world
+        .source
+        .set_issue_unreadable("acme", "widgets", 1, true);
+    let report = world.run_once().await;
     assert_eq!(
-        titles,
-        [(1, "One".into()), (2, "Two".into()), (3, "Three".into())]
+        (report.issues_read, report.issues_created),
+        (2, 0),
+        "{report:?}"
     );
+    assert!(copies(&world).is_empty());
+
+    // Readable again, but the listing is cut off after its first page: Two and Three are
+    // queued in the state, One isn't, and nothing is created.
+    world
+        .source
+        .set_issue_unreadable("acme", "widgets", 1, false);
+    world.source.cut_off_issue_listings("acme", "widgets", 1);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.issues_created, report.failures),
+        (0, 1),
+        "{report:?}"
+    );
+    assert!(copies(&world).is_empty());
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.issues_created, report.failures),
+        (3, 0),
+        "{report:?}"
+    );
+    assert_eq!(copies(&world), numbered(&["One", "Two", "Three"]));
+}
+
+/// A queued issue that can't be read holds the creates after it, in a repository detection
+/// didn't flag, where the engine reads each queued issue on its own (FJ-20).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_that_cant_be_read_holds_the_creates_after_it() {
+    let world = World::new().await;
+    world.run_once().await;
+    for title in ["One", "Two"] {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", title, None);
+    }
+    world
+        .destination
+        .refuse_issue_creates("replicas", "widgets", 1);
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.issues_read, report.issues_created),
+        (2, 0),
+        "{report:?}"
+    );
+
+    let mut seen = world.source.requests().len();
+    world
+        .source
+        .set_issue_unreadable("acme", "widgets", 1, true);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(report.issues_created, 0, "{report:?}");
+    assert!(copies(&world).is_empty());
+    // Read one by one, never listed: detection didn't flag the repository.
+    let reads = issue_reads(&world, "widgets", &mut seen);
+    assert!(
+        !reads.is_empty() && reads.iter().all(|read| read.path.ends_with("/issues/1")),
+        "{reads:?}"
+    );
+
+    world
+        .source
+        .set_issue_unreadable("acme", "widgets", 1, false);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.issues_created, report.failures),
+        (2, 0),
+        "{report:?}"
+    );
+    assert_eq!(copies(&world), numbered(&["One", "Two"]));
 }
 
 /// ST-A2: after provisioning and a day of changes, no one's text is anywhere in the state,
@@ -278,4 +378,33 @@ async fn the_state_holds_no_text_and_finds_objects_by_actor() {
     let mut bea: Vec<String> = (2..=9).map(key).collect();
     bea.sort();
     assert_eq!(credited("bea"), bea);
+}
+
+/// An issue deleted on the source flags its repository once: after a complete read, the
+/// cursor holds the count that read explained, and the next cycles read nothing. The copy
+/// stays until deletions are reconciled (#38).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_issue_flags_its_repository_once() {
+    let world = World::new().await;
+    for title in ["One", "Two"] {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", title, None);
+    }
+    world.run_once().await;
+    let mut seen = world.source.requests().len();
+
+    world.source.delete_issue("acme", "widgets", 1);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert!(!issue_reads(&world, "widgets", &mut seen).is_empty());
+
+    for _ in 0..2 {
+        world.clock.advance(SignedDuration::from_mins(5));
+        let report = world.run_once().await;
+        assert_eq!(report.failures, 0, "{report:?}");
+        assert_eq!(issue_reads(&world, "widgets", &mut seen), Vec::new());
+    }
+    assert_eq!(copies(&world), numbered(&["One", "Two"]));
 }

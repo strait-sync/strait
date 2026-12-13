@@ -252,6 +252,69 @@ impl World {
     }
 }
 
+impl World {
+    /// Opens issue `number` on acme/widgets, by Ada, updated at `updated_at`.
+    fn open_issue(&self, number: u64, title: &str, body: &str, updated_at: &str) {
+        let mut issues = self.github.issues.lock().unwrap();
+        issues
+            .entry("acme/widgets".into())
+            .or_default()
+            .push(serde_json::json!({
+                "id": 900_000 + number,
+                "number": number,
+                "title": title,
+                "body": body,
+                "user": {
+                    "login": "ada",
+                    "id": 583231,
+                    "html_url": "https://github.com/ada",
+                    "type": "User",
+                },
+                "state": "open",
+                "state_reason": null,
+                "locked": false,
+                "active_lock_reason": null,
+                "assignees": [],
+                "milestone": null,
+                "created_at": "2026-12-02T08:00:00Z",
+                "updated_at": updated_at,
+                "closed_at": null,
+            }));
+    }
+
+    /// Changes acme/widgets' issue `number`.
+    fn edit_issue(&self, number: u64, edit: impl FnOnce(&mut serde_json::Value)) {
+        let mut issues = self.github.issues.lock().unwrap();
+        let issue = issues
+            .get_mut("acme/widgets")
+            .unwrap()
+            .iter_mut()
+            .find(|issue| issue["number"] == number)
+            .unwrap();
+        edit(issue);
+    }
+
+    /// The replica's issues: number, title, state and body.
+    fn copies(&self) -> Vec<(u64, String, String, String)> {
+        self.forgejo
+            .issues
+            .lock()
+            .unwrap()
+            .get("replicas/widgets")
+            .into_iter()
+            .flatten()
+            .map(|copy| {
+                (
+                    copy["number"].as_u64().unwrap(),
+                    copy["title"].as_str().unwrap().to_string(),
+                    copy["state"].as_str().unwrap().to_string(),
+                    copy["body"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+}
+
 /// The source's branches and tags, without its pull refs.
 fn branches_and_tags(repository: &Path) -> BTreeMap<String, String> {
     refs(repository)
@@ -1020,4 +1083,79 @@ async fn a_refusal_names_no_user_and_no_account_by_login() {
             }
         }
     }
+}
+
+/// Issues end to end, through the GitHub and Forgejo connectors (#20): created in the
+/// source's number order with the header block, a pull request left out, a close reason on
+/// the fields line, an edit carried, and a run with nothing new writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn run_once_carries_issues_in_order_with_their_edits() {
+    let world = World::new().await;
+    world.open_issue(1, "First", "One's body", "2026-12-02T10:00:00Z");
+    // Updated after the others: the delta read takes it last, and its copy is still second.
+    world.open_issue(2, "Second", "Two's body", "2026-12-02T12:00:00Z");
+    world.open_issue(3, "Third", "Three's body", "2026-12-02T11:00:00Z");
+    world.edit_issue(3, |issue| {
+        issue["state"] = "closed".into();
+        issue["state_reason"] = "not_planned".into();
+        issue["closed_at"] = "2026-12-02T11:00:00Z".into();
+    });
+    world.open_issue(4, "A pull request", "", "2026-12-02T11:30:00Z");
+    world.edit_issue(4, |issue| issue["pull_request"] = serde_json::json!({}));
+
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_no_token_logged(&output);
+    assert_requests_clean(&world);
+    let copies = world.copies();
+    let summary: Vec<_> = copies
+        .iter()
+        .map(|(number, title, state, _)| (*number, title.as_str(), state.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (1, "First", "open"),
+            (2, "Second", "open"),
+            (3, "Third", "closed")
+        ]
+    );
+    let body = &copies[0].3;
+    assert!(
+        body.starts_with("<!-- strait:attribution -->\n<!-- strait origin m5uxi2dvmi issue "),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!(
+            "\nada on GitHub · [source]({}acme/widgets/issues/1) · 2026-12-02\n",
+            world.github_url
+        )),
+        "{body}"
+    );
+    assert!(body.ends_with("<!-- /strait -->\n\nOne's body"), "{body}");
+    assert!(
+        copies[2].3.contains("\nClosed as not planned"),
+        "{}",
+        copies[2].3
+    );
+
+    // An edit on the source is carried to its copy, and nothing else is written.
+    world.edit_issue(2, |issue| {
+        issue["title"] = "Second, edited".into();
+        issue["updated_at"] = "2026-12-03T09:00:00Z".into();
+    });
+    world.forgejo.clear();
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_eq!(
+        world.forgejo_writes(),
+        ["PATCH /api/v1/repos/replicas/widgets/issues/2"]
+    );
+    assert_eq!(world.copies()[1].1, "Second, edited");
+
+    // Nothing new: nothing is written.
+    world.forgejo.clear();
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
 }

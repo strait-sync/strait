@@ -21,6 +21,11 @@ pub(crate) struct Marks {
     pushed_at: BTreeMap<u64, Option<Timestamp>>,
     #[serde(default)]
     issues: BTreeMap<u64, Timestamp>,
+    /// Each repository's issue count as the last recorded `detect` read it. The engine
+    /// records a cursor only once every repository it flagged was read whole, so these are
+    /// counts a complete read explained, such as one an issue deletion lowered.
+    #[serde(default)]
+    issue_counts: BTreeMap<u64, u64>,
 }
 
 impl Default for Marks {
@@ -29,6 +34,7 @@ impl Default for Marks {
             version: VERSION,
             pushed_at: BTreeMap::new(),
             issues: BTreeMap::new(),
+            issue_counts: BTreeMap::new(),
         }
     }
 }
@@ -55,13 +61,20 @@ impl Marks {
         updated_at.is_some_and(|updated_at| self.issues.get(&id) < Some(&updated_at))
     }
 
+    /// The issue count a complete read explained, if these marks know the repository.
+    pub(crate) fn explained(&self, id: u64) -> Option<u64> {
+        self.issue_counts.get(&id).copied()
+    }
+
     pub(crate) fn record(
         &mut self,
         id: u64,
         pushed_at: Option<Timestamp>,
         issues_updated_at: Option<Timestamp>,
+        issue_count: u64,
     ) {
         self.pushed_at.insert(id, pushed_at);
+        self.issue_counts.insert(id, issue_count);
         if let Some(updated_at) = issues_updated_at {
             self.issues.insert(id, updated_at);
         }

@@ -32,10 +32,10 @@ use strait_sdk::model::{
 };
 use strait_sdk::protocol::{
     Account, Action, Changed, Compose, Composed, CopyKey, CredentialKind, Cursor, Detection,
-    GitRemote, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed,
-    Presentation, Probe, ProbedNamespace, Read, Rendering, ReplicaIssue, ReplicaKey, ReplicaObject,
-    ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept, Unreadable, WriteItem,
-    Written,
+    GitRemote, IncompleteObject, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome,
+    Parse, Parsed, Presentation, Probe, ProbedNamespace, Read, Rendering, ReplicaIssue, ReplicaKey,
+    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept,
+    Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -250,15 +250,25 @@ impl FakeForge {
         })
     }
 
-    /// A forge issue as a canonical one, its origin on this instance.
-    fn issue(&self, repository: &Origin, issue: api::Issue) -> Issue {
+    /// A forge issue as a canonical one, its origin on this instance, or what keeps it from
+    /// being one: an issue whose author the forge didn't say is incomplete, never one with
+    /// no author.
+    fn issue(&self, repository: &Origin, issue: api::Issue) -> Result<Issue, IncompleteObject> {
         let instance = self.instance.clone();
-        Issue {
-            origin: Origin {
-                instance: instance.clone(),
-                kind: ObjectKind::Issue,
-                key: issue.id.to_string(),
-            },
+        let origin = Origin {
+            instance: instance.clone(),
+            kind: ObjectKind::Issue,
+            key: issue.id.to_string(),
+        };
+        let Some(author) = issue.author else {
+            return Err(IncompleteObject {
+                origin,
+                fields: vec!["author".into()],
+                reason: "the forge served the issue without its author".into(),
+            });
+        };
+        Ok(Issue {
+            origin,
             repository: repository.clone(),
             number: issue.number,
             title: issue.title,
@@ -268,9 +278,9 @@ impl FakeForge {
             }),
             author: Actor {
                 instance,
-                id: issue.author.id,
-                url: url_with_segments(&self.url, [issue.author.login.as_str()]).to_string(),
-                login: issue.author.login,
+                id: author.id,
+                url: url_with_segments(&self.url, [author.login.as_str()]).to_string(),
+                login: author.login,
                 kind: ActorKind::User,
             },
             state: issue.state,
@@ -286,7 +296,7 @@ impl FakeForge {
             assignees: Vec::new(),
             milestone: None,
             issue_type: None,
-        }
+        })
     }
 
     /// Every feature off, and the source's URL as the website. Setting the same values
@@ -378,8 +388,8 @@ impl Connector for FakeForge {
 
     /// Lists the repositories the namespace owns. A repository whose last push differs from
     /// the cursor's, or that the cursor doesn't know, has its refs reported moved; one whose
-    /// newest issue update passed the cursor's, or whose issue count isn't the engine's, has
-    /// its issues reported changed.
+    /// newest issue update passed the cursor's, or whose issue count is neither the engine's
+    /// nor the one a complete read explained, has its issues reported changed.
     async fn detect(
         &self,
         namespace: &Namespace,
@@ -408,15 +418,20 @@ impl Connector for FakeForge {
                     .filter(|count| count.repository == key && count.kind == ObjectKind::Issue)
                     .map(|count| count.count)
                     .sum();
-                if previous.issues_moved(repository.id, repository.issues_updated_at)
-                    || repository.issue_count != count
-                {
+                let counted = repository.issue_count == count
+                    || previous.explained(repository.id) == Some(repository.issue_count);
+                if previous.issues_moved(repository.id, repository.issues_updated_at) || !counted {
                     changed.push(Changed {
                         repository: key,
                         kind: ObjectKind::Issue,
                     });
                 }
-                next.record(repository.id, pushed_at, repository.issues_updated_at);
+                next.record(
+                    repository.id,
+                    pushed_at,
+                    repository.issues_updated_at,
+                    repository.issue_count,
+                );
                 Swept {
                     repository: self.canonical(repository),
                     pushed_at,
@@ -432,7 +447,9 @@ impl Connector for FakeForge {
         })
     }
 
-    /// A repository's issues updated since the cursor's window, oldest update first.
+    /// A repository's issues updated since the cursor's window, oldest update first, every
+    /// page. A page that fails after the first leaves the listing cut off: `incomplete`,
+    /// never a shorter list; a transient failure stays what it is.
     async fn list(&self, arguments: List) -> Result<Listed, Outcome> {
         if arguments.kind != ObjectKind::Issue {
             return Err(Outcome::Refused {
@@ -440,23 +457,47 @@ impl Connector for FakeForge {
             });
         }
         let mut window = cursor::Window::decode(arguments.cursor.as_ref())?;
-        let mut url = self.issues_url(&arguments.path, None);
-        if let Some(since) = window.since {
+        let mut issues = Vec::new();
+        let mut page = Some(1);
+        while let Some(number) = page {
+            let mut url = self.issues_url(&arguments.path, None);
+            if let Some(since) = window.since {
+                url.query_pairs_mut()
+                    .append_pair("since", &since.to_string());
+            }
             url.query_pairs_mut()
-                .append_pair("since", &since.to_string());
+                .append_pair("page", &number.to_string());
+            let answered: api::IssuePage = match self.get(url).await {
+                Ok(answered) => answered,
+                Err(outcome) if number == 1 => return Err(outcome),
+                Err(outcome @ (Outcome::RateLimited { .. } | Outcome::Unavailable)) => {
+                    return Err(outcome);
+                }
+                Err(_) => {
+                    return Err(Outcome::Incomplete {
+                        reason: "the listing was cut off mid-pagination".into(),
+                        fields: vec!["issues".into()],
+                    });
+                }
+            };
+            issues.extend(answered.issues);
+            page = answered.next_page;
         }
-        let issues: Vec<api::Issue> = self.get(url).await?;
         window.since = window
             .since
             .max(issues.iter().map(|issue| issue.updated_at).max());
-        Ok(Listed {
-            snapshots: issues
-                .into_iter()
-                .map(|issue| Snapshot::Issue(self.issue(&arguments.repository, issue)))
-                .collect(),
+        let mut listed = Listed {
+            snapshots: Vec::new(),
             incomplete: Vec::new(),
             cursor: window.encode(),
-        })
+        };
+        for issue in issues {
+            match self.issue(&arguments.repository, issue) {
+                Ok(issue) => listed.snapshots.push(Snapshot::Issue(issue)),
+                Err(incomplete) => listed.incomplete.push(incomplete),
+            }
+        }
+        Ok(listed)
     }
 
     /// One issue, by its number; another issue at that number is `not_found`.
@@ -472,7 +513,13 @@ impl Connector for FakeForge {
         if issue.id.to_string() != arguments.origin.key {
             return Err(Outcome::NotFound);
         }
-        Ok(Snapshot::Issue(self.issue(repository, issue)))
+        match self.issue(repository, issue) {
+            Ok(issue) => Ok(Snapshot::Issue(issue)),
+            Err(incomplete) => Err(Outcome::Incomplete {
+                reason: incomplete.reason,
+                fields: incomplete.fields,
+            }),
+        }
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {

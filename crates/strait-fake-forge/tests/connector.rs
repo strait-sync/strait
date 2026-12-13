@@ -557,7 +557,7 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
     let stored = &world.forge.issues("acme", "widgets")[0];
     assert_eq!(copy.key, stored.id.to_string());
     assert_eq!(stored.state, strait_sdk::model::IssueState::Closed);
-    assert_eq!(stored.author.login, "strait-bot");
+    assert_eq!(stored.author.as_ref().unwrap().login, "strait-bot");
     assert_eq!(
         created.fingerprint,
         Some(strait_sdk::fingerprint::of(&issue(
@@ -590,4 +590,147 @@ async fn the_probe_reports_the_forges_title_limit() {
         .await
         .unwrap();
     assert_eq!(probe.title_limit.map(|limit| limit.get()), Some(40));
+}
+
+fn list_widgets(world: &World, cursor: Option<Cursor>) -> strait_sdk::protocol::List {
+    strait_sdk::protocol::List {
+        kind: ObjectKind::Issue,
+        repository: widgets_origin(world),
+        path: widgets_path(),
+        cursor,
+    }
+}
+
+#[tokio::test]
+async fn a_listing_reads_every_page_and_one_cut_off_is_incomplete() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    world.forge.set_issue_page_size(1);
+    for title in ["One", "Two", "Three"] {
+        world
+            .forge
+            .open_issue("acme", "widgets", "ada", title, None);
+    }
+    let listed = connector.list(list_widgets(&world, None)).await.unwrap();
+    assert_eq!(listed.snapshots.len(), 3);
+
+    world.forge.cut_off_issue_listings("acme", "widgets", 1);
+    let outcome = connector
+        .list(list_widgets(&world, None))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        outcome,
+        Outcome::Incomplete {
+            reason: "the listing was cut off mid-pagination".into(),
+            fields: vec!["issues".into()],
+        }
+    );
+    // The fault is spent: the next listing is whole.
+    assert_eq!(
+        connector
+            .list(list_widgets(&world, None))
+            .await
+            .unwrap()
+            .snapshots
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_issue_is_incomplete_never_an_issue_with_no_author() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "One", None);
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Two", None);
+    world.forge.set_issue_unreadable("acme", "widgets", 1, true);
+
+    let listed = connector.list(list_widgets(&world, None)).await.unwrap();
+    assert_eq!(listed.snapshots.len(), 1);
+    assert_eq!(listed.incomplete.len(), 1);
+    assert_eq!(listed.incomplete[0].fields, ["author"]);
+    let one = &world.forge.issues("acme", "widgets")[0];
+    assert_eq!(listed.incomplete[0].origin.key, one.id.to_string());
+
+    let outcome = connector
+        .read(strait_sdk::protocol::Read {
+            origin: listed.incomplete[0].origin.clone(),
+            repository: Some(widgets_origin(&world)),
+            path: widgets_path(),
+            number: Some(1),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&outcome, Outcome::Incomplete { fields, .. } if fields == &["author"]),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_create_is_a_validation_outcome() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    world.forge.refuse_issue_creates("acme", "widgets", 1);
+    let item = || WriteItem {
+        action: Action::Create,
+        replica: Some(ReplicaKey {
+            key: widgets_origin(&world).key,
+            path: widgets_path(),
+        }),
+        copy: None,
+        object: ReplicaObject::Issue(strait_sdk::protocol::ReplicaIssue {
+            title: "One".into(),
+            body: String::new(),
+            state: strait_sdk::model::IssueState::Open,
+        }),
+    };
+    let refused = connector.write(vec![item()]).await.remove(0).unwrap_err();
+    assert_eq!(refused, Outcome::Validation { field: None });
+    assert!(world.forge.issues("acme", "widgets").is_empty());
+    assert!(connector.write(vec![item()]).await.remove(0).is_ok());
+}
+
+#[tokio::test]
+async fn a_deletion_a_complete_read_explained_flags_its_repository_once() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let acme = organization("acme");
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "One", None);
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Two", None);
+    let first = connector
+        .detect(&acme, None, &known_issues(&world, 0))
+        .await
+        .unwrap();
+
+    world.forge.delete_issue("acme", "widgets", 1);
+    // The engine still holds both: the count flags the repository...
+    let flagged = connector
+        .detect(&acme, Some(&first.cursor), &known_issues(&world, 2))
+        .await
+        .unwrap();
+    assert_eq!(flagged.changed.len(), 1);
+    // ...and once the engine recorded the cursor after a complete read, not again.
+    let after = connector
+        .detect(&acme, Some(&flagged.cursor), &known_issues(&world, 2))
+        .await
+        .unwrap();
+    assert!(after.changed.is_empty());
+
+    // A deleted issue's number is never given again.
+    assert_eq!(
+        world
+            .forge
+            .open_issue("acme", "widgets", "ada", "Three", None),
+        3
+    );
 }
