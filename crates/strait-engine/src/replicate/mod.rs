@@ -7,11 +7,13 @@
 //! The first tracer's scope: no selection yet, so every repository a source namespace owns
 //! is provisioned; repositories and their branches and tags only.
 
+mod connect;
 pub(crate) mod repositories;
+
+pub(crate) use connect::{Connected, Destination};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::fingerprint;
@@ -21,16 +23,13 @@ use strait_sdk::protocol::{
     Probe, ProbedNamespace, Read, ReplicaIssue, ReplicaObject, ReplicaRepository, ReplicaSettings,
     RepositoryPath, Side, Swept, WriteItem, Written,
 };
-use strait_sdk::{Connector, ConnectorContext};
-use url::Url;
 
 use crate::config::{Config, Protections};
-use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
-use crate::pacing::backoff::Failure;
-use crate::pacing::budget::{Account, Ticket};
+use crate::git::{Git, MARKER_REF, Pushed, RefUpdate};
+use crate::pacing::Pacing;
+use crate::pacing::budget::Account;
 use crate::pacing::clock::Clock;
-use crate::pacing::transport::{self, Credential, Transport};
-use crate::pacing::{Paced, Pacing};
+use crate::pacing::transport;
 use crate::registry::Registry;
 use crate::render::marker;
 use crate::render::{self, ISSUE_FIELD_MASK, RENDERING_VERSION};
@@ -118,93 +117,6 @@ fn config_keys(config: &Config) -> ConfigKeys {
     keys
 }
 
-/// A connector started for one credential, with the credential the engine keeps.
-pub(crate) struct Connected {
-    instance: String,
-    /// The credential's key in the configuration.
-    credential_key: String,
-    connector: Arc<dyn Connector>,
-    credential: Credential,
-    /// The pacing of the credential's requests, Git's included.
-    paced: Paced,
-    /// Whether the connector's manifest names a `git` bucket, which Git over HTTPS draws on
-    /// (GIT-7).
-    git_bucket: bool,
-}
-
-/// The bucket Git over HTTPS draws on, where a connector's manifest names it (GIT-7, GH-7,
-/// FJ-4).
-const GIT_BUCKET: &str = "git";
-
-/// A Git remote, ready for one Git command: its origin out of its backoff, and the command
-/// counted on the `git` bucket, which it holds until dropped.
-pub(crate) struct GitRemote {
-    pub(crate) url: Url,
-    pub(crate) auth: Option<GitAuth>,
-    _ticket: Option<Ticket>,
-}
-
-impl Connected {
-    /// A repository's Git remote on the connector's forge, and the `Authorization` git
-    /// sends to it, if the remote is one of the instance's origins, once the command may
-    /// go: Git draws on its own bucket, never on the API's (GIT-7).
-    pub(crate) async fn git_remote(
-        &self,
-        repository: &RepositoryPath,
-        side: Side,
-    ) -> Result<GitRemote, Error> {
-        let remote = self
-            .connector
-            .git_remote(repository, side)
-            .map_err(|outcome| outcome_error("git_remote", &outcome))?;
-        let url = Url::parse(&remote.url).map_err(|_| {
-            let detail = "the remote isn't a URL".to_string();
-            outcome_error("git_remote", &Outcome::ProtocolError { detail })
-        })?;
-        let auth = self
-            .credential
-            .authorization(&url, &remote.presentation)
-            .and_then(|value| Some(GitAuth::new(&url, value.to_str().ok()?)));
-        let origin = url.origin().ascii_serialization();
-        let ticket = if self.git_bucket {
-            Some(self.paced.ticket(&origin, GIT_BUCKET).await)
-        } else {
-            self.paced.ready(&origin).await;
-            None
-        };
-        Ok(GitRemote {
-            url,
-            auth,
-            _ticket: ticket,
-        })
-    }
-
-    /// A response the connector couldn't read is `unavailable`: the instance's origins back
-    /// off (ENG-88, ENG-13).
-    fn unreadable(&self) {
-        for origin in self.credential.origins.iter() {
-            self.paced
-                .fail(&origin.ascii_serialization(), Failure::Unavailable, None);
-        }
-    }
-}
-
-/// One destination of a sync.
-pub(crate) struct Destination {
-    pub(crate) id: DestinationId,
-    namespace: Namespace,
-    protections: Protections,
-    /// How long overwritten and rewritten tips stay on its replicas, `None` for not at all
-    /// (GIT-16, GIT-17).
-    pub(crate) keep_overwritten: Option<SignedDuration>,
-    pub(crate) keep_rewritten: Option<SignedDuration>,
-    /// The largest repository it takes, as its probe read it (GIT-18).
-    pub(crate) size_limit: Option<u64>,
-    /// The longest title it takes, in characters, as its probe read it (FJ-21).
-    pub(crate) title_limit: Option<u64>,
-    pub(crate) connected: Connected,
-}
-
 /// What a command works with: the configuration, the state and the sync log of an open
 /// data directory, Git, and the connectors.
 pub(crate) struct Run<'a> {
@@ -250,84 +162,9 @@ impl<'a> Run<'a> {
             report: Report::default(),
         })
     }
-
-    /// The destination `name` of the sync `key`, connected and not probed.
-    pub(crate) fn destination(&self, key: &str, name: &str) -> Result<Destination, Error> {
-        let destination = &self.config.syncs[key].destinations[name];
-        Ok(Destination {
-            id: DestinationId {
-                sync: key.to_string(),
-                destination: name.to_string(),
-            },
-            namespace: destination.namespace(),
-            protections: destination.protections.clone(),
-            keep_overwritten: destination.keep_overwritten_tips.0,
-            keep_rewritten: destination.keep_rewritten_tips.0,
-            size_limit: None,
-            title_limit: None,
-            connected: self.connect(&destination.credential)?,
-        })
-    }
 }
 
 impl Run<'_> {
-    fn connect(&self, credential_key: &str) -> Result<Connected, Error> {
-        let (instance_id, instance, credential) = self.config.instance_of(credential_key);
-        let entry = self.registry.get(&instance.kind).ok_or_else(|| {
-            Error::Config(format!(
-                "instances.{instance_id}: no connector for the kind {:?}",
-                instance.kind
-            ))
-        })?;
-        let manifest = (entry.manifest)();
-        let kind = manifest.credential_kind(&credential.kind).ok_or_else(|| {
-            Error::Config(format!(
-                "credentials.{credential_key}: a {} instance takes no {:?} credential",
-                manifest.id, credential.kind
-            ))
-        })?;
-        if let Some(bucket) = instance
-            .budgets
-            .keys()
-            .find(|bucket| !manifest.buckets.contains(bucket))
-        {
-            return Err(Error::Config(format!(
-                "instances.{instance_id}.budgets.{bucket}: a {} instance has no bucket {bucket:?}",
-                manifest.id
-            )));
-        }
-        let credential = Credential {
-            origins: instance.origins().map_err(Error::Config)?,
-            secret: credential.secret(credential_key)?,
-        };
-        let paced = self.pacing.paced(
-            instance_id,
-            credential_key,
-            instance.budgets(&manifest.buckets),
-            instance.backoff(),
-        );
-        let transport = Transport::new(
-            self.http.clone(),
-            credential.clone(),
-            kind.presentation.clone(),
-            &manifest.buckets,
-            paced.clone(),
-        );
-        let connector = (entry.start)(ConnectorContext {
-            instance: instance_id.to_string(),
-            url: instance.url.clone(),
-            transport: transport.service(),
-        });
-        Ok(Connected {
-            instance: instance_id.to_string(),
-            credential_key: credential_key.to_string(),
-            connector,
-            credential,
-            paced,
-            git_bucket: manifest.buckets.iter().any(|bucket| bucket == GIT_BUCKET),
-        })
-    }
-
     /// Records when each origin's current run of failures started, so that a restart keeps
     /// it (ENG-13), and what each budget spent in its current windows, so that the next
     /// run shares them (ST-18).
