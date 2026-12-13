@@ -12,7 +12,6 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 use super::{Run, outcome_error};
-use crate::Error;
 use crate::config::Protections;
 use crate::git::GitAuth;
 use crate::pacing::Paced;
@@ -20,6 +19,7 @@ use crate::pacing::backoff::Failure;
 use crate::pacing::budget::Ticket;
 use crate::pacing::transport::{Credential, Transport};
 use crate::store::DestinationId;
+use crate::{Error, Operation};
 
 /// A connector started for one credential, with the credential the engine keeps.
 pub(crate) struct Connected {
@@ -59,10 +59,10 @@ impl Connected {
         let remote = self
             .connector
             .git_remote(repository, side)
-            .map_err(|outcome| outcome_error("git_remote", &outcome))?;
+            .map_err(|outcome| outcome_error(Operation::GitRemote, outcome))?;
         let url = Url::parse(&remote.url).map_err(|_| {
             let detail = "the remote isn't a URL".to_string();
-            outcome_error("git_remote", &Outcome::ProtocolError { detail })
+            outcome_error(Operation::GitRemote, Outcome::ProtocolError { detail })
         })?;
         let auth = self
             .credential

@@ -14,10 +14,10 @@ use strait_sdk::protocol::{
 };
 
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
-use crate::Error;
 use crate::config::Protections;
 use crate::store::{Authority, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
+use crate::{Error, Operation};
 
 pub(crate) use refs::tracked;
 
@@ -184,7 +184,7 @@ impl Run<'_> {
                 self.report.not_provisioned += 1;
                 return Ok(None);
             }
-            Err(outcome) => return Err(outcome_error("write", &outcome)),
+            Err(outcome) => return Err(outcome_error(Operation::Write, outcome)),
         };
         self.store.record_replica(
             &repository.origin,
@@ -219,7 +219,7 @@ impl Run<'_> {
             source
                 .connector
                 .url_of(&repository_path(&swept.repository))
-                .map_err(|outcome| outcome_error("url_of", &outcome))
+                .map_err(|outcome| outcome_error(Operation::UrlOf, outcome))
         })?
         else {
             return Ok(());
@@ -233,7 +233,7 @@ impl Run<'_> {
         let written = write_one(&destination.connected, item).await;
         let written = self
             .settle(&destination.connected, written)?
-            .map_err(|outcome| outcome_error("write", &outcome))?;
+            .map_err(|outcome| outcome_error(Operation::Write, outcome))?;
         let copy = copy_of(destination, replica);
         self.log_degraded(
             &swept.repository.origin,

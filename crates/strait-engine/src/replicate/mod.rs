@@ -36,7 +36,7 @@ use crate::store::{
     ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
-use crate::{DataDir, Error};
+use crate::{ConnectorError, DataDir, Error, Operation};
 
 /// What one run did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -243,7 +243,7 @@ impl Run<'_> {
                 Outcome::NotFound => {
                     Error::Namespace(format!("{named} no longer resolves; nothing was changed"))
                 }
-                outcome => outcome_error("detect", &outcome),
+                outcome => outcome_error(Operation::Detect, outcome),
             })?;
         if detection.namespace_id != probed.id {
             return Err(Error::Namespace(format!(
@@ -406,8 +406,8 @@ fn settle<T>(
     }
 }
 
-fn outcome_error(operation: &str, outcome: &Outcome) -> Error {
-    Error::Connector(format!("{operation}: {outcome}"))
+fn outcome_error(operation: Operation, outcome: Outcome) -> Error {
+    Error::Connector(ConnectorError { operation, outcome })
 }
 
 #[cfg(test)]

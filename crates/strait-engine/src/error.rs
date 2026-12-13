@@ -3,6 +3,10 @@
 
 //! Why the engine stopped, typed so that a caller can tell the causes apart.
 
+use std::fmt;
+
+use strait_sdk::protocol::Outcome;
+
 use crate::address::AddressError;
 
 /// Why the engine stopped.
@@ -25,7 +29,7 @@ pub enum Error {
     #[error("{0}")]
     Address(#[from] AddressError),
     #[error("{0}")]
-    Connector(String),
+    Connector(#[from] ConnectorError),
     /// A namespace a probe refused, or found no longer there: the sync changes nothing.
     #[error("{0}")]
     Namespace(String),
@@ -83,4 +87,41 @@ pub enum GitError {
     TipMoved { name: String },
     #[error("{kept} already exists on the replica")]
     KeptTipExists { kept: String },
+}
+
+/// A connector operation that failed, with the outcome it answered instead of a result
+/// (PROTO-27). An outcome carries no forge's text.
+#[derive(Debug, thiserror::Error)]
+#[error("{operation}: {outcome}")]
+pub struct ConnectorError {
+    pub operation: Operation,
+    pub outcome: Outcome,
+}
+
+/// A connector operation, as the protocol names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Detect,
+    List,
+    Read,
+    Write,
+    Parse,
+    Compose,
+    UrlOf,
+    GitRemote,
+}
+
+impl fmt::Display for Operation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Operation::Detect => "detect",
+            Operation::List => "list",
+            Operation::Read => "read",
+            Operation::Write => "write",
+            Operation::Parse => "parse",
+            Operation::Compose => "compose",
+            Operation::UrlOf => "url_of",
+            Operation::GitRemote => "git_remote",
+        })
+    }
 }
