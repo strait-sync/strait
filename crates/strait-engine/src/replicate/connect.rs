@@ -19,6 +19,7 @@ use crate::pacing::backoff::Failure;
 use crate::pacing::budget::Ticket;
 use crate::pacing::transport::{Credential, Transport};
 use crate::store::DestinationId;
+use crate::sync_log::CopyOf;
 use crate::{ConfigError, ConfigRule, ConnectorOperation, Error};
 
 /// A connector started for one credential, with the credential the engine keeps.
@@ -109,6 +110,17 @@ pub(crate) struct Destination {
     /// The longest title it takes, in characters, as its probe read it (FJ-21).
     pub(crate) title_limit: Option<u64>,
     pub(crate) connected: Connected,
+}
+
+impl Destination {
+    /// The copy with destination key `key` on this destination, as a sync-log entry names it.
+    pub(crate) fn copy_of(&self, key: &str) -> CopyOf {
+        CopyOf {
+            sync: self.id.sync.clone(),
+            destination: self.id.destination.clone(),
+            key: key.to_string(),
+        }
+    }
 }
 
 impl Run<'_> {

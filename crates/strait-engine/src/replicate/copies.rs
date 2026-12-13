@@ -14,7 +14,6 @@ use super::drift::Found;
 use super::{Destination, Run, outcome_error, write_one};
 use crate::render::RENDERING_VERSION;
 use crate::store::{CopyRecord, ObjectStore, RecordedCopy, Replica};
-use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
 /// One copy to bring up to date.
@@ -24,8 +23,8 @@ pub(super) struct CopyWrite<'a, T> {
     /// The source repository it belongs to, and its replica.
     pub(super) repository: &'a Origin,
     pub(super) replica: &'a Replica,
-    /// For an issue, the number the source gives it, which its copy takes unless a native
-    /// object holds it on the destination (ENG-33).
+    /// For an issue, the number the source gives it: a first create checks that no native
+    /// object took a number on the destination before it (ENG-33).
     pub(super) number: Option<u64>,
     /// The copy the state records, if any: an update writes to it.
     pub(super) copy: Option<&'a RecordedCopy>,
@@ -94,6 +93,15 @@ impl Run<'_> {
         }
         let mut copy = write.copy;
         let mut recreated = false;
+        // The highest issue number a copy holds in the replica, before a first create.
+        let highest = match (copy, write.number) {
+            (None, Some(_)) => Some(
+                self.store
+                    .highest_number(write.repository, &destination.id)?
+                    .unwrap_or(0),
+            ),
+            _ => None,
+        };
         if let Some(recorded) = copy {
             match self
                 .read_before_write(destination, &write, recorded)
@@ -108,14 +116,11 @@ impl Run<'_> {
                     return Ok(Wrote::Unchanged);
                 }
                 Found::AsWritten => {}
-                Found::Drifted {
-                    fingerprint,
-                    content,
-                } => self.log_correction(
+                Found::Drifted(overwritten) => self.log_correction(
                     destination,
                     write.origin,
                     &recorded.key,
-                    Some((fingerprint, content)),
+                    Some(overwritten),
                     &expected,
                 )?,
                 Found::Deleted => {
@@ -205,25 +210,12 @@ impl Run<'_> {
             self.store
                 .forget_comment_copies(write.origin, &destination.id)?;
         }
-        if let Some(number) = write.number
-            && created
-            && !recreated
-        {
-            self.native_number(
-                destination,
-                write.repository,
-                write.origin,
-                number,
-                written_copy,
-            )?;
+        if let Some(highest) = highest {
+            self.report_native_numbers(destination, write.origin, highest, written_copy)?;
         }
         let mut degraded = written.degraded.clone();
         degraded.extend(write.degraded);
-        let copy = CopyOf {
-            sync: destination.id.sync.clone(),
-            destination: destination.id.destination.clone(),
-            key: written_copy.key.clone(),
-        };
+        let copy = destination.copy_of(&written_copy.key);
         self.log_degraded(write.origin, destination, copy, &degraded)?;
         Ok(if unfinished {
             Wrote::Unfinished { created }

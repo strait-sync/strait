@@ -391,6 +391,39 @@ async fn a_replica_deleted_on_the_destination_is_missing_and_never_created_again
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_repository_at_a_deleted_replicas_path_is_never_taken_for_it() {
+    let (world, issue, _) = copied().await;
+    world.destination.delete("replicas", "widgets");
+    // Someone creates a repository of their own at the replica's path.
+    let native = world.destination.repository("replicas", "widgets");
+    world.clock.advance(SignedDuration::from_mins(1));
+    world.source.edit_issue("acme", "widgets", issue, |source| {
+        source.body = Some("It breaks often.".into());
+    });
+    world.clock.advance(SignedDuration::from_mins(1));
+
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.missing, report.issues_created, report.refs_pushed),
+        (1, 0, 0),
+        "{report:?}"
+    );
+    world.clock.advance(SignedDuration::from_hours(25));
+    world.commit_on_source("after");
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.provisioned, report.refs_pushed),
+        (0, 0),
+        "{report:?}"
+    );
+    // Never written to: no issue, no ref, no settings.
+    assert!(world.destination.issues("replicas", "widgets").is_empty());
+    assert!(support::refs(&native).is_empty());
+    let repository = world.destination.get("replicas", "widgets").unwrap();
+    assert!(!repository.features_off && repository.website.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_native_issue_holding_a_source_number_is_reported_and_left_alone() {
     let world = World::new().await;
     world.destination.user("carol", "carol-token");

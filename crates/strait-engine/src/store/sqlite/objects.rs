@@ -242,27 +242,25 @@ impl ObjectStore for Sqlite {
             .optional()
     }
 
-    fn number_held(
+    fn highest_number(
         &self,
         repository: &Origin,
         destination: &DestinationId,
-        number: u64,
-    ) -> Result<bool> {
-        self.connection.query_row(
-            "SELECT EXISTS (
-                 SELECT 1 FROM objects o JOIN copies c
-                   ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
-                 WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'issue'
-                   AND c.sync = ?3 AND c.destination = ?4 AND c.copy_number = ?5)",
+    ) -> Result<Option<u64>> {
+        let highest: Option<i64> = self.connection.query_row(
+            "SELECT max(c.copy_number) FROM objects o JOIN copies c
+               ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
+             WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'issue'
+               AND c.sync = ?3 AND c.destination = ?4",
             params![
                 repository.instance,
                 repository.key,
                 destination.sync,
-                destination.destination,
-                stored(number)
+                destination.destination
             ],
             |row| row.get(0),
-        )
+        )?;
+        Ok(highest.map(count))
     }
 
     fn forget_comment_copies(&mut self, issue: &Origin, destination: &DestinationId) -> Result<()> {
@@ -611,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_is_held_by_an_issue_copy_and_a_recreated_issue_forgets_its_comments() {
+    fn the_highest_issue_copy_number_and_a_recreated_issue_forgets_its_comments() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         record(&mut store, "900003", 3, "f3", &[]);
@@ -665,13 +663,16 @@ mod tests {
         record_copy(&issue_origin, "301", Some(4));
         record_copy(&comment, "1300", None);
 
-        assert!(store.number_held(&repository, &destination(), 4).unwrap());
-        assert!(!store.number_held(&repository, &destination(), 3).unwrap());
+        // A comment's copy has no number of its own.
+        assert_eq!(
+            store.highest_number(&repository, &destination()).unwrap(),
+            Some(4)
+        );
         let elsewhere = DestinationId {
             sync: "main".into(),
             destination: "elsewhere".into(),
         };
-        assert!(!store.number_held(&repository, &elsewhere, 4).unwrap());
+        assert_eq!(store.highest_number(&repository, &elsewhere).unwrap(), None);
 
         store
             .forget_comment_copies(&issue_origin, &destination())

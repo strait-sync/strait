@@ -6,19 +6,19 @@
 //! it now is never drift (ENG-30); any other difference is, and is corrected and logged
 //! (ENG-31). A copy deleted on the destination is created again once its replica is found
 //! readable; a replica Strait can't read is `disconnected`, and a deleted one `missing`
-//! (ENG-32). An issue number taken on the destination by an object Strait didn't write is a
-//! native object's, reported and left alone (ENG-33).
+//! (ENG-32). Issue numbers taken on the destination by objects Strait didn't write are
+//! native objects', reported and left alone (ENG-33).
 
 use serde::Serialize;
 use serde_json::{Map, Value};
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::Origin;
+use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Outcome, ReadCopy, ReplicaObject};
 
 use super::copies::CopyWrite;
 use super::{Destination, Run, outcome_error};
-use crate::store::{Authority, ObjectStore, RecordedCopy, Replica, RepositoryStore};
-use crate::sync_log::{CopyOf, Entry, Kind};
+use crate::store::{Authority, RecordedCopy, Replica, RepositoryStore};
+use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error};
 
 /// What a read before write found of a copy.
@@ -27,14 +27,12 @@ pub(super) enum Found {
     /// As Strait renders it now: nothing to write, and its written fingerprint, taken over
     /// the current mask from the read, is refreshed (ENG-30).
     AsRendered { fingerprint: String },
-    /// As Strait last wrote it, or with nothing to compare it with: the update goes on.
+    /// As Strait last wrote it, or with nothing to compare it with (an unfinished write,
+    /// ENG-83): the update goes on.
     AsWritten,
-    /// Changed by something other than Strait: the fingerprint and content of what the
-    /// update overwrites, logged as a correction before it (ENG-31).
-    Drifted {
-        fingerprint: String,
-        content: String,
-    },
+    /// Changed by something other than Strait: what the update overwrites, logged as a
+    /// correction before it (ENG-31).
+    Drifted(Overwritten),
     /// Deleted on the destination, its replica readable: created again (ENG-32).
     Deleted,
     /// The replica can't be read, or is gone: its authority changed, and nothing more is
@@ -42,6 +40,14 @@ pub(super) enum Found {
     ReplicaLost,
     /// The read failed, which is logged and counted: the copy waits for the next pass.
     Unread,
+}
+
+/// What a correction overwrites: the copy's fingerprint over the recorded mask, and those
+/// fields' values as JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Overwritten {
+    pub(super) fingerprint: String,
+    pub(super) content: String,
 }
 
 /// What an access check found of a replica.
@@ -155,8 +161,9 @@ impl Run<'_> {
     }
 
     /// Whether a repository's replica on a destination is written to this pass. A
-    /// `disconnected` one is checked, and provisioned again once it is readable, which
-    /// converges whatever step it had reached; a `missing` one waits for a person (ENG-32).
+    /// `disconnected` one is checked, and returns to `replicating` once it is readable
+    /// (ADR 0002): its issues are written only once its own provisioning steps landed, so
+    /// none is left behind. A `missing` one waits for a person (ENG-32).
     pub(super) async fn writable(
         &mut self,
         destination: &Destination,
@@ -166,8 +173,7 @@ impl Run<'_> {
             return Ok(true);
         };
         match replica.authority {
-            Authority::Provisioning | Authority::Replicating => Ok(true),
-            Authority::Missing => Ok(false),
+            authority if authority.writes() => Ok(true),
             Authority::Disconnected => {
                 if self.check_access(destination, repository, &replica).await? != Access::Readable {
                     return Ok(false);
@@ -180,11 +186,12 @@ impl Run<'_> {
                 self.store.set_authority(
                     repository,
                     &destination.id,
-                    Authority::Provisioning,
+                    Authority::Replicating,
                     self.clock.now(),
                 )?;
                 Ok(true)
             }
+            _ => Ok(false),
         }
     }
 
@@ -229,17 +236,15 @@ impl Run<'_> {
         destination: &Destination,
         origin: &Origin,
         copy: &CopyKey,
-        overwritten: Option<(String, String)>,
+        overwritten: Option<Overwritten>,
         expected: &str,
     ) -> Result<(), Error> {
-        let (before, content) = overwritten.unzip();
+        let (before, content) = overwritten
+            .map(|overwritten| (overwritten.fingerprint, overwritten.content))
+            .unzip();
         let entry = Entry {
             origin: Some(origin.clone()),
-            copy: Some(CopyOf {
-                sync: destination.id.sync.clone(),
-                destination: destination.id.destination.clone(),
-                key: copy.key.clone(),
-            }),
+            copy: Some(destination.copy_of(&copy.key)),
             before,
             after: Some(expected.to_string()),
             content,
@@ -256,44 +261,40 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Reports an issue number the destination gave to an object Strait didn't write: its
-    /// copy took the next free number, which the state records (ENG-33).
-    pub(super) fn native_number(
+    /// Reports the issue numbers a first create skipped: Forgejo gives numbers in creation
+    /// order and never twice, so those between the highest a copy Strait recorded holds and
+    /// the one the new copy took are native objects', which the copy went past (ENG-33).
+    /// The number map records the one it took.
+    pub(super) fn report_native_numbers(
         &mut self,
         destination: &Destination,
-        write_repository: &Origin,
         origin: &Origin,
-        number: u64,
+        highest: u64,
         copy: &CopyKey,
     ) -> Result<(), Error> {
-        let Some(taken) = copy.number.filter(|taken| *taken != number) else {
+        let Some(taken) = copy.number.filter(|taken| *taken > highest + 1) else {
             return Ok(());
         };
-        if self
-            .store
-            .number_held(write_repository, &destination.id, number)?
-        {
-            return Ok(());
-        }
+        let skipped = if taken == highest + 2 {
+            (highest + 1).to_string()
+        } else {
+            format!("{}-{}", highest + 1, taken - 1)
+        };
         let entry = Entry {
             origin: Some(origin.clone()),
-            copy: Some(CopyOf {
-                sync: destination.id.sync.clone(),
-                destination: destination.id.destination.clone(),
-                key: copy.key.clone(),
-            }),
+            copy: Some(destination.copy_of(&copy.key)),
             field: Some("number".into()),
-            before: Some(number.to_string()),
+            before: Some(skipped.clone()),
             after: Some(taken.to_string()),
             ..Entry::new(Kind::NativeObjectFound, self.clock.now())
         };
         self.log.append(&entry).map_err(Error::Log)?;
         tracing::warn!(
             object = %origin.key,
-            number,
+            skipped,
             taken,
             destination = %destination.id.destination,
-            "a native object holds the issue's number: its copy took the next free one"
+            "native objects hold issue numbers: the copy took the next free one"
         );
         self.report.native_found += 1;
         Ok(())
@@ -301,10 +302,10 @@ impl Run<'_> {
 }
 
 /// A replica object's kind and its fields, as JSON.
-fn fields(object: &ReplicaObject) -> Option<(&'static str, Value)> {
+fn fields(object: &ReplicaObject) -> Option<(ObjectKind, Value)> {
     let (kind, value) = match object {
-        ReplicaObject::Issue(issue) => ("issue", serde_json::to_value(issue)),
-        ReplicaObject::Comment(comment) => ("comment", serde_json::to_value(comment)),
+        ReplicaObject::Issue(issue) => (ObjectKind::Issue, serde_json::to_value(issue)),
+        ReplicaObject::Comment(comment) => (ObjectKind::Comment, serde_json::to_value(comment)),
         _ => return None,
     };
     Some((kind, value.expect("a schema value always serializes")))
@@ -341,10 +342,10 @@ fn compare(rendered: &Value, stored: &Value, copy: &RecordedCopy, mask: &[String
             stored.get(field).cloned().unwrap_or(Value::Null),
         );
     }
-    Found::Drifted {
+    Found::Drifted(Overwritten {
         fingerprint: found,
         content: Value::Object(content).to_string(),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -403,10 +404,10 @@ mod tests {
         let edited = json!({ "title": "Old", "body": "edited on the replica" });
         assert_eq!(
             compare(&rendered, &edited, &recorded, &mask(&fields)),
-            Found::Drifted {
+            Found::Drifted(Overwritten {
                 fingerprint: FieldMask::new(&mask(&fields)).fingerprint(&edited),
                 content: r#"{"body":"edited on the replica","title":"Old"}"#.into(),
-            }
+            })
         );
     }
 

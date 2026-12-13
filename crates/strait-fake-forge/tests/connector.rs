@@ -1130,6 +1130,17 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
     }
     world.forge.set_access("acme", "widgets", true);
 
+    // Another repository at the replica's path is not the replica.
+    let elsewhere = ReadCopy {
+        kind: ObjectKind::Repository,
+        replica: ReplicaKey {
+            key: "999999".into(),
+            path: widgets_path(),
+        },
+        copy: None,
+    };
+    assert_eq!(connector.read_copy(elsewhere).await, Err(Outcome::NotFound));
+
     // A deleted copy is `not_found`, and so is a deleted replica.
     world.forge.delete_issue("acme", "widgets", number);
     assert_eq!(

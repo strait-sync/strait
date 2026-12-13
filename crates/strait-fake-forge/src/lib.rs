@@ -391,7 +391,7 @@ impl Connector for FakeForge {
     }
 
     /// One copy as the forge stores it, an issue by its number and a comment by its id; with
-    /// no copy, the replica's settings. The forge answers `401` for a repository the token
+    /// no copy, the replica's settings, another repository at its path being `not_found`. The forge answers `401` for a repository the token
     /// lost and `404` for a missing one, so a `404` is `not_found` as it stands.
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         let replica = &arguments.replica;
@@ -399,6 +399,10 @@ impl Connector for FakeForge {
             (_, None) => {
                 let url = self.api(["repositories", &replica.path.owner, &replica.path.name]);
                 let stored: api::Repository = self.get(url).await?;
+                // Another repository at the replica's path is not the replica.
+                if stored.id.to_string() != replica.key {
+                    return Err(Outcome::NotFound);
+                }
                 Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
                     features_off: stored.features_off,
                     signpost: stored.website,

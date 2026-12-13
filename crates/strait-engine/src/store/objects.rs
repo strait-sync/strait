@@ -100,15 +100,15 @@ pub(crate) trait ObjectStore {
     ) -> Result<Vec<Queued>>;
     /// An object's copy on a destination, if the state records one.
     fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>>;
-    /// Whether an issue copy the state records in a repository's replica on a destination
-    /// holds `number`: a number none holds, taken on the destination, is a native object's
+    /// The highest number an issue copy the state records holds in a repository's replica
+    /// on a destination. Forgejo gives numbers in creation order and never twice, so a
+    /// create that lands further on skipped numbers objects Strait didn't write took
     /// (ENG-33).
-    fn number_held(
+    fn highest_number(
         &self,
         repository: &Origin,
         destination: &DestinationId,
-        number: u64,
-    ) -> Result<bool>;
+    ) -> Result<Option<u64>>;
     /// Forgets the copies of an issue's comments on a destination: its copy was deleted
     /// there, and its comments with it, so they queue to be created again under the copy
     /// that replaces it (ENG-32).

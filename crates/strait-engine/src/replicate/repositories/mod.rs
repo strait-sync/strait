@@ -264,11 +264,7 @@ impl Run<'_> {
 
 /// A replica, as a sync-log entry names its copy.
 pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
-    CopyOf {
-        sync: destination.id.sync.clone(),
-        destination: destination.id.destination.clone(),
-        key: replica.key.key.clone(),
-    }
+    destination.copy_of(&replica.key.key)
 }
 
 /// The replica settings a destination's protections call for, or none when every one is

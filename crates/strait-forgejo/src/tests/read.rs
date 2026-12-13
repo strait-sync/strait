@@ -181,6 +181,16 @@ async fn a_read_with_no_copy_is_the_replicas_settings_and_a_404_no_access() {
         }))
     );
 
+    // Another repository at the replica's path is never taken for it.
+    let replay = Replay::new([respond(
+        StatusCode::OK,
+        repository_json(99, "replicas", "widgets"),
+    )]);
+    assert_eq!(
+        forgejo(&replay).read_copy(read.clone()).await,
+        Err(Outcome::NotFound)
+    );
+
     // Forgejo answers `404` for a deleted replica and for one the token lost alike.
     let replay = Replay::new([not_found()]);
     assert_eq!(

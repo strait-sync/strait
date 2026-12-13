@@ -9,14 +9,14 @@
 use forgejo_api::structs::{Comment, Issue, Repository};
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
-    CopyKey, Outcome, ReadCopy, ReplicaKey, ReplicaObject, ReplicaSettings, RepositoryPath,
+    CopyKey, Outcome, ReadCopy, ReplicaKey, ReplicaObject, ReplicaSettings,
 };
 use strait_sdk::transport::HttpService;
 
 use crate::comments::stored_comment;
 use crate::endpoints::{Endpoints, Route};
 use crate::write::stored_issue;
-use crate::{call, decode};
+use crate::{call, decode, missing};
 
 pub(crate) async fn copy(
     transport: &HttpService,
@@ -29,7 +29,7 @@ pub(crate) async fn copy(
         copy,
     } = arguments;
     let Some(copy) = copy else {
-        return settings(transport, endpoints, &replica.path)
+        return settings(transport, endpoints, &replica)
             .await
             .map(ReplicaObject::ReplicaSettings);
     };
@@ -43,7 +43,7 @@ pub(crate) async fn copy(
         }
     };
     match read {
-        Err(Outcome::NotFound) => Err(checked(transport, endpoints, &replica.path).await),
+        Err(Outcome::NotFound) => Err(not_found_or_no_access(transport, endpoints, &replica).await),
         read => read,
     }
 }
@@ -92,10 +92,10 @@ async fn comment(
 /// What a copy's `404` means once the replica is checked (FJ-36): `not_found` while the
 /// replica answers, `no_access` when it answers `404` too, and the check's own outcome
 /// otherwise.
-async fn checked(
+async fn not_found_or_no_access(
     transport: &HttpService,
     endpoints: &Endpoints,
-    replica: &RepositoryPath,
+    replica: &ReplicaKey,
 ) -> Outcome {
     match settings(transport, endpoints, replica).await {
         Ok(_) => Outcome::NotFound,
@@ -106,18 +106,22 @@ async fn checked(
 /// The replica's settings as Forgejo stores them: features off when Actions, packages, the
 /// wiki and pull requests all are, and the website as the signpost (FJ-15). A `404` is
 /// `no_access`: Forgejo answers it for a deleted repository and for one the token lost
-/// alike, and only lost access returns by itself.
+/// alike, and only lost access returns by itself. Another repository at the replica's path
+/// is `not_found`: replicas are keyed by id, and one is never taken for another.
 async fn settings(
     transport: &HttpService,
     endpoints: &Endpoints,
-    replica: &RepositoryPath,
+    replica: &ReplicaKey,
 ) -> Result<ReplicaSettings, Outcome> {
-    let request = endpoints.request(&Route::Repository(replica), None);
+    let request = endpoints.request(&Route::Repository(&replica.path), None);
     let stored: Repository = match call(transport, request).await {
         Ok(body) => decode(body)?,
         Err(Outcome::NotFound) => return Err(Outcome::NoAccess),
         Err(outcome) => return Err(outcome),
     };
+    if stored.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
+        return Err(Outcome::NotFound);
+    }
     let on = |feature: Option<bool>| feature.unwrap_or(true);
     Ok(ReplicaSettings {
         features_off: ![
