@@ -12,8 +12,10 @@ use std::sync::Arc;
 use jiff::{SignedDuration, Timestamp};
 use strait_engine::clock::{Clock, FakeClock};
 use strait_engine::config::Config;
+use strait_engine::sync_log::{Kind, Logged, SyncLog};
 use strait_engine::{DataDir, Registry, Report, run_once};
 use strait_fake_forge::{FakeForge, Forge};
+use strait_sdk::model::{ObjectKind, Origin};
 
 const SOURCE_TOKEN: &str = "fake-SENTINEL-source-token";
 const DESTINATION_TOKEN: &str = "fake-SENTINEL-destination-token";
@@ -135,6 +137,23 @@ impl World {
         self.source.pushed("acme", "widgets");
     }
 
+    /// Every entry of the sync log.
+    fn log(&self) -> Vec<Logged> {
+        SyncLog::open(&self.dir.join("data/log.sqlite"))
+            .unwrap()
+            .entries()
+            .unwrap()
+    }
+
+    /// The origin of the source repository `acme/<name>`.
+    fn origin(&self, name: &str) -> Origin {
+        Origin {
+            instance: "alpha".into(),
+            kind: ObjectKind::Repository,
+            key: self.source.get("acme", name).unwrap().id.to_string(),
+        }
+    }
+
     /// The Git requests the source forge received since the last call.
     fn source_git_requests(&self, seen: &mut usize) -> usize {
         let requests = self.source.requests();
@@ -238,6 +257,45 @@ async fn refs_a_push_date_misses_are_listed_again_after_a_day_on_the_clock() {
     let mut replicated = refs(&world.destination.path("replicas", "widgets"));
     replicated.remove("refs/strait/replica");
     assert_eq!(replicated, source);
+}
+
+/// A loss that depends on the object's value is one `degraded` entry for that object, and
+/// none for the others (ENG-39, ENG-A11).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_dependent_loss_logs_one_degraded_entry_for_its_object() {
+    let world = World::new().await;
+    // Its source URL is longer than the website the fake forge keeps.
+    let long = "a-repository-whose-name-makes-its-url-too-long";
+    world.source.repository("acme", long);
+
+    let report = world.run_once().await;
+    assert_eq!((report.provisioned, report.failures), (2, 0));
+    assert_eq!(
+        world.destination.get("replicas", long).unwrap().website,
+        None
+    );
+
+    let log = world.log();
+    assert_eq!(log.len(), 1, "{log:#?}");
+    let entry = &log[0].entry;
+    assert_eq!(entry.kind, Kind::Degraded);
+    assert_eq!(entry.origin, Some(world.origin(long)));
+    assert_eq!(entry.field.as_deref(), Some("signpost"));
+    let copy = entry.copy.as_ref().unwrap();
+    assert_eq!(
+        (copy.sync.as_str(), copy.destination.as_str()),
+        ("main", "home")
+    );
+    assert_eq!(
+        copy.key,
+        world
+            .destination
+            .get("replicas", long)
+            .unwrap()
+            .id
+            .to_string()
+    );
+    assert_eq!(entry.at, T0);
 }
 
 /// Runs a shell script in `dir` with a clean Git configuration, and returns its stdout.

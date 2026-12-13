@@ -439,6 +439,9 @@ pub mod types {
         ///The namespace that answers to the configured login, of either kind; absent when none does.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub namespace: ::std::option::Option<ProbedNamespace>,
+        ///On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the probe read no limit (GIT-18, GIT-26).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub repository_size_limit: ::std::option::Option<u64>,
     }
     ///A namespace as its forge answers for it: its kind, current login, numeric id and, on GitHub, node id (ST-20, GH-9, FJ-6).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -745,6 +748,13 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Written {
+        ///The item's fields that its own value kept the destination from holding exactly, such as a value over a length the destination takes: the engine logs one `degraded` entry per field of the object (ENG-39). A loss every value would meet is a capability's, never listed here (ADR 0014).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub degraded: ::std::vec::Vec<::std::string::String>,
         pub key: ReplicaKey,
     }
     /// Error types.
@@ -802,7 +812,7 @@ pub mod protocol {
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
         minor: 2,
-        patch: 0,
+        patch: 1,
     };
     pub use super::types::{
         Account, Action, CredentialKind, Cursor, Detection, GitRemote, Known, KnownCount,

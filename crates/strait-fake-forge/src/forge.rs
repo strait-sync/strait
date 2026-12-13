@@ -499,7 +499,7 @@ async fn edit(
         repository.features_off = features_off;
     }
     if let Some(website) = edit.website {
-        repository.website = Some(website);
+        repository.website = (website.chars().count() <= api::WEBSITE_LIMIT).then_some(website);
     }
     Json(repository.clone()).into_response()
 }

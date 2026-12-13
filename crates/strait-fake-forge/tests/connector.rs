@@ -305,6 +305,7 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
         )])
         .await;
     assert_eq!(results[0].as_ref().unwrap().key, replica);
+    assert!(results[0].as_ref().unwrap().degraded.is_empty());
     let written = world.forge.get("acme", "widgets").unwrap();
     assert!(written.features_off);
     assert_eq!(
@@ -322,6 +323,13 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
         .as_ref()
         .unwrap();
     assert_eq!(world.forge.get("acme", "widgets").unwrap(), written);
+
+    // A signpost longer than the forge keeps is dropped, and reported degraded: a loss
+    // that depends on this replica's own value (ENG-39).
+    let long = format!("https://source.example/acme/{}", "w".repeat(64));
+    let results = connector.write(vec![settings(true, Some(&long))]).await;
+    assert_eq!(results[0].as_ref().unwrap().degraded, ["signpost"]);
+    assert_eq!(world.forge.get("acme", "widgets").unwrap().website, None);
 }
 
 #[tokio::test]

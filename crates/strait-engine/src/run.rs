@@ -26,6 +26,7 @@ use crate::registry::Registry;
 use crate::store::{
     Authority, ConfigKeys, DestinationId, NamespaceOf, Refs, Replica, Sqlite, Store,
 };
+use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::transport::{self, Counts, Credential, Transport};
 use crate::{DataDir, Error, marker};
 
@@ -59,12 +60,15 @@ pub async fn run_once(
     git.check_version().await?;
     let mut store = Sqlite::open(&data.state_file())?;
     store.record_config_keys(&config_keys(config))?;
+    // Opened, or created again if it was lost: losing it never stops sync (ST-30).
+    let log = SyncLog::open(&data.log_file()).map_err(Error::Log)?;
     let mut run = Run {
         config,
         registry,
         clock,
         git,
         store,
+        log,
         cache_root: data.git_cache(config.git_cache_dir.as_deref()),
         http: transport::client(),
         counts: Counts::default(),
@@ -154,6 +158,7 @@ struct Run<'a> {
     clock: &'a dyn Clock,
     git: Git,
     store: Sqlite,
+    log: SyncLog,
     cache_root: PathBuf,
     http: reqwest::Client,
     counts: Counts,
@@ -544,9 +549,36 @@ impl Run<'_> {
         };
         let written = write_one(&destination.connected, item).await;
         let instance = &destination.connected.instance;
-        settle(&mut self.store, instance, written, self.clock.now())?
-            .map(drop)
-            .map_err(|outcome| outcome_error("write", &outcome))
+        let written = settle(&mut self.store, instance, written, self.clock.now())?
+            .map_err(|outcome| outcome_error("write", &outcome))?;
+        self.log_degraded(&swept.repository.origin, destination, replica, &written)
+    }
+
+    /// One `degraded` entry per field a write's own value kept the destination from holding
+    /// exactly (ENG-39).
+    fn log_degraded(
+        &mut self,
+        origin: &Origin,
+        destination: &Destination,
+        replica: &Replica,
+        written: &Written,
+    ) -> Result<(), Error> {
+        for field in &written.degraded {
+            let entry = Entry {
+                origin: Some(origin.clone()),
+                copy: Some(copy_of(destination, replica)),
+                field: Some(field.clone()),
+                ..Entry::new(Kind::Degraded, self.clock.now())
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+            tracing::warn!(
+                repository = %origin.key,
+                destination = %destination.id.destination,
+                field,
+                "degraded: the destination couldn't hold this value exactly"
+            );
+        }
+        Ok(())
     }
 
     /// Pushes every branch and tag whose source tip differs from what Strait last pushed,
@@ -612,6 +644,15 @@ impl Run<'_> {
             .connected
             .git_remote(&replica.key.path, Side::Destination)?;
         self.git.push(cache, &remote, auth.as_ref(), updates).await
+    }
+}
+
+/// A replica, as a sync-log entry names its copy.
+fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
+    CopyOf {
+        sync: destination.id.sync.clone(),
+        destination: destination.id.destination.clone(),
+        key: replica.key.key.clone(),
     }
 }
 
@@ -897,6 +938,7 @@ mod tests {
                 id,
                 node_id: None,
             }),
+            repository_size_limit: None,
         }
     }
 

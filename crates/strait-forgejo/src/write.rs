@@ -29,7 +29,10 @@ pub(crate) async fn item(
         }
         (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
             write_settings(transport, endpoints, &replica.path, settings).await?;
-            Ok(Written { key: replica })
+            Ok(Written {
+                key: replica,
+                degraded: Vec::new(),
+            })
         }
         _ => Err(Outcome::ProtocolError {
             detail: "a write item the Forgejo connector doesn't take".into(),
@@ -116,6 +119,7 @@ async fn create_repository(
             key: id.to_string(),
             path: RepositoryPath { owner, name },
         },
+        degraded: Vec::new(),
     })
 }
 

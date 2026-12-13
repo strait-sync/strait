@@ -64,7 +64,11 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
             })
         }
     };
-    Ok(Probe { account, namespace })
+    Ok(Probe {
+        account,
+        namespace,
+        repository_size_limit: None,
+    })
 }
 
 #[derive(Deserialize)]

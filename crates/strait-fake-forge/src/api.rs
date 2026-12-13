@@ -14,7 +14,7 @@
 //! | `GET /api/namespaces/{login}` | the [`Namespace`] answering to `login`, or `404` |
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
-//! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`] |
+//! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] is dropped |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP |
 //! | `/{owner}/{name}` | a repository's page, never served |
 
@@ -22,6 +22,10 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::NamespaceKind;
+
+/// The longest website a repository keeps, in characters. A longer one is dropped: the
+/// repository keeps none.
+pub const WEBSITE_LIMIT: usize = 64;
 
 /// The account a token is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
