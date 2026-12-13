@@ -221,6 +221,93 @@ impl Git {
             .to_string())
     }
 
+    /// Whether `ancestor` is an ancestor of `descendant`, or the same commit: a fast
+    /// forward from one to the other.
+    pub(crate) async fn is_ancestor(
+        &self,
+        repository: &Path,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool, Error> {
+        let mut command = self.command(None);
+        command.arg("-C").arg(repository).args([
+            "merge-base",
+            "--is-ancestor",
+            ancestor,
+            descendant,
+        ]);
+        let output = command
+            .output()
+            .await
+            .map_err(Error::io("running git to compare two commits"))?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(Error::Git(format!(
+                "compare two commits: {}",
+                complaint(&output.stderr)
+            ))),
+        }
+    }
+
+    /// Whether a local repository holds the object `id`.
+    pub(crate) async fn has_object(&self, repository: &Path, id: &str) -> Result<bool, Error> {
+        let mut command = self.command(None);
+        command
+            .arg("-C")
+            .arg(repository)
+            .args(["cat-file", "-e", id]);
+        let status = command
+            .status()
+            .await
+            .map_err(Error::io("running git to look for an object"))?;
+        Ok(status.success())
+    }
+
+    /// The bytes on disk of the objects reachable from `tips` in a local repository; a tip
+    /// or an object it doesn't hold counts nothing.
+    pub(crate) async fn disk_usage(&self, repository: &Path, tips: &[&str]) -> Result<u64, Error> {
+        let mut command = self.command(None);
+        command
+            .arg("-C")
+            .arg(repository)
+            .args([
+                "rev-list",
+                "--objects",
+                "--disk-usage",
+                "--missing=allow-any",
+                "--ignore-missing",
+                "--stdin",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(Error::io("running git to measure a repository"))?;
+        let input: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let writer = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(input.as_bytes()).await;
+        });
+        let output = child
+            .wait_with_output()
+            .await
+            .map_err(Error::io("running git to measure a repository"))?;
+        let _ = writer.await;
+        if !output.status.success() {
+            return Err(Error::Git(format!(
+                "measure a repository: {}",
+                complaint(&output.stderr)
+            )));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .map_err(|_| Error::Git("measure a repository: an unexpected answer".into()))
+    }
+
     /// The refs under `prefix` in a local repository.
     pub(crate) async fn refs_under(&self, repository: &Path, prefix: &str) -> Result<Refs, Error> {
         let mut command = self.command(None);

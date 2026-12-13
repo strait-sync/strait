@@ -183,6 +183,19 @@ pub(crate) trait Store {
         name: &str,
     ) -> Result<()>;
 
+    /// When a replica's kept tips were last listed for expiry (GIT-18).
+    fn tips_checked(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<Option<Timestamp>>;
+    fn mark_tips_checked(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        at: Timestamp,
+    ) -> Result<()>;
+
     /// When the instance's current run of responses its connector can't read started, if
     /// one is going on (ENG-88).
     fn unreadable_since(&self, instance: &str) -> Result<Option<Timestamp>>;

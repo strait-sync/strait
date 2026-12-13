@@ -18,7 +18,7 @@ use super::{
 };
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-const MIGRATIONS: [&str; 3] = [V1, V2, V3];
+const MIGRATIONS: [&str; 4] = [V1, V2, V3, V4];
 
 const V1: &str = "
 CREATE TABLE config_instances (
@@ -139,6 +139,18 @@ ALTER TABLE source_refs ADD COLUMN seen_at TEXT;
 UPDATE source_refs SET seen_at = (
     SELECT checked_at FROM source_repositories r
     WHERE r.instance = source_refs.instance AND r.repository = source_refs.repository
+);
+";
+
+/// When each replica's kept tips were last listed for expiry, once a day (GIT-18).
+const V4: &str = "
+CREATE TABLE replica_tips (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (instance, repository, sync, destination)
 );
 ";
 
@@ -636,6 +648,48 @@ impl Store for Sqlite {
             keys,
         )?;
         transaction.commit()
+    }
+
+    fn tips_checked(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<Option<Timestamp>> {
+        self.connection
+            .query_row(
+                "SELECT checked_at FROM replica_tips
+                 WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+                params![
+                    repository.instance,
+                    repository.key,
+                    destination.sync,
+                    destination.destination
+                ],
+                |row| parse_time(row.get(0)?),
+            )
+            .optional()
+    }
+
+    fn mark_tips_checked(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        at: Timestamp,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO replica_tips (instance, repository, sync, destination, checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (instance, repository, sync, destination)
+             DO UPDATE SET checked_at = excluded.checked_at",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                time(at)
+            ],
+        )?;
+        Ok(())
     }
 
     fn unreadable_since(&self, instance: &str) -> Result<Option<Timestamp>> {

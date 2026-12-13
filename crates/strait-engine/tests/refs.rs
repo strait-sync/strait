@@ -11,6 +11,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
+use jiff::SignedDuration;
 use strait_engine::sync_log::Kind;
 use strait_fake_forge::PushFault;
 use support::{World, refs};
@@ -220,4 +221,182 @@ async fn deleting_the_sync_log_leaves_sync_running() {
     assert_eq!((report.corrections, report.failures), (1, 0), "{report:?}");
     assert_eq!(replicated(&world), source(&world));
     assert_eq!(world.log().len(), 1, "a new log, with the new correction");
+}
+
+/// Overwritten tips are deleted in the daily pass once 90 days old (GIT-16, GIT-18, GIT-A6).
+#[tokio::test(flavor = "multi_thread")]
+async fn overwritten_tips_expire_after_90_days() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.drift("main", "native");
+    world.commit_on_source("two");
+    world.run_once().await;
+    assert_eq!(kept(&world).len(), 1);
+
+    world.clock.advance(SignedDuration::from_hours(89 * 24));
+    world.run_once().await;
+    assert_eq!(kept(&world).len(), 1, "kept for 89 days");
+
+    world.clock.advance(SignedDuration::from_hours(2 * 24));
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert!(kept(&world).is_empty(), "gone after 90 days");
+    assert_eq!(replicated(&world), source(&world));
+}
+
+/// With `keep_overwritten_tips = 0`, drift is corrected and logged, and no tip is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_overwritten_tip_is_kept_with_0() {
+    let world = World::with("keep_overwritten_tips = 0").await;
+    world.run_once().await;
+    world.drift("main", "native");
+    world.commit_on_source("two");
+    let report = world.run_once().await;
+    assert_eq!((report.corrections, report.failures), (1, 0));
+    assert_eq!(replicated(&world), source(&world));
+    assert!(kept(&world).is_empty());
+    assert_eq!(world.log().len(), 1);
+}
+
+/// What a force push or a deletion at the source replaced is kept on the replica only when
+/// the destination opts in, and expires like an overwritten tip (GIT-17, GIT-A6).
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_tips_are_kept_only_when_opted_in() {
+    for opted_in in [false, true] {
+        let world = if opted_in {
+            World::with("keep_rewritten_tips = true").await
+        } else {
+            World::new().await
+        };
+        world.run_once().await;
+        let before = source(&world);
+
+        world.push(&format!(
+            "git checkout -q main && git commit -q --amend -m rewritten
+             git push -q -f {widgets} main :feature",
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+        let report = world.run_once().await;
+        assert_eq!(report.failures, 0, "{report:?}");
+        assert_eq!(replicated(&world), source(&world));
+        let kept = kept(&world);
+        if !opted_in {
+            assert!(kept.is_empty(), "{kept:?}");
+            continue;
+        }
+        let tips: BTreeMap<&str, &String> = kept
+            .iter()
+            .map(|(name, value)| {
+                let (prefix, _) = name.rsplit_once('/').unwrap();
+                (prefix, value)
+            })
+            .collect();
+        assert_eq!(
+            tips,
+            BTreeMap::from([
+                (
+                    "refs/strait/rewritten/heads/feature",
+                    &before["refs/heads/feature"]
+                ),
+                (
+                    "refs/strait/rewritten/heads/main",
+                    &before["refs/heads/main"]
+                ),
+            ])
+        );
+        assert!(
+            world.log().is_empty(),
+            "replicating the source logs nothing"
+        );
+
+        world.clock.advance(SignedDuration::from_hours(91 * 24));
+        world.run_once().await;
+        assert!(self::kept(&world).is_empty());
+    }
+}
+
+/// A forge that refuses pushes to `refs/strait/*` gets its overwritten tip kept in the cache
+/// instead (GIT-13).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overwritten_tip_the_forge_refuses_is_kept_in_the_cache() {
+    let world = World::new().await;
+    world.run_once().await;
+    support::sh(
+        &world.replica(),
+        "printf '#!/bin/sh\\ncase \"$1\" in refs/strait/overwritten/*) exit 1;; esac\\n' \
+             > hooks/update
+         chmod +x hooks/update",
+    );
+    let drifted = world.drift("main", "native");
+    world.commit_on_source("two");
+    let report = world.run_once().await;
+    assert_eq!((report.corrections, report.failures), (1, 0), "{report:?}");
+    assert_eq!(replicated(&world), source(&world));
+    assert!(kept(&world).is_empty());
+
+    let cache = world
+        .dir
+        .join("data/git/alpha")
+        .join(format!("{}.git", world.origin("widgets").key));
+    let in_cache: Vec<String> = refs(&cache)
+        .into_iter()
+        .filter(|(name, _)| name.contains("/overwritten/"))
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(in_cache, std::slice::from_ref(&drifted));
+
+    // Kept once: the same tip found again isn't kept a second time.
+    world.work(&format!(
+        "git push -q -f {replica} {drifted}:refs/heads/main",
+        replica = world.replica().display()
+    ));
+    world.commit_on_source("three");
+    world.clock.advance(SignedDuration::from_mins(10));
+    let report = world.run_once().await;
+    assert_eq!((report.corrections, report.failures), (1, 0), "{report:?}");
+    let kept_in_cache = refs(&cache)
+        .into_keys()
+        .filter(|name| name.contains("/overwritten/"))
+        .count();
+    assert_eq!(kept_in_cache, 1);
+}
+
+/// Before a push would take a replica past the destination's size limit, the oldest kept
+/// tips are pruned first (GIT-18, GIT-A6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_past_the_size_limit_prunes_the_oldest_kept_tips_first() {
+    let world = World::new().await;
+    world.run_once().await;
+
+    // Two corrections, each keeping a tip that carries 200 KB nobody else references.
+    let mut drifted = Vec::new();
+    for name in ["first", "second"] {
+        world.work(&format!(
+            "git checkout -q --detach main && head -c 200000 /dev/urandom > {name}
+             git add {name} && git commit -qm {name}
+             git push -q -f {replica} HEAD:refs/heads/main",
+            replica = world.replica().display()
+        ));
+        drifted.push(
+            support::sh(&world.dir.join("work"), "git rev-parse HEAD")
+                .trim()
+                .to_string(),
+        );
+        world.work("git checkout -q main");
+        world.commit_on_source(name);
+        world.clock.advance(SignedDuration::from_mins(10));
+        assert_eq!(world.run_once().await.corrections, 1);
+    }
+    assert_eq!(kept(&world).len(), 2);
+
+    // Room for one kept tip, not two.
+    world.destination.set_repository_size_limit(Some(300_000));
+    world.commit_on_source("three");
+    let report = world.run_once().await;
+    assert_eq!((report.tips_pruned, report.failures), (1, 0), "{report:?}");
+    assert_eq!(
+        kept(&world).into_values().collect::<Vec<_>>(),
+        [drifted[1].clone()]
+    );
+    assert_eq!(replicated(&world), source(&world));
 }

@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use jiff::SignedDuration;
 use serde::Deserialize;
 use strait_sdk::protocol::{Namespace, NamespaceKind};
 use url::Url;
@@ -86,6 +87,81 @@ pub struct Destination {
     pub user: Option<String>,
     #[serde(default)]
     pub protections: Protections,
+    /// How long a tip a drift correction overwrote stays on a replica: 90 days by default,
+    /// `0` to keep none (GIT-16).
+    #[serde(default = "KeepTips::overwritten")]
+    pub keep_overwritten_tips: KeepTips,
+    /// How long a tip a source force push or deletion replaced stays on a replica: none by
+    /// default, `true` for 90 days, or a duration (GIT-17).
+    #[serde(default)]
+    pub keep_rewritten_tips: KeepTips,
+}
+
+/// How long kept tips of one kind stay on a replica; `None` keeps none (GIT-16, GIT-17).
+/// Written as a duration (`"90d"`), `0` or `false` for none, or `true` for 90 days.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeepTips(pub Option<SignedDuration>);
+
+impl KeepTips {
+    /// What `true` means, and how long overwritten tips stay by default.
+    pub const DEFAULT: SignedDuration = SignedDuration::from_hours(90 * 24);
+
+    fn overwritten() -> KeepTips {
+        KeepTips(Some(KeepTips::DEFAULT))
+    }
+}
+
+impl<'de> Deserialize<'de> for KeepTips {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Flag(bool),
+            Number(i64),
+            Text(String),
+        }
+        let keep = match Written::deserialize(deserializer)? {
+            Written::Flag(true) => Some(KeepTips::DEFAULT),
+            Written::Flag(false) | Written::Number(0) => None,
+            Written::Number(_) => {
+                return Err(serde::de::Error::custom(
+                    "a duration takes a unit, such as \"90d\"; 0 keeps none",
+                ));
+            }
+            Written::Text(text) => {
+                let duration = parse_duration(&text).map_err(serde::de::Error::custom)?;
+                (!duration.is_zero()).then_some(duration)
+            }
+        };
+        Ok(KeepTips(keep))
+    }
+}
+
+/// A duration as the file writes it: a number and a unit, `s`, `m`, `h` or `d`, such as
+/// `30s` or `90d`; `0` alone is none (CLI-4).
+pub fn parse_duration(text: &str) -> Result<SignedDuration, String> {
+    if text == "0" {
+        return Ok(SignedDuration::ZERO);
+    }
+    let invalid =
+        || format!("{text:?} isn't a duration such as \"30s\", \"5m\", \"1h\" or \"90d\"");
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .filter(|at| *at > 0)
+        .ok_or_else(invalid)?;
+    let (number, unit) = text.split_at(split);
+    let number: i64 = number.parse().map_err(|_| invalid())?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => return Err(invalid()),
+    };
+    number
+        .checked_mul(seconds)
+        .map(SignedDuration::from_secs)
+        .ok_or_else(invalid)
 }
 
 impl Endpoint {
@@ -345,6 +421,58 @@ mod tests {
         let text = format!("{VALID}\n[syncs.main.destinations.home.protections]\nlocks = false\n");
         let error = Config::parse(&text).unwrap_err().to_string();
         assert!(error.contains("unknown field `locks`"), "{error}");
+    }
+
+    #[test]
+    fn kept_tips_are_overwritten_for_90_days_and_rewritten_never_by_default() {
+        let destination = &Config::parse(VALID).unwrap().syncs["main"].destinations["home"];
+        assert_eq!(
+            destination.keep_overwritten_tips,
+            KeepTips(Some(SignedDuration::from_hours(90 * 24)))
+        );
+        assert_eq!(destination.keep_rewritten_tips, KeepTips(None));
+
+        let keep = |lines: &str| {
+            let text = format!("{VALID}{lines}\n");
+            let config = Config::parse(&text)?;
+            let destination = &config.syncs["main"].destinations["home"];
+            Ok::<_, Error>((
+                destination.keep_overwritten_tips,
+                destination.keep_rewritten_tips,
+            ))
+        };
+        let days = |n: i64| KeepTips(Some(SignedDuration::from_hours(n * 24)));
+        assert_eq!(
+            keep("keep_overwritten_tips = 0\nkeep_rewritten_tips = true").unwrap(),
+            (KeepTips(None), days(90))
+        );
+        assert_eq!(
+            keep("keep_overwritten_tips = \"7d\"\nkeep_rewritten_tips = \"12h\"").unwrap(),
+            (days(7), KeepTips(Some(SignedDuration::from_hours(12))))
+        );
+        assert_eq!(
+            keep("keep_overwritten_tips = \"0\"\nkeep_rewritten_tips = false").unwrap(),
+            (KeepTips(None), KeepTips(None))
+        );
+        for refused in [
+            "keep_overwritten_tips = 90",
+            "keep_overwritten_tips = \"90\"",
+            "keep_rewritten_tips = \"3w\"",
+        ] {
+            assert!(keep(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn durations_take_a_number_and_a_unit() {
+        assert_eq!(parse_duration("30s"), Ok(SignedDuration::from_secs(30)));
+        assert_eq!(parse_duration("5m"), Ok(SignedDuration::from_mins(5)));
+        assert_eq!(parse_duration("1h"), Ok(SignedDuration::from_hours(1)));
+        assert_eq!(parse_duration("90d"), Ok(SignedDuration::from_hours(2_160)));
+        assert_eq!(parse_duration("0"), Ok(SignedDuration::ZERO));
+        for refused in ["", "d", "1.5h", "-1d", "1 d", "10"] {
+            assert!(parse_duration(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
