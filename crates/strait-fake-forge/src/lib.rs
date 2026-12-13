@@ -16,6 +16,7 @@
 //! interface (see [`api`]).
 
 pub mod api;
+mod comments;
 mod cursor;
 #[cfg(feature = "forge")]
 mod forge;
@@ -168,6 +169,14 @@ impl FakeForge {
                 self.update_issue(replica, item.copy, issue, FieldMask::new(&item.mask))
                     .await
             }
+            (Action::Create, ReplicaObject::Comment(comment), Some(replica)) => {
+                self.create_comment(replica, item.parent, comment, FieldMask::new(&item.mask))
+                    .await
+            }
+            (Action::Update, ReplicaObject::Comment(comment), Some(replica)) => {
+                self.update_comment(replica, item.copy, comment, FieldMask::new(&item.mask))
+                    .await
+            }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the example connector doesn't take".into(),
             }),
@@ -285,10 +294,16 @@ impl Connector for FakeForge {
             namespace: found,
             repository_size_limit: limits.repository_size,
             title_limit: limits.title.and_then(std::num::NonZeroU64::new),
-            readable: vec![Readable {
-                kind: ObjectKind::Issue,
-                fields: fields.issue,
-            }],
+            readable: vec![
+                Readable {
+                    kind: ObjectKind::Issue,
+                    fields: fields.issue,
+                },
+                Readable {
+                    kind: ObjectKind::Comment,
+                    fields: fields.comment,
+                },
+            ],
         })
     }
 
@@ -361,7 +376,8 @@ impl Connector for FakeForge {
         self.list_issues(arguments).await
     }
 
-    /// One issue, by its number; another issue at that number is `not_found`.
+    /// One issue, by its number, or one comment, by its id on its issue; another issue at
+    /// that number, or a comment on another issue, is `not_found`.
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
         self.read_issue(arguments).await
     }
@@ -450,6 +466,23 @@ impl Connector for FakeForge {
                     &number.to_string(),
                 ],
             ),
+            ObjectPath::Comment {
+                repository,
+                number,
+                key,
+            } => {
+                let mut page = url_with_segments(
+                    &self.url,
+                    [
+                        repository.owner.as_str(),
+                        repository.name.as_str(),
+                        "issues",
+                        &number.to_string(),
+                    ],
+                );
+                page.set_fragment(Some(&format!("comment-{key}")));
+                page
+            }
         })
     }
 }

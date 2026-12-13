@@ -1,0 +1,15 @@
+{
+  "type": "ObjectPath",
+  "about": "a comment, by its issue's number and its key",
+  "value": {
+    "kind": "comment",
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "number": 3,
+    "key": "1300001"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

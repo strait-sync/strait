@@ -7,7 +7,9 @@
 //! the engine's transport (GH-1): the engine presents the credential, sets the User-Agent
 //! and counts every request; the connector builds requests and reads responses.
 
+mod actor;
 mod client;
+mod comments;
 mod cost;
 mod cursor;
 mod endpoints;
@@ -16,6 +18,7 @@ mod issues;
 mod outcome;
 mod parse;
 mod probe;
+mod reactions;
 mod rest;
 mod sweep;
 
@@ -136,6 +139,15 @@ impl Connector for GitHub {
             }
             ObjectPath::Issue { repository, number } => {
                 self.endpoints.issue_page(repository, *number)
+            }
+            ObjectPath::Comment {
+                repository,
+                number,
+                key,
+            } => {
+                let mut page = self.endpoints.issue_page(repository, *number);
+                page.set_fragment(Some(&format!("issuecomment-{key}")));
+                page
             }
         })
     }

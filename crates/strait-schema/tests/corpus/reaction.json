@@ -1,0 +1,10 @@
+{
+  "type": "Reaction",
+  "about": "three thumbs up",
+  "value": {
+    "emoji": "👍",
+    "count": 3
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

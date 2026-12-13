@@ -46,6 +46,16 @@
         "key": "900003",
         "kind": "issue"
       },
+      "reactions": [
+        {
+          "count": 2,
+          "emoji": "👍"
+        },
+        {
+          "count": 1,
+          "emoji": "🎉"
+        }
+      ],
       "repository": {
         "instance": "gh",
         "key": "4242",
@@ -54,6 +64,83 @@
       "state": "open",
       "title": "Widgets break on #4 and @octocat's input",
       "updated_at": "2026-11-30T09:00:00.123Z"
+    }
+  },
+  {
+    "tag": "comment",
+    "data": {
+      "author": {
+        "id": 2,
+        "instance": "gh",
+        "kind": "user",
+        "login": "monalisa",
+        "url": "https://github.com/monalisa"
+      },
+      "body": {
+        "dialect": "gfm",
+        "text": "Same here, see #4."
+      },
+      "created_at": "2026-11-02T08:00:00Z",
+      "issue": {
+        "instance": "gh",
+        "key": "900003",
+        "kind": "issue"
+      },
+      "origin": {
+        "instance": "gh",
+        "key": "1300001",
+        "kind": "comment"
+      },
+      "reactions": [
+        {
+          "count": 3,
+          "emoji": "👍"
+        },
+        {
+          "count": 2,
+          "emoji": "❤"
+        }
+      ],
+      "repository": {
+        "instance": "gh",
+        "key": "4242",
+        "kind": "repository"
+      },
+      "updated_at": "2026-11-02T08:00:00Z"
+    }
+  },
+  {
+    "tag": "comment",
+    "data": {
+      "author": {
+        "id": 480938,
+        "instance": "gh",
+        "kind": "user",
+        "login": "hubot",
+        "url": "https://github.com/hubot"
+      },
+      "body": {
+        "dialect": "gfm",
+        "text": "Buy cheap widgets"
+      },
+      "created_at": "2026-11-02T09:00:00Z",
+      "issue": {
+        "instance": "gh",
+        "key": "900003",
+        "kind": "issue"
+      },
+      "minimized": "off_topic",
+      "origin": {
+        "instance": "gh",
+        "key": "1300002",
+        "kind": "comment"
+      },
+      "repository": {
+        "instance": "gh",
+        "key": "4242",
+        "kind": "repository"
+      },
+      "updated_at": "2026-11-02T09:00:00Z"
     }
   },
   {
@@ -129,6 +216,70 @@
       "state": "closed",
       "title": "A deleted user's report",
       "updated_at": "2026-11-30T11:00:00Z"
+    }
+  },
+  {
+    "tag": "comment",
+    "data": {
+      "author": {
+        "id": 49699333,
+        "instance": "gh",
+        "kind": "bot",
+        "login": "dependabot[bot]",
+        "url": "https://github.com/dependabot[bot]"
+      },
+      "body": {
+        "dialect": "gfm",
+        "text": "Superseded."
+      },
+      "created_at": "2026-11-05T08:00:00Z",
+      "issue": {
+        "instance": "gh",
+        "key": "900007",
+        "kind": "issue"
+      },
+      "minimized": "outdated",
+      "origin": {
+        "instance": "gh",
+        "key": "1300003",
+        "kind": "comment"
+      },
+      "repository": {
+        "instance": "gh",
+        "key": "4242",
+        "kind": "repository"
+      },
+      "updated_at": "2026-11-05T08:00:00Z"
+    }
+  },
+  {
+    "tag": "comment",
+    "data": {
+      "author": {
+        "id": 10137,
+        "instance": "gh",
+        "kind": "ghost",
+        "login": "ghost",
+        "url": "https://github.com/ghost"
+      },
+      "created_at": "2026-11-05T09:00:00Z",
+      "issue": {
+        "instance": "gh",
+        "key": "900007",
+        "kind": "issue"
+      },
+      "minimized": "sock-puppetry",
+      "origin": {
+        "instance": "gh",
+        "key": "1300004",
+        "kind": "comment"
+      },
+      "repository": {
+        "instance": "gh",
+        "key": "4242",
+        "kind": "repository"
+      },
+      "updated_at": "2026-11-05T09:00:00Z"
     }
   },
   {

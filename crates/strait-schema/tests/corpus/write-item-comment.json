@@ -1,0 +1,29 @@
+{
+  "type": "WriteItem",
+  "about": "a comment create under its issue's copy",
+  "value": {
+    "action": "create",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "parent": {
+      "key": "301",
+      "number": 1
+    },
+    "object": {
+      "tag": "comment",
+      "data": {
+        "body": "B"
+      }
+    },
+    "mask": [
+      "body"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

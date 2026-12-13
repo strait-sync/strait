@@ -1,0 +1,7 @@
+{
+  "type": "ObjectKind",
+  "about": "a comment",
+  "value": "comment",
+  "validator": "accept",
+  "serde": "accept"
+}

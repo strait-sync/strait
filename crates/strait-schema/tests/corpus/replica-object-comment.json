@@ -1,0 +1,12 @@
+{
+  "type": "ReplicaObject",
+  "about": "a comment to write",
+  "value": {
+    "tag": "comment",
+    "data": {
+      "body": "B"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

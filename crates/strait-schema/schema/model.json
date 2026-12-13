@@ -16,7 +16,7 @@
     "ObjectKind": {
       "description": "The kinds of objects Strait syncs.",
       "type": "string",
-      "enum": ["repository", "issue", "milestone"]
+      "enum": ["repository", "issue", "milestone", "comment"]
     },
     "Origin": {
       "description": "The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).",
@@ -154,7 +154,7 @@
       }
     },
     "Issue": {
-      "description": "A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, reactions, due and start dates and `confidential` come with later model versions.",
+      "description": "A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, due and start dates and `confidential` come with later model versions.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -206,6 +206,65 @@
         "issue_type": {
           "description": "The issue's type, by name: types are defined per organization (ADR 0004).",
           "type": "string"
+        },
+        "reactions": {
+          "description": "Counts per emoji key, in the source's order, each at least one (ADR 0004, GH-32).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "model.json#/$defs/Reaction" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "Reaction": {
+      "description": "How many reacted with one emoji: no actors (ADR 0004). The key is the Unicode emoji sequence with U+FE0F removed, skin tones kept apart, a forge's shortcodes mapped to it; a custom emoji is `custom:<name>` (GH-32).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["emoji", "count"],
+      "properties": {
+        "emoji": { "type": "string" },
+        "count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "Comment": {
+      "description": "A source comment on an issue as a canonical snapshot (ADR 0004, GH-31). `reply_to` and `internal` come with a later model version: GitHub never sets them.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "repository",
+        "issue",
+        "author",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "origin": { "$ref": "model.json#/$defs/Origin" },
+        "repository": {
+          "description": "The origin of the repository the comment's issue belongs to: its scope, never part of its key.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "issue": {
+          "description": "The origin of the issue the comment is on.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "body": {
+          "description": "Absent when the comment has no body.",
+          "$ref": "model.json#/$defs/Markdown"
+        },
+        "author": { "$ref": "model.json#/$defs/Actor" },
+        "created_at": { "$ref": "model.json#/$defs/Timestamp" },
+        "updated_at": { "$ref": "model.json#/$defs/Timestamp" },
+        "minimized": {
+          "description": "Why the comment is hidden on the source; absent when it isn't. One of `spam`, `abuse`, `off_topic`, `outdated`, `resolved`, `duplicate` and `low_quality`, or a reason no model version knows yet, kept as it arrives: the enum is open (ADR 0014, ADR 0012). Empty when the source hides the comment and gives no reason.",
+          "type": "string"
+        },
+        "reactions": {
+          "description": "Counts per emoji key, in the source's order, each at least one (ADR 0004, GH-32).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "model.json#/$defs/Reaction" } },
+            { "type": "null" }
+          ]
         }
       }
     },
@@ -219,6 +278,15 @@
           "properties": {
             "tag": { "const": "issue" },
             "data": { "$ref": "model.json#/$defs/Issue" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "comment" },
+            "data": { "$ref": "model.json#/$defs/Comment" }
           }
         }
       ]

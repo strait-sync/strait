@@ -129,6 +129,7 @@ mod fixtures {
                     origin: &origin,
                     repository: &repository,
                     number,
+                    parent: None,
                     fingerprint,
                     actors: actors.to_vec(),
                 },

@@ -99,6 +99,7 @@ fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
         action: Action::Create,
         replica: None,
         copy: None,
+        parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
             namespace: Namespace {
                 kind,
@@ -117,6 +118,7 @@ fn settings(owner: &str, name: &str) -> WriteItem {
     WriteItem {
         action: Action::Update,
         copy: None,
+        parent: None,
         replica: Some(ReplicaKey {
             key: "17".into(),
             path: RepositoryPath {
@@ -389,6 +391,9 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::EditIssue(repository, 4),
         Route::LockIssue(repository, 4),
         Route::UnlockIssue(repository, 4),
+        Route::CreateComment(repository, 4),
+        Route::Comment(repository, 1300),
+        Route::EditComment(repository, 1300),
     ]
 }
 
@@ -444,7 +449,8 @@ fn a_request_off_the_route_list_matches_nothing() {
         ("GET", "/orgs//repos"),
         ("POST", "/orgs/replicas/repos/extra"),
         ("DELETE", "/repos/replicas/widgets/issues/4"),
-        ("POST", "/repos/replicas/widgets/issues/4/comments"),
+        ("GET", "/repos/replicas/widgets/issues/4/comments"),
+        ("DELETE", "/repos/replicas/widgets/issues/comments/1300"),
         ("GET", "/repos/replicas/widgets/issues"),
     ] {
         assert_eq!(route_of(method, path), None, "{method} {path}");
@@ -593,4 +599,5 @@ async fn a_token_the_forge_refuses_fails_the_probe() {
     assert_eq!(outcome, Outcome::NoAccess);
 }
 
+mod comments;
 mod issues;

@@ -94,11 +94,12 @@ impl ObjectStore for Sqlite {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO objects (instance, kind, key, detected_at, repository, number,
-                                  fingerprint, fingerprint_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4)
+                                  fingerprint, fingerprint_at, parent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8)
              ON CONFLICT (instance, kind, key) DO UPDATE SET
                  repository = excluded.repository, number = excluded.number,
-                 fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at",
+                 fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at,
+                 parent = excluded.parent",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -106,7 +107,8 @@ impl ObjectStore for Sqlite {
                 time(at),
                 record.repository.key,
                 stored(record.number),
-                record.fingerprint
+                record.fingerprint,
+                record.parent.map(|parent| &parent.key)
             ],
         )?;
         transaction.execute(
@@ -155,7 +157,7 @@ impl ObjectStore for Sqlite {
     ) -> Result<Vec<Queued>> {
         let mut statement = self.connection.prepare(
             "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
-                    c.written_fingerprint
+                    c.written_fingerprint, o.parent
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?4 AND c.destination = ?5
@@ -163,7 +165,7 @@ impl ObjectStore for Sqlite {
                AND o.fingerprint IS NOT NULL AND o.number IS NOT NULL
                AND (c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
                     OR c.rendering_version IS NOT ?6 OR c.written_fingerprint IS NULL)
-             ORDER BY o.number",
+             ORDER BY o.number, o.rowid",
         )?;
         statement
             .query_map(
@@ -184,6 +186,7 @@ impl ObjectStore for Sqlite {
                             key: row.get(0)?,
                         },
                         number: count(row.get(1)?),
+                        parent: row.get(6)?,
                         fingerprint: row.get(2)?,
                         copy: match copy_key {
                             Some(key) => Some(RecordedCopy {
@@ -199,6 +202,32 @@ impl ObjectStore for Sqlite {
                 },
             )?
             .collect()
+    }
+
+    fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>> {
+        self.connection
+            .query_row(
+                "SELECT copy_key, copy_number, written_fingerprint FROM copies
+                 WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4
+                   AND destination = ?5",
+                params![
+                    origin.instance,
+                    origin.kind.as_str(),
+                    origin.key,
+                    destination.sync,
+                    destination.destination
+                ],
+                |row| {
+                    Ok(RecordedCopy {
+                        key: CopyKey {
+                            key: row.get(0)?,
+                            number: row.get::<_, Option<i64>>(1)?.map(count),
+                        },
+                        written_fingerprint: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
     }
 
     fn record_copy(
@@ -416,6 +445,101 @@ mod tests {
         let queued = queue(&store, 1);
         assert_eq!(numbers(queued.clone()), [3, 4]);
         assert_eq!(queued[0].copy.as_ref().unwrap().written_fingerprint, None);
+    }
+
+    #[test]
+    fn comments_queue_by_their_issues_number_then_as_first_recorded_each_with_its_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let ada = actor(1, "ada");
+        let comment = |key: &str| Origin {
+            instance: "github".into(),
+            kind: ObjectKind::Comment,
+            key: key.into(),
+        };
+        let mut record_comment = |key: &str, issue_key: &str, number: u64, fingerprint: &str| {
+            let (origin, issue, repository) = (comment(key), issue(issue_key), repository());
+            store
+                .record_object(
+                    &ObjectRecord {
+                        origin: &origin,
+                        repository: &repository,
+                        number,
+                        parent: Some(&issue),
+                        fingerprint,
+                        actors: vec![(&ada, "author")],
+                    },
+                    Timestamp::UNIX_EPOCH,
+                )
+                .unwrap();
+        };
+        // Keys that sort otherwise than they were created in.
+        record_comment("90", "900004", 4, "a");
+        record_comment("100", "900003", 3, "b");
+        record_comment("99", "900003", 3, "c");
+        record_comment("90", "900004", 4, "a2");
+        let queued: Vec<(String, Option<String>)> = store
+            .queue(&repository(), ObjectKind::Comment, &destination(), 1)
+            .unwrap()
+            .into_iter()
+            .map(|queued| (queued.origin.key, queued.parent))
+            .collect();
+        assert_eq!(
+            queued,
+            [
+                ("100".to_string(), Some("900003".to_string())),
+                ("99".to_string(), Some("900003".to_string())),
+                ("90".to_string(), Some("900004".to_string())),
+            ]
+        );
+        // Comments aren't issues: the issue count doesn't hold them.
+        assert!(
+            store
+                .queue(&repository(), ObjectKind::Issue, &destination(), 1)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_objects_copy_is_found_by_its_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        record(&mut store, "900003", 3, "f3", &[]);
+        assert_eq!(store.copy(&issue("900003"), &destination()).unwrap(), None);
+        let replica = ReplicaKey {
+            key: "17".into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "widgets".into(),
+            },
+        };
+        let copy = CopyKey {
+            key: "301".into(),
+            number: Some(1),
+        };
+        store
+            .record_copy(
+                &issue("900003"),
+                &destination(),
+                &CopyRecord {
+                    instance: "home",
+                    replica: &replica,
+                    copy: &copy,
+                    written_fingerprint: None,
+                    field_mask: "title".into(),
+                    source_fingerprint: "f3",
+                    rendering_version: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store.copy(&issue("900003"), &destination()).unwrap(),
+            Some(RecordedCopy {
+                key: copy,
+                written_fingerprint: None,
+            })
+        );
     }
 
     #[test]

@@ -25,6 +25,10 @@
 //! | `PATCH /api/repositories/{owner}/{name}/issues/{number}` | [`EditIssue`] → `200` [`Issue`] |
 //! | `PUT /api/repositories/{owner}/{name}/issues/{number}/lock` | [`Lock`] → `204`; `422` with no reason, as Forgejo answers |
 //! | `DELETE /api/repositories/{owner}/{name}/issues/{number}/lock` | `204`: the issue unlocked |
+//! | `GET /api/repositories/{owner}/{name}/issues/{number}/comments` | the issue's [`Comment`]s, oldest first |
+//! | `POST /api/repositories/{owner}/{name}/issues/{number}/comments` | [`CreateComment`] → `201` [`Comment`], by the token's account |
+//! | `GET /api/repositories/{owner}/{name}/comments/{id}` | the [`Comment`], or `404` |
+//! | `PATCH /api/repositories/{owner}/{name}/comments/{id}` | [`EditComment`] → `200` [`Comment`] |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP |
 //! | `/{owner}/{name}` | a repository's page, never served |
 
@@ -53,12 +57,24 @@ pub struct Limits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fields {
     pub issue: Vec<String>,
+    #[serde(default)]
+    pub comment: Vec<String>,
 }
 
 impl Default for Fields {
-    /// Every issue field the connector reads.
+    /// Every issue and comment field the connector reads.
     fn default() -> Self {
         Fields {
+            comment: [
+                "body",
+                "author",
+                "created_at",
+                "updated_at",
+                "minimized",
+                "reactions",
+            ]
+            .map(String::from)
+            .to_vec(),
             issue: [
                 "number",
                 "title",
@@ -70,6 +86,7 @@ impl Default for Fields {
                 "closed_at",
                 "locked",
                 "lock_reason",
+                "reactions",
             ]
             .map(String::from)
             .to_vec(),
@@ -169,6 +186,49 @@ pub struct Issue {
     pub locked: bool,
     #[serde(default)]
     pub lock_reason: Option<String>,
+    /// Counts per emoji, in the order the forge shows them.
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+    /// How many comments it has, as the forge serves it: none, and a source reads none.
+    #[serde(default)]
+    pub comments: u64,
+}
+
+/// How many reacted with one emoji.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: u64,
+}
+
+/// One comment on an issue, as the forge holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: u64,
+    /// The number of the issue it is on.
+    pub issue: u64,
+    /// Absent when the forge can't say who wrote it.
+    pub author: Option<User>,
+    pub body: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    /// Why it is hidden, in the model's words or any other; none when it isn't.
+    #[serde(default)]
+    pub minimized: Option<String>,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+}
+
+/// A comment to create, by the token's account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateComment {
+    pub body: String,
+}
+
+/// A comment's new body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditComment {
+    pub body: String,
 }
 
 /// One page of a listing of issues, and the next page's number if there is one.

@@ -73,16 +73,25 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
         namespace,
         repository_size_limit: None,
         title_limit: None,
-        readable: vec![Readable {
-            kind: ObjectKind::Issue,
-            fields: ISSUE_FIELDS.iter().map(|field| field.to_string()).collect(),
-        }],
+        readable: vec![
+            Readable {
+                kind: ObjectKind::Issue,
+                fields: ISSUE_FIELDS.iter().map(|field| field.to_string()).collect(),
+            },
+            Readable {
+                kind: ObjectKind::Comment,
+                fields: COMMENT_FIELDS
+                    .iter()
+                    .map(|field| field.to_string())
+                    .collect(),
+            },
+        ],
     })
 }
 
 /// The fields of the model's issue the connector reads (GH-30), by their names in the model.
-/// Labels and reactions aren't read yet, so a destination's are never cleared (ENG-26).
-const ISSUE_FIELDS: [&str; 15] = [
+/// Labels aren't read yet, so a destination's are never cleared (ENG-26).
+const ISSUE_FIELDS: [&str; 16] = [
     "number",
     "title",
     "body",
@@ -98,6 +107,18 @@ const ISSUE_FIELDS: [&str; 15] = [
     "assignees",
     "milestone",
     "issue_type",
+    "reactions",
+];
+
+/// The fields of the model's comment the connector reads (GH-31). `reply_to` and
+/// `internal` aren't, since GitHub never sets them.
+const COMMENT_FIELDS: [&str; 6] = [
+    "body",
+    "author",
+    "created_at",
+    "updated_at",
+    "minimized",
+    "reactions",
 ];
 
 #[derive(Deserialize)]

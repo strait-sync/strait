@@ -1,0 +1,47 @@
+{
+  "type": "Comment",
+  "about": "a minimized comment with reactions, a skin tone kept apart",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "comment",
+      "key": "1300001"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "issue": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900003"
+    },
+    "body": {
+      "dialect": "gfm",
+      "text": "Same here."
+    },
+    "author": {
+      "instance": "github",
+      "id": 583231,
+      "login": "octocat",
+      "url": "https://github.com/octocat",
+      "kind": "user"
+    },
+    "created_at": "2026-11-02T08:00:00Z",
+    "updated_at": "2026-11-02T08:00:00Z",
+    "minimized": "off_topic",
+    "reactions": [
+      {
+        "emoji": "👍",
+        "count": 3
+      },
+      {
+        "emoji": "👋🏽",
+        "count": 1
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -9,9 +9,12 @@
 //! A sync runs in phases: probe its namespaces, detect what changed, read, then drain. Each
 //! object kind has its own module with a read phase, which records what the source changed,
 //! and a drain phase, which brings one repository's replica on one destination up to date:
-//! `repositories` (the replica itself, its settings and its refs) and `issues`.
+//! `repositories` (the replica itself, its settings and its refs), `issues` and `comments`,
+//! whose read is their issues' and whose copies are written through `copies`.
 
+mod comments;
 mod connect;
+mod copies;
 mod issues;
 mod namespaces;
 pub(crate) mod repositories;
@@ -62,6 +65,12 @@ pub struct Report {
     /// Issue copies created and updated on destinations.
     pub issues_created: usize,
     pub issues_updated: usize,
+    /// Comments read from a source whose source fingerprint changed, new ones included
+    /// (ENG-17).
+    pub comments_read: usize,
+    /// Comment copies created and updated on destinations.
+    pub comments_created: usize,
+    pub comments_updated: usize,
     /// Repositories or syncs that failed, each logged.
     pub failures: usize,
 }
@@ -255,7 +264,10 @@ impl Run<'_> {
             .await?;
         // Read the objects detection reported changed, for exactly the pairs it reported
         // (ENG-16). The detection cursor advances only once every one is recorded (ENG-19).
-        let mut issues = IssuesRead::new(declared.readable(ObjectKind::Issue));
+        let mut issues = IssuesRead::new(
+            declared.readable(ObjectKind::Issue),
+            declared.readable(ObjectKind::Comment),
+        );
         for changed in &detection.changed {
             let Some(swept) = detection
                 .repositories
@@ -284,7 +296,8 @@ impl Run<'_> {
 
         // Drain each destination's write queue, derived from the state (ENG-22), in the
         // order a new replica is provisioned in (GIT-28): the repository, its settings and
-        // its refs, then its issues; it is `replicating` once they all landed.
+        // its refs, then its issues, then their comments; it is `replicating` once they all
+        // landed.
         for destination in &destinations {
             for swept in &detection.repositories {
                 let mut done = true;
@@ -318,6 +331,22 @@ impl Run<'_> {
                             sync = %destination.id.sync,
                             destination = %destination.id.destination,
                             "the replica's issues weren't brought up to date: {error}"
+                        );
+                        self.report.failures += 1;
+                        done = false;
+                    }
+                }
+                match self
+                    .drain_comments(&source, destination, swept, &issues)
+                    .await
+                {
+                    Ok(comments_done) => done &= comments_done,
+                    Err(error) => {
+                        tracing::warn!(
+                            repository = %swept.repository.origin.key,
+                            sync = %destination.id.sync,
+                            destination = %destination.id.destination,
+                            "the replica's comments weren't brought up to date: {error}"
                         );
                         self.report.failures += 1;
                         done = false;

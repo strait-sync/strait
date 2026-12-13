@@ -215,6 +215,32 @@ pub mod types {
             value.parse()
         }
     }
+    ///A source comment on an issue as a canonical snapshot (ADR 0004, GH-31). `reply_to` and `internal` come with a later model version: GitHub never sets them.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Comment {
+        pub author: Actor,
+        ///Absent when the comment has no body.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub body: ::std::option::Option<Markdown>,
+        pub created_at: ::jiff::Timestamp,
+        ///The origin of the issue the comment is on.
+        pub issue: Origin,
+        ///Why the comment is hidden on the source; absent when it isn't. One of `spam`, `abuse`, `off_topic`, `outdated`, `resolved`, `duplicate` and `low_quality`, or a reason no model version knows yet, kept as it arrives: the enum is open (ADR 0014, ADR 0012). Empty when the source hides the comment and gives no reason.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub minimized: ::std::option::Option<::std::string::String>,
+        pub origin: Origin,
+        ///Counts per emoji key, in the source's order, each at least one (ADR 0004, GH-32).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub reactions: ::std::vec::Vec<Reaction>,
+        ///The origin of the repository the comment's issue belongs to: its scope, never part of its key.
+        pub repository: Origin,
+        pub updated_at: ::jiff::Timestamp,
+    }
     ///The arguments of `compose`: every text of one replica object, batched (PROTO-26, ENG-42).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -438,7 +464,7 @@ pub mod types {
         pub origin: Origin,
         pub reason: ::std::string::String,
     }
-    ///A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, reactions, due and start dates and `confidential` come with later model versions.
+    ///A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, due and start dates and `confidential` come with later model versions.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Issue {
@@ -471,6 +497,13 @@ pub mod types {
         ///The issue's number in its repository, an ordinary field (ADR 0004).
         pub number: u64,
         pub origin: Origin,
+        ///Counts per emoji key, in the source's order, each at least one (ADR 0004, GH-32).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub reactions: ::std::vec::Vec<Reaction>,
         ///The origin of the repository the issue belongs to: its scope, never part of its key.
         pub repository: Origin,
         pub state: IssueState,
@@ -831,6 +864,8 @@ pub mod types {
         Issue,
         #[serde(rename = "milestone")]
         Milestone,
+        #[serde(rename = "comment")]
+        Comment,
     }
     impl ::std::fmt::Display for ObjectKind {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -838,6 +873,7 @@ pub mod types {
                 Self::Repository => f.write_str("repository"),
                 Self::Issue => f.write_str("issue"),
                 Self::Milestone => f.write_str("milestone"),
+                Self::Comment => f.write_str("comment"),
             }
         }
     }
@@ -850,6 +886,7 @@ pub mod types {
                 "repository" => Ok(Self::Repository),
                 "issue" => Ok(Self::Issue),
                 "milestone" => Ok(Self::Milestone),
+                "comment" => Ok(Self::Comment),
                 _ => Err("invalid value".into()),
             }
         }
@@ -880,6 +917,9 @@ pub mod types {
         ///An issue, by its repository and number.
         #[serde(rename = "issue")]
         Issue { number: u64, repository: RepositoryPath },
+        ///A comment, by its issue's repository and number and its own native key.
+        #[serde(rename = "comment")]
+        Comment { key: ::std::string::String, number: u64, repository: RepositoryPath },
     }
     ///The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1007,13 +1047,24 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub node_id: ::std::option::Option<::std::string::String>,
     }
-    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6).
+    ///How many reacted with one emoji: no actors (ADR 0004). The key is the Unicode emoji sequence with U+FE0F removed, skin tones kept apart, a forge's shortcodes mapped to it; a custom emoji is `custom:<name>` (GH-32).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Reaction {
+        pub count: ::std::num::NonZeroU64,
+        pub emoji: ::std::string::String,
+    }
+    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Read {
+        ///For an issue, its number; for a comment, its issue's.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub number: ::std::option::Option<u64>,
         pub origin: Origin,
+        ///For a comment, the origin of the issue it is on, as the sync state recorded it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub parent: ::std::option::Option<Origin>,
         ///The repository's path on the source.
         pub path: RepositoryPath,
         ///The origin of the repository the object belongs to.
@@ -1060,6 +1111,12 @@ pub mod types {
         #[serde(rename = "url")]
         Url { url: ::std::string::String },
     }
+    ///A comment as the engine writes it to one destination: its body already rendered for it, with the header block, the collapse when it is minimized and the reactions footer (ENG-41, ENG-45, FJ-24).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReplicaComment {
+        pub body: ::std::string::String,
+    }
     ///An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23), and its lock as policy sets it (ENG-68).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1090,6 +1147,8 @@ pub mod types {
         ReplicaSettings(ReplicaSettings),
         #[serde(rename = "issue")]
         Issue(ReplicaIssue),
+        #[serde(rename = "comment")]
+        Comment(ReplicaComment),
     }
     impl ::std::convert::From<ReplicaRepository> for ReplicaObject {
         fn from(value: ReplicaRepository) -> Self {
@@ -1104,6 +1163,11 @@ pub mod types {
     impl ::std::convert::From<ReplicaIssue> for ReplicaObject {
         fn from(value: ReplicaIssue) -> Self {
             Self::Issue(value)
+        }
+    }
+    impl ::std::convert::From<ReplicaComment> for ReplicaObject {
+        fn from(value: ReplicaComment) -> Self {
+            Self::Comment(value)
         }
     }
     ///A replica repository, as Strait creates it (FJ-14, GIT-25).
@@ -1288,10 +1352,17 @@ pub mod types {
     pub enum Snapshot {
         #[serde(rename = "issue")]
         Issue(Issue),
+        #[serde(rename = "comment")]
+        Comment(Comment),
     }
     impl ::std::convert::From<Issue> for Snapshot {
         fn from(value: Issue) -> Self {
             Self::Issue(value)
+        }
+    }
+    impl ::std::convert::From<Comment> for Snapshot {
+        fn from(value: Comment) -> Self {
+            Self::Comment(value)
         }
     }
     ///One text of a source object, as the source wrote it.
@@ -1628,6 +1699,9 @@ pub mod types {
         )]
         pub mask: ::std::vec::Vec<::std::string::String>,
         pub object: ReplicaObject,
+        ///For a create of an object that lives inside another's copy, that copy: a comment's issue.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub parent: ::std::option::Option<CopyKey>,
         ///The replica the item writes to; absent only for a repository create.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub replica: ::std::option::Option<ReplicaKey>,
@@ -1694,13 +1768,13 @@ pub mod model {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 2,
+        minor: 3,
         patch: 0,
     };
     pub use super::types::{
-        Actor, ActorKind, CloseReason, Dialect, Features, Issue, IssueState, LockReason,
-        Markdown, MilestoneReference, ObjectFormat, ObjectKind, Origin, Repository,
-        Snapshot, Visibility,
+        Actor, ActorKind, CloseReason, Comment, Dialect, Features, Issue, IssueState,
+        LockReason, Markdown, MilestoneReference, ObjectFormat, ObjectKind, Origin,
+        Reaction, Repository, Snapshot, Visibility,
     };
 }
 /// Strait's connector protocol
@@ -1710,7 +1784,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 4,
+        minor: 5,
         patch: 0,
     };
     pub use super::types::{
@@ -1718,10 +1792,10 @@ pub mod protocol {
         CredentialKind, Cursor, CursorNow, Detection, Fallback, GitRemote,
         IncompleteObject, Known, KnownCount, List, Listed, Manifest, Namespace,
         NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe,
-        ProbedNamespace, Read, Readable, Rendering, ReplicaIssue, ReplicaKey,
-        ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, ResolvedSpan,
-        Role, Side, SourceText, Span, Swept, Syntax, Target, Technique, TextKind,
-        Unreadable, WriteItem, Written,
+        ProbedNamespace, Read, Readable, Rendering, ReplicaComment, ReplicaIssue,
+        ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
+        ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax, Target, Technique,
+        TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -1759,6 +1833,7 @@ pub fn round_trip(
             "Changed" => through::<types::Changed>(value),
             "CivilDate" => through::<::jiff::civil::Date>(value),
             "CloseReason" => through::<types::CloseReason>(value),
+            "Comment" => through::<types::Comment>(value),
             "Compose" => through::<types::Compose>(value),
             "ComposeText" => through::<types::ComposeText>(value),
             "Composed" => through::<types::Composed>(value),
@@ -1794,9 +1869,11 @@ pub fn round_trip(
             "Presentation" => through::<types::Presentation>(value),
             "Probe" => through::<types::Probe>(value),
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),
+            "Reaction" => through::<types::Reaction>(value),
             "Read" => through::<types::Read>(value),
             "Readable" => through::<types::Readable>(value),
             "Rendering" => through::<types::Rendering>(value),
+            "ReplicaComment" => through::<types::ReplicaComment>(value),
             "ReplicaIssue" => through::<types::ReplicaIssue>(value),
             "ReplicaKey" => through::<types::ReplicaKey>(value),
             "ReplicaObject" => through::<types::ReplicaObject>(value),

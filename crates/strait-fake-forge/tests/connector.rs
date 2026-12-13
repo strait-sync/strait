@@ -221,6 +221,7 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
         action: Action::Create,
         replica: None,
         copy: None,
+        parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
             namespace,
             name: name.into(),
@@ -309,6 +310,7 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
         action: Action::Update,
         replica: Some(replica.clone()),
         copy: None,
+        parent: None,
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off,
             signpost: signpost.map(str::to_string),
@@ -504,10 +506,15 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
     let titles: Vec<_> = listed
         .snapshots
         .iter()
-        .map(|strait_sdk::model::Snapshot::Issue(issue)| issue.title.as_str())
+        .filter_map(|snapshot| match snapshot {
+            strait_sdk::model::Snapshot::Issue(issue) => Some(issue.title.as_str()),
+            strait_sdk::model::Snapshot::Comment(_) => None,
+        })
         .collect();
     assert_eq!(titles, ["One", "Two"]);
-    let strait_sdk::model::Snapshot::Issue(one) = &listed.snapshots[0];
+    let strait_sdk::model::Snapshot::Issue(one) = &listed.snapshots[0] else {
+        panic!("the first snapshot is an issue");
+    };
     assert_eq!(one.author.login, "ada");
     assert_eq!(one.repository, widgets_origin(&world));
     assert!(!listed.cursor.0.contains("One") && !listed.cursor.0.contains("ada"));
@@ -551,6 +558,7 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
             repository: Some(widgets_origin(&world)),
             path: widgets_path(),
             number: Some(1),
+            parent: None,
         })
         .await
         .unwrap();
@@ -561,6 +569,7 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
             repository: Some(widgets_origin(&world)),
             path: widgets_path(),
             number: Some(2),
+            parent: None,
         })
         .await
         .unwrap_err();
@@ -587,6 +596,7 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
             action: Action::Create,
             replica: Some(replica.clone()),
             copy: None,
+            parent: None,
             object: ReplicaObject::Issue(issue("One", strait_sdk::model::IssueState::Closed)),
             mask: issue_mask(),
         }])
@@ -612,6 +622,7 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
             action: Action::Update,
             replica: Some(replica),
             copy: Some(copy),
+            parent: None,
             object: ReplicaObject::Issue(issue("Uno", strait_sdk::model::IssueState::Open)),
             mask: issue_mask(),
         }])
@@ -660,6 +671,7 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
             action: Action::Create,
             replica: Some(replica.clone()),
             copy: None,
+            parent: None,
             // No reason: the signposting text.
             object: ReplicaObject::Issue(issue(None)),
             mask: issue_mask(),
@@ -684,6 +696,7 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
             action: Action::Update,
             replica: Some(replica.clone()),
             copy: created.copy.clone(),
+            parent: None,
             object: ReplicaObject::Issue(issue(Some(LockReason::Spam))),
             mask: issue_mask(),
         }])
@@ -707,6 +720,7 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
             action: Action::Update,
             replica: Some(replica.clone()),
             copy: created.copy.clone(),
+            parent: None,
             object: ReplicaObject::Issue(unlocked.clone()),
             mask: without_lock,
         }])
@@ -719,6 +733,7 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
             action: Action::Update,
             replica: Some(replica),
             copy: created.copy,
+            parent: None,
             object: ReplicaObject::Issue(unlocked),
             mask: issue_mask(),
         }])
@@ -748,6 +763,7 @@ async fn a_lock_call_that_fails_leaves_the_created_issue_unfinished() {
                 path: widgets_path(),
             }),
             copy: None,
+            parent: None,
             object: ReplicaObject::Issue(strait_sdk::protocol::ReplicaIssue {
                 title: "One".into(),
                 body: String::new(),
@@ -768,7 +784,7 @@ async fn a_lock_call_that_fails_leaves_the_created_issue_unfinished() {
 }
 
 #[tokio::test]
-async fn the_probe_declares_the_issue_fields_the_forge_serves() {
+async fn the_probe_declares_the_issue_and_comment_fields_the_forge_serves() {
     let world = World::new();
     let connector = world.connector(ADA_TOKEN);
     let readable = || async {
@@ -779,9 +795,11 @@ async fn the_probe_declares_the_issue_fields_the_forge_serves() {
             .readable
     };
     let fields = readable().await;
-    assert_eq!(fields.len(), 1);
-    assert_eq!(fields[0].kind, ObjectKind::Issue);
+    let kinds: Vec<_> = fields.iter().map(|readable| readable.kind).collect();
+    assert_eq!(kinds, [ObjectKind::Issue, ObjectKind::Comment]);
     assert!(fields[0].fields.iter().any(|field| field == "locked"));
+    assert!(fields[0].fields.iter().any(|field| field == "reactions"));
+    assert!(fields[1].fields.iter().any(|field| field == "minimized"));
 
     world.forge.withhold_issue_field("locked");
     let fields = readable().await;
@@ -872,6 +890,7 @@ async fn an_unreadable_issue_is_incomplete_never_an_issue_with_no_author() {
             repository: Some(widgets_origin(&world)),
             path: widgets_path(),
             number: Some(1),
+            parent: None,
         })
         .await
         .unwrap_err();
@@ -893,6 +912,7 @@ async fn a_refused_create_is_a_validation_outcome() {
             path: widgets_path(),
         }),
         copy: None,
+        parent: None,
         object: ReplicaObject::Issue(strait_sdk::protocol::ReplicaIssue {
             title: "One".into(),
             body: String::new(),
@@ -946,4 +966,78 @@ async fn a_deletion_a_complete_read_explained_flags_its_repository_once() {
             .open_issue("acme", "widgets", "ada", "Three", None),
         3
     );
+}
+
+#[tokio::test]
+async fn an_issues_comments_follow_it_in_a_listing_and_read_alone() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let number = world
+        .forge
+        .open_issue("acme", "widgets", "ada", "One", None);
+    let id = world
+        .forge
+        .comment("acme", "widgets", number, "ada", "Same here");
+    world.forge.edit_comment("acme", "widgets", id, |comment| {
+        comment.minimized = Some("off_topic".into());
+        comment.reactions = vec![strait_fake_forge::api::Reaction {
+            emoji: "\u{2764}\u{FE0F}".into(),
+            count: 2,
+        }];
+    });
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Quiet", None);
+
+    let listed = connector
+        .list(strait_sdk::protocol::List {
+            kind: ObjectKind::Issue,
+            repository: widgets_origin(&world),
+            path: widgets_path(),
+            cursor: None,
+        })
+        .await
+        .unwrap();
+    let kinds: Vec<_> = listed
+        .snapshots
+        .iter()
+        .map(|snapshot| match snapshot {
+            strait_sdk::model::Snapshot::Issue(issue) => issue.title.clone(),
+            strait_sdk::model::Snapshot::Comment(comment) => comment.origin.key.clone(),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["One".to_string(), id.to_string(), "Quiet".to_string()]
+    );
+    let strait_sdk::model::Snapshot::Comment(comment) = &listed.snapshots[1] else {
+        panic!("a comment follows its issue");
+    };
+    let strait_sdk::model::Snapshot::Issue(issue) = &listed.snapshots[0] else {
+        panic!("the issue comes first");
+    };
+    assert_eq!(comment.issue, issue.origin);
+    assert_eq!(comment.minimized.as_deref(), Some("off_topic"));
+    // The emoji key: U+FE0F removed (GH-32).
+    assert_eq!(comment.reactions[0].emoji, "\u{2764}");
+    // Only the commented issue's comments are listed.
+    let listings = world
+        .forge
+        .requests()
+        .iter()
+        .filter(|request| request.path.ends_with("/comments"))
+        .count();
+    assert_eq!(listings, 1);
+
+    let read = connector
+        .read(strait_sdk::protocol::Read {
+            origin: comment.origin.clone(),
+            repository: Some(widgets_origin(&world)),
+            path: widgets_path(),
+            number: Some(number),
+            parent: Some(issue.origin.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(read, listed.snapshots[1]);
 }

@@ -11,12 +11,16 @@ use strait_sdk::protocol::{CopyKey, Cursor, KnownCount, ReplicaKey};
 use super::{DestinationId, Result};
 
 /// What the state records of a source object besides its origin: its repository, its
-/// number, its source fingerprint and the Actors it credits, never its text (ST-5, ST-6).
+/// number, the object it lives on, its source fingerprint and the Actors it credits, never
+/// its text (ST-5, ST-6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObjectRecord<'a> {
     pub(crate) origin: &'a Origin,
     pub(crate) repository: &'a Origin,
+    /// An issue's number; for a comment, its issue's, which a read of it needs (ST-6).
     pub(crate) number: u64,
+    /// For a comment, the issue it is on.
+    pub(crate) parent: Option<&'a Origin>,
     pub(crate) fingerprint: &'a str,
     /// Each Actor the object credits, and the role it credits them in: `author`,
     /// `assignee`, `closed_by`.
@@ -30,6 +34,8 @@ pub(crate) struct ObjectRecord<'a> {
 pub(crate) struct Queued {
     pub(crate) origin: Origin,
     pub(crate) number: u64,
+    /// For a comment, the key of the issue it is on, on the same instance.
+    pub(crate) parent: Option<String>,
     pub(crate) fingerprint: String,
     pub(crate) copy: Option<RecordedCopy>,
 }
@@ -76,7 +82,9 @@ pub(crate) trait ObjectStore {
     /// in one transaction. An Actor no object credits any more leaves the state.
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
     /// The objects of `kind` in a repository whose copy on a destination is missing,
-    /// behind or unfinished, by number (ENG-22, ENG-83).
+    /// behind or unfinished, by number, then in the order they were first recorded: a
+    /// comment's number is its issue's, and comments are first recorded in the order the
+    /// source created them (ENG-22, ENG-83).
     fn queue(
         &self,
         repository: &Origin,
@@ -84,6 +92,8 @@ pub(crate) trait ObjectStore {
         destination: &DestinationId,
         rendering_version: u64,
     ) -> Result<Vec<Queued>>;
+    /// An object's copy on a destination, if the state records one.
+    fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>>;
     /// Records an object's copy on a destination, replacing what was recorded.
     fn record_copy(
         &mut self,

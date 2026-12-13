@@ -128,6 +128,7 @@ impl ForgeState {
     /// An issue as the API serves it: without its author when a test made it unreadable.
     fn served(&self, repository: u64, issue: &api::Issue) -> api::Issue {
         let mut served = issue.clone();
+        served.comments = self.comments_on(repository, issue.number).len() as u64;
         if self.unreadable_issues.contains(&(repository, issue.number)) {
             served.author = None;
         }
@@ -158,6 +159,8 @@ impl ForgeState {
             closed_at: (create.state == IssueState::Closed).then_some(now),
             locked: false,
             lock_reason: None,
+            reactions: Vec::new(),
+            comments: 0,
         };
         issues.insert(number, issue.clone());
         self.next_numbers.insert(repository, number + 1);
@@ -172,7 +175,7 @@ pub(super) struct Since {
 }
 
 /// The repository id of `owner/name` for an authenticated request, or the response.
-fn issues_of(
+pub(super) fn issues_of(
     forge: &Forge,
     headers: &HeaderMap,
     owner: &str,

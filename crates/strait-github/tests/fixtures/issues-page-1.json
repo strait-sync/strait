@@ -31,7 +31,7 @@
     "type": { "id": 11, "node_id": "IT_kwDOAAAD6c4AAAAL", "name": "Bug", "color": "red" },
     "active_lock_reason": null,
     "body": "Steps:\r\n\r\n1. See #4\r\n2. Ping @octocat\r\n",
-    "reactions": { "total_count": 0 },
+    "reactions": { "url": "https://api.github.com/repos/acme/widgets/issues/3/reactions", "total_count": 3, "+1": 2, "-1": 0, "laugh": 0, "hooray": 1, "confused": 0, "heart": 0, "rocket": 0, "eyes": 0 },
     "state_reason": null
   },
   {

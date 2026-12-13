@@ -328,7 +328,7 @@
       }
     },
     "Read": {
-      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6).",
+      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number.",
       "type": "object",
       "additionalProperties": false,
       "required": ["origin", "path"],
@@ -342,7 +342,15 @@
           "description": "The repository's path on the source.",
           "$ref": "protocol.json#/$defs/RepositoryPath"
         },
-        "number": { "type": "integer", "minimum": 0 }
+        "number": {
+          "description": "For an issue, its number; for a comment, its issue's.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent": {
+          "description": "For a comment, the origin of the issue it is on, as the sync state recorded it.",
+          "$ref": "model.json#/$defs/Origin"
+        }
       }
     },
     "ObjectPath": {
@@ -368,6 +376,18 @@
             "kind": { "const": "issue" },
             "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
             "number": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "A comment, by its issue's repository and number and its own native key.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository", "number", "key"],
+          "properties": {
+            "kind": { "const": "comment" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "number": { "type": "integer", "minimum": 0 },
+            "key": { "type": "string" }
           }
         }
       ]
@@ -454,6 +474,15 @@
         }
       }
     },
+    "ReplicaComment": {
+      "description": "A comment as the engine writes it to one destination: its body already rendered for it, with the header block, the collapse when it is minimized and the reactions footer (ENG-41, ENG-45, FJ-24).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["body"],
+      "properties": {
+        "body": { "type": "string" }
+      }
+    },
     "ReplicaObject": {
       "description": "A replica object: what the engine writes to one destination.",
       "oneOf": [
@@ -482,6 +511,15 @@
           "properties": {
             "tag": { "const": "issue" },
             "data": { "$ref": "protocol.json#/$defs/ReplicaIssue" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "comment" },
+            "data": { "$ref": "protocol.json#/$defs/ReplicaComment" }
           }
         }
       ]
@@ -519,6 +557,10 @@
         },
         "copy": {
           "description": "The copy an update of an object inside the replica writes to.",
+          "$ref": "protocol.json#/$defs/CopyKey"
+        },
+        "parent": {
+          "description": "For a create of an object that lives inside another's copy, that copy: a comment's issue.",
           "$ref": "protocol.json#/$defs/CopyKey"
         },
         "object": { "$ref": "protocol.json#/$defs/ReplicaObject" },
