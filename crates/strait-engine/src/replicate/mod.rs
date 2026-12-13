@@ -8,9 +8,11 @@
 //! is provisioned; repositories and their branches and tags only.
 
 mod connect;
+mod namespaces;
 pub(crate) mod repositories;
 
 pub(crate) use connect::{Connected, Destination};
+use namespaces::Named;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,15 +21,14 @@ use jiff::{SignedDuration, Timestamp};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Issue, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Action, Compose, CopyKey, Known, List, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
-    Probe, ProbedNamespace, Read, ReplicaIssue, ReplicaObject, ReplicaRepository, ReplicaSettings,
-    RepositoryPath, Side, Swept, WriteItem, Written,
+    Action, Compose, CopyKey, Known, List, ObjectPath, Outcome, Parse, Read, ReplicaIssue,
+    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Side, Swept, WriteItem,
+    Written,
 };
 
 use crate::config::{Config, Protections};
 use crate::git::{Git, MARKER_REF, Pushed, RefUpdate};
 use crate::pacing::Pacing;
-use crate::pacing::budget::Account;
 use crate::pacing::clock::Clock;
 use crate::pacing::transport;
 use crate::registry::Registry;
@@ -191,35 +192,6 @@ impl Run<'_> {
             result,
             self.clock.now(),
         )
-    }
-
-    /// Probes a namespace with its credential and applies the rules (GH-9, FJ-6): it must
-    /// answer, be of the configured kind, and a personal namespace must be the credential's
-    /// own account. Its kind, login and id are recorded at the first probe (ST-20).
-    async fn probe(
-        &mut self,
-        connected: &Connected,
-        named: &Named<'_>,
-        of: NamespaceOf,
-    ) -> Result<(ProbedNamespace, Limits), Error> {
-        let probed = connected.connector.probe(named.namespace).await;
-        let probe = self
-            .settle(connected, probed)?
-            .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
-        // Credentials of one account share its budgets (ENG-1). Every credential kind so
-        // far is a user's token; an App installation will bind as an installation.
-        self.pacing.budgets().bind(
-            &connected.instance,
-            &connected.credential_key,
-            Account::User(probe.account.id),
-        );
-        let limits = Limits {
-            size: probe.repository_size_limit,
-            title: probe.title_limit.map(|limit| limit.get()),
-        };
-        let probed = check_probe(named, &connected.credential_key, probe)?;
-        self.store.record_namespace(&of, named.namespace, &probed)?;
-        Ok((probed, limits))
     }
 
     async fn sync(&mut self, key: &str) -> Result<(), Error> {
@@ -1242,74 +1214,6 @@ pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
     }
 }
 
-/// A namespace of a sync, by the configuration key that names it.
-struct Named<'a> {
-    side: Side,
-    /// `syncs.<key>.source` or `syncs.<key>.destinations.<key>`.
-    path: &'a str,
-    namespace: &'a Namespace,
-}
-
-/// The namespace as a process log may name it: by its configuration key, and by its login
-/// only for an organization. A user's login identifies a person, and a log line never
-/// carries one (ADR 0016).
-impl std::fmt::Display for Named<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.namespace.kind {
-            NamespaceKind::Organization => {
-                write!(f, "{} (org {:?})", self.path, self.namespace.login)
-            }
-            NamespaceKind::User => write!(f, "{} (user)", self.path),
-        }
-    }
-}
-
-/// What a probe's answer allows (GH-9, FJ-6, CLI-11): a namespace that answers to the
-/// configured login, of the configured kind; and for a personal namespace, a credential
-/// whose account is that namespace, since a personal source is read only with its own
-/// user's credential and a personal destination written only with its owner's, a site
-/// administrator's refused too (ADR 0017). An account is named by its id, never its login.
-fn check_probe(
-    named: &Named<'_>,
-    credential: &str,
-    probe: Probe,
-) -> Result<ProbedNamespace, Error> {
-    let kind = named.namespace.kind;
-    let Some(namespace) = probe.namespace else {
-        return Err(Error::Namespace(format!(
-            "{named} doesn't resolve; nothing was changed"
-        )));
-    };
-    if namespace.kind != kind {
-        return Err(Error::Namespace(format!(
-            "{}: {} names {}, not {}: name it with {}",
-            named.path,
-            kind.config_key(),
-            with_article(namespace.kind),
-            with_article(kind),
-            namespace.kind.config_key(),
-        )));
-    }
-    if kind == NamespaceKind::User && probe.account.id != namespace.id {
-        let rule = match named.side {
-            Side::Source => "is read only with that user's own credential",
-            Side::Destination => "is written only with its owner's own credential",
-        };
-        return Err(Error::Namespace(format!(
-            "{named} {rule}, and credentials.{credential} is another account (id {})",
-            probe.account.id
-        )));
-    }
-    Ok(namespace)
-}
-
-fn with_article(kind: NamespaceKind) -> &'static str {
-    match kind {
-        NamespaceKind::Organization => "an organization",
-        NamespaceKind::User => "a user",
-    }
-}
-
 /// The replica settings a destination's protections call for, or none when every one is
 /// switched off (ENG-67).
 fn replica_settings(
@@ -1355,12 +1259,6 @@ fn queue(source: &Refs, pushed: &Refs) -> Vec<RefUpdate> {
 /// Git's bracketed summary of a refusal, without the destination's own words.
 fn summary(why: &str) -> &str {
     why.split(" (").next().unwrap_or(why)
-}
-
-/// What a destination's probe reports it takes.
-pub(crate) struct Limits {
-    size: Option<u64>,
-    title: Option<u64>,
 }
 
 /// An issue's source fingerprint: its canonical snapshot with times truncated to seconds
@@ -1554,138 +1452,6 @@ mod tests {
 
         assert_eq!(settle(&mut store, "home", Ok(7), later).unwrap(), Ok(7));
         assert_eq!(store.unreadable_since("home").unwrap(), None);
-    }
-
-    fn probe(account: u64, namespace: Option<(NamespaceKind, u64)>) -> Probe {
-        Probe {
-            account: strait_sdk::protocol::Account {
-                id: account,
-                login: format!("account-{account}"),
-            },
-            namespace: namespace.map(|(kind, id)| ProbedNamespace {
-                kind,
-                login: "ada".into(),
-                id,
-                node_id: None,
-            }),
-            repository_size_limit: None,
-            title_limit: None,
-        }
-    }
-
-    fn configured(kind: NamespaceKind) -> Namespace {
-        Namespace {
-            kind,
-            login: "ada".into(),
-        }
-    }
-
-    fn named<'a>(side: Side, namespace: &'a Namespace) -> Named<'a> {
-        let path = match side {
-            Side::Source => "syncs.main.source",
-            Side::Destination => "syncs.main.destinations.home",
-        };
-        Named {
-            side,
-            path,
-            namespace,
-        }
-    }
-
-    #[test]
-    fn a_personal_namespace_is_reached_only_with_its_own_account() {
-        use NamespaceKind::User;
-        let ada = configured(User);
-        for side in [Side::Source, Side::Destination] {
-            let own = check_probe(&named(side, &ada), "c", probe(7, Some((User, 7))));
-            assert_eq!(own.unwrap().id, 7);
-
-            // Another account, a site administrator's included, is refused.
-            let error = check_probe(&named(side, &ada), "c", probe(1, Some((User, 7))))
-                .unwrap_err()
-                .to_string();
-            let expected = match side {
-                Side::Source => {
-                    "syncs.main.source (user) is read only with that user's own credential, \
-                     and credentials.c is another account (id 1)"
-                }
-                Side::Destination => {
-                    "syncs.main.destinations.home (user) is written only with its owner's own \
-                     credential, and credentials.c is another account (id 1)"
-                }
-            };
-            assert_eq!(error, expected);
-            assert!(
-                !error.contains("ada") && !error.contains("account-1"),
-                "no login"
-            );
-        }
-    }
-
-    #[test]
-    fn an_organization_is_reached_with_any_account_that_can() {
-        use NamespaceKind::Organization;
-        let acme = configured(Organization);
-        let probed = check_probe(
-            &named(Side::Source, &acme),
-            "c",
-            probe(1, Some((Organization, 7))),
-        );
-        assert_eq!(probed.unwrap().kind, Organization);
-    }
-
-    #[test]
-    fn a_namespace_of_the_other_kind_is_refused() {
-        use NamespaceKind::{Organization, User};
-        let error = check_probe(
-            &named(Side::Source, &configured(Organization)),
-            "c",
-            probe(7, Some((User, 7))),
-        )
-        .unwrap_err()
-        .to_string();
-        assert_eq!(
-            error,
-            "syncs.main.source: org names a user, not an organization: name it with user"
-        );
-        let error = check_probe(
-            &named(Side::Destination, &configured(User)),
-            "c",
-            probe(7, Some((Organization, 7))),
-        )
-        .unwrap_err()
-        .to_string();
-        assert_eq!(
-            error,
-            "syncs.main.destinations.home: user names an organization, not a user: name it \
-             with org"
-        );
-    }
-
-    #[test]
-    fn a_namespace_that_doesnt_resolve_is_named_by_its_key_and_an_organization_by_its_name() {
-        let error = check_probe(
-            &named(Side::Destination, &configured(NamespaceKind::User)),
-            "c",
-            probe(7, None),
-        )
-        .unwrap_err()
-        .to_string();
-        assert_eq!(
-            error,
-            "syncs.main.destinations.home (user) doesn't resolve; nothing was changed"
-        );
-        let error = check_probe(
-            &named(Side::Source, &configured(NamespaceKind::Organization)),
-            "c",
-            probe(7, None),
-        )
-        .unwrap_err()
-        .to_string();
-        assert_eq!(
-            error,
-            "syncs.main.source (org \"ada\") doesn't resolve; nothing was changed"
-        );
     }
 
     #[test]
