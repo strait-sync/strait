@@ -80,21 +80,26 @@ impl Run<'_> {
             .await;
         let stored = match self.settle(&destination.connected, read)? {
             Ok(stored) => stored,
-            Err(Outcome::NotFound) => {
-                return Ok(
-                    match self
-                        .check_access(destination, write.repository, write.replica)
-                        .await?
-                    {
-                        Access::Readable => Found::Deleted,
-                        Access::Lost => Found::ReplicaLost,
-                        Access::Unknown => Found::Unread,
-                    },
-                );
-            }
-            Err(Outcome::NoAccess) => {
-                self.lose(destination, write.repository, Authority::Disconnected)?;
-                return Ok(Found::ReplicaLost);
+            // Gone, or its replica with it: the access check tells which (ENG-32).
+            Err(outcome @ (Outcome::NotFound | Outcome::NoAccess)) => {
+                let access = self
+                    .check_access(destination, write.repository, write.replica)
+                    .await?;
+                return Ok(match (access, outcome) {
+                    (Access::Readable, Outcome::NotFound) => Found::Deleted,
+                    (Access::Lost, _) => Found::ReplicaLost,
+                    (Access::Readable, _) => {
+                        tracing::warn!(
+                            object = %write.origin.key,
+                            kind = %write.origin.kind,
+                            destination = %destination.id.destination,
+                            "the copy answered no access, and its replica reads: retried"
+                        );
+                        self.report.failures += 1;
+                        Found::Unread
+                    }
+                    (Access::Unknown, _) => Found::Unread,
+                });
             }
             Err(outcome) => {
                 tracing::warn!(
@@ -121,8 +126,11 @@ impl Run<'_> {
         }
     }
 
-    /// Reads a replica itself, as its settings: whether it can be read. A replica gone is
-    /// `missing`, and one Strait can't read `disconnected` (ENG-32).
+    /// Reads a replica itself, as its settings: whether it can be read (ENG-32). One Strait
+    /// can't read is `disconnected`. One its forge says isn't there is `missing` where the
+    /// account owns the namespace, which can't lose access to a repository there; elsewhere
+    /// a forge answers alike for a repository deleted and one the account lost, and the
+    /// replica is `disconnected`, checked each pass.
     pub(super) async fn check_access(
         &mut self,
         destination: &Destination,
@@ -140,11 +148,11 @@ impl Run<'_> {
             .await;
         Ok(match self.settle(&destination.connected, read)? {
             Ok(_) => Access::Readable,
-            Err(Outcome::NotFound) => {
+            Err(Outcome::NotFound) if destination.namespace_owner => {
                 self.lose(destination, repository, Authority::Missing)?;
                 Access::Lost
             }
-            Err(Outcome::NoAccess) => {
+            Err(Outcome::NotFound | Outcome::NoAccess) => {
                 self.lose(destination, repository, Authority::Disconnected)?;
                 Access::Lost
             }

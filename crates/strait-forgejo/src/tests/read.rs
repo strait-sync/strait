@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The destination `read` (FJ-35, FJ-36): a copy as Forgejo stores it, for read before
-//! write, and a `404` told apart from lost access by the replica (part of FJ-A8).
+//! write, and a copy's `404` told apart from lost access by the replica (part of FJ-A8).
 
 use strait_sdk::model::{IssueState, ObjectKind};
 use strait_sdk::protocol::{CopyKey, ReadCopy, ReplicaComment, ReplicaIssue};
@@ -148,7 +148,7 @@ async fn another_issue_at_the_copys_number_is_not_the_copy() {
 }
 
 #[tokio::test]
-async fn a_read_with_no_copy_is_the_replicas_settings_and_a_404_no_access() {
+async fn a_read_with_no_copy_is_the_replicas_settings_and_a_404_not_found() {
     let mut json = repository_json(17, "replicas", "widgets");
     for feature in ["has_packages", "has_wiki", "has_pull_requests"] {
         json[feature] = false.into();
@@ -191,11 +191,12 @@ async fn a_read_with_no_copy_is_the_replicas_settings_and_a_404_no_access() {
         Err(Outcome::NotFound)
     );
 
-    // Forgejo answers `404` for a deleted replica and for one the token lost alike.
+    // Forgejo answers `404` for a deleted replica and for one the token lost alike: the
+    // engine tells them apart by the account's role (ENG-32).
     let replay = Replay::new([not_found()]);
     assert_eq!(
         forgejo(&replay).read_copy(read).await,
-        Err(Outcome::NoAccess)
+        Err(Outcome::NotFound)
     );
 }
 

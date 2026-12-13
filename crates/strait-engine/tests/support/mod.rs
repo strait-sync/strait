@@ -43,7 +43,7 @@ pub struct World {
 impl World {
     /// The source forge holds the organization `acme`, whose `widgets` has two branches and
     /// two tags, and `ada`'s own repository. The destination holds the organization
-    /// `replicas`.
+    /// `replicas`, which Strait's account `strait-bot` is an owner of.
     pub async fn new() -> World {
         World::with("").await
     }
@@ -66,6 +66,7 @@ impl World {
         let destination = Forge::serve(root.join("destination"), forge_clock()).await;
         destination.organization("replicas");
         destination.user("strait-bot", DESTINATION_TOKEN);
+        destination.set_owner("replicas", "strait-bot", true);
 
         sh(
             &root,

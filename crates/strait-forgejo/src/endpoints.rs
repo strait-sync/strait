@@ -34,6 +34,8 @@ const CURRENT_USER: Template = template("GET", "/user");
 const CREATE_USER_REPOSITORY: Template = template("POST", "/user/repos");
 const USER: Template = template("GET", "/users/{username}");
 const ORGANIZATION: Template = template("GET", "/orgs/{org}");
+const ORGANIZATION_PERMISSIONS: Template =
+    template("GET", "/users/{username}/orgs/{org}/permissions");
 const CREATE_ORGANIZATION_REPOSITORY: Template = template("POST", "/orgs/{org}/repos");
 const REPOSITORY: Template = template("GET", "/repos/{owner}/{repo}");
 const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
@@ -47,11 +49,12 @@ const COMMENT: Template = template("GET", "/repos/{owner}/{repo}/issues/comments
 const EDIT_COMMENT: Template = template("PATCH", "/repos/{owner}/{repo}/issues/comments/{id}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 15] = [
+pub const ROUTES: [Template; 16] = [
     CURRENT_USER,
     CREATE_USER_REPOSITORY,
     USER,
     ORGANIZATION,
+    ORGANIZATION_PERMISSIONS,
     CREATE_ORGANIZATION_REPOSITORY,
     REPOSITORY,
     EDIT_REPOSITORY,
@@ -93,6 +96,9 @@ pub(crate) enum Route<'a> {
     User(&'a str),
     /// `GET /orgs/{org}`.
     Organization(&'a str),
+    /// `GET /users/{username}/orgs/{org}/permissions`: the account's role in an
+    /// organization (FJ-6).
+    OrganizationPermissions(&'a str, &'a str),
     /// `POST /orgs/{org}/repos`.
     CreateOrganizationRepository(&'a str),
     /// `GET /repos/{owner}/{repo}`: the access check of read before write (FJ-36).
@@ -127,6 +133,7 @@ impl Route<'_> {
             Route::CreateUserRepository => CREATE_USER_REPOSITORY,
             Route::User(_) => USER,
             Route::Organization(_) => ORGANIZATION,
+            Route::OrganizationPermissions(..) => ORGANIZATION_PERMISSIONS,
             Route::CreateOrganizationRepository(_) => CREATE_ORGANIZATION_REPOSITORY,
             Route::Repository(_) => REPOSITORY,
             Route::EditRepository(_) => EDIT_REPOSITORY,
@@ -156,6 +163,9 @@ impl Route<'_> {
             Route::CreateUserRepository => strings(&["user", "repos"]),
             Route::User(username) => strings(&["users", username]),
             Route::Organization(org) => strings(&["orgs", org]),
+            Route::OrganizationPermissions(username, org) => {
+                strings(&["users", username, "orgs", org, "permissions"])
+            }
             Route::CreateOrganizationRepository(org) => strings(&["orgs", org, "repos"]),
             Route::Repository(path) | Route::EditRepository(path) => repository(path),
             Route::CreateIssue(path) => {

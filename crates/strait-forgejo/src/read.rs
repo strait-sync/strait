@@ -4,7 +4,8 @@
 //! The destination `read`: one copy as Forgejo stores it, for read before write (FJ-35), or
 //! the replica's settings, the access check. Forgejo answers `404` both for a missing object
 //! and for a repository the token can no longer see, so a copy's `404` is `not_found` only
-//! once the replica answers (FJ-36).
+//! once the replica answers (FJ-36). The replica's own `404` is `not_found`: whether it was
+//! deleted or lost, the engine tells by the account's role in the namespace (ENG-32).
 
 use forgejo_api::structs::{Comment, Issue, Repository};
 use strait_sdk::model::ObjectKind;
@@ -99,15 +100,17 @@ async fn not_found_or_no_access(
 ) -> Outcome {
     match settings(transport, endpoints, replica).await {
         Ok(_) => Outcome::NotFound,
+        Err(Outcome::NotFound) => Outcome::NoAccess,
         Err(outcome) => outcome,
     }
 }
 
 /// The replica's settings as Forgejo stores them: features off when Actions, packages, the
 /// wiki and pull requests all are, and the website as the signpost (FJ-15). A `404` is
-/// `no_access`: Forgejo answers it for a deleted repository and for one the token lost
-/// alike, and only lost access returns by itself. Another repository at the replica's path
-/// is `not_found`: replicas are keyed by id, and one is never taken for another.
+/// `not_found`, which Forgejo answers for a deleted repository and for one the token lost
+/// alike: the engine tells them apart by the account's role (ENG-32). Another repository
+/// at the replica's path is `not_found` too: replicas are keyed by id, and one is never
+/// taken for another.
 async fn settings(
     transport: &HttpService,
     endpoints: &Endpoints,
@@ -116,7 +119,6 @@ async fn settings(
     let request = endpoints.request(&Route::Repository(&replica.path), None);
     let stored: Repository = match call(transport, request).await {
         Ok(body) => decode(body)?,
-        Err(Outcome::NotFound) => return Err(Outcome::NoAccess),
         Err(outcome) => return Err(outcome),
     };
     if stored.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {

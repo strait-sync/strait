@@ -138,6 +138,8 @@ struct ForgeState {
     down: bool,
     /// Repositories, by owner and name, whose API answers `401`: the token lost them.
     revoked: std::collections::BTreeSet<(String, String)>,
+    /// The owners of each organization, by its login and theirs.
+    owners: std::collections::BTreeSet<(String, String)>,
     requests: Vec<Recorded>,
 }
 
@@ -201,6 +203,7 @@ impl Forge {
                     on_api_request: None,
                     down: false,
                     revoked: Default::default(),
+                    owners: Default::default(),
                     requests: Vec::new(),
                 }),
             }),
@@ -270,6 +273,18 @@ impl Forge {
             .tokens
             .insert(token.to_string(), login.to_string());
         id
+    }
+
+    /// Makes the user `login` an owner of the organization `organization`, or takes it back:
+    /// a member then, with the access its repositories give it.
+    pub fn set_owner(&self, organization: &str, login: &str, owner: bool) {
+        let key = (organization.to_string(), login.to_string());
+        let mut state = self.state();
+        if owner {
+            state.owners.insert(key);
+        } else {
+            state.owners.remove(&key);
+        }
     }
 
     /// Gives the user `login` another token: both are the same account.
@@ -400,6 +415,7 @@ impl Forge {
             .route("/api/limits", get(limits))
             .route("/api/fields", get(fields))
             .route("/api/namespaces/{login}", get(namespace))
+            .route("/api/namespaces/{login}/role", get(role))
             .route(
                 "/api/namespaces/{login}/repositories",
                 get(repositories::repositories).post(repositories::create),
@@ -576,4 +592,24 @@ async fn namespace(
         Some(namespace) => Json(namespace).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+async fn role(
+    State(forge): State<Forge>,
+    Segments(login): Segments<String>,
+    headers: HeaderMap,
+) -> Response {
+    let account = match authenticated(&forge, &headers) {
+        Ok(account) => account,
+        Err(response) => return response,
+    };
+    let state = forge.state();
+    let Some(namespace) = state.namespace(&login) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let owner = match namespace.kind {
+        NamespaceKind::User => namespace.login == account.login,
+        NamespaceKind::Organization => state.owners.contains(&(login, account.login)),
+    };
+    Json(api::Role { owner }).into_response()
 }

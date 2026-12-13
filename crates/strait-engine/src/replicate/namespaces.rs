@@ -36,6 +36,7 @@ impl Run<'_> {
             Account::User(probe.account.id),
         );
         let declared = Declared {
+            namespace_owner: probe.namespace_owner == Some(true),
             size: probe.repository_size_limit,
             title: probe.title_limit.map(|limit| limit.get()),
             readable: probe
@@ -86,9 +87,11 @@ fn check_probe(
     Ok(namespace)
 }
 
-/// What a probe declares of its instance besides the namespace: on a destination, the
-/// limits of what it takes; on a source, the fields of each kind it reads (ENG-26).
+/// What a probe declares of its instance besides the namespace: on a destination, whether
+/// the account owns the namespace and the limits of what it takes; on a source, the fields
+/// of each kind it reads (ENG-26).
 pub(crate) struct Declared {
+    pub(super) namespace_owner: bool,
     pub(super) size: Option<u64>,
     pub(super) title: Option<u64>,
     readable: BTreeSet<(ObjectKind, String)>,
@@ -123,6 +126,7 @@ mod tests {
                 id,
                 node_id: None,
             }),
+            namespace_owner: None,
             repository_size_limit: None,
             title_limit: None,
             readable: Vec::new(),

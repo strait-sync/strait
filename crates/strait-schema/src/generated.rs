@@ -1022,6 +1022,9 @@ pub mod types {
         ///The namespace that answers to the configured login, of either kind; absent when none does.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub namespace: ::std::option::Option<ProbedNamespace>,
+        ///On a destination, whether the account owns the namespace: it is the personal namespace, or an Owner of the organization (FJ-6). Such an account can't lose access to a repository there, so one its forge answers `not_found` for is deleted (ENG-32). Absent when the probe read no role.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub namespace_owner: ::std::option::Option<bool>,
         ///On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004).
         #[serde(
             default,
@@ -1071,7 +1074,7 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository: ::std::option::Option<Origin>,
     }
-    ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its settings: the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36).
+    ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its settings: the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReadCopy {

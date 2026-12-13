@@ -256,6 +256,7 @@ impl Run<'_> {
                     NamespaceOf::Destination(destination.id.clone()),
                 )
                 .await?;
+            destination.namespace_owner = declared.namespace_owner;
             destination.size_limit = declared.size;
             destination.title_limit = declared.title;
             destinations.push(destination);

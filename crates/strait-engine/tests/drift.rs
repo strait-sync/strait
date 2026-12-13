@@ -357,6 +357,8 @@ async fn a_not_found_on_an_unreadable_replica_disconnects_it_until_access_return
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replica_deleted_on_the_destination_is_missing_and_never_created_again() {
+    // Strait's account owns the namespace: it can't lose access to a repository there, so
+    // one gone was deleted (ENG-32).
     let (world, issue, _) = copied().await;
     world.destination.delete("replicas", "widgets");
     world.clock.advance(SignedDuration::from_mins(1));
@@ -388,6 +390,52 @@ async fn a_replica_deleted_on_the_destination_is_missing_and_never_created_again
             .iter()
             .all(|request| !request.path.contains("widgets")),
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_gone_from_a_namespace_the_account_doesnt_own_is_disconnected() {
+    // A member with Write can lose access to a repository, and the forge answers alike for
+    // one deleted and one lost (ENG-32).
+    let (world, issue, _) = copied().await;
+    world.destination.set_owner("replicas", "strait-bot", false);
+    world.destination.delete("replicas", "widgets");
+    world.clock.advance(SignedDuration::from_mins(1));
+    world.source.edit_issue("acme", "widgets", issue, |source| {
+        source.body = Some("It breaks often.".into());
+    });
+    world.clock.advance(SignedDuration::from_mins(1));
+
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.disconnected, report.missing, report.issues_created),
+        (1, 0, 0),
+        "{report:?}"
+    );
+
+    // Checked each pass, never created again; once the account owns the namespace, the
+    // replica is known deleted.
+    let mut seen = world.destination.requests().len();
+    world.clock.advance(SignedDuration::from_hours(25));
+    world.commit_on_source("after");
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.disconnected, report.provisioned, report.refs_pushed),
+        (0, 0, 0),
+        "{report:?}"
+    );
+    let requests = destination_requests(&world, &mut seen);
+    let widgets: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path.contains("widgets"))
+        .map(|request| format!("{} {}", request.method, request.path))
+        .collect();
+    assert_eq!(widgets, ["GET /api/repositories/replicas/widgets"]);
+    assert!(world.destination.get("replicas", "widgets").is_none());
+
+    world.destination.set_owner("replicas", "strait-bot", true);
+    world.clock.advance(SignedDuration::from_mins(1));
+    let report = world.run_once().await;
+    assert_eq!((report.missing, report.provisioned), (1, 0), "{report:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

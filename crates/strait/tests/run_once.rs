@@ -501,7 +501,11 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     assert_eq!(world.forgejo_writes(), Vec::<String>::new());
     assert_eq!(
         world.forgejo_api(),
-        ["GET /user", "GET /orgs/replicas"],
+        [
+            "GET /user",
+            "GET /orgs/replicas",
+            "GET /users/strait-bot/orgs/replicas/permissions"
+        ],
         "the probe only"
     );
     let github: Vec<_> = world

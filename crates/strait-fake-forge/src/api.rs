@@ -18,6 +18,7 @@
 //! | `GET /api/limits` | the forge's [`Limits`] |
 //! | `GET /api/fields` | the [`Fields`] it serves of each object it holds |
 //! | `GET /api/namespaces/{login}` | the [`Namespace`] answering to `login`, or `404` |
+//! | `GET /api/namespaces/{login}/role` | the token's account's [`Role`] there, or `404` |
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
 //! | `GET /api/repositories/{owner}/{name}` | the [`Repository`], or `404` |
@@ -43,6 +44,13 @@ use strait_sdk::protocol::NamespaceKind;
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
 /// repository keeps none.
 pub const WEBSITE_LIMIT: usize = 64;
+
+/// An account's role in a namespace: whether it owns it, as its personal namespace or as an
+/// owner of the organization.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Role {
+    pub owner: bool,
+}
 
 /// The limits the forge enforces, or would.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

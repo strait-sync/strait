@@ -101,6 +101,10 @@ pub(crate) struct Destination {
     pub(crate) id: DestinationId,
     pub(super) namespace: Namespace,
     pub(super) protections: Protections,
+    /// Whether Strait's account owns the namespace, as its probe read it: its personal
+    /// namespace, or an organization it is an Owner of. It can't lose access to a
+    /// repository there, so a replica that answers `not_found` is deleted (ENG-32).
+    pub(crate) namespace_owner: bool,
     /// How long overwritten and rewritten tips stay on its replicas, `None` for not at all
     /// (GIT-16, GIT-17).
     pub(crate) keep_overwritten: Option<SignedDuration>,
@@ -136,6 +140,7 @@ impl Run<'_> {
             protections: destination.protections.clone(),
             keep_overwritten: destination.keep_overwritten_tips.0,
             keep_rewritten: destination.keep_rewritten_tips.0,
+            namespace_owner: false,
             size_limit: None,
             title_limit: None,
             connected: self.connect(&destination.credential)?,

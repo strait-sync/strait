@@ -286,12 +286,21 @@ impl Connector for FakeForge {
             Err(Outcome::NotFound) => None,
             Err(outcome) => return Err(outcome),
         };
+        let owner = match &found {
+            Some(found) => Some(
+                self.get::<api::Role>(self.api(["namespaces", &found.login, "role"]))
+                    .await?
+                    .owner,
+            ),
+            None => None,
+        };
         Ok(Probe {
             account: Account {
                 id: account.id,
                 login: account.login,
             },
             namespace: found,
+            namespace_owner: owner,
             repository_size_limit: limits.repository_size,
             title_limit: limits.title.and_then(std::num::NonZeroU64::new),
             readable: vec![

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The probe of a destination namespace (FJ-6): the account the token resolves to, from
-//! `GET /user`, and the namespace answering to the configured login, with its kind and id.
-//! The connector reports; the engine refuses a personal namespace the token's account
-//! isn't, a site administrator's included.
+//! `GET /user`, the namespace answering to the configured login, with its kind and id, and
+//! whether the account owns it: its own personal namespace, or an organization it is an
+//! Owner of, from `GET /users/{username}/orgs/{org}/permissions`. The connector reports;
+//! the engine refuses a personal namespace the token's account isn't, a site
+//! administrator's included.
 
-use forgejo_api::structs::{Organization, User};
+use forgejo_api::structs::{Organization, OrganizationPermissions, User};
 use strait_sdk::protocol::{Account, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace};
 use strait_sdk::transport::HttpService;
 
@@ -25,10 +27,12 @@ pub(crate) async fn probe(
         login: account.login.ok_or_else(|| missing("login"))?,
     };
     let login = namespace.login.as_str();
+    let mut owner = None;
     // An organization is a user to `/users/{username}`, so `/orgs/{org}` is asked first.
     let found = match get(Route::Organization(login)).await {
         Ok(body) => {
             let organization: Organization = decode(body)?;
+            owner = Some(is_owner(transport, endpoints, &account.login, login).await?);
             Some(ProbedNamespace {
                 kind: NamespaceKind::Organization,
                 login: organization.name.ok_or_else(|| missing("name"))?,
@@ -39,12 +43,14 @@ pub(crate) async fn probe(
         Err(Outcome::NotFound) => match get(Route::User(login)).await {
             Ok(body) => {
                 let user: User = decode(body)?;
-                Some(ProbedNamespace {
+                let user = ProbedNamespace {
                     kind: NamespaceKind::User,
                     login: user.login.ok_or_else(|| missing("login"))?,
                     id: id(user.id, "id")?,
                     node_id: None,
-                })
+                };
+                owner = Some(user.id == account.id);
+                Some(user)
             }
             Err(Outcome::NotFound) => None,
             Err(outcome) => return Err(outcome),
@@ -54,11 +60,31 @@ pub(crate) async fn probe(
     Ok(Probe {
         account,
         namespace: found,
+        namespace_owner: owner,
         repository_size_limit: None,
         title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.
         readable: Vec::new(),
     })
+}
+
+/// Whether `username` is an Owner of the organization `org`. One who isn't a member at all
+/// has its permissions refused or not found, and owns nothing there.
+async fn is_owner(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    username: &str,
+    org: &str,
+) -> Result<bool, Outcome> {
+    let request = endpoints.request(&Route::OrganizationPermissions(username, org), None);
+    match call(transport, request).await {
+        Ok(body) => {
+            let permissions: OrganizationPermissions = decode(body)?;
+            Ok(permissions.is_owner.unwrap_or(false))
+        }
+        Err(Outcome::NotFound | Outcome::Refused { .. }) => Ok(false),
+        Err(outcome) => Err(outcome),
+    }
 }
 
 /// The longest issue title Forgejo stores, in characters (`binding:"Required;MaxSize(255)"`).

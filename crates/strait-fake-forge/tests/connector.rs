@@ -106,6 +106,25 @@ async fn the_probe_reports_the_account_and_the_namespace_of_either_kind() {
 
     let probe = connector.probe(&organization("nobody")).await.unwrap();
     assert_eq!(probe.namespace, None);
+    assert_eq!(probe.namespace_owner, None);
+}
+
+#[tokio::test]
+async fn the_probe_reports_whether_the_account_owns_the_namespace() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    // Its own personal namespace, and not another's.
+    let probe = connector.probe(&organization("ada")).await.unwrap();
+    assert_eq!(probe.namespace_owner, Some(true));
+    let probe = connector.probe(&organization("strait-bot")).await.unwrap();
+    assert_eq!(probe.namespace_owner, Some(false));
+
+    // An organization, as an owner of it or not.
+    let probe = connector.probe(&organization("acme")).await.unwrap();
+    assert_eq!(probe.namespace_owner, Some(false));
+    world.forge.set_owner("acme", "ada", true);
+    let probe = connector.probe(&organization("acme")).await.unwrap();
+    assert_eq!(probe.namespace_owner, Some(true));
 }
 
 #[tokio::test]
@@ -396,7 +415,8 @@ async fn every_request_names_the_api_bucket_and_carries_the_token_the_transport_
             "GET /api/account",
             "GET /api/limits",
             "GET /api/fields",
-            "GET /api/namespaces/acme"
+            "GET /api/namespaces/acme",
+            "GET /api/namespaces/acme/role"
         ]
     );
     assert!(
