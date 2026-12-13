@@ -42,19 +42,21 @@ enum Command {
 }
 
 /// The connectors linked into this binary, all of them workspace crates (PROTO-18): the
-/// core connectors, and the example connector, which targets only a fake forge and lets
-/// `strait run --once` be tried with no network (PROTO-34).
+/// core connectors, and with the `fake-forge` feature the example connector, which targets
+/// only a fake forge (PROTO-34). Tests and CI build with it; a release doesn't.
 fn registry() -> Registry {
-    Registry::new()
+    let registry = Registry::new()
         .with(strait_github::manifest, |context| {
             Arc::new(strait_github::GitHub::new(context))
         })
         .with(strait_forgejo::manifest, |context| {
             Arc::new(strait_forgejo::Forgejo::new(context))
-        })
-        .with(strait_fake_forge::manifest, |context| {
-            Arc::new(strait_fake_forge::FakeForge::new(context))
-        })
+        });
+    #[cfg(feature = "fake-forge")]
+    let registry = registry.with(strait_fake_forge::manifest, |context| {
+        Arc::new(strait_fake_forge::FakeForge::new(context))
+    });
+    registry
 }
 
 fn main() -> ExitCode {
