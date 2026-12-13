@@ -69,14 +69,41 @@ async fn a_repository_is_flagged_by_its_newest_issue_and_its_count() {
 #[tokio::test]
 async fn an_issue_deleted_while_another_is_created_is_a_shortfall_of_one() {
     let first = detect(PAGE_1, None, &known(&[])).await;
-    // The engine knows the three, and the delta read found a fourth new to it; one was
-    // deleted in the same window, so GitHub counts three where four add up.
-    let detection = detect(PAGE_1, Some(&first.cursor), &known(&[("4242", 4)])).await;
+    let quiet = detect(PAGE_1, Some(&first.cursor), &known(&[("4242", 3)])).await;
+    assert!(quiet.changed.is_empty());
+    // One issue created and another deleted in one window: GitHub still counts three, and
+    // the new issue moved the newest stamp.
+    let swapped = PAGE_1.replace("2026-11-30T09:00:00Z", "2026-11-30T09:30:00Z");
+    let detection = detect(&swapped, Some(&quiet.cursor), &known(&[("4242", 3)])).await;
     assert_eq!(issues_changed(&detection), ["4242"]);
+    // The read found the new one, so the engine knows four where GitHub counts three: a
+    // shortfall of one, which that complete read explained.
+    let after = detect(&swapped, Some(&detection.cursor), &known(&[("4242", 4)])).await;
+    assert!(after.changed.is_empty(), "{:?}", after.changed);
+    // Against a cursor the engine never recorded, the newer issue flags it again.
+    let unexplained = detect(&swapped, Some(&first.cursor), &known(&[("4242", 4)])).await;
+    assert_eq!(issues_changed(&unexplained), ["4242"]);
 
     // A deletion alone, with no newer issue: the count alone flags it.
     let fewer = PAGE_1.replace("\"totalCount\": 3", "\"totalCount\": 2");
-    let detection = detect(&fewer, Some(&first.cursor), &known(&[("4242", 3)])).await;
+    let detection = detect(&fewer, Some(&quiet.cursor), &known(&[("4242", 3)])).await;
+    assert_eq!(issues_changed(&detection), ["4242"]);
+
+    // Once a complete read explained it, the engine recorded that cursor: the state still
+    // holds the deleted issue, and the repository isn't flagged again.
+    let after = detect(&fewer, Some(&detection.cursor), &known(&[("4242", 3)])).await;
+    assert!(after.changed.is_empty(), "{:?}", after.changed);
+    // A cursor the engine didn't record leaves it flagged.
+    let again = detect(&fewer, Some(&quiet.cursor), &known(&[("4242", 3)])).await;
+    assert_eq!(issues_changed(&again), ["4242"]);
+    // And another deletion flags it once more.
+    let fewer_still = PAGE_1.replace("\"totalCount\": 3", "\"totalCount\": 1");
+    let detection = detect(
+        &fewer_still,
+        Some(&detection.cursor),
+        &known(&[("4242", 3)]),
+    )
+    .await;
     assert_eq!(issues_changed(&detection), ["4242"]);
 }
 

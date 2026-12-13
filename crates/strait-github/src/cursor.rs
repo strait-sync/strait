@@ -28,6 +28,12 @@ struct Marks {
     /// from before issues were read has none, so every repository holding issues is read.
     #[serde(default)]
     issues: Option<Timestamp>,
+    /// The issues' `totalCount` as the last recorded sweep read it. The engine records a
+    /// cursor only once every repository it flagged was read whole, so a count this cursor
+    /// holds is one a complete read already explained: a deletion flags its repository once,
+    /// never every cycle, until deletions are reconciled (GH-13, GH-41).
+    #[serde(default)]
+    issue_count: Option<u64>,
 }
 
 impl GitHubCursor {
@@ -54,7 +60,8 @@ impl GitHubCursor {
     /// after it: a repository whose `pushedAt` moved, or that the cursor doesn't know, has
     /// its refs reported moved (GH-17); a repository whose newest issue passed the cursor's
     /// mark, or whose issue count isn't the count the engine knows, has its issues reported
-    /// changed (GH-13). Pull requests count on neither side.
+    /// changed (GH-13), unless the cursor's count, which a complete read explained, is the
+    /// sweep's. Pull requests count on neither side.
     pub(crate) fn detection(&self, swept: SweptNamespace, known: &Known) -> Detection {
         let mut next = GitHubCursor {
             version: VERSION,
@@ -69,9 +76,11 @@ impl GitHubCursor {
                 let previous = self.repositories.get(&key);
                 let refs_moved = previous.is_none_or(|marks| marks.pushed_at != swept.pushed_at);
                 let mark = previous.and_then(|marks| marks.issues);
+                let explained = previous.and_then(|marks| marks.issue_count);
                 let passed = swept.issues.stamp.is_some_and(|newest| Some(newest) > mark);
                 let count = known_count(known, &key, ObjectKind::Issue);
-                if passed || swept.issues.count != count {
+                let counted = swept.issues.count == count || Some(swept.issues.count) == explained;
+                if passed || !counted {
                     changed.push(Changed {
                         repository: key.clone(),
                         kind: ObjectKind::Issue,
@@ -82,6 +91,7 @@ impl GitHubCursor {
                     Marks {
                         pushed_at: swept.pushed_at,
                         issues: swept.issues.stamp.max(mark),
+                        issue_count: Some(swept.issues.count),
                     },
                 );
                 Swept {
