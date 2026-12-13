@@ -13,7 +13,7 @@ use strait_engine::config::Config;
 use strait_engine::pacing::Pacing;
 use strait_engine::paths::Environment;
 use strait_engine::purge::{self, Place, Selector};
-use strait_engine::{DataDir, Error, Registry};
+use strait_engine::{ConfigError, DataDir, Error, Registry};
 
 /// Usage errors exit 3 on every command (CLI-24).
 const USAGE_ERROR: u8 = 3;
@@ -142,10 +142,10 @@ fn open(
     let environment = Environment::current();
     let config_file = environment
         .config_file(cli_config)
-        .ok_or_else(|| Error::Config("no configuration file: pass --config".into()))?;
+        .ok_or(Error::Config(ConfigError::NoFile))?;
     let data_dir = environment
         .data_dir(cli_data_dir)
-        .ok_or_else(|| Error::Config("no data directory: pass --data-dir".into()))?;
+        .ok_or(Error::Config(ConfigError::NoDataDir))?;
     let config = Config::load(&config_file)?;
     let data = DataDir::open(&data_dir)?;
     Ok((config, data))
@@ -153,9 +153,7 @@ fn open(
 
 async fn run(cli: Cli) -> Result<(), Error> {
     match cli.command {
-        Command::Run { once: false } => Err(Error::Config(
-            "the daemon isn't built in this release; use `strait run --once`".into(),
-        )),
+        Command::Run { once: false } => Err(Error::Config(ConfigError::NoDaemon)),
         Command::Refs {
             command:
                 RefsCommand::Purge {

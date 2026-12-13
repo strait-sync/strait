@@ -13,7 +13,7 @@ use crate::address::AddressError;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("configuration: {0}")]
-    Config(String),
+    Config(#[from] ConfigError),
     #[error(
         "another Strait process holds the data directory's lock ({0}); one process writes a deployment's state"
     )]
@@ -228,4 +228,67 @@ impl fmt::Display for ConfiguredNamespace {
             NamespaceKind::User => write!(f, "{} (user)", self.key),
         }
     }
+}
+
+/// Why a configuration, or the command line naming it, was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("no configuration file: pass --config")]
+    NoFile,
+    #[error("no data directory: pass --data-dir")]
+    NoDataDir,
+    #[error("the daemon isn't built in this release; use `strait run --once`")]
+    NoDaemon,
+    /// The file isn't TOML, or doesn't match the configuration's shape: the message and the
+    /// line only, since TOML's own rendering quotes the line, which may hold an inline secret.
+    #[error("{}{message}", .line.map(|line| format!("line {line}: ")).unwrap_or_default())]
+    Parse {
+        line: Option<usize>,
+        message: String,
+    },
+    /// A key that breaks a rule, by its dotted path (`instances.home.budgets.core`), which
+    /// scopes it to an instance, a credential or a sync.
+    #[error("{key}: {rule}")]
+    Key { key: String, rule: Rule },
+}
+
+impl ConfigError {
+    pub(crate) fn key(key: impl Into<String>, rule: Rule) -> Self {
+        ConfigError::Key {
+            key: key.into(),
+            rule,
+        }
+    }
+}
+
+/// A rule a configuration key breaks.
+#[derive(Debug, thiserror::Error)]
+pub enum Rule {
+    #[error("no instance {0:?}")]
+    NoInstance(String),
+    #[error("set exactly one of token_file and token_env")]
+    OneTokenSource,
+    #[error("{0}")]
+    Origins(String),
+    #[error("a window takes a limit of at least 1 and a period longer than 0")]
+    BudgetWindow,
+    #[error("initial must be longer than 0, and max no shorter than initial")]
+    BackoffSchedule,
+    #[error("no credential {0:?}")]
+    NoCredential(String),
+    #[error("set exactly one of org and user")]
+    OneNamespace,
+    #[error("a user namespace on a GitLab destination isn't supported yet; use a group with org")]
+    GitLabUser,
+    #[error("the environment variable {0} isn't set")]
+    TokenEnvUnset(String),
+    #[error("the token is empty")]
+    EmptyToken,
+    /// No connector in the registry for the instance's kind.
+    #[error("no connector for the kind {0:?}")]
+    NoConnector(String),
+    #[error("a {connector} instance takes no {kind:?} credential")]
+    CredentialKind { connector: String, kind: String },
+    #[error("a {connector} instance has no bucket {bucket:?}")]
+    NoBucket { connector: String, bucket: String },
 }

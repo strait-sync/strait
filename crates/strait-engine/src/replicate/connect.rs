@@ -12,14 +12,14 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 use super::{Run, outcome_error};
-use crate::config::Protections;
+use crate::config::{Protections, origins_error};
 use crate::git::GitAuth;
 use crate::pacing::Paced;
 use crate::pacing::backoff::Failure;
 use crate::pacing::budget::Ticket;
 use crate::pacing::transport::{Credential, Transport};
 use crate::store::DestinationId;
-use crate::{Error, Operation};
+use crate::{ConfigError, Error, Operation, Rule};
 
 /// A connector started for one credential, with the credential the engine keeps.
 pub(crate) struct Connected {
@@ -130,16 +130,19 @@ impl Run<'_> {
     pub(super) fn connect(&self, credential_key: &str) -> Result<Connected, Error> {
         let (instance_id, instance, credential) = self.config.instance_of(credential_key);
         let entry = self.registry.get(&instance.kind).ok_or_else(|| {
-            Error::Config(format!(
-                "instances.{instance_id}: no connector for the kind {:?}",
-                instance.kind
+            Error::Config(ConfigError::key(
+                format!("instances.{instance_id}"),
+                Rule::NoConnector(instance.kind.clone()),
             ))
         })?;
         let manifest = (entry.manifest)();
         let kind = manifest.credential_kind(&credential.kind).ok_or_else(|| {
-            Error::Config(format!(
-                "credentials.{credential_key}: a {} instance takes no {:?} credential",
-                manifest.id, credential.kind
+            Error::Config(ConfigError::key(
+                format!("credentials.{credential_key}"),
+                Rule::CredentialKind {
+                    connector: manifest.id.clone(),
+                    kind: credential.kind.clone(),
+                },
             ))
         })?;
         if let Some(bucket) = instance
@@ -147,13 +150,18 @@ impl Run<'_> {
             .keys()
             .find(|bucket| !manifest.buckets.contains(bucket))
         {
-            return Err(Error::Config(format!(
-                "instances.{instance_id}.budgets.{bucket}: a {} instance has no bucket {bucket:?}",
-                manifest.id
+            return Err(Error::Config(ConfigError::key(
+                format!("instances.{instance_id}.budgets.{bucket}"),
+                Rule::NoBucket {
+                    connector: manifest.id.clone(),
+                    bucket: bucket.clone(),
+                },
             )));
         }
         let credential = Credential {
-            origins: instance.origins().map_err(Error::Config)?,
+            origins: instance
+                .origins()
+                .map_err(|error| origins_error(instance_id, error))?,
             secret: credential.secret(credential_key)?,
         };
         let paced = self.pacing.paced(

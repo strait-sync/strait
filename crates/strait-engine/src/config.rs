@@ -15,10 +15,10 @@ use serde::Deserialize;
 use strait_sdk::protocol::{Namespace, NamespaceKind};
 use url::Url;
 
-use crate::Error;
 use crate::pacing::backoff::Schedule;
 use crate::pacing::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
 use crate::secret::Secret;
+use crate::{ConfigError, Error, Rule};
 
 /// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).
 const GITLAB: &str = "gitlab";
@@ -298,36 +298,37 @@ impl Config {
     fn validate(&self) -> Result<(), Error> {
         for (key, credential) in &self.credentials {
             if !self.instances.contains_key(&credential.instance) {
-                return Err(Error::Config(format!(
-                    "credentials.{key}: no instance {:?}",
-                    credential.instance
+                return Err(Error::Config(ConfigError::key(
+                    format!("credentials.{key}"),
+                    Rule::NoInstance(credential.instance.clone()),
                 )));
             }
             if credential.token_file.is_some() == credential.token_env.is_some() {
-                return Err(Error::Config(format!(
-                    "credentials.{key}: set exactly one of token_file and token_env"
+                return Err(Error::Config(ConfigError::key(
+                    format!("credentials.{key}"),
+                    Rule::OneTokenSource,
                 )));
             }
         }
         for (key, instance) in &self.instances {
             instance
                 .origins()
-                .map_err(|error| Error::Config(format!("instances.{key}.origins: {error}")))?;
+                .map_err(|error| origins_error(key, error))?;
             for (bucket, keys) in &instance.budgets {
                 for window in keys.windows.iter().flatten() {
                     if window.limit == 0 || window.period <= SignedDuration::ZERO {
-                        return Err(Error::Config(format!(
-                            "instances.{key}.budgets.{bucket}: a window takes a limit of at \
-                             least 1 and a period longer than 0"
+                        return Err(Error::Config(ConfigError::key(
+                            format!("instances.{key}.budgets.{bucket}"),
+                            Rule::BudgetWindow,
                         )));
                     }
                 }
             }
             let schedule = instance.backoff();
             if schedule.initial <= SignedDuration::ZERO || schedule.max < schedule.initial {
-                return Err(Error::Config(format!(
-                    "instances.{key}.backoff: initial must be longer than 0, and max no \
-                     shorter than initial"
+                return Err(Error::Config(ConfigError::key(
+                    format!("instances.{key}.backoff"),
+                    Rule::BackoffSchedule,
                 )));
             }
         }
@@ -343,8 +344,9 @@ impl Config {
                 );
             for (path, credential) in credentials {
                 if !self.credentials.contains_key(credential) {
-                    return Err(Error::Config(format!(
-                        "{path}: no credential {credential:?}"
+                    return Err(Error::Config(ConfigError::key(
+                        path,
+                        Rule::NoCredential(credential.clone()),
                     )));
                 }
             }
@@ -362,17 +364,15 @@ impl Config {
             }));
             for (path, org, user) in namespaces {
                 if namespace(org, user).is_none() {
-                    return Err(Error::Config(format!(
-                        "{path}: set exactly one of org and user"
-                    )));
+                    return Err(Error::Config(ConfigError::key(path, Rule::OneNamespace)));
                 }
             }
             for (name, destination) in &sync.destinations {
                 let (_, instance, _) = self.instance_of(&destination.credential);
                 if instance.kind == GITLAB && destination.user.is_some() {
-                    return Err(Error::Config(format!(
-                        "syncs.{key}.destinations.{name}: a user namespace on a GitLab \
-                         destination isn't supported yet; use a group with org"
+                    return Err(Error::Config(ConfigError::key(
+                        format!("syncs.{key}.destinations.{name}"),
+                        Rule::GitLabUser,
                     )));
                 }
             }
@@ -401,10 +401,18 @@ fn parse_error(text: &str, error: &toml::de::Error) -> Error {
             .count()
             + 1
     });
-    Error::Config(match line {
-        Some(line) => format!("line {line}: {}", error.message()),
-        None => error.message().to_string(),
+    Error::Config(ConfigError::Parse {
+        line,
+        message: error.message().to_string(),
     })
+}
+
+/// An instance's `origins` that don't parse, by the key that names them.
+pub(crate) fn origins_error(instance: &str, error: String) -> Error {
+    Error::Config(ConfigError::key(
+        format!("instances.{instance}.origins"),
+        Rule::Origins(error),
+    ))
 }
 
 impl Instance {
@@ -516,16 +524,18 @@ impl Credential {
                 "credentials.{key}: reading its token_file"
             )))?,
             (None, Some(name)) => std::env::var(name).map_err(|_| {
-                Error::Config(format!(
-                    "credentials.{key}: the environment variable {name} isn't set"
+                Error::Config(ConfigError::key(
+                    format!("credentials.{key}"),
+                    Rule::TokenEnvUnset(name.clone()),
                 ))
             })?,
             _ => unreachable!("validated: exactly one of token_file and token_env"),
         };
         let value = value.trim_end_matches(['\r', '\n']);
         if value.is_empty() {
-            return Err(Error::Config(format!(
-                "credentials.{key}: the token is empty"
+            return Err(Error::Config(ConfigError::key(
+                format!("credentials.{key}"),
+                Rule::EmptyToken,
             )));
         }
         Ok(Secret::new(value))
