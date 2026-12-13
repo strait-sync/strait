@@ -70,7 +70,11 @@ impl Run<'_> {
         read: &IssuesRead,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
-        let Some(replica) = self.store.replica(repository, &destination.id)? else {
+        let Some(replica) = self
+            .store
+            .replica(repository, &destination.id)?
+            .filter(|replica| replica.authority.writes())
+        else {
             return Ok(false);
         };
         let queue = self.store.queue(
@@ -141,7 +145,9 @@ impl Run<'_> {
                     destination,
                     CopyWrite {
                         origin: &comment.origin,
+                        repository,
                         replica: &replica,
+                        number: None,
                         copy,
                         parent: Some(&issue_copy.key),
                         rendered: &object,
@@ -167,6 +173,7 @@ impl Run<'_> {
                     }
                     complete = false;
                 }
+                Wrote::ReplicaLost => return Ok(false),
             }
         }
         Ok(complete)

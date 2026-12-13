@@ -15,6 +15,7 @@
 mod comments;
 mod connect;
 mod copies;
+mod drift;
 mod issues;
 mod namespaces;
 pub(crate) mod repositories;
@@ -54,8 +55,16 @@ pub struct Report {
     pub refs_pushed: usize,
     pub refs_deleted: usize,
     pub refs_refused: usize,
-    /// Refs whose drift on a replica was corrected, each logged in the sync log (GIT-13).
+    /// Refs and copies whose drift on a replica was corrected, a deleted copy created again
+    /// included, each logged in the sync log (GIT-13, ENG-31, ENG-32).
     pub corrections: usize,
+    /// Issue numbers found taken on a destination by an object Strait didn't write, each
+    /// logged: the copy took the next free number (ENG-33).
+    pub native_found: usize,
+    /// Replicas that went `disconnected`, Strait unable to read them, or `missing`, deleted
+    /// on their destination (ENG-32).
+    pub disconnected: usize,
+    pub missing: usize,
     /// Kept tips pruned so that a replica stays within its destination's size limit
     /// (GIT-18).
     pub tips_pruned: usize,
@@ -319,6 +328,21 @@ impl Run<'_> {
         // landed.
         for destination in &destinations {
             for swept in &detection.repositories {
+                // A replica Strait lost is written to only once it is readable again, and
+                // a deleted one never by itself (ENG-32).
+                match self.writable(destination, &swept.repository.origin).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        tracing::warn!(
+                            repository = %swept.repository.origin.key,
+                            destination = %destination.id.destination,
+                            "the replica's access wasn't checked: {error}"
+                        );
+                        self.report.failures += 1;
+                        continue;
+                    }
+                }
                 let mut done = true;
                 if let Err(error) = self.drain_repository(&source, destination, swept).await {
                     tracing::warn!(

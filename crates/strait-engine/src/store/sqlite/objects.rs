@@ -167,7 +167,7 @@ impl ObjectStore for Sqlite {
     ) -> Result<Vec<Queued>> {
         let mut statement = self.connection.prepare(
             "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
-                    c.written_fingerprint, o.parent
+                    c.written_fingerprint, o.parent, c.field_mask
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?4 AND c.destination = ?5
@@ -205,6 +205,7 @@ impl ObjectStore for Sqlite {
                                     number: row.get::<_, Option<i64>>(4)?.map(count),
                                 },
                                 written_fingerprint: row.get(5)?,
+                                field_mask: mask(row.get(7)?),
                             }),
                             None => None,
                         },
@@ -217,7 +218,7 @@ impl ObjectStore for Sqlite {
     fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>> {
         self.connection
             .query_row(
-                "SELECT copy_key, copy_number, written_fingerprint FROM copies
+                "SELECT copy_key, copy_number, written_fingerprint, field_mask FROM copies
                  WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4
                    AND destination = ?5",
                 params![
@@ -234,10 +235,50 @@ impl ObjectStore for Sqlite {
                             number: row.get::<_, Option<i64>>(1)?.map(count),
                         },
                         written_fingerprint: row.get(2)?,
+                        field_mask: mask(row.get(3)?),
                     })
                 },
             )
             .optional()
+    }
+
+    fn number_held(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+        number: u64,
+    ) -> Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM objects o JOIN copies c
+                   ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
+                 WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'issue'
+                   AND c.sync = ?3 AND c.destination = ?4 AND c.copy_number = ?5)",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                stored(number)
+            ],
+            |row| row.get(0),
+        )
+    }
+
+    fn forget_comment_copies(&mut self, issue: &Origin, destination: &DestinationId) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM copies
+             WHERE sync = ?3 AND destination = ?4 AND kind = 'comment' AND instance = ?1
+               AND key IN (SELECT key FROM objects
+                           WHERE instance = ?1 AND kind = 'comment' AND parent = ?2)",
+            params![
+                issue.instance,
+                issue.key,
+                destination.sync,
+                destination.destination
+            ],
+        )?;
+        Ok(())
     }
 
     fn record_copy(
@@ -299,6 +340,16 @@ impl ObjectStore for Sqlite {
             })
             .collect()
     }
+}
+
+/// A field mask as the state stores it, comma-separated.
+fn mask(stored: Option<String>) -> Vec<String> {
+    stored
+        .iter()
+        .flat_map(|fields| fields.split(','))
+        .filter(|field| !field.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The objects crediting an Actor, through the Actor-id index (ST-A2).
@@ -431,6 +482,7 @@ mod tests {
             Some(RecordedCopy {
                 key: copy.clone(),
                 written_fingerprint: Some("w3".into()),
+                field_mask: vec!["title".into(), "body".into(), "state".into()],
             })
         );
         record(&mut store, "900003", 3, "f3", &[(&ada, "author")]);
@@ -553,8 +605,84 @@ mod tests {
             Some(RecordedCopy {
                 key: copy,
                 written_fingerprint: None,
+                field_mask: vec!["title".into()],
             })
         );
+    }
+
+    #[test]
+    fn a_number_is_held_by_an_issue_copy_and_a_recreated_issue_forgets_its_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        record(&mut store, "900003", 3, "f3", &[]);
+        let comment = Origin {
+            instance: "github".into(),
+            kind: ObjectKind::Comment,
+            key: "77".into(),
+        };
+        let (issue_origin, repository) = (issue("900003"), repository());
+        store
+            .record_object(
+                &ObjectRecord {
+                    origin: &comment,
+                    repository: &repository,
+                    number: 3,
+                    parent: Some(&issue_origin),
+                    created_at: Some(Timestamp::UNIX_EPOCH),
+                    fingerprint: "c",
+                    actors: Vec::new(),
+                },
+                Timestamp::UNIX_EPOCH,
+            )
+            .unwrap();
+        let replica = ReplicaKey {
+            key: "17".into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "widgets".into(),
+            },
+        };
+        let mut record_copy = |origin: &Origin, key: &str, number| {
+            store
+                .record_copy(
+                    origin,
+                    &destination(),
+                    &CopyRecord {
+                        instance: "home",
+                        replica: &replica,
+                        copy: &CopyKey {
+                            key: key.into(),
+                            number,
+                        },
+                        written_fingerprint: Some("w"),
+                        field_mask: "body".into(),
+                        source_fingerprint: "c",
+                        rendering_version: 1,
+                    },
+                )
+                .unwrap();
+        };
+        record_copy(&issue_origin, "301", Some(4));
+        record_copy(&comment, "1300", None);
+
+        assert!(store.number_held(&repository, &destination(), 4).unwrap());
+        assert!(!store.number_held(&repository, &destination(), 3).unwrap());
+        let elsewhere = DestinationId {
+            sync: "main".into(),
+            destination: "elsewhere".into(),
+        };
+        assert!(!store.number_held(&repository, &elsewhere, 4).unwrap());
+
+        store
+            .forget_comment_copies(&issue_origin, &destination())
+            .unwrap();
+        assert_eq!(store.copy(&comment, &destination()).unwrap(), None);
+        assert!(store.copy(&issue_origin, &destination()).unwrap().is_some());
+        let queued = store
+            .queue(&repository, ObjectKind::Comment, &destination(), 1)
+            .unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].copy, None);
     }
 
     #[test]
