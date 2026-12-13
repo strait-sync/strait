@@ -401,6 +401,16 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             ),
             _ => status(StatusCode::NOT_FOUND),
         },
+        // Strait's account is an Owner of every organization here.
+        (&Method::GET, ["api", "v1", "users", _, "orgs", org, "permissions"]) => {
+            match mock.owner(org) {
+                Some(found) if found.kind == "Organization" => json(
+                    StatusCode::OK,
+                    serde_json::json!({ "is_owner": true, "can_create_repository": true }),
+                ),
+                _ => status(StatusCode::NOT_FOUND),
+            }
+        }
         // An organization is a user here too, as on Forgejo.
         (&Method::GET, ["api", "v1", "users", login]) => match mock.owner(login) {
             Some(found) => json(

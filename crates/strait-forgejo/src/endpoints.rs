@@ -34,7 +34,10 @@ const CURRENT_USER: Template = template("GET", "/user");
 const CREATE_USER_REPOSITORY: Template = template("POST", "/user/repos");
 const USER: Template = template("GET", "/users/{username}");
 const ORGANIZATION: Template = template("GET", "/orgs/{org}");
+const ORGANIZATION_PERMISSIONS: Template =
+    template("GET", "/users/{username}/orgs/{org}/permissions");
 const CREATE_ORGANIZATION_REPOSITORY: Template = template("POST", "/orgs/{org}/repos");
+const REPOSITORY: Template = template("GET", "/repos/{owner}/{repo}");
 const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
 const CREATE_ISSUE: Template = template("POST", "/repos/{owner}/{repo}/issues");
 const ISSUE: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}");
@@ -46,12 +49,14 @@ const COMMENT: Template = template("GET", "/repos/{owner}/{repo}/issues/comments
 const EDIT_COMMENT: Template = template("PATCH", "/repos/{owner}/{repo}/issues/comments/{id}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 14] = [
+pub const ROUTES: [Template; 16] = [
     CURRENT_USER,
     CREATE_USER_REPOSITORY,
     USER,
     ORGANIZATION,
+    ORGANIZATION_PERMISSIONS,
     CREATE_ORGANIZATION_REPOSITORY,
+    REPOSITORY,
     EDIT_REPOSITORY,
     CREATE_ISSUE,
     ISSUE,
@@ -91,13 +96,19 @@ pub(crate) enum Route<'a> {
     User(&'a str),
     /// `GET /orgs/{org}`.
     Organization(&'a str),
+    /// `GET /users/{username}/orgs/{org}/permissions`: the account's role in an
+    /// organization (FJ-6).
+    OrganizationPermissions(&'a str, &'a str),
     /// `POST /orgs/{org}/repos`.
     CreateOrganizationRepository(&'a str),
+    /// `GET /repos/{owner}/{repo}`: the access check of read before write (FJ-36).
+    Repository(&'a RepositoryPath),
     /// `PATCH /repos/{owner}/{repo}`.
     EditRepository(&'a RepositoryPath),
     /// `POST /repos/{owner}/{repo}/issues`.
     CreateIssue(&'a RepositoryPath),
-    /// `GET /repos/{owner}/{repo}/issues/{index}`: the re-read after a write (FJ-35).
+    /// `GET /repos/{owner}/{repo}/issues/{index}`: the read before a write and the re-read
+    /// after it (FJ-35).
     Issue(&'a RepositoryPath, u64),
     /// `PATCH /repos/{owner}/{repo}/issues/{index}`.
     EditIssue(&'a RepositoryPath, u64),
@@ -108,7 +119,8 @@ pub(crate) enum Route<'a> {
     UnlockIssue(&'a RepositoryPath, u64),
     /// `POST /repos/{owner}/{repo}/issues/{index}/comments`: by Strait's account (FJ-24).
     CreateComment(&'a RepositoryPath, u64),
-    /// `GET /repos/{owner}/{repo}/issues/comments/{id}`: the re-read after a write (FJ-35).
+    /// `GET /repos/{owner}/{repo}/issues/comments/{id}`: the read before a write and the
+    /// re-read after it (FJ-35).
     Comment(&'a RepositoryPath, u64),
     /// `PATCH /repos/{owner}/{repo}/issues/comments/{id}`.
     EditComment(&'a RepositoryPath, u64),
@@ -121,7 +133,9 @@ impl Route<'_> {
             Route::CreateUserRepository => CREATE_USER_REPOSITORY,
             Route::User(_) => USER,
             Route::Organization(_) => ORGANIZATION,
+            Route::OrganizationPermissions(..) => ORGANIZATION_PERMISSIONS,
             Route::CreateOrganizationRepository(_) => CREATE_ORGANIZATION_REPOSITORY,
+            Route::Repository(_) => REPOSITORY,
             Route::EditRepository(_) => EDIT_REPOSITORY,
             Route::CreateIssue(_) => CREATE_ISSUE,
             Route::Issue(..) => ISSUE,
@@ -149,8 +163,11 @@ impl Route<'_> {
             Route::CreateUserRepository => strings(&["user", "repos"]),
             Route::User(username) => strings(&["users", username]),
             Route::Organization(org) => strings(&["orgs", org]),
+            Route::OrganizationPermissions(username, org) => {
+                strings(&["users", username, "orgs", org, "permissions"])
+            }
             Route::CreateOrganizationRepository(org) => strings(&["orgs", org, "repos"]),
-            Route::EditRepository(path) => repository(path),
+            Route::Repository(path) | Route::EditRepository(path) => repository(path),
             Route::CreateIssue(path) => {
                 let mut segments = repository(path);
                 segments.push("issues".into());

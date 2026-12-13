@@ -2537,6 +2537,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "serde",
+ "serde_json",
  "strait-fake-forge",
  "strait-forgejo",
  "strait-github",

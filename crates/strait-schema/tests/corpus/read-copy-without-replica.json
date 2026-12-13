@@ -1,0 +1,12 @@
+{
+  "type": "ReadCopy",
+  "about": "a destination read names the replica its copy is in",
+  "value": {
+    "kind": "comment",
+    "copy": {
+      "key": "1300001"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

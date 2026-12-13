@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use strait_sdk::fingerprint;
-use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Snapshot};
+use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
     Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Parse, Read, ReplicaIssue,
     ReplicaObject, Swept,
@@ -243,7 +243,11 @@ impl Run<'_> {
         read: &IssuesRead,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
-        let Some(replica) = self.store.replica(repository, &destination.id)? else {
+        let Some(replica) = self
+            .store
+            .replica(repository, &destination.id)?
+            .filter(|replica| replica.authority.writes())
+        else {
             return Ok(false);
         };
         let queue = self.store.queue(
@@ -270,7 +274,7 @@ impl Run<'_> {
                     // Gone before any copy: a stub takes its number, and the creates after
                     // it go on (ENG-92).
                     let stub = self
-                        .write_stub(destination, &replica, &queued, &mut complete)
+                        .write_stub(destination, repository, &replica, &queued, &mut complete)
                         .await?;
                     creating &= stub;
                     continue;
@@ -288,7 +292,9 @@ impl Run<'_> {
                     destination,
                     CopyWrite {
                         origin: &issue.origin,
+                        repository,
                         replica: &replica,
+                        number: Some(issue.number),
                         copy,
                         parent: None,
                         rendered: &object,
@@ -310,6 +316,7 @@ impl Run<'_> {
                     creating &= copy.is_some();
                     complete = false;
                 }
+                Wrote::ReplicaLost => return Ok(false),
             }
         }
         Ok(complete)
@@ -322,6 +329,7 @@ impl Run<'_> {
     async fn write_stub(
         &mut self,
         destination: &Destination,
+        repository: &Origin,
         replica: &Replica,
         queued: &Queued,
         complete: &mut bool,
@@ -333,7 +341,9 @@ impl Run<'_> {
                 destination,
                 CopyWrite {
                     origin: &queued.origin,
+                    repository,
                     replica,
+                    number: Some(queued.number),
                     copy: None,
                     parent: None,
                     rendered: &stub,
@@ -354,7 +364,7 @@ impl Run<'_> {
                 *complete = false;
                 true
             }
-            Wrote::Failed => {
+            Wrote::Failed | Wrote::ReplicaLost => {
                 *complete = false;
                 false
             }

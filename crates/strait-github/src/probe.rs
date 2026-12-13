@@ -71,6 +71,8 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
     Ok(Probe {
         account,
         namespace,
+        // A source writes nothing: no role is read.
+        namespace_owner: None,
         repository_size_limit: None,
         title_limit: None,
         readable: vec![

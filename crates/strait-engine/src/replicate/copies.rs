@@ -1,25 +1,31 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Writing one object's copy inside a replica, whatever its kind, and recording it from the
-//! write's re-read (ST-7, FJ-35, ENG-83).
+//! Writing one object's copy inside a replica, whatever its kind: read before an update and
+//! compared with what Strait last wrote (ENG-29 to ENG-32), then recorded from the write's
+//! re-read (ST-7, FJ-35, ENG-83).
 
 use serde::Serialize;
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::Origin;
+use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{Action, CopyKey, Outcome, ReplicaObject, WriteItem};
 
+use super::drift::Found;
 use super::{Destination, Run, outcome_error, write_one};
 use crate::render::RENDERING_VERSION;
 use crate::store::{CopyRecord, ObjectStore, RecordedCopy, Replica};
-use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
 /// One copy to bring up to date.
 pub(super) struct CopyWrite<'a, T> {
     /// The source object the copy replicates.
     pub(super) origin: &'a Origin,
+    /// The source repository it belongs to, and its replica.
+    pub(super) repository: &'a Origin,
     pub(super) replica: &'a Replica,
+    /// For an issue, the number the source gives it: a first create checks that no native
+    /// object took a number on the destination before it (ENG-33).
+    pub(super) number: Option<u64>,
     /// The copy the state records, if any: an update writes to it.
     pub(super) copy: Option<&'a RecordedCopy>,
     /// For a create inside another object's copy, that copy: a comment's issue.
@@ -55,11 +61,17 @@ pub(super) enum Wrote {
     Unfinished { created: bool },
     /// The destination refused it or couldn't be reached: nothing recorded.
     Failed,
+    /// Its replica can't be read or is gone, and is `disconnected` or `missing` now: nothing
+    /// more is written to it (ENG-32).
+    ReplicaLost,
 }
 
 impl Run<'_> {
-    /// Writes one copy if its rendering isn't what Strait last wrote, and records it. A
-    /// failure is logged and counted, and the caller decides what waits behind it.
+    /// Writes one copy if its rendering isn't what Strait last wrote, and records it. An
+    /// update is read first: a copy found as rendered is only recorded, drift is logged
+    /// before it is overwritten, and a copy deleted on the destination is created again
+    /// (ENG-29 to ENG-32). A failure is logged and counted, and the caller decides what
+    /// waits behind it.
     pub(super) async fn write_copy<T: Serialize + Clone>(
         &mut self,
         destination: &Destination,
@@ -68,9 +80,10 @@ impl Run<'_> {
         let expected = FieldMask::new(write.mask).fingerprint(write.rendered);
         if let Some(copy) = write.copy
             && copy.written_fingerprint.as_deref() == Some(expected.as_str())
+            && copy.field_mask == write.mask
         {
-            // Nothing else wrote since, as far as the state knows. Read before write is #23
-            // (ENG-29).
+            // Nothing to update: the rendering is what Strait last wrote, over the same
+            // fields.
             self.store.record_copy(
                 write.origin,
                 &destination.id,
@@ -78,7 +91,48 @@ impl Run<'_> {
             )?;
             return Ok(Wrote::Unchanged);
         }
-        let created = write.copy.is_none();
+        let mut copy = write.copy;
+        let mut recreated = false;
+        // The highest issue number a copy holds in the replica, before a first create.
+        let highest = match (copy, write.number) {
+            (None, Some(_)) => Some(
+                self.store
+                    .highest_number(write.repository, &destination.id)?
+                    .unwrap_or(0),
+            ),
+            _ => None,
+        };
+        if let Some(recorded) = copy {
+            match self
+                .read_before_write(destination, &write, recorded)
+                .await?
+            {
+                Found::AsRendered { fingerprint } => {
+                    self.store.record_copy(
+                        write.origin,
+                        &destination.id,
+                        &record(destination, &write, &recorded.key, Some(&fingerprint)),
+                    )?;
+                    return Ok(Wrote::Unchanged);
+                }
+                Found::AsWritten => {}
+                Found::Drifted(overwritten) => self.log_correction(
+                    destination,
+                    write.origin,
+                    &recorded.key,
+                    Some(overwritten),
+                    &expected,
+                )?,
+                Found::Deleted => {
+                    self.log_correction(destination, write.origin, &recorded.key, None, &expected)?;
+                    copy = None;
+                    recreated = true;
+                }
+                Found::ReplicaLost => return Ok(Wrote::ReplicaLost),
+                Found::Unread => return Ok(Wrote::Failed),
+            }
+        }
+        let created = copy.is_none();
         let item = WriteItem {
             action: if created {
                 Action::Create
@@ -86,7 +140,7 @@ impl Run<'_> {
                 Action::Update
             },
             replica: Some(write.replica.key.clone()),
-            copy: write.copy.map(|copy| copy.key.clone()),
+            copy: copy.map(|copy| copy.key.clone()),
             parent: if created { write.parent.cloned() } else { None },
             object: (write.object)(write.rendered.clone()),
             mask: write.mask.to_vec(),
@@ -151,13 +205,17 @@ impl Run<'_> {
                 written_fingerprint.as_deref(),
             ),
         )?;
+        if recreated && kind == ObjectKind::Issue {
+            // Its comments went with it: they are created again under the new copy.
+            self.store
+                .forget_comment_copies(write.origin, &destination.id)?;
+        }
+        if let Some(highest) = highest {
+            self.report_native_numbers(destination, write.origin, highest, written_copy)?;
+        }
         let mut degraded = written.degraded.clone();
         degraded.extend(write.degraded);
-        let copy = CopyOf {
-            sync: destination.id.sync.clone(),
-            destination: destination.id.destination.clone(),
-            key: written_copy.key.clone(),
-        };
+        let copy = destination.copy_of(&written_copy.key);
         self.log_degraded(write.origin, destination, copy, &degraded)?;
         Ok(if unfinished {
             Wrote::Unfinished { created }

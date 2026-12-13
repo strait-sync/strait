@@ -1,0 +1,20 @@
+{
+  "type": "ReadCopy",
+  "about": "a destination read of an issue's copy, for read before write",
+  "value": {
+    "kind": "issue",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "901",
+      "number": 3
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

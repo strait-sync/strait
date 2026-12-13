@@ -19,6 +19,7 @@ use crate::pacing::backoff::Failure;
 use crate::pacing::budget::Ticket;
 use crate::pacing::transport::{Credential, Transport};
 use crate::store::DestinationId;
+use crate::sync_log::CopyOf;
 use crate::{ConfigError, ConfigRule, ConnectorOperation, Error};
 
 /// A connector started for one credential, with the credential the engine keeps.
@@ -100,6 +101,10 @@ pub(crate) struct Destination {
     pub(crate) id: DestinationId,
     pub(super) namespace: Namespace,
     pub(super) protections: Protections,
+    /// Whether Strait's account owns the namespace, as its probe read it: its personal
+    /// namespace, or an organization it is an Owner of. It can't lose access to a
+    /// repository there, so a replica that answers `not_found` is deleted (ENG-32).
+    pub(crate) namespace_owner: bool,
     /// How long overwritten and rewritten tips stay on its replicas, `None` for not at all
     /// (GIT-16, GIT-17).
     pub(crate) keep_overwritten: Option<SignedDuration>,
@@ -109,6 +114,17 @@ pub(crate) struct Destination {
     /// The longest title it takes, in characters, as its probe read it (FJ-21).
     pub(crate) title_limit: Option<u64>,
     pub(crate) connected: Connected,
+}
+
+impl Destination {
+    /// The copy with destination key `key` on this destination, as a sync-log entry names it.
+    pub(crate) fn copy_of(&self, key: &str) -> CopyOf {
+        CopyOf {
+            sync: self.id.sync.clone(),
+            destination: self.id.destination.clone(),
+            key: key.to_string(),
+        }
+    }
 }
 
 impl Run<'_> {
@@ -124,6 +140,7 @@ impl Run<'_> {
             protections: destination.protections.clone(),
             keep_overwritten: destination.keep_overwritten_tips.0,
             keep_rewritten: destination.keep_rewritten_tips.0,
+            namespace_owner: false,
             size_limit: None,
             title_limit: None,
             connected: self.connect(&destination.credential)?,

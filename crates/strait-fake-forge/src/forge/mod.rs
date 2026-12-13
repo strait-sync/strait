@@ -23,7 +23,7 @@ use axum::extract::{Path as Segments, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, put};
+use axum::routing::{get, put};
 use base64::Engine as _;
 use bytes::Bytes;
 use jiff::Timestamp;
@@ -69,6 +69,8 @@ pub enum Answer {
     RateLimited { retry_after: u64 },
     /// A `5xx` status.
     Unavailable(u16),
+    /// `404 Not Found`, as Forgejo answers for an object in a repository the token lost.
+    NotFound,
     /// Never answered, nor served: stands for a client that stopped, a crash, before the
     /// forge did anything with the request.
     Hang,
@@ -134,6 +136,10 @@ struct ForgeState {
     on_api_request: Option<Hook>,
     /// Every request answers `503`, API and Git alike.
     down: bool,
+    /// Repositories, by owner and name, whose API answers `401`: the token lost them.
+    revoked: std::collections::BTreeSet<(String, String)>,
+    /// The owners of each organization, by its login and theirs.
+    owners: std::collections::BTreeSet<(String, String)>,
     requests: Vec<Recorded>,
 }
 
@@ -196,6 +202,8 @@ impl Forge {
                     answers: Default::default(),
                     on_api_request: None,
                     down: false,
+                    revoked: Default::default(),
+                    owners: Default::default(),
                     requests: Vec::new(),
                 }),
             }),
@@ -267,6 +275,18 @@ impl Forge {
         id
     }
 
+    /// Makes the user `login` an owner of the organization `organization`, or takes it back:
+    /// a member then, with the access its repositories give it.
+    pub fn set_owner(&self, organization: &str, login: &str, owner: bool) {
+        let key = (organization.to_string(), login.to_string());
+        let mut state = self.state();
+        if owner {
+            state.owners.insert(key);
+        } else {
+            state.owners.remove(&key);
+        }
+    }
+
     /// Gives the user `login` another token: both are the same account.
     pub fn token(&self, login: &str, token: &str) {
         let mut state = self.state();
@@ -330,6 +350,35 @@ impl Forge {
         self.state().fields.issue.retain(|served| served != field);
     }
 
+    /// Takes the token's access to `owner/name` away, or gives it back: its API answers
+    /// `401` meanwhile. Unlike Forgejo, the fake forge tells lost access from a missing
+    /// object, so its connector reports `no_access` without checking anything.
+    pub fn set_access(&self, owner: &str, name: &str, access: bool) {
+        let key = (owner.to_string(), name.to_string());
+        let mut state = self.state();
+        if access {
+            state.revoked.remove(&key);
+        } else {
+            state.revoked.insert(key);
+        }
+    }
+
+    /// Whether an API path is under a repository whose access was taken away.
+    fn revoked(&self, path: &str) -> bool {
+        let mut segments = path.trim_start_matches('/').split('/');
+        let (Some("api"), Some("repositories"), Some(owner), Some(name)) = (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) else {
+            return false;
+        };
+        self.state()
+            .revoked
+            .contains(&(owner.to_string(), name.to_string()))
+    }
+
     /// The time on the forge's clock, which dates the repositories it creates and the
     /// pushes it receives.
     fn now(&self) -> Timestamp {
@@ -366,13 +415,14 @@ impl Forge {
             .route("/api/limits", get(limits))
             .route("/api/fields", get(fields))
             .route("/api/namespaces/{login}", get(namespace))
+            .route("/api/namespaces/{login}/role", get(role))
             .route(
                 "/api/namespaces/{login}/repositories",
                 get(repositories::repositories).post(repositories::create),
             )
             .route(
                 "/api/repositories/{owner}/{name}",
-                patch(repositories::edit),
+                get(repositories::get_repository).patch(repositories::edit),
             )
             .route(
                 "/api/repositories/{owner}/{name}/issues",
@@ -468,7 +518,9 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
             None
         }
     };
+    let revoked = api && forge.revoked(request.uri().path());
     let mut response = match answer {
+        None | Some(Answer::Serve) if revoked => unauthorized(),
         None | Some(Answer::Serve) => next.run(request).await,
         Some(Answer::Hang) => std::future::pending().await,
         Some(Answer::RateLimited { retry_after }) => (
@@ -476,6 +528,7 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
             [(http::header::RETRY_AFTER, retry_after.to_string())],
         )
             .into_response(),
+        Some(Answer::NotFound) => StatusCode::NOT_FOUND.into_response(),
         Some(Answer::Unavailable(status)) => StatusCode::from_u16(status)
             .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
             .into_response(),
@@ -539,4 +592,24 @@ async fn namespace(
         Some(namespace) => Json(namespace).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+async fn role(
+    State(forge): State<Forge>,
+    Segments(login): Segments<String>,
+    headers: HeaderMap,
+) -> Response {
+    let account = match authenticated(&forge, &headers) {
+        Ok(account) => account,
+        Err(response) => return response,
+    };
+    let state = forge.state();
+    let Some(namespace) = state.namespace(&login) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let owner = match namespace.kind {
+        NamespaceKind::User => namespace.login == account.login,
+        NamespaceKind::Organization => state.owners.contains(&(login, account.login)),
+    };
+    Json(api::Role { owner }).into_response()
 }

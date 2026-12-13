@@ -47,6 +47,9 @@ pub(crate) struct Queued {
 pub(crate) struct RecordedCopy {
     pub(crate) key: CopyKey,
     pub(crate) written_fingerprint: Option<String>,
+    /// The fields the written fingerprint covers: what a read before write compares
+    /// (ENG-29).
+    pub(crate) field_mask: Vec<String>,
 }
 
 /// A copy to record, after a write or a check that found it as Strait renders it.
@@ -97,6 +100,19 @@ pub(crate) trait ObjectStore {
     ) -> Result<Vec<Queued>>;
     /// An object's copy on a destination, if the state records one.
     fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>>;
+    /// The highest number an issue copy the state records holds in a repository's replica
+    /// on a destination. Forgejo gives numbers in creation order and never twice, so a
+    /// create that lands further on skipped numbers objects Strait didn't write took
+    /// (ENG-33).
+    fn highest_number(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<Option<u64>>;
+    /// Forgets the copies of an issue's comments on a destination: its copy was deleted
+    /// there, and its comments with it, so they queue to be created again under the copy
+    /// that replaces it (ENG-32).
+    fn forget_comment_copies(&mut self, issue: &Origin, destination: &DestinationId) -> Result<()>;
     /// Takes an object off every destination's queue: the source reports it not found and
     /// no copy of it is to be written. A later read that finds it records it again.
     fn forget(&mut self, origin: &Origin) -> Result<()>;

@@ -273,30 +273,36 @@ async fn reread_issue(
     mask: FieldMask<'_>,
 ) -> Result<Written, Outcome> {
     let request = endpoints.request(&Route::Issue(&replica.path, number), None);
-    let stored: Issue = decode(call(transport, request).await?)?;
-    let key = index(stored.id, "id")?;
-    let stored_number = index(stored.number, "number")?;
+    let (copy, written) = stored_issue(decode(call(transport, request).await?)?)?;
+    Ok(Written {
+        unfinished: None,
+        key: replica,
+        degraded: mask.differing(sent, &written),
+        copy: Some(copy),
+        fingerprint: Some(mask.fingerprint(&written)),
+    })
+}
+
+/// An issue as Forgejo stores it, with its copy's key and number: the replica issue a
+/// written fingerprint and a read before write take, its lock reason left out, since
+/// Forgejo shows it only in a timeline comment (FJ-22, FJ-35).
+pub(crate) fn stored_issue(stored: Issue) -> Result<(CopyKey, ReplicaIssue), Outcome> {
+    let copy = CopyKey {
+        key: index(stored.id, "id")?.to_string(),
+        number: Some(index(stored.number, "number")?),
+    };
     let state = match stored.state.ok_or_else(|| missing("state"))? {
         StateType::Open => IssueState::Open,
         StateType::Closed => IssueState::Closed,
     };
-    let written = ReplicaIssue {
+    let issue = ReplicaIssue {
         title: stored.title.ok_or_else(|| missing("title"))?,
         body: stored.body.unwrap_or_default(),
         state,
         locked: stored.is_locked.ok_or_else(|| missing("is_locked"))?,
         lock_reason: None,
     };
-    Ok(Written {
-        unfinished: None,
-        key: replica,
-        degraded: mask.differing(sent, &written),
-        copy: Some(CopyKey {
-            key: key.to_string(),
-            number: Some(stored_number),
-        }),
-        fingerprint: Some(mask.fingerprint(&written)),
-    })
+    Ok((copy, issue))
 }
 
 /// The words a lock gives for a replica issue's reason: GitHub's, which Forgejo shows as

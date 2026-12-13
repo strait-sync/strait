@@ -135,19 +135,29 @@ impl FakeForge {
         sent: &ReplicaComment,
         mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
-        let stored: api::Comment = self.get(self.comment_url(&replica.path, id)).await?;
-        let written = ReplicaComment {
-            body: stored.body.unwrap_or_default(),
-        };
+        let written = self.read_comment_copy(&replica, id).await?;
         Ok(Written {
             unfinished: None,
             key: replica,
             degraded: mask.differing(sent, &written),
             copy: Some(CopyKey {
-                key: stored.id.to_string(),
+                key: id.to_string(),
                 number: None,
             }),
             fingerprint: Some(mask.fingerprint(&written)),
+        })
+    }
+
+    /// A comment's copy as the forge stores it, by its id: the re-read after a write, and
+    /// the read before one.
+    pub(crate) async fn read_comment_copy(
+        &self,
+        replica: &ReplicaKey,
+        id: &str,
+    ) -> Result<ReplicaComment, Outcome> {
+        let stored: api::Comment = self.get(self.comment_url(&replica.path, id)).await?;
+        Ok(ReplicaComment {
+            body: stored.body.unwrap_or_default(),
         })
     }
 

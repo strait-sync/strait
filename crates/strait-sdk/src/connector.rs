@@ -9,8 +9,8 @@ use url::Url;
 use crate::model::Snapshot;
 use crate::protocol::{
     Compose, Composed, Cursor, CursorNow, Detection, GitRemote, Known, List, Listed, Manifest,
-    Namespace, ObjectPath, Outcome, Parse, Parsed, Probe, Read, RepositoryPath, Side, WriteItem,
-    Written,
+    Namespace, ObjectPath, Outcome, Parse, Parsed, Probe, Read, ReadCopy, ReplicaObject,
+    RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -72,6 +72,16 @@ pub trait Connector: Send + Sync {
 
     /// Source: one object, as a canonical snapshot (ADR 0011).
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("read"))
+    }
+
+    /// Destination: one object as the destination stores it, normalised as a written
+    /// fingerprint takes it, for read before write; with no copy, the replica's settings,
+    /// the access check (ADR 0011's destination `read`, ENG-29, ENG-32). A copy gone is
+    /// `not_found` only while its replica is readable, `no_access` otherwise: a connector
+    /// whose forge answers `404` for both checks the replica first (FJ-36).
+    async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         let _ = arguments;
         Err(not_in_role("read"))
     }

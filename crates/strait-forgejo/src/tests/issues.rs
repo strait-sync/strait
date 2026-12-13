@@ -258,6 +258,7 @@ async fn the_probe_reports_forgejos_title_limit() {
             StatusCode::OK,
             serde_json::json!({ "id": 11, "name": "replicas", "username": "replicas" }),
         ),
+        respond(StatusCode::OK, serde_json::json!({ "is_owner": true })),
     ]);
     let probe = forgejo(&replay)
         .probe(&namespace(NamespaceKind::Organization, "replicas"))

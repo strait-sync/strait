@@ -384,7 +384,9 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::CreateUserRepository,
         Route::User("ada"),
         Route::Organization("replicas"),
+        Route::OrganizationPermissions("strait", "replicas"),
         Route::CreateOrganizationRepository("replicas"),
+        Route::Repository(repository),
         Route::EditRepository(repository),
         Route::CreateIssue(repository),
         Route::Issue(repository, 4),
@@ -509,6 +511,8 @@ async fn the_probe_reads_the_tokens_account_then_the_namespace_by_its_kind() {
         .probe(&namespace(NamespaceKind::User, "ada"))
         .await
         .unwrap();
+    // The account is the namespace: it owns it.
+    assert_eq!(probe.namespace_owner, Some(true));
     assert_eq!(
         probe.account,
         Account {
@@ -559,6 +563,7 @@ async fn a_site_administrators_token_probes_as_another_account() {
         .unwrap();
     assert_eq!(probe.account.id, 1);
     assert_eq!(probe.namespace.unwrap().id, 5);
+    assert_eq!(probe.namespace_owner, Some(false));
 }
 
 #[tokio::test]
@@ -569,6 +574,7 @@ async fn an_organization_probes_as_one_and_an_unknown_login_as_none() {
             StatusCode::OK,
             serde_json::json!({ "id": 3, "name": "replicas", "username": "replicas" }),
         ),
+        respond(StatusCode::OK, permissions_json(false)),
     ]);
     let probe = forgejo(&replay)
         .probe(&namespace(NamespaceKind::User, "replicas"))
@@ -576,6 +582,7 @@ async fn an_organization_probes_as_one_and_an_unknown_login_as_none() {
         .unwrap();
     let found = probe.namespace.unwrap();
     assert_eq!((found.kind, found.id), (NamespaceKind::Organization, 3));
+    assert_eq!(probe.namespace_owner, Some(false));
 
     let replay = Replay::new([
         respond(StatusCode::OK, user_json(5, "ada")),
@@ -587,6 +594,60 @@ async fn an_organization_probes_as_one_and_an_unknown_login_as_none() {
         .await
         .unwrap();
     assert_eq!(probe.namespace, None);
+    assert_eq!(probe.namespace_owner, None);
+}
+
+fn permissions_json(is_owner: bool) -> serde_json::Value {
+    serde_json::json!({
+        "is_owner": is_owner,
+        "is_admin": is_owner,
+        "can_write": true,
+        "can_read": true,
+        "can_create_repository": true,
+    })
+}
+
+#[tokio::test]
+async fn the_probe_reads_the_accounts_role_in_an_organization() {
+    let organization = || {
+        respond(
+            StatusCode::OK,
+            serde_json::json!({ "id": 3, "name": "replicas", "username": "replicas" }),
+        )
+    };
+    // An Owner of the organization owns its repositories.
+    let replay = Replay::new([
+        respond(StatusCode::OK, user_json(7, "strait")),
+        organization(),
+        respond(StatusCode::OK, permissions_json(true)),
+    ]);
+    let probe = forgejo(&replay)
+        .probe(&namespace(NamespaceKind::Organization, "replicas"))
+        .await
+        .unwrap();
+    assert_eq!(probe.namespace_owner, Some(true));
+    assert_eq!(
+        replay.request(2).uri(),
+        "https://forgejo.example/api/v1/users/strait/orgs/replicas/permissions"
+    );
+
+    // A team member with Write doesn't, and one the forge refuses the permissions of owns
+    // nothing there.
+    for answer in [
+        respond(StatusCode::OK, permissions_json(false)),
+        respond(StatusCode::FORBIDDEN, serde_json::json!({})),
+    ] {
+        let replay = Replay::new([
+            respond(StatusCode::OK, user_json(7, "strait")),
+            organization(),
+            answer,
+        ]);
+        let probe = forgejo(&replay)
+            .probe(&namespace(NamespaceKind::Organization, "replicas"))
+            .await
+            .unwrap();
+        assert_eq!(probe.namespace_owner, Some(false));
+    }
 }
 
 #[tokio::test]
@@ -601,3 +662,4 @@ async fn a_token_the_forge_refuses_fails_the_probe() {
 
 mod comments;
 mod issues;
+mod read;

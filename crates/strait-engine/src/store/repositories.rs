@@ -14,12 +14,18 @@ use super::{DestinationId, Refs, Result};
 use crate::address::Repository;
 
 /// Who holds authority over a repository on a destination (ADR 0002). Only the states the
-/// first tracer reaches.
+/// engine reaches so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Authority {
     /// Created, and not every provisioning step has landed yet (GIT-28).
     Provisioning,
     Replicating,
+    /// The replica can't be read: Strait lost access. Nothing is written to it until an
+    /// access check reads it again (ENG-32).
+    Disconnected,
+    /// The replica was deleted on the destination. Never created again by itself: a person
+    /// decides (ENG-32).
+    Missing,
 }
 
 impl Authority {
@@ -27,15 +33,25 @@ impl Authority {
         match self {
             Authority::Provisioning => "provisioning",
             Authority::Replicating => "replicating",
+            Authority::Disconnected => "disconnected",
+            Authority::Missing => "missing",
         }
     }
 
     pub(super) fn parse(text: &str) -> Option<Self> {
-        match text {
-            "provisioning" => Some(Authority::Provisioning),
-            "replicating" => Some(Authority::Replicating),
-            _ => None,
-        }
+        [
+            Authority::Provisioning,
+            Authority::Replicating,
+            Authority::Disconnected,
+            Authority::Missing,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == text)
+    }
+
+    /// Whether Strait writes to a replica in this state.
+    pub(crate) fn writes(self) -> bool {
+        matches!(self, Authority::Provisioning | Authority::Replicating)
     }
 }
 

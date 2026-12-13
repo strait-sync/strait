@@ -1022,6 +1022,9 @@ pub mod types {
         ///The namespace that answers to the configured login, of either kind; absent when none does.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub namespace: ::std::option::Option<ProbedNamespace>,
+        ///On a destination, whether the account owns the namespace: it is the personal namespace, or an Owner of the organization (FJ-6). Such an account can't lose access to a repository there, so one its forge answers `not_found` for is deleted (ENG-32). Absent when the probe read no role.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub namespace_owner: ::std::option::Option<bool>,
         ///On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004).
         #[serde(
             default,
@@ -1070,6 +1073,15 @@ pub mod types {
         ///The origin of the repository the object belongs to.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository: ::std::option::Option<Origin>,
+    }
+    ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its settings: the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReadCopy {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub copy: ::std::option::Option<CopyKey>,
+        pub kind: ObjectKind,
+        pub replica: ReplicaKey,
     }
     ///The fields of one object kind a source reads.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1784,7 +1796,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 5,
+        minor: 6,
         patch: 0,
     };
     pub use super::types::{
@@ -1792,10 +1804,10 @@ pub mod protocol {
         CredentialKind, Cursor, CursorNow, Detection, Fallback, GitRemote,
         IncompleteObject, Known, KnownCount, List, Listed, Manifest, Namespace,
         NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe,
-        ProbedNamespace, Read, Readable, Rendering, ReplicaComment, ReplicaIssue,
-        ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
-        ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax, Target, Technique,
-        TextKind, Unreadable, WriteItem, Written,
+        ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaComment,
+        ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
+        RepositoryPath, ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax,
+        Target, Technique, TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -1871,6 +1883,7 @@ pub fn round_trip(
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),
             "Reaction" => through::<types::Reaction>(value),
             "Read" => through::<types::Read>(value),
+            "ReadCopy" => through::<types::ReadCopy>(value),
             "Readable" => through::<types::Readable>(value),
             "Rendering" => through::<types::Rendering>(value),
             "ReplicaComment" => through::<types::ReplicaComment>(value),

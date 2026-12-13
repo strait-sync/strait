@@ -1,0 +1,16 @@
+{
+  "type": "ReadCopy",
+  "about": "a destination read with no copy: the replica itself, the access check",
+  "value": {
+    "kind": "repository",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
