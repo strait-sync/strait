@@ -66,7 +66,7 @@ struct Shared {
 struct ForgeState {
     now: Timestamp,
     next_id: u64,
-    namespaces: BTreeMap<String, (NamespaceKind, u64)>,
+    namespaces: BTreeMap<String, api::Namespace>,
     /// Each token, and the login of the user it is.
     tokens: BTreeMap<String, String>,
     repositories: BTreeMap<(String, String), api::Repository>,
@@ -180,14 +180,19 @@ impl Forge {
     fn namespace(&self, login: &str, kind: NamespaceKind) -> u64 {
         let mut state = self.state();
         let id = state.next_id();
-        let previous = state.namespaces.insert(login.to_string(), (kind, id));
+        let namespace = api::Namespace {
+            kind,
+            id,
+            login: login.to_string(),
+        };
+        let previous = state.namespaces.insert(login.to_string(), namespace);
         assert!(previous.is_none(), "the forge already has {login:?}");
         id
     }
 
     /// The id of the namespace `login`.
     pub fn id(&self, login: &str) -> u64 {
-        self.state().namespaces[login].1
+        self.state().namespaces[login].id
     }
 
     /// Adds an empty public repository of `owner`, never pushed to, with `main` as its
@@ -249,7 +254,7 @@ impl Forge {
         let state = self.state();
         let login = state.tokens.get(token?)?;
         Some(api::Account {
-            id: state.namespaces[login].1,
+            id: state.namespaces[login].id,
             login: login.clone(),
         })
     }
@@ -330,12 +335,7 @@ impl ForgeState {
     }
 
     fn namespace(&self, login: &str) -> Option<api::Namespace> {
-        let (kind, id) = *self.namespaces.get(login)?;
-        Some(api::Namespace {
-            kind,
-            id,
-            login: login.to_string(),
-        })
+        self.namespaces.get(login).cloned()
     }
 }
 
