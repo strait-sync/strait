@@ -281,9 +281,12 @@ impl Run<'_> {
             )?;
         }
 
-        // Drain each destination's write queue, derived from the state (ENG-22).
+        // Drain each destination's write queue, derived from the state (ENG-22), in the
+        // order a new replica is provisioned in (GIT-28): the repository, its settings and
+        // its refs, then its issues; it is `replicating` once they all landed.
         for destination in &destinations {
             for swept in &detection.repositories {
+                let mut done = true;
                 if let Err(error) = self.drain_repository(&source, destination, swept).await {
                     tracing::warn!(
                         repository = %swept.repository.origin.key,
@@ -292,18 +295,26 @@ impl Run<'_> {
                         "the replica wasn't brought up to date: {error}"
                     );
                     self.report.failures += 1;
+                    done = false;
                 }
-                if let Err(error) = self
+                match self
                     .drain_issues(&source, destination, swept, &issues)
                     .await
                 {
-                    tracing::warn!(
-                        repository = %swept.repository.origin.key,
-                        sync = %destination.id.sync,
-                        destination = %destination.id.destination,
-                        "the replica's issues weren't brought up to date: {error}"
-                    );
-                    self.report.failures += 1;
+                    Ok(issues_done) => done &= issues_done,
+                    Err(error) => {
+                        tracing::warn!(
+                            repository = %swept.repository.origin.key,
+                            sync = %destination.id.sync,
+                            destination = %destination.id.destination,
+                            "the replica's issues weren't brought up to date: {error}"
+                        );
+                        self.report.failures += 1;
+                        done = false;
+                    }
+                }
+                if done {
+                    self.provisioned(destination, swept)?;
                 }
             }
         }

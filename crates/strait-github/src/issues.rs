@@ -14,7 +14,9 @@ use strait_sdk::model::{
     Actor, ActorKind, CloseReason, Dialect, Issue, IssueState, LockReason, Markdown,
     MilestoneReference, ObjectKind, Origin, Snapshot,
 };
-use strait_sdk::protocol::{Cursor, IncompleteObject, List, Listed, Outcome, Read, RepositoryPath};
+use strait_sdk::protocol::{
+    Cursor, CursorNow, IncompleteObject, List, Listed, Outcome, Read, RepositoryPath,
+};
 use strait_sdk::request::{url_with_segments, with_query};
 use url::Url;
 
@@ -28,10 +30,10 @@ const GHOST_ID: u64 = 10137;
 /// Issues per page, GitHub's most.
 const PER_PAGE: &str = "100";
 
-/// The cursor of one repository's issues: positions only, never a text (ST-14). The next
-/// delta read asks for issues updated at or after `since`, so windows overlap with
-/// inclusive bounds and an issue updated in the second the last read ended is read again
-/// (GH-42).
+/// The cursor of one repository's issues: positions only, never a text (ST-14). `since` is
+/// the server's time when the last read started, never the local clock (GH-41); the next
+/// delta read asks for issues updated at or after it, so windows overlap with inclusive
+/// bounds and an issue updated in the second the last read started is read again.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct IssueCursor {
     version: u32,
@@ -84,20 +86,22 @@ pub(crate) async fn list(
     if let Some(since) = cursor.since {
         url = with_query(url, "since", &since.to_string());
     }
-    let items: Vec<RestIssue> = rest::all_pages(client, url.as_str(), "issues").await?;
+    let listing: rest::Listing<RestIssue> = rest::all_pages(client, url.as_str(), "issues").await?;
 
+    let next = IssueCursor {
+        version: CURSOR_VERSION,
+        since: Some(listing.date),
+    };
     let mut listed = Listed {
         snapshots: Vec::new(),
         incomplete: Vec::new(),
-        cursor: cursor.encode(),
+        cursor: next.encode(),
     };
-    let mut next = cursor;
-    for item in items {
+    for item in listing.items {
         // Pull requests are rollout step 2 (GH-18, SCOPE-23).
         if item.pull_request.is_some() {
             continue;
         }
-        next.since = next.since.max(Some(item.updated_at));
         let closed_by = if item.state == "closed" {
             match closer(client, endpoints, &arguments.path, item.number, item.id).await {
                 Ok(closed_by) => closed_by,
@@ -121,8 +125,28 @@ pub(crate) async fn list(
             Err(incomplete) => listed.incomplete.push(incomplete),
         }
     }
-    listed.cursor = next.encode();
     Ok(listed)
+}
+
+/// A cursor at the present, by the server's clock, for a read about to start: the server's
+/// time from `GET /rate_limit`, which spends nothing of the rate limit (GH-27, GH-41).
+pub(crate) async fn cursor_now(
+    client: &Client,
+    endpoints: &Endpoints,
+    arguments: CursorNow,
+) -> Result<Cursor, Outcome> {
+    if arguments.kind != ObjectKind::Issue {
+        return Err(Outcome::Refused {
+            lacking: format!("a cursor of {}", arguments.kind),
+        });
+    }
+    let url = url_with_segments(&endpoints.api, ["rate_limit"]);
+    let answer = rest::get(client, url.as_str()).await?;
+    Ok(IssueCursor {
+        version: CURSOR_VERSION,
+        since: Some(rest::date(answer.date)?),
+    }
+    .encode())
 }
 
 /// One issue, by the number the sync state recorded for it. Another issue at that number,
@@ -146,8 +170,7 @@ pub(crate) async fn read(
         &issues_url(endpoints, &arguments.path),
         [&*number.to_string()],
     );
-    let (body, _) = rest::get(client, url.as_str()).await?;
-    let item: RestIssue = rest::decode(&body)?;
+    let item: RestIssue = rest::decode(&rest::get(client, url.as_str()).await?.body)?;
     if item.pull_request.is_some() || item.id.to_string() != arguments.origin.key {
         return Err(Outcome::NotFound);
     }
@@ -174,8 +197,7 @@ async fn closer(
     id: u64,
 ) -> Result<Option<RestUser>, Outcome> {
     let url = url_with_segments(&issues_url(endpoints, path), [&*number.to_string()]);
-    let (body, _) = rest::get(client, url.as_str()).await?;
-    let item: RestIssue = rest::decode(&body)?;
+    let item: RestIssue = rest::decode(&rest::get(client, url.as_str()).await?.body)?;
     if item.id != id {
         return Err(Outcome::Incomplete {
             reason: "another issue answered at its number".into(),

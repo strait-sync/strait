@@ -11,8 +11,8 @@ use strait_sdk::model::{
     Snapshot,
 };
 use strait_sdk::protocol::{
-    CopyKey, IncompleteObject, List, Listed, Outcome, Read, ReplicaIssue, ReplicaKey,
-    RepositoryPath, Written,
+    CopyKey, Cursor, CursorNow, IncompleteObject, List, Listed, Outcome, Read, ReplicaIssue,
+    ReplicaKey, RepositoryPath, Written,
 };
 use strait_sdk::request::url_with_segments;
 use url::Url;
@@ -107,6 +107,18 @@ impl FakeForge {
         url
     }
 
+    /// A window starting at the forge's time, which its cheapest GET gives, for a read about
+    /// to start.
+    pub(crate) async fn issues_cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {
+        if arguments.kind != ObjectKind::Issue {
+            return Err(Outcome::Refused {
+                lacking: format!("a cursor of {}", arguments.kind),
+            });
+        }
+        let (_, date): (api::Limits, _) = self.get_dated(self.api(["limits"])).await?;
+        Ok(cursor::Window::at(date).encode())
+    }
+
     /// A repository's issues updated since the cursor's window, oldest update first, every
     /// page. A page that fails after the first leaves the listing cut off: `incomplete`,
     /// never a shorter list; a transient failure stays what it is.
@@ -116,8 +128,9 @@ impl FakeForge {
                 lacking: format!("a listing of {}", arguments.kind),
             });
         }
-        let mut window = cursor::Window::decode(arguments.cursor.as_ref())?;
+        let window = cursor::Window::decode(arguments.cursor.as_ref())?;
         let mut issues = Vec::new();
+        let mut started = None;
         let mut page = Some(1);
         while let Some(number) = page {
             let mut url = self.issues_url(&arguments.path, None);
@@ -127,8 +140,11 @@ impl FakeForge {
             }
             url.query_pairs_mut()
                 .append_pair("page", &number.to_string());
-            let answered: api::IssuePage = match self.get(url).await {
-                Ok(answered) => answered,
+            let answered: api::IssuePage = match self.get_dated(url).await {
+                Ok((answered, date)) => {
+                    started.get_or_insert(date);
+                    answered
+                }
                 Err(outcome) if number == 1 => return Err(outcome),
                 Err(outcome @ (Outcome::RateLimited { .. } | Outcome::Unavailable)) => {
                     return Err(outcome);
@@ -143,13 +159,11 @@ impl FakeForge {
             issues.extend(answered.issues);
             page = answered.next_page;
         }
-        window.since = window
-            .since
-            .max(issues.iter().map(|issue| issue.updated_at).max());
+        let next = cursor::Window::at(started.expect("the first page answered"));
         let mut listed = Listed {
             snapshots: Vec::new(),
             incomplete: Vec::new(),
-            cursor: window.encode(),
+            cursor: next.encode(),
         };
         for issue in issues {
             match self.issue(&arguments.repository, issue) {

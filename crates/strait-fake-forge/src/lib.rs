@@ -24,13 +24,14 @@ mod issues;
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{Method, Request, StatusCode};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Snapshot};
 use strait_sdk::protocol::{
-    Account, Action, Changed, Compose, Composed, CredentialKind, Cursor, Detection, GitRemote,
-    Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Presentation,
-    Probe, ProbedNamespace, Read, Readable, Rendering, ReplicaKey, ReplicaObject,
+    Account, Action, Changed, Compose, Composed, CredentialKind, Cursor, CursorNow, Detection,
+    GitRemote, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed,
+    Presentation, Probe, ProbedNamespace, Read, Readable, Rendering, ReplicaKey, ReplicaObject,
     ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept, Unreadable, WriteItem,
     Written,
 };
@@ -129,6 +130,18 @@ impl FakeForge {
 
     async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T, Outcome> {
         self.call(Method::GET, url, None::<&()>).await
+    }
+
+    /// A GET's answer with the forge's time when it answered, which a cursor keeps in place
+    /// of the local clock; an answer without it is unreadable.
+    async fn get_dated<T: DeserializeOwned>(&self, url: Url) -> Result<(T, Timestamp), Outcome> {
+        let response = self.send(Method::GET, url, None::<&()>).await?;
+        let date = strait_sdk::date::server_date(response.headers()).ok_or_else(|| {
+            Outcome::from(Unreadable::MissingField {
+                field: "Date".into(),
+            })
+        })?;
+        Ok((decode(response.body())?, date))
     }
 
     async fn write_item(&self, item: WriteItem) -> Result<Written, Outcome> {
@@ -277,8 +290,9 @@ impl Connector for FakeForge {
 
     /// Lists the repositories the namespace owns. A repository whose last push differs from
     /// the cursor's, or that the cursor doesn't know, has its refs reported moved; one whose
-    /// newest issue update passed the cursor's, or whose issue count is neither the engine's
-    /// nor the one a complete read explained, has its issues reported changed.
+    /// newest issue update passed the cursor's, or came at or after the forge's time when
+    /// the cursor was read, or whose issue count is neither the engine's nor the one a
+    /// complete read explained, has its issues reported changed.
     async fn detect(
         &self,
         namespace: &Namespace,
@@ -287,12 +301,12 @@ impl Connector for FakeForge {
     ) -> Result<Detection, Outcome> {
         let previous = cursor::Marks::decode(cursor)?;
         let url = self.api(["namespaces", &namespace.login, "repositories"]);
-        let listed: api::Repositories = self.get(url).await?;
+        let (listed, answered): (api::Repositories, _) = self.get_dated(url).await?;
         // A login that now names a namespace of the other kind is not the one configured.
         if listed.namespace.kind != namespace.kind {
             return Err(Outcome::NotFound);
         }
-        let mut next = cursor::Marks::default();
+        let mut next = cursor::Marks::from(answered);
         let mut changed = Vec::new();
         let repositories = listed
             .repositories
@@ -346,6 +360,11 @@ impl Connector for FakeForge {
     /// One issue, by its number; another issue at that number is `not_found`.
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
         self.read_issue(arguments).await
+    }
+
+    /// A window starting at the forge's time, for a read about to start.
+    async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {
+        self.issues_cursor_now(arguments).await
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {

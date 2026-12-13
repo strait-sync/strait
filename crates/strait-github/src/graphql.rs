@@ -6,6 +6,7 @@
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request};
 use http_body_util::BodyExt;
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -36,6 +37,14 @@ pub(crate) fn request(
 
 /// Sends a query; a non-success status is its outcome.
 pub(crate) async fn execute(client: &Client, request: Request<Bytes>) -> Result<Bytes, Outcome> {
+    execute_dated(client, request).await.map(|(body, _)| body)
+}
+
+/// Sends a query; returns its body with the server's time, if the answer gives one.
+pub(crate) async fn execute_dated(
+    client: &Client,
+    request: Request<Bytes>,
+) -> Result<(Bytes, Option<Timestamp>), Outcome> {
     let response = client
         .octocrab
         .execute(request)
@@ -50,7 +59,7 @@ pub(crate) async fn execute(client: &Client, request: Request<Bytes>) -> Result<
     if !parts.status.is_success() {
         return Err(outcome::from_response(parts.status, &parts.headers, &body));
     }
-    Ok(body)
+    Ok((body, strait_sdk::date::server_date(&parts.headers)))
 }
 
 /// What a `NOT_FOUND` error means to the query that got it.

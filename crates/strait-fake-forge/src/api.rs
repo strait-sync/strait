@@ -6,7 +6,9 @@
 //! protocol and not a forge's quirks.
 //!
 //! Every API request carries `Authorization: Bearer <token>`, and Git over HTTP takes the
-//! token as the password of basic auth, under any username.
+//! token as the password of basic auth, under any username. Every answer carries `Date`,
+//! the forge's time when the request arrived, which the connector's cursors keep in place
+//! of the local clock.
 //!
 //! | Route | Answers |
 //! |---|---|

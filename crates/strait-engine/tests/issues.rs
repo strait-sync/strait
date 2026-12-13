@@ -98,6 +98,9 @@ async fn only_the_repositories_detect_reports_are_read_and_an_unchanged_issue_wr
     world
         .source
         .open_issue("acme", "widgets", "ada", "One", Some("first"));
+    // The pass starts after the issue's last update: an issue updated in the second a pass
+    // started is read again by the next (GH-A10).
+    world.clock.advance(SignedDuration::from_mins(1));
     let mut widgets = 0;
     let mut gadgets = 0;
 
@@ -119,8 +122,8 @@ async fn only_the_repositories_detect_reports_are_read_and_an_unchanged_issue_wr
     );
     assert!(issue_reads(&world, "widgets", &mut widgets).is_empty());
 
-    // A second issue: the window overlaps, so the first is read again, unchanged, and its
-    // copy isn't written (ENG-17).
+    // A second issue: the window starts when the first read started, by the source's
+    // clock, and the first issue's copy isn't written (ENG-17).
     world.clock.advance(SignedDuration::from_mins(5));
     world
         .source
@@ -265,6 +268,7 @@ async fn an_issue_that_cant_be_read_holds_the_creates_after_it() {
             .source
             .open_issue("acme", "widgets", "ada", title, None);
     }
+    world.clock.advance(SignedDuration::from_mins(1));
     world
         .destination
         .refuse_issue_creates("replicas", "widgets", 1);

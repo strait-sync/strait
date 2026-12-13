@@ -22,8 +22,9 @@ mod sweep;
 use async_trait::async_trait;
 use strait_sdk::model::Snapshot;
 use strait_sdk::protocol::{
-    CredentialKind, Cursor, Detection, GitRemote, Known, List, Listed, Manifest, Namespace,
-    ObjectPath, Outcome, Parse, Parsed, Presentation, Probe, Read, RepositoryPath, Role, Side,
+    CredentialKind, Cursor, CursorNow, Detection, GitRemote, Known, List, Listed, Manifest,
+    Namespace, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe, Read, RepositoryPath, Role,
+    Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -99,6 +100,10 @@ impl Connector for GitHub {
 
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
         issues::read(&self.client, &self.endpoints, &self.instance, arguments).await
+    }
+
+    async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {
+        issues::cursor_now(&self.client, &self.endpoints, arguments).await
     }
 
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {

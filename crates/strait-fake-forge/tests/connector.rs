@@ -453,9 +453,18 @@ async fn issues_are_flagged_by_their_newest_update_and_their_count() {
     assert_eq!(second.changed[0].repository, widgets_origin(&world).key);
     assert_eq!(second.changed[0].kind, ObjectKind::Issue);
 
+    // The issue was updated in the second that sweep started, by the forge's clock, so it
+    // may have changed again after the sweep read it: the next sweep flags it once more.
+    world.set_time("2026-12-01T10:05:00Z".parse().unwrap());
+    let again = connector
+        .detect(&acme, Some(&second.cursor), &known_issues(&world, 1))
+        .await
+        .unwrap();
+    assert_eq!(again.changed.len(), 1);
+
     // Once the engine knows the one issue, nothing changed.
     let third = connector
-        .detect(&acme, Some(&second.cursor), &known_issues(&world, 1))
+        .detect(&acme, Some(&again.cursor), &known_issues(&world, 1))
         .await
         .unwrap();
     assert!(third.changed.is_empty());
@@ -503,12 +512,38 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
     assert_eq!(one.repository, widgets_origin(&world));
     assert!(!listed.cursor.0.contains("One") && !listed.cursor.0.contains("ada"));
 
-    // The next window starts at the newest update read, inclusive.
+    // The next window starts when the forge answered, by its clock, inclusive: an issue
+    // updated in that second is read again.
     let again = connector
         .list(list(Some(listed.cursor.clone())))
         .await
         .unwrap();
     assert_eq!(again.snapshots.len(), 1);
+    // Never the newest update read: the window moves with the forge's clock.
+    world.set_time("2026-12-01T12:00:00Z".parse().unwrap());
+    let quiet = connector.list(list(Some(again.cursor))).await.unwrap();
+    assert_eq!(quiet.snapshots.len(), 1);
+    connector.list(list(Some(quiet.cursor))).await.unwrap();
+    let last = world.forge.requests().pop().unwrap();
+    assert!(
+        last.path.contains("since=2026-12-01T12%3A00%3A00Z"),
+        "{}",
+        last.path
+    );
+
+    // `cursor_now` is a window starting at the forge's time, whatever the issues hold.
+    world.set_time("2026-12-01T10:30:00Z".parse().unwrap());
+    let now = connector
+        .cursor_now(strait_sdk::protocol::CursorNow {
+            kind: ObjectKind::Issue,
+            repository: widgets_origin(&world),
+            path: widgets_path(),
+        })
+        .await
+        .unwrap();
+    assert!(!now.0.contains("widgets") && !now.0.contains("acme"));
+    let since_now = connector.list(list(Some(now))).await.unwrap();
+    assert_eq!(since_now.snapshots.len(), 1, "Two, updated at 11:00");
 
     let read = connector
         .read(strait_sdk::protocol::Read {
@@ -880,6 +915,7 @@ async fn a_deletion_a_complete_read_explained_flags_its_repository_once() {
         .await
         .unwrap();
 
+    world.set_time("2026-12-01T10:00:00Z".parse().unwrap());
     world.forge.delete_issue("acme", "widgets", 1);
     // The engine still holds both: the count flags the repository...
     let flagged = connector

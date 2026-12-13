@@ -7,15 +7,29 @@
 use bytes::Bytes;
 use http::{HeaderMap, Method, Request};
 use http_body_util::BodyExt;
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use strait_sdk::protocol::{Outcome, Unreadable};
 
 use crate::client::{self, Client, REST};
 use crate::outcome;
 
-/// Sends a GET in the REST bucket; a non-success status is its outcome. Returns the body
-/// and the next page's URI, if the `Link` header names one.
-pub(crate) async fn get(client: &Client, uri: &str) -> Result<(Bytes, Option<String>), Outcome> {
+/// A REST answer: its body, the next page's URI if the `Link` header names one, and the
+/// server's time, if its `Date` header gives one.
+pub(crate) struct Answer {
+    pub(crate) body: Bytes,
+    pub(crate) next: Option<String>,
+    pub(crate) date: Option<Timestamp>,
+}
+
+/// Every page of a listing, and the server's time when it answered the first (GH-41).
+pub(crate) struct Listing<T> {
+    pub(crate) items: Vec<T>,
+    pub(crate) date: Timestamp,
+}
+
+/// Sends a GET in the REST bucket; a non-success status is its outcome.
+pub(crate) async fn get(client: &Client, uri: &str) -> Result<Answer, Outcome> {
     let mut request = Request::builder()
         .method(Method::GET)
         .uri(uri)
@@ -38,7 +52,21 @@ pub(crate) async fn get(client: &Client, uri: &str) -> Result<(Bytes, Option<Str
     if !parts.status.is_success() {
         return Err(outcome::from_response(parts.status, &parts.headers, &body));
     }
-    Ok((body, next_page(&parts.headers)))
+    Ok(Answer {
+        body,
+        next: next_page(&parts.headers),
+        date: strait_sdk::date::server_date(&parts.headers),
+    })
+}
+
+/// The server's time an answer gives, which a cursor keeps: never the local clock (GH-41).
+/// An answer without it is unreadable.
+pub(crate) fn date(date: Option<Timestamp>) -> Result<Timestamp, Outcome> {
+    date.ok_or_else(|| {
+        Outcome::from(Unreadable::MissingField {
+            field: "Date".into(),
+        })
+    })
 }
 
 /// Decodes a JSON body; where decoding stopped, never serde's message, which quotes the
@@ -52,20 +80,25 @@ pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
     })
 }
 
-/// Every page of a listing, from `first` on. A page that fails after the first leaves the
-/// listing cut off: `incomplete`, naming `field`, never a shorter list (GH-36). A transient
-/// or unreadable answer stays what it is, so the engine backs the origin off.
+/// Every page of a listing, from `first` on, with the server's time when it answered the
+/// first. A page that fails after the first leaves the listing cut off: `incomplete`,
+/// naming `field`, never a shorter list (GH-36). A transient or unreadable answer stays
+/// what it is, so the engine backs the origin off.
 pub(crate) async fn all_pages<T: DeserializeOwned>(
     client: &Client,
     first: &str,
     field: &str,
-) -> Result<Vec<T>, Outcome> {
+) -> Result<Listing<T>, Outcome> {
     let mut items = Vec::new();
     let mut next = Some(first.to_string());
+    let mut started = None;
     let mut page = 0;
     while let Some(uri) = next.take() {
-        let answered = get(client, &uri).await.and_then(|(body, following)| {
-            decode::<Vec<T>>(&body).map(|decoded| (decoded, following))
+        let answered = get(client, &uri).await.and_then(|answer| {
+            if page == 0 {
+                started = Some(date(answer.date)?);
+            }
+            decode::<Vec<T>>(&answer.body).map(|decoded| (decoded, answer.next))
         });
         let (decoded, following) = match answered {
             Ok(answer) => answer,
@@ -86,7 +119,10 @@ pub(crate) async fn all_pages<T: DeserializeOwned>(
         next = following;
         page += 1;
     }
-    Ok(items)
+    Ok(Listing {
+        items,
+        date: started.expect("the first page answered"),
+    })
 }
 
 /// The `rel="next"` target of a `Link` header.

@@ -14,10 +14,14 @@ use strait_sdk::protocol::{Cursor, Outcome};
 const VERSION: u32 = 2;
 
 /// Each repository's last push and its issues' newest update, by repository id, as the last
-/// `detect` read them.
+/// `detect` read them, and the forge's time when it read them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Marks {
     version: u32,
+    /// The forge's time when the `detect` that wrote these marks was answered, never the
+    /// local clock: an issue updated at or after it, even in that second, is flagged again.
+    #[serde(default)]
+    window_start: Option<Timestamp>,
     pushed_at: BTreeMap<u64, Option<Timestamp>>,
     #[serde(default)]
     issues: BTreeMap<u64, Timestamp>,
@@ -32,9 +36,20 @@ impl Default for Marks {
     fn default() -> Self {
         Marks {
             version: VERSION,
+            window_start: None,
             pushed_at: BTreeMap::new(),
             issues: BTreeMap::new(),
             issue_counts: BTreeMap::new(),
+        }
+    }
+}
+
+impl From<Timestamp> for Marks {
+    /// No marks yet, read at `window_start`.
+    fn from(window_start: Timestamp) -> Self {
+        Marks {
+            window_start: Some(window_start),
+            ..Marks::default()
         }
     }
 }
@@ -56,9 +71,13 @@ impl Marks {
         self.pushed_at.get(&id) != Some(&pushed_at)
     }
 
-    /// Whether a repository's newest issue update passed these marks.
+    /// Whether a repository's newest issue update passed these marks, or came at or after
+    /// the time they were read.
     pub(crate) fn issues_moved(&self, id: u64, updated_at: Option<Timestamp>) -> bool {
-        updated_at.is_some_and(|updated_at| self.issues.get(&id) < Some(&updated_at))
+        updated_at.is_some_and(|updated_at| {
+            self.issues.get(&id) < Some(&updated_at)
+                || self.window_start.is_some_and(|start| updated_at >= start)
+        })
     }
 
     /// The issue count a complete read explained, if these marks know the repository.
@@ -81,8 +100,8 @@ impl Marks {
     }
 }
 
-/// Where a repository's next delta read of issues starts: the newest update the last one
-/// read, inclusive, so that windows overlap and never skip.
+/// Where a repository's next delta read of issues starts: the forge's time when the last one
+/// started, never the local clock, inclusive, so that windows overlap and never skip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Window {
     version: u32,
@@ -104,6 +123,14 @@ impl Window {
 
     pub(crate) fn encode(&self) -> Cursor {
         encode(self)
+    }
+
+    /// A window starting at `since`.
+    pub(crate) fn at(since: Timestamp) -> Self {
+        Window {
+            version: WINDOW_VERSION,
+            since: Some(since),
+        }
     }
 }
 

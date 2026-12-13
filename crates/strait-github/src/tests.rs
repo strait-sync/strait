@@ -117,8 +117,19 @@ impl Replay {
     }
 }
 
+/// The server's time on every recorded answer, unless a test gives another (GH-41).
+const DATE: &str = "Tue, 01 Dec 2026 08:00:00 GMT";
+
 fn ok(body: &str) -> Response<Bytes> {
-    Response::new(Bytes::from(body.to_string()))
+    dated(body, DATE)
+}
+
+/// An answer the server sent at `date`, an HTTP date.
+fn dated(body: &str, date: &str) -> Response<Bytes> {
+    Response::builder()
+        .header(http::header::DATE, date)
+        .body(Bytes::from(body.to_string()))
+        .unwrap()
 }
 
 fn status(status: StatusCode) -> Response<Bytes> {

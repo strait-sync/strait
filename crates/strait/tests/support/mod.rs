@@ -97,6 +97,9 @@ pub struct Mock {
     /// Each repository's issues, by `owner/name`, as the forge's REST API serves them:
     /// GitHub's with its pull requests among them, which the sweep's count leaves out.
     pub issues: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    /// GitHub: the server's time, as its `Date` header gives it on every answer, which a
+    /// cursor keeps in place of the local clock (GH-41).
+    pub date: Mutex<String>,
 }
 
 impl Mock {
@@ -140,6 +143,7 @@ impl Mock {
             gone_by_the_sweep: Mutex::default(),
             html_once: Default::default(),
             issues: Mutex::default(),
+            date: Mutex::new("Wed, 02 Dec 2026 13:00:00 GMT".into()),
         }
     }
 }
@@ -200,6 +204,15 @@ pub async fn github(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
 }
 
 async fn github_handler(State(mock): State<Arc<Mock>>, request: Request) -> Response {
+    let date = mock.date.lock().unwrap().clone();
+    let mut response = github_answer(mock, request).await;
+    response
+        .headers_mut()
+        .insert(axum::http::header::DATE, date.parse().unwrap());
+    response
+}
+
+async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
     let recorded = record(&mock, request).await;
     let Some((viewer, account)) = mock.account(&recorded) else {
         return status(StatusCode::UNAUTHORIZED);
@@ -222,12 +235,17 @@ async fn github_handler(State(mock): State<Arc<Mock>>, request: Request) -> Resp
 }
 
 /// A repository's issues, every state, updated at or after `since`, oldest update first,
-/// on one page; and one issue by its number, with `closed_by`.
+/// on one page; one issue by its number, with `closed_by`; and the rate limit, which
+/// `cursor_now` asks for the server's time.
 fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let segments: Vec<&str> = path.split('/').collect();
     let issues = mock.issues.lock().unwrap();
     match (method, segments.as_slice()) {
+        (&Method::GET, ["rate_limit"]) => json(
+            StatusCode::OK,
+            serde_json::json!({ "resources": {}, "rate": {} }),
+        ),
         (&Method::GET, ["repos", owner, name, "issues"]) => {
             let since = query
                 .split('&')

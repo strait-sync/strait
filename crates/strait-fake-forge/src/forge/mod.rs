@@ -62,11 +62,20 @@ pub struct Recorded {
 /// to stand for a forge, or a proxy in front of it, that is limiting or failing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
+    /// Served as usual, for a script that scripts a later request.
+    Serve,
     /// `429 Too Many Requests`, with `Retry-After` in seconds.
     RateLimited { retry_after: u64 },
     /// A `5xx` status.
     Unavailable(u16),
+    /// Never answered, nor served: stands for a client that stopped, a crash, before the
+    /// forge did anything with the request.
+    Hang,
 }
+
+/// What a test runs as an API request arrives, before the forge serves it or reads its
+/// clock for it: to change the forge, or move its clock, at a point of a pass.
+type Hook = Arc<dyn Fn(&Method, &str) + Send + Sync>;
 
 /// What the forge does with one push to a repository, as a test scripts it to stand for a
 /// crash on either side of the push.
@@ -116,6 +125,7 @@ struct ForgeState {
     push_faults: BTreeMap<(String, String), std::collections::VecDeque<PushFault>>,
     /// What the next API requests meet, in order.
     answers: std::collections::VecDeque<Answer>,
+    on_api_request: Option<Hook>,
     /// Every request answers `503`, API and Git alike.
     down: bool,
     requests: Vec<Recorded>,
@@ -176,6 +186,7 @@ impl Forge {
                     fields: api::Fields::default(),
                     push_faults: BTreeMap::new(),
                     answers: Default::default(),
+                    on_api_request: None,
                     down: false,
                     requests: Vec::new(),
                 }),
@@ -263,6 +274,12 @@ impl Forge {
     /// past the script are served.
     pub fn answer_api(&self, answers: impl IntoIterator<Item = Answer>) {
         self.state().answers.extend(answers);
+    }
+
+    /// Runs `hook` with each API request's method and path as it arrives, before the forge
+    /// serves it or reads its clock for it, in place of any hook set before.
+    pub fn on_api_request(&self, hook: impl Fn(&Method, &str) + Send + Sync + 'static) {
+        self.state().on_api_request = Some(Arc::new(hook));
     }
 
     /// Takes the forge down, every request answering `503`, or brings it back up.
@@ -400,6 +417,13 @@ fn token(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Response {
+    if request.uri().path().starts_with("/api/") {
+        // Out of the state's lock: the hook may change the forge.
+        let hook = forge.state().on_api_request.clone();
+        if let Some(hook) = hook {
+            hook(request.method(), request.uri().path());
+        }
+    }
     let recorded = Recorded {
         method: request.method().clone(),
         path: request
@@ -415,6 +439,7 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
             .map(str::to_string),
         at: forge.now(),
     };
+    let at = recorded.at;
     let api = recorded.path.starts_with("/api/");
     let answer = {
         let mut state = forge.state();
@@ -427,8 +452,9 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
             None
         }
     };
-    match answer {
-        None => next.run(request).await,
+    let mut response = match answer {
+        None | Some(Answer::Serve) => next.run(request).await,
+        Some(Answer::Hang) => std::future::pending().await,
         Some(Answer::RateLimited { retry_after }) => (
             StatusCode::TOO_MANY_REQUESTS,
             [(http::header::RETRY_AFTER, retry_after.to_string())],
@@ -437,7 +463,16 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
         Some(Answer::Unavailable(status)) => StatusCode::from_u16(status)
             .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
             .into_response(),
-    }
+    };
+    // Every answer carries the forge's time when the request arrived, by its clock, which
+    // a cursor keeps in place of the local one (GH-41).
+    response.headers_mut().insert(
+        http::header::DATE,
+        strait_sdk::date::http_date(at)
+            .parse()
+            .expect("an HTTP date is a header value"),
+    );
+    response
 }
 
 /// The account the request's token is, or `401`.

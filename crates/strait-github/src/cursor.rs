@@ -17,6 +17,12 @@ const VERSION: u32 = 1;
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct GitHubCursor {
     version: u32,
+    /// The window start: the server's time when the sweep that wrote this cursor started,
+    /// never the local clock (GH-41). An issue updated at or after it, even in that second,
+    /// after the sweep read its repository, is flagged by the next sweep. A cursor from
+    /// before it was kept has none.
+    #[serde(default)]
+    window_start: Option<Timestamp>,
     /// Per repository `databaseId`, the marks the sweep compares against.
     repositories: BTreeMap<String, Marks>,
 }
@@ -59,12 +65,14 @@ impl GitHubCursor {
     /// What a sweep found against this cursor and what the engine knows, and the cursor
     /// after it: a repository whose `pushedAt` moved, or that the cursor doesn't know, has
     /// its refs reported moved (GH-17); a repository whose newest issue passed the cursor's
-    /// mark, or whose issue count isn't the count the engine knows, has its issues reported
-    /// changed (GH-13), unless the cursor's count, which a complete read explained, is the
-    /// sweep's. Pull requests count on neither side.
+    /// mark or was updated at or after the window start, or whose issue count isn't the
+    /// count the engine knows, has its issues reported changed (GH-13, GH-41), unless the
+    /// cursor's count, which a complete read explained, is the sweep's. Pull requests count
+    /// on neither side.
     pub(crate) fn detection(&self, swept: SweptNamespace, known: &Known) -> Detection {
         let mut next = GitHubCursor {
             version: VERSION,
+            window_start: Some(swept.started),
             repositories: BTreeMap::new(),
         };
         let mut changed = Vec::new();
@@ -77,7 +85,9 @@ impl GitHubCursor {
                 let refs_moved = previous.is_none_or(|marks| marks.pushed_at != swept.pushed_at);
                 let mark = previous.and_then(|marks| marks.issues);
                 let explained = previous.and_then(|marks| marks.issue_count);
-                let passed = swept.issues.stamp.is_some_and(|newest| Some(newest) > mark);
+                let passed = swept.issues.stamp.is_some_and(|newest| {
+                    Some(newest) > mark || self.window_start.is_some_and(|start| newest >= start)
+                });
                 let count = known_count(known, &key, ObjectKind::Issue);
                 let counted = swept.issues.count == count || Some(swept.issues.count) == explained;
                 if passed || !counted {

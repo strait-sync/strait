@@ -12,8 +12,8 @@ use jiff::Timestamp;
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Issue, LockReason, ObjectKind, Snapshot};
 use strait_sdk::protocol::{
-    Action, Compose, CopyKey, List, ObjectPath, Outcome, Parse, Read, ReplicaIssue, ReplicaObject,
-    Swept, WriteItem,
+    Action, Compose, CopyKey, Cursor, CursorNow, List, ObjectPath, Outcome, Parse, Read,
+    ReplicaIssue, ReplicaObject, Swept, WriteItem,
 };
 
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
@@ -86,8 +86,12 @@ impl Run<'_> {
     /// Reads a repository's issues changed since its cursor, and records each one whose
     /// source fingerprint changed; an unchanged one writes nothing (ENG-17). Returns them by
     /// key, and whether the listing was complete: the repository's cursor advances only
-    /// then, and an issue the source couldn't read whole keeps its copy where it was
-    /// (GH-36, ENG-19).
+    /// then, once every issue it covers is recorded, and an issue the source couldn't read
+    /// whole keeps its copy and the cursor where they were (GH-36, ENG-18, ENG-19).
+    ///
+    /// A first read, with no cursor yet, is the provisioning read: a cursor at the present
+    /// is taken before it, and kept in place of the listing's, so that what changes while
+    /// the replica is provisioned is read afterwards (GIT-28, GH-27).
     async fn list_issues(
         &mut self,
         source: &Connected,
@@ -97,6 +101,10 @@ impl Run<'_> {
         let cursor = self
             .store
             .cursor(&source.instance, &repository.key, ObjectKind::Issue)?;
+        let taken = match cursor {
+            Some(_) => None,
+            None => self.cursor_now(source, swept).await?,
+        };
         let listed = source
             .connector
             .list(List {
@@ -136,10 +144,32 @@ impl Run<'_> {
                 &source.instance,
                 &repository.key,
                 ObjectKind::Issue,
-                &listed.cursor,
+                taken.as_ref().unwrap_or(&listed.cursor),
             )?;
         }
         Ok((issues, complete))
+    }
+
+    /// A cursor of a repository's issues at the present, by the source's clock (GH-27); none
+    /// from a source that takes none, whose listing's own cursor is kept.
+    async fn cursor_now(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+    ) -> Result<Option<Cursor>, Error> {
+        let taken = source
+            .connector
+            .cursor_now(CursorNow {
+                kind: ObjectKind::Issue,
+                repository: swept.repository.origin.clone(),
+                path: path_of(&swept.repository),
+            })
+            .await;
+        match self.settle(source, taken)? {
+            Ok(cursor) => Ok(Some(cursor)),
+            Err(Outcome::Refused { .. }) => Ok(None),
+            Err(outcome) => Err(outcome_error(ConnectorOperation::CursorNow, outcome)),
+        }
     }
 
     /// Records an issue as read, if its source fingerprint changed (ENG-17, ST-6).
@@ -170,16 +200,19 @@ impl Run<'_> {
     /// Copies keep the source's order (FJ-20): when this pass's listing left an issue of the
     /// repository unrecorded, nothing is created; and an issue that can't be read or
     /// created stops the creates after it. Updates go on either way.
+    ///
+    /// Returns whether every issue's copy is up to date: provisioning completes only then
+    /// (GIT-28).
     pub(super) async fn drain_issues(
         &mut self,
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
         read: &IssuesRead,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self.store.replica(repository, &destination.id)? else {
-            return Ok(());
+            return Ok(false);
         };
         let queue = self.store.queue(
             repository,
@@ -189,6 +222,7 @@ impl Run<'_> {
         )?;
         let mask = issue_mask(&read.readable, destination.protections.lock_issues);
         let mut creating = !read.held.contains(&repository.key);
+        let mut complete = creating;
         for queued in queue {
             let copy = queued.copy.as_ref();
             if copy.is_none() && !creating {
@@ -200,6 +234,7 @@ impl Run<'_> {
                     Some(issue) => issue,
                     None => {
                         creating &= copy.is_some();
+                        complete = false;
                         continue;
                     }
                 },
@@ -248,6 +283,7 @@ impl Run<'_> {
                     );
                     self.report.failures += 1;
                     creating &= copy.is_some();
+                    complete = false;
                     continue;
                 }
             };
@@ -287,7 +323,7 @@ impl Run<'_> {
             };
             self.log_degraded(&issue.origin, destination, copy, &degraded)?;
         }
-        Ok(())
+        Ok(complete)
     }
 
     /// Reads one queued issue that this pass's listing didn't cover. One that isn't where

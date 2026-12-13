@@ -1160,6 +1160,7 @@ async fn run_once_carries_issues_in_order_with_their_edits() {
         issue["title"] = "Second, edited".into();
         issue["updated_at"] = "2026-12-03T09:00:00Z".into();
     });
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
     world.forgejo.clear();
     let output = world.run_once().await;
     assert_success(&output);
@@ -1171,7 +1172,24 @@ async fn run_once_carries_issues_in_order_with_their_edits() {
 
     // Nothing new: nothing is written.
     world.forgejo.clear();
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 11:00:00 GMT".into();
     let output = world.run_once().await;
     assert_success(&output);
     assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    // The next delta read starts when GitHub answered the last one, by its own clock, never
+    // the local one (GH-41).
+    let listings: Vec<String> = world
+        .github
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .filter(|path| path.starts_with("/api/v3/repos/acme/widgets/issues?"))
+        .collect();
+    assert!(
+        listings
+            .last()
+            .unwrap()
+            .ends_with("&since=2026-12-02T13%3A00%3A00Z"),
+        "{listings:?}"
+    );
 }

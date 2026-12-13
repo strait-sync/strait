@@ -113,7 +113,8 @@ impl Run<'_> {
     }
 
     /// Brings one repository's replica on one destination up to date: provisions it if it
-    /// has none, finishes provisioning, then pushes the refs that differ.
+    /// has none, resumes provisioning (GIT-28 step 1), then pushes the refs that differ.
+    /// Provisioning completes once the issues are written too.
     pub(super) async fn drain_repository(
         &mut self,
         source: &Connected,
@@ -141,7 +142,20 @@ impl Run<'_> {
         self.push_refs(destination, origin, &replica, &interrupted)
             .await?;
         self.expire_tips(destination, origin, &replica).await?;
-        if replica.authority == Authority::Provisioning {
+        Ok(())
+    }
+
+    /// Completes a replica's provisioning once every step did (GIT-28): it is then
+    /// `replicating`.
+    pub(super) fn provisioned(
+        &mut self,
+        destination: &Destination,
+        swept: &Swept,
+    ) -> Result<(), Error> {
+        let origin = &swept.repository.origin;
+        if let Some(replica) = self.store.replica(origin, &destination.id)?
+            && replica.authority == Authority::Provisioning
+        {
             self.store.set_authority(
                 origin,
                 &destination.id,
