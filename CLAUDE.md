@@ -8,6 +8,11 @@
 - Where the spec and an ADR disagree, the ADR is right. Stop and flag the conflict; don't pick one silently.
 - Tickets, commits and PRs cite the spec requirement ids they implement (for example `ENG-12`).
 - English everywhere: code, comments, docs, tickets, commits and PRs.
+- Keep source files under about 800 lines, tests excluded. Engine,
+  connectors and the fake forge each have one module per object kind;
+  a ticket that adds a kind adds its module rather than growing a
+  shared file. When a file crosses the limit, split it in a refactor
+  commit before the ticket's feature commits.
 
 ## Agent skills
 
