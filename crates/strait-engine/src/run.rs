@@ -7,6 +7,7 @@
 //! The first tracer's scope: no selection yet, so every repository a source namespace owns
 //! is provisioned; repositories and their branches and tags only.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,12 +27,13 @@ use crate::registry::Registry;
 use crate::store::{
     Authority, ConfigKeys, DestinationId, NamespaceOf, Refs, Replica, Sqlite, Store,
 };
+use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::transport::{self, Counts, Credential, Transport};
 use crate::{DataDir, Error, marker};
 
 /// Every repository's refs are listed at least this often, as a safety net for a ref change
 /// the `pushedAt` trigger misses (GIT-6).
-const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
+pub(crate) const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
 
 /// What one run did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +46,11 @@ pub struct Report {
     pub refs_pushed: usize,
     pub refs_deleted: usize,
     pub refs_refused: usize,
+    /// Refs whose drift on a replica was corrected, each logged in the sync log (GIT-13).
+    pub corrections: usize,
+    /// Kept tips pruned so that a replica stays within its destination's size limit
+    /// (GIT-18).
+    pub tips_pruned: usize,
     /// Repositories or syncs that failed, each logged.
     pub failures: usize,
 }
@@ -55,21 +62,7 @@ pub async fn run_once(
     registry: &Registry,
     clock: &dyn Clock,
 ) -> Result<Report, Error> {
-    let git = Git::new();
-    git.check_version().await?;
-    let mut store = Sqlite::open(&data.state_file())?;
-    store.record_config_keys(&config_keys(config))?;
-    let mut run = Run {
-        config,
-        registry,
-        clock,
-        git,
-        store,
-        cache_root: data.git_cache(config.git_cache_dir.as_deref()),
-        http: transport::client(),
-        counts: Counts::default(),
-        report: Report::default(),
-    };
+    let mut run = Run::open(config, data, registry, clock).await?;
     for key in config.syncs.keys() {
         if let Err(error) = run.sync(key).await {
             tracing::error!(sync = %key, "the sync failed: {error}");
@@ -108,7 +101,7 @@ fn config_keys(config: &Config) -> ConfigKeys {
 }
 
 /// A connector started for one credential, with the credential the engine keeps.
-struct Connected {
+pub(crate) struct Connected {
     instance: String,
     /// The credential's key in the configuration.
     credential_key: String,
@@ -119,7 +112,7 @@ struct Connected {
 impl Connected {
     /// A repository's Git remote on the connector's forge, and the `Authorization` git
     /// sends to it, if the remote is one of the instance's origins.
-    fn git_remote(
+    pub(crate) fn git_remote(
         &self,
         repository: &RepositoryPath,
         side: Side,
@@ -141,23 +134,79 @@ impl Connected {
 }
 
 /// One destination of a sync.
-struct Destination {
-    id: DestinationId,
+pub(crate) struct Destination {
+    pub(crate) id: DestinationId,
     namespace: Namespace,
     protections: Protections,
-    connected: Connected,
+    /// How long overwritten and rewritten tips stay on its replicas, `None` for not at all
+    /// (GIT-16, GIT-17).
+    pub(crate) keep_overwritten: Option<SignedDuration>,
+    pub(crate) keep_rewritten: Option<SignedDuration>,
+    /// The largest repository it takes, as its probe read it (GIT-18).
+    pub(crate) size_limit: Option<u64>,
+    pub(crate) connected: Connected,
 }
 
-struct Run<'a> {
-    config: &'a Config,
+/// What a command works with: the configuration, the state and the sync log of an open
+/// data directory, Git, and the connectors.
+pub(crate) struct Run<'a> {
+    pub(crate) config: &'a Config,
     registry: &'a Registry,
-    clock: &'a dyn Clock,
-    git: Git,
-    store: Sqlite,
+    pub(crate) clock: &'a dyn Clock,
+    pub(crate) git: Git,
+    pub(crate) store: Sqlite,
+    pub(crate) log: SyncLog,
     cache_root: PathBuf,
     http: reqwest::Client,
     counts: Counts,
-    report: Report,
+    pub(crate) report: Report,
+}
+
+impl<'a> Run<'a> {
+    /// Checks Git, and opens the state, recording the configuration keys it knows, and the
+    /// sync log.
+    pub(crate) async fn open(
+        config: &'a Config,
+        data: &DataDir,
+        registry: &'a Registry,
+        clock: &'a dyn Clock,
+    ) -> Result<Run<'a>, Error> {
+        let git = Git::new();
+        git.check_version().await?;
+        let mut store = Sqlite::open(&data.state_file())?;
+        store.record_config_keys(&config_keys(config))?;
+        // Opened, or created again if it was lost: losing it never stops sync (ST-30).
+        let log = SyncLog::open(&data.log_file()).map_err(Error::Log)?;
+        Ok(Run {
+            config,
+            registry,
+            clock,
+            git,
+            store,
+            log,
+            cache_root: data.git_cache(config.git_cache_dir.as_deref()),
+            http: transport::client(),
+            counts: Counts::default(),
+            report: Report::default(),
+        })
+    }
+
+    /// The destination `name` of the sync `key`, connected and not probed.
+    pub(crate) fn destination(&self, key: &str, name: &str) -> Result<Destination, Error> {
+        let destination = &self.config.syncs[key].destinations[name];
+        Ok(Destination {
+            id: DestinationId {
+                sync: key.to_string(),
+                destination: name.to_string(),
+            },
+            namespace: destination.namespace(),
+            protections: destination.protections.clone(),
+            keep_overwritten: destination.keep_overwritten_tips.0,
+            keep_rewritten: destination.keep_rewritten_tips.0,
+            size_limit: None,
+            connected: self.connect(&destination.credential)?,
+        })
+    }
 }
 
 impl Run<'_> {
@@ -208,7 +257,7 @@ impl Run<'_> {
         connected: &Connected,
         named: &Named<'_>,
         of: NamespaceOf,
-    ) -> Result<ProbedNamespace, Error> {
+    ) -> Result<(ProbedNamespace, Option<u64>), Error> {
         let probed = connected.connector.probe(named.namespace).await;
         let probe = settle(
             &mut self.store,
@@ -217,9 +266,10 @@ impl Run<'_> {
             self.clock.now(),
         )?
         .map_err(|outcome| Error::Namespace(format!("{named} wasn't probed: {outcome}")))?;
+        let size_limit = probe.repository_size_limit;
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store.record_namespace(&of, named.namespace, &probed)?;
-        Ok(probed)
+        Ok((probed, size_limit))
     }
 
     async fn sync(&mut self, key: &str) -> Result<(), Error> {
@@ -235,35 +285,27 @@ impl Run<'_> {
             path: &source_path,
             namespace: &namespace,
         };
-        let probed = self
+        let (probed, _) = self
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))
             .await?;
         let mut destinations = Vec::new();
-        for (name, destination) in &sync.destinations {
-            let id = DestinationId {
-                sync: key.to_string(),
-                destination: name.clone(),
-            };
-            let connected = self.connect(&destination.credential)?;
-            let namespace = destination.namespace();
+        for name in sync.destinations.keys() {
+            let mut destination = self.destination(key, name)?;
             let path = format!("syncs.{key}.destinations.{name}");
             let destination_named = Named {
                 side: Side::Destination,
                 path: &path,
-                namespace: &namespace,
+                namespace: &destination.namespace,
             };
-            self.probe(
-                &connected,
-                &destination_named,
-                NamespaceOf::Destination(id.clone()),
-            )
-            .await?;
-            destinations.push(Destination {
-                id,
-                namespace,
-                protections: destination.protections.clone(),
-                connected,
-            });
+            let (_, size_limit) = self
+                .probe(
+                    &destination.connected,
+                    &destination_named,
+                    NamespaceOf::Destination(destination.id.clone()),
+                )
+                .await?;
+            destination.size_limit = size_limit;
+            destinations.push(destination);
         }
 
         // Detect: the engine passes what it knows and keeps the cursor (ENG-16, ST-14).
@@ -301,7 +343,10 @@ impl Run<'_> {
         let now = self.clock.now();
         let mut all_recorded = true;
         for swept in &detection.repositories {
-            self.store.record_object(&swept.repository.origin, now)?;
+            let repository = &swept.repository;
+            let name = format!("{}/{}", repository.owner, repository.name);
+            self.store
+                .record_repository(&repository.origin, &name, now)?;
             if let Err(error) = self.refresh_source(&source, swept, now).await {
                 tracing::warn!(
                     repository = %swept.repository.origin.key,
@@ -342,7 +387,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn cache(&self, repository: &Origin) -> PathBuf {
+    pub(crate) fn cache(&self, repository: &Origin) -> PathBuf {
         self.cache_root
             .join(&repository.instance)
             .join(format!("{}.git", repository.key))
@@ -416,12 +461,15 @@ impl Run<'_> {
                 None => return Ok(()),
             },
         };
+        let interrupted = self.settle_intents(destination, origin, &replica).await?;
         if replica.authority == Authority::Provisioning {
             self.push_marker(destination, swept, &replica).await?;
             self.write_settings(source, destination, swept, &replica)
                 .await?;
         }
-        self.push_refs(destination, origin, &replica).await?;
+        self.push_refs(destination, origin, &replica, &interrupted)
+            .await?;
+        self.expire_tips(destination, origin, &replica).await?;
         if replica.authority == Authority::Provisioning {
             self.store.set_authority(
                 origin,
@@ -501,21 +549,34 @@ impl Run<'_> {
             .marker_commit(&cache, &marker::encode(origin), swept.repository.created_at)
             .await?;
         let pushed = self.store.pushed_refs(origin, &destination.id)?;
+        if pushed.get(MARKER_REF) == Some(&commit) {
+            return Ok(());
+        }
         let update = RefUpdate {
             name: MARKER_REF.to_string(),
             new: Some(commit.clone()),
             lease: pushed.get(MARKER_REF).cloned(),
         };
+        self.store
+            .record_intents(origin, &destination.id, &[(MARKER_REF, Some(&commit))])?;
         let results = self.push(destination, &cache, replica, &[update]).await?;
         match &results[MARKER_REF] {
             Pushed::Done => {
                 self.store
-                    .set_pushed_ref(origin, &destination.id, MARKER_REF, Some(&commit))?;
+                    .record_push(origin, &destination.id, MARKER_REF, Some(&commit))?;
                 Ok(())
             }
-            Pushed::Refused(why) => Err(Error::Git(format!(
-                "the repository marker was refused: {why}"
-            ))),
+            Pushed::Stale => Err(Error::Git(
+                "the replica holds another repository marker than this repository's".into(),
+            )),
+            Pushed::Refused(why) => {
+                self.store
+                    .clear_intent(origin, &destination.id, MARKER_REF)?;
+                Err(Error::Git(format!(
+                    "the repository marker was refused: {}",
+                    summary(why)
+                )))
+            }
         }
     }
 
@@ -544,19 +605,87 @@ impl Run<'_> {
         };
         let written = write_one(&destination.connected, item).await;
         let instance = &destination.connected.instance;
-        settle(&mut self.store, instance, written, self.clock.now())?
-            .map(drop)
-            .map_err(|outcome| outcome_error("write", &outcome))
+        let written = settle(&mut self.store, instance, written, self.clock.now())?
+            .map_err(|outcome| outcome_error("write", &outcome))?;
+        self.log_degraded(&swept.repository.origin, destination, replica, &written)
+    }
+
+    /// One `degraded` entry for an object whose own values the destination couldn't hold
+    /// exactly, naming those fields (ENG-39).
+    fn log_degraded(
+        &mut self,
+        origin: &Origin,
+        destination: &Destination,
+        replica: &Replica,
+        written: &Written,
+    ) -> Result<(), Error> {
+        if written.degraded.is_empty() {
+            return Ok(());
+        }
+        // One entry per object, naming each of its fields the destination lost (ENG-39).
+        let fields = written.degraded.join(", ");
+        let entry = Entry {
+            origin: Some(origin.clone()),
+            copy: Some(copy_of(destination, replica)),
+            field: Some(fields.clone()),
+            ..Entry::new(Kind::Degraded, self.clock.now())
+        };
+        self.log.append(&entry).map_err(Error::Log)?;
+        tracing::warn!(
+            repository = %origin.key,
+            destination = %destination.id.destination,
+            fields,
+            "degraded: the destination couldn't hold these values exactly"
+        );
+        Ok(())
+    }
+
+    /// Settles the pushes a crash interrupted, before anything else is pushed to the
+    /// replica (GIT-12): a ref that holds its intended value is Strait's own write, recorded
+    /// with no drift and no log entry; one that still holds the value last pushed never
+    /// got the push. Any other value is drift a lease will find, after a crash: those refs
+    /// are returned.
+    async fn settle_intents(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        replica: &Replica,
+    ) -> Result<BTreeSet<String>, Error> {
+        let intents = self.store.intents(origin, &destination.id)?;
+        let mut interrupted = BTreeSet::new();
+        if intents.is_empty() {
+            return Ok(interrupted);
+        }
+        let found = self.list_replica(destination, replica).await?;
+        for (name, intent) in intents {
+            let holds = found.get(&name);
+            if holds == intent.intended.as_ref() {
+                self.store.record_push(
+                    origin,
+                    &destination.id,
+                    &name,
+                    intent.intended.as_deref(),
+                )?;
+            } else if holds == intent.pushed.as_ref() {
+                self.store.clear_intent(origin, &destination.id, &name)?;
+            } else {
+                interrupted.insert(name);
+            }
+        }
+        Ok(interrupted)
     }
 
     /// Pushes every branch and tag whose source tip differs from what Strait last pushed,
-    /// and deletes those the source deleted, each under its lease (GIT-9, GIT-11). Only
-    /// refs Strait tracks are touched (GIT-10).
+    /// and deletes those the source deleted, each under its lease (GIT-9, GIT-11), after
+    /// recording what each is about to hold (GIT-12). Only refs Strait tracks are touched
+    /// (GIT-10). A ref whose lease fails is drift, corrected (GIT-13); so is one a crash
+    /// left `interrupted` holding a value of someone else's.
     async fn push_refs(
         &mut self,
         destination: &Destination,
         origin: &Origin,
         replica: &Replica,
+        interrupted: &BTreeSet<String>,
     ) -> Result<(), Error> {
         let source = self
             .store
@@ -564,16 +693,48 @@ impl Run<'_> {
             .map(|recorded| recorded.refs)
             .unwrap_or_default();
         let pushed = self.store.pushed_refs(origin, &destination.id)?;
-        let updates = queue(&source, &pushed);
+        let mut updates = queue(&source, &pushed);
+        for name in interrupted {
+            if !updates.iter().any(|update| update.name == *name) {
+                updates.push(RefUpdate {
+                    name: name.clone(),
+                    new: source.get(name).cloned(),
+                    lease: pushed.get(name).cloned(),
+                });
+            }
+        }
         if updates.is_empty() {
             return Ok(());
         }
         let cache = self.cache(origin);
-        let results = self.push(destination, &cache, replica, &updates).await?;
-        for update in &updates {
+        self.prune_for_size(destination, replica, &cache, &source)
+            .await?;
+        let backups = self
+            .rewritten_backups(destination, replica, &cache, &updates)
+            .await?;
+        let intents: Vec<(&str, Option<&str>)> = updates
+            .iter()
+            .map(|update| (update.name.as_str(), update.new.as_deref()))
+            .collect();
+        self.store
+            .record_intents(origin, &destination.id, &intents)?;
+        let all: Vec<RefUpdate> = backups.iter().chain(&updates).cloned().collect();
+        let results = self.push(destination, &cache, replica, &all).await?;
+        for backup in &backups {
+            if results.get(&backup.name) != Some(&Pushed::Done) {
+                tracing::warn!(
+                    repository = %origin.key,
+                    destination = %destination.id.destination,
+                    r#ref = %backup.name,
+                    "a rewritten tip wasn't kept on the replica"
+                );
+            }
+        }
+        let mut stale = Vec::new();
+        for update in updates {
             match &results[&update.name] {
                 Pushed::Done => {
-                    self.store.set_pushed_ref(
+                    self.store.record_push(
                         origin,
                         &destination.id,
                         &update.name,
@@ -585,7 +746,10 @@ impl Run<'_> {
                         self.report.refs_deleted += 1;
                     }
                 }
+                Pushed::Stale => stale.push(update),
                 Pushed::Refused(why) => {
+                    self.store
+                        .clear_intent(origin, &destination.id, &update.name)?;
                     // A ref name is the organization's, never a person's text (ADR 0016).
                     tracing::warn!(
                         repository = %origin.key,
@@ -598,10 +762,122 @@ impl Run<'_> {
                 }
             }
         }
+        if !stale.is_empty() {
+            self.correct(destination, origin, replica, &stale, interrupted)
+                .await?;
+        }
         Ok(())
     }
 
-    async fn push(
+    /// Corrects drift on the refs whose lease failed (GIT-13). For each, the correction is
+    /// logged first (ENG-86), marked "after a crash" when it follows an interrupted push;
+    /// the destination's tip is kept under `refs/strait/overwritten/<ref>/<timestamp>`
+    /// unless a kept tip of that ref already points at it; then the ref is force-updated to
+    /// the source's tip under a lease naming the tip it overwrites.
+    async fn correct(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        replica: &Replica,
+        stale: &[RefUpdate],
+        interrupted: &BTreeSet<String>,
+    ) -> Result<(), Error> {
+        let found = self.list_replica(destination, replica).await?;
+        let cache = self.cache(origin);
+        for update in stale {
+            let holds = found.get(&update.name).cloned();
+            if holds == update.new {
+                // It got there by Strait's own push, which a crash kept from being recorded.
+                self.store.record_push(
+                    origin,
+                    &destination.id,
+                    &update.name,
+                    update.new.as_deref(),
+                )?;
+                continue;
+            }
+            let entry = Entry {
+                origin: Some(origin.clone()),
+                copy: Some(copy_of(destination, replica)),
+                r#ref: Some(update.name.clone()),
+                before: holds.clone(),
+                after: update.new.clone(),
+                after_crash: interrupted.contains(&update.name),
+                ..Entry::new(Kind::Correction, self.clock.now())
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+            if let Some(tip) = &holds {
+                self.keep_overwritten(destination, replica, &cache, &found, &update.name, tip)
+                    .await?;
+            }
+            let restore = RefUpdate {
+                name: update.name.clone(),
+                new: update.new.clone(),
+                lease: holds,
+            };
+            let results = self
+                .push(destination, &cache, replica, std::slice::from_ref(&restore))
+                .await?;
+            match &results[&restore.name] {
+                Pushed::Done => {
+                    self.store.record_push(
+                        origin,
+                        &destination.id,
+                        &restore.name,
+                        restore.new.as_deref(),
+                    )?;
+                    self.report.corrections += 1;
+                    tracing::warn!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        r#ref = %restore.name,
+                        "drift on the replica: the ref was moved by someone else, and restored"
+                    );
+                }
+                Pushed::Stale => {
+                    // Moved again meanwhile: a lease that fails is never sent, so nothing
+                    // was written, and no crash. The next run finds the drift by its lease.
+                    self.store
+                        .clear_intent(origin, &destination.id, &restore.name)?;
+                    tracing::warn!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        r#ref = %restore.name,
+                        "drift on the replica: the ref moved again while being restored"
+                    );
+                    self.report.failures += 1;
+                }
+                Pushed::Refused(why) => {
+                    self.store
+                        .clear_intent(origin, &destination.id, &restore.name)?;
+                    tracing::warn!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        r#ref = %restore.name,
+                        "drift on the replica wasn't corrected: the destination refused the \
+                         restore: {}",
+                        summary(why)
+                    );
+                    self.report.refs_refused += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every ref the replica holds, Strait's own included.
+    pub(crate) async fn list_replica(
+        &self,
+        destination: &Destination,
+        replica: &Replica,
+    ) -> Result<Refs, Error> {
+        let (remote, auth) = destination
+            .connected
+            .git_remote(&replica.key.path, Side::Destination)?;
+        self.git.ls_remote_all(&remote, auth.as_ref()).await
+    }
+
+    pub(crate) async fn push(
         &self,
         destination: &Destination,
         cache: &Path,
@@ -612,6 +888,20 @@ impl Run<'_> {
             .connected
             .git_remote(&replica.key.path, Side::Destination)?;
         self.git.push(cache, &remote, auth.as_ref(), updates).await
+    }
+}
+
+/// A branch or a tag: a ref Strait replicates from the source (GIT-10).
+pub(crate) fn tracked(name: &str) -> bool {
+    name.starts_with("refs/heads/") || name.starts_with("refs/tags/")
+}
+
+/// A replica, as a sync-log entry names its copy.
+pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
+    CopyOf {
+        sync: destination.id.sync.clone(),
+        destination: destination.id.destination.clone(),
+        key: replica.key.key.clone(),
     }
 }
 
@@ -706,7 +996,6 @@ fn replica_settings(
 /// (ENG-22): changed or new branches and tags, and those the source deleted. Strait's own
 /// refs, such as the marker, are never in it.
 fn queue(source: &Refs, pushed: &Refs) -> Vec<RefUpdate> {
-    let tracked = |name: &str| name.starts_with("refs/heads/") || name.starts_with("refs/tags/");
     let changed = source
         .iter()
         .filter(|(name, tip)| tracked(name) && pushed.get(*name) != Some(*tip))
@@ -897,6 +1186,7 @@ mod tests {
                 id,
                 node_id: None,
             }),
+            repository_size_limit: None,
         }
     }
 

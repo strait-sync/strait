@@ -7,16 +7,20 @@
 //! sweeps the repositories the source owns, provisions a replica for each repository with
 //! none, and replicates branches and tags.
 
+pub mod address;
 pub mod clock;
 pub mod config;
 mod data_dir;
 mod git;
+mod kept_tips;
 mod marker;
 pub mod paths;
+pub mod purge;
 mod registry;
 mod run;
 mod secret;
 mod store;
+pub mod sync_log;
 mod transport;
 
 pub use data_dir::DataDir;
@@ -41,6 +45,14 @@ pub enum Error {
     AlreadyRunning(std::path::PathBuf),
     #[error("the sync state: {0}")]
     Store(#[from] rusqlite::Error),
+    #[error("the sync log: {0}")]
+    Log(rusqlite::Error),
+    /// A command's arguments that name nothing it can act on.
+    #[error("{0}")]
+    Usage(String),
+    /// An address that names no single repository: a usage error.
+    #[error("{0}")]
+    Address(#[from] address::AddressError),
     #[error("{0}")]
     Connector(String),
     /// A namespace a probe refused, or found no longer there: the sync changes nothing.
@@ -55,6 +67,9 @@ pub enum Error {
     },
     #[error("{0} failures during the run; see the log above")]
     Failures(usize),
+    /// A command that deletes something wasn't confirmed: nothing was deleted (CLI-21).
+    #[error("not confirmed: nothing was deleted")]
+    NotConfirmed,
 }
 
 impl Error {

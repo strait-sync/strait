@@ -52,6 +52,18 @@ pub struct Recorded {
     pub user_agent: Option<String>,
 }
 
+/// What the forge does with one push to a repository, as a test scripts it to stand for a
+/// crash on either side of the push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushFault {
+    /// Takes the push and answers it.
+    Pass,
+    /// Answers `500` without taking the push: it never landed.
+    Before,
+    /// Takes the push, then answers `500`: it landed, and the pusher never learns it.
+    After,
+}
+
 /// A fake forge. Clones share one forge.
 #[derive(Clone)]
 pub struct Forge {
@@ -71,6 +83,9 @@ struct ForgeState {
     /// Each token, and the login of the user it is.
     tokens: BTreeMap<String, String>,
     repositories: BTreeMap<(String, String), api::Repository>,
+    limits: api::Limits,
+    /// What the next pushes to a repository meet, in order.
+    push_faults: BTreeMap<(String, String), std::collections::VecDeque<PushFault>>,
     requests: Vec<Recorded>,
 }
 
@@ -119,6 +134,8 @@ impl Forge {
                     namespaces: BTreeMap::new(),
                     tokens: BTreeMap::new(),
                     repositories: BTreeMap::new(),
+                    limits: api::Limits::default(),
+                    push_faults: BTreeMap::new(),
                     requests: Vec::new(),
                 }),
             }),
@@ -222,6 +239,31 @@ impl Forge {
         self.path(owner, name)
     }
 
+    /// Renames `owner/name` to `owner/new_name`, its bare repository with it. It keeps its
+    /// id.
+    pub fn rename(&self, owner: &str, name: &str, new_name: &str) {
+        let mut state = self.state();
+        let mut repository = state
+            .repositories
+            .remove(&(owner.to_string(), name.to_string()))
+            .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
+        std::fs::rename(self.path(owner, name), self.path(owner, new_name))
+            .expect("the bare repository moves");
+        repository.name = new_name.to_string();
+        state
+            .repositories
+            .insert((owner.to_string(), new_name.to_string()), repository);
+    }
+
+    /// Deletes `owner/name` and its bare repository.
+    pub fn delete(&self, owner: &str, name: &str) {
+        self.state()
+            .repositories
+            .remove(&(owner.to_string(), name.to_string()))
+            .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
+        std::fs::remove_dir_all(self.path(owner, name)).expect("the bare repository goes");
+    }
+
     /// Records a push to `owner/name` at the clock's time, as a test that changed the bare
     /// repository's refs directly tells the forge.
     pub fn pushed(&self, owner: &str, name: &str) {
@@ -232,6 +274,36 @@ impl Forge {
             .get_mut(&(owner.to_string(), name.to_string()))
             .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
         repository.pushed_at = Some(now);
+    }
+
+    /// Sets the largest repository the forge reports it takes, in bytes. The forge reports
+    /// the limit and doesn't enforce it.
+    pub fn set_repository_size_limit(&self, bytes: Option<u64>) {
+        self.state().limits.repository_size = bytes;
+    }
+
+    /// Scripts what the next pushes to `owner/name` meet, one fault per push in order;
+    /// pushes past the script pass.
+    pub fn fail_pushes(
+        &self,
+        owner: &str,
+        name: &str,
+        faults: impl IntoIterator<Item = PushFault>,
+    ) {
+        self.state()
+            .push_faults
+            .entry((owner.to_string(), name.to_string()))
+            .or_default()
+            .extend(faults);
+    }
+
+    /// The fault the next push to `owner/name` meets.
+    fn next_push_fault(&self, owner: &str, name: &str) -> PushFault {
+        self.state()
+            .push_faults
+            .get_mut(&(owner.to_string(), name.to_string()))
+            .and_then(|faults| faults.pop_front())
+            .unwrap_or(PushFault::Pass)
     }
 
     /// The time on the forge's clock, which dates the repositories it creates and the
@@ -329,6 +401,7 @@ impl Forge {
     fn router(&self) -> Router {
         Router::new()
             .route("/api/account", get(account))
+            .route("/api/limits", get(limits))
             .route("/api/namespaces/{login}", get(namespace))
             .route(
                 "/api/namespaces/{login}/repositories",
@@ -419,6 +492,13 @@ async fn account(State(forge): State<Forge>, headers: HeaderMap) -> Response {
     }
 }
 
+async fn limits(State(forge): State<Forge>, headers: HeaderMap) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    Json(forge.state().limits.clone()).into_response()
+}
+
 async fn namespace(
     State(forge): State<Forge>,
     Segments(login): Segments<String>,
@@ -499,7 +579,7 @@ async fn edit(
         repository.features_off = features_off;
     }
     if let Some(website) = edit.website {
-        repository.website = Some(website);
+        repository.website = (website.chars().count() <= api::WEBSITE_LIMIT).then_some(website);
     }
     Json(repository.clone()).into_response()
 }
@@ -531,9 +611,21 @@ async fn git(State(forge): State<Forge>, request: Request) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     let query = request.uri().query().unwrap_or_default().to_string();
+    let receive = push && path.ends_with("/git-receive-pack");
+    let fault = if receive {
+        forge.next_push_fault(&owner, &name)
+    } else {
+        PushFault::Pass
+    };
+    if fault == PushFault::Before {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let response = http_backend(&forge.shared.root, &path, &query, request).await;
-    if push && path.ends_with("/git-receive-pack") && response.status().is_success() {
+    if receive && response.status().is_success() {
         forge.pushed(&owner, &name);
+    }
+    if fault == PushFault::After {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     response
 }

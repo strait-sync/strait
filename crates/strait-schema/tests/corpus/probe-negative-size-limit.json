@@ -1,0 +1,13 @@
+{
+  "type": "Probe",
+  "about": "a size limit is never negative",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "repository_size_limit": -1
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

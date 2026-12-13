@@ -54,6 +54,7 @@ pub(crate) async fn probe(
     Ok(Probe {
         account,
         namespace: found,
+        repository_size_limit: None,
     })
 }
 

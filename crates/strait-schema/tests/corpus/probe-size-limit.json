@@ -1,0 +1,18 @@
+{
+  "type": "Probe",
+  "about": "a destination whose probe read its repository size limit",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "namespace": {
+      "kind": "organization",
+      "login": "replicas",
+      "id": 3
+    },
+    "repository_size_limit": 10737418240
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

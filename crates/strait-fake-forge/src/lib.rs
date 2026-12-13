@@ -37,7 +37,7 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 #[cfg(feature = "forge")]
-pub use forge::{Forge, Recorded};
+pub use forge::{Forge, PushFault, Recorded};
 
 /// The `kind` of a fake-forge instance.
 pub const KIND: &str = "fake-forge";
@@ -124,8 +124,11 @@ impl FakeForge {
                 self.create_repository(repository).await
             }
             (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
-                self.write_settings(&replica.path, settings).await?;
-                Ok(Written { key: replica })
+                let degraded = self.write_settings(&replica.path, settings).await?;
+                Ok(Written {
+                    key: replica,
+                    degraded,
+                })
             }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the example connector doesn't take".into(),
@@ -152,23 +155,30 @@ impl FakeForge {
                     name: created.name,
                 },
             },
+            degraded: Vec::new(),
         })
     }
 
     /// Every feature off, and the source's URL as the website. Setting the same values
-    /// again changes nothing, so a replayed write converges.
+    /// again changes nothing, so a replayed write converges. Returns the fields the forge
+    /// didn't keep as sent: a website over [`api::WEBSITE_LIMIT`] is dropped, a loss that
+    /// depends on the URL's length and so on the object (ENG-39).
     async fn write_settings(
         &self,
         replica: &RepositoryPath,
         settings: ReplicaSettings,
-    ) -> Result<(), Outcome> {
+    ) -> Result<Vec<String>, Outcome> {
         let url = self.api(["repositories", &replica.owner, &replica.name]);
         let edit = api::EditRepository {
             features_off: settings.features_off.then_some(true),
-            website: settings.signpost,
+            website: settings.signpost.clone(),
         };
-        let _: api::Repository = self.call(Method::PATCH, url, Some(&edit)).await?;
-        Ok(())
+        let edited: api::Repository = self.call(Method::PATCH, url, Some(&edit)).await?;
+        let mut degraded = Vec::new();
+        if settings.signpost.is_some() && edited.website != settings.signpost {
+            degraded.push("signpost".to_string());
+        }
+        Ok(degraded)
     }
 
     /// A forge repository as a canonical one, its origin on this instance.
@@ -207,9 +217,11 @@ impl Connector for FakeForge {
         manifest()
     }
 
-    /// The token's account, and the namespace answering to the login, of whichever kind.
+    /// The token's account, the namespace answering to the login, of whichever kind, and
+    /// the forge's repository size limit.
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
         let account: api::Account = self.get(self.api(["account"])).await?;
+        let limits: api::Limits = self.get(self.api(["limits"])).await?;
         let found = match self
             .get::<api::Namespace>(self.api(["namespaces", &namespace.login]))
             .await
@@ -229,6 +241,7 @@ impl Connector for FakeForge {
                 login: account.login,
             },
             namespace: found,
+            repository_size_limit: limits.repository_size,
         })
     }
 

@@ -1,0 +1,16 @@
+{
+  "type": "Written",
+  "about": "a written item whose value the destination couldn't hold exactly in one field",
+  "value": {
+    "key": {
+      "key": "17",
+      "path": {
+        "owner": "acme",
+        "name": "widgets"
+      }
+    },
+    "degraded": ["signpost"]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

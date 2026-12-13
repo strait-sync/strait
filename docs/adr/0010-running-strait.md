@@ -211,7 +211,7 @@ _Added after [the milestone spec](../spec/README.md)._ ADR 0015 sets Write on th
 
 - **A repository is named by its source full name,** resolved against the state's **last-known** source name at command time. An `orphaned` repository has no current source name, and a rename can't redirect a queued command.
 - **An ambiguous name is refused,** with the candidates listed: a repository recreated under an old name (ADR 0009) shares that name with its orphaned predecessor.
-- **`id:<n>`** names a repository by its source id, always unambiguous.
+- **`id:<n>`** names a repository by its source id, unambiguous within a source instance. Where two source instances share an id, it is refused with the candidates listed, like an ambiguous name; an instance-qualified form comes when a second source instance is supported, after the first milestone.
 - **A destination is named by its config key.**
 
 ## Data directory

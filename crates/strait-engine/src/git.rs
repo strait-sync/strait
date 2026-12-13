@@ -63,8 +63,9 @@ pub(crate) struct RefUpdate {
 pub(crate) enum Pushed {
     /// Updated, created, deleted, or already at its value.
     Done,
-    /// Refused by the destination (a hook, a protection) or by its lease, with Git's
-    /// summary of why.
+    /// Refused by its lease: the destination's ref doesn't hold the value it names.
+    Stale,
+    /// Refused by the destination (a hook, a protection), with Git's summary of why.
     Refused(String),
 }
 
@@ -176,6 +177,187 @@ impl Git {
         command.arg("ls-remote").arg("--refs").arg(remote.as_str());
         let output = self.run(command, "list a remote's refs").await?;
         Ok(parse_refs(&output, '\t', true))
+    }
+
+    /// Every ref a remote advertises, Strait's own under `refs/strait/` included.
+    pub(crate) async fn ls_remote_all(
+        &self,
+        remote: &Url,
+        auth: Option<&GitAuth>,
+    ) -> Result<Refs, Error> {
+        let mut command = self.command(auth);
+        command.arg("ls-remote").arg("--refs").arg(remote.as_str());
+        let output = self.run(command, "list a remote's refs").await?;
+        Ok(parse_refs(&output, '\t', false))
+    }
+
+    /// Fetches one ref of a remote into `local` in `repository`, with the objects it needs,
+    /// and returns the value fetched.
+    pub(crate) async fn fetch_ref(
+        &self,
+        repository: &Path,
+        remote: &Url,
+        auth: Option<&GitAuth>,
+        name: &str,
+        local: &str,
+    ) -> Result<String, Error> {
+        let mut command = self.command(auth);
+        command
+            .arg("-C")
+            .arg(repository)
+            .args(["fetch", "--no-tags", "--no-write-fetch-head", "--quiet"])
+            .arg(remote.as_str())
+            .arg(format!("+{name}:{local}"));
+        self.run(command, "fetch a replica's ref").await?;
+        let mut command = self.command(None);
+        command
+            .arg("-C")
+            .arg(repository)
+            .args(["rev-parse", "--verify", "--quiet", local]);
+        Ok(self
+            .run(command, "read a fetched ref")
+            .await?
+            .trim()
+            .to_string())
+    }
+
+    /// Whether `ancestor` is an ancestor of `descendant`, or the same commit: a fast
+    /// forward from one to the other.
+    pub(crate) async fn is_ancestor(
+        &self,
+        repository: &Path,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool, Error> {
+        let mut command = self.command(None);
+        command.arg("-C").arg(repository).args([
+            "merge-base",
+            "--is-ancestor",
+            ancestor,
+            descendant,
+        ]);
+        let output = command
+            .output()
+            .await
+            .map_err(Error::io("running git to compare two commits"))?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(Error::Git(format!(
+                "compare two commits: {}",
+                complaint(&output.stderr)
+            ))),
+        }
+    }
+
+    /// The full id of the commit that `id`, an id or a prefix of one, names in a local
+    /// repository, if it holds exactly one such commit.
+    pub(crate) async fn resolve_commit(
+        &self,
+        repository: &Path,
+        id: &str,
+    ) -> Result<Option<String>, Error> {
+        let mut command = self.command(None);
+        command.arg("-C").arg(repository).args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{id}^{{commit}}"),
+        ]);
+        let output = command
+            .output()
+            .await
+            .map_err(Error::io("running git to resolve a commit"))?;
+        Ok(output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
+    }
+
+    /// Whether a local repository holds the object `id`.
+    pub(crate) async fn has_object(&self, repository: &Path, id: &str) -> Result<bool, Error> {
+        let mut command = self.command(None);
+        command
+            .arg("-C")
+            .arg(repository)
+            .args(["cat-file", "-e", id]);
+        let status = command
+            .status()
+            .await
+            .map_err(Error::io("running git to look for an object"))?;
+        Ok(status.success())
+    }
+
+    /// The bytes on disk of the objects reachable from `tips` in a local repository; a tip
+    /// or an object it doesn't hold counts nothing.
+    pub(crate) async fn disk_usage(&self, repository: &Path, tips: &[&str]) -> Result<u64, Error> {
+        let mut command = self.command(None);
+        command
+            .arg("-C")
+            .arg(repository)
+            .args([
+                "rev-list",
+                "--objects",
+                "--disk-usage",
+                "--missing=allow-any",
+                "--ignore-missing",
+                "--stdin",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(Error::io("running git to measure a repository"))?;
+        let input: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let writer = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(input.as_bytes()).await;
+        });
+        let output = child
+            .wait_with_output()
+            .await
+            .map_err(Error::io("running git to measure a repository"))?;
+        let _ = writer.await;
+        if !output.status.success() {
+            return Err(Error::Git(format!(
+                "measure a repository: {}",
+                complaint(&output.stderr)
+            )));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .map_err(|_| Error::Git("measure a repository: an unexpected answer".into()))
+    }
+
+    /// The refs under `prefix` in a local repository.
+    pub(crate) async fn refs_under(&self, repository: &Path, prefix: &str) -> Result<Refs, Error> {
+        let mut command = self.command(None);
+        command.arg("-C").arg(repository).args([
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            prefix,
+        ]);
+        let output = self.run(command, "list a cache's refs").await?;
+        Ok(parse_refs(&output, ' ', false))
+    }
+
+    /// Points `name` at `value` in a local repository, or deletes it for `None`.
+    pub(crate) async fn set_ref(
+        &self,
+        repository: &Path,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<(), Error> {
+        let mut command = self.command(None);
+        command.arg("-C").arg(repository).arg("update-ref");
+        match value {
+            Some(value) => command.args([name, value]),
+            None => command.args(["-d", name]),
+        };
+        self.run(command, "update a cache's ref").await.map(drop)
     }
 
     /// Fetches a source's branches and tags into its cache, pruning what the source
@@ -416,6 +598,7 @@ fn parse_push(output: &str) -> BTreeMap<String, Pushed> {
             let summary = fields.next().unwrap_or_default();
             let result = match flag {
                 " " | "+" | "-" | "*" | "=" => Pushed::Done,
+                "!" if summary.trim() == "[rejected] (stale info)" => Pushed::Stale,
                 "!" => Pushed::Refused(summary.trim().to_string()),
                 _ => return None,
             };
@@ -463,9 +646,11 @@ mod tests {
             -\t:refs/tags/old\t[deleted]\n\
             =\tabc:refs/strait/replica\t[up to date]\n\
             !\tghi:refs/heads/blocked\t[remote rejected] (hook declined)\n\
+            !\tjkl:refs/heads/moved\t[rejected] (stale info)\n\
             Done\n";
         let parsed = parse_push(output);
-        assert_eq!(parsed.len(), 5);
+        assert_eq!(parsed.len(), 6);
+        assert_eq!(parsed["refs/heads/moved"], Pushed::Stale);
         assert_eq!(parsed["refs/heads/main"], Pushed::Done);
         assert_eq!(parsed["refs/tags/old"], Pushed::Done);
         assert_eq!(
@@ -755,10 +940,7 @@ HOOK
             matches!(results["refs/tags/v0"], Pushed::Refused(_)),
             "{results:?}"
         );
-        assert!(
-            matches!(results["refs/heads/feature"], Pushed::Refused(_)),
-            "{results:?}"
-        );
+        assert_eq!(results["refs/heads/feature"], Pushed::Stale, "{results:?}");
         assert_eq!(results["refs/heads/main"], Pushed::Done);
         assert_eq!(results["refs/tags/v1"], Pushed::Done);
         let landed: Vec<_> = fixture.refs("destination.git").into_keys().collect();
