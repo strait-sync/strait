@@ -1,0 +1,28 @@
+{
+  "type": "Read",
+  "about": "a comment, by its issue and that issue's recorded number",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "comment",
+      "key": "1300001"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "number": 3,
+    "parent": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900003"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

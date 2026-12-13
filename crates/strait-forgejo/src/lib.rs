@@ -7,6 +7,7 @@
 //! keeps its endpoints private: the endpoint layer here builds each request from a closed
 //! list of routes (FJ-41) and the engine's transport sends it (FJ-1).
 
+mod comments;
 mod compose;
 mod endpoints;
 mod outcome;

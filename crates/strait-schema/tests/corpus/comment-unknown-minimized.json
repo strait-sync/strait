@@ -1,0 +1,33 @@
+{
+  "type": "Comment",
+  "about": "a reason no model version knows yet, kept as it arrives: the enum is open",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "comment",
+      "key": "1300001"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "issue": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900003"
+    },
+    "author": {
+      "instance": "github",
+      "id": 583231,
+      "login": "octocat",
+      "url": "https://github.com/octocat",
+      "kind": "user"
+    },
+    "created_at": "2026-11-02T08:00:00Z",
+    "updated_at": "2026-11-02T08:00:00Z",
+    "minimized": "sock-puppetry"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

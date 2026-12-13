@@ -584,7 +584,7 @@ async fn the_probe_reports_the_viewer_and_the_namespace_with_its_kind_and_ids() 
 }
 
 #[tokio::test]
-async fn the_probe_declares_the_issue_fields_it_reads() {
+async fn the_probe_declares_the_issue_and_comment_fields_it_reads() {
     let replay = Replay::new([ok(PROBE_ORGANIZATION)]);
     let probe = connector(&replay, "https://api.github.com/")
         .probe(&org("acme"))
@@ -595,32 +595,46 @@ async fn the_probe_declares_the_issue_fields_it_reads() {
         .iter()
         .map(|readable| (readable.kind, readable.fields.clone()))
         .collect();
-    // Every field of the model's issue it reads (GH-30); labels and reactions come with
-    // their tickets, so a destination's are never cleared meanwhile (ENG-26).
+    // Every field of the model's issue and comment it reads (GH-30, GH-31); labels come
+    // with their ticket, so a destination's are never cleared meanwhile (ENG-26).
+    let issue = [
+        "number",
+        "title",
+        "body",
+        "author",
+        "state",
+        "close_reason",
+        "closed_by",
+        "created_at",
+        "updated_at",
+        "closed_at",
+        "locked",
+        "lock_reason",
+        "assignees",
+        "milestone",
+        "issue_type",
+        "reactions",
+    ];
+    let comment = [
+        "body",
+        "author",
+        "created_at",
+        "updated_at",
+        "minimized",
+        "reactions",
+    ];
     assert_eq!(
         readable,
-        [(
-            ObjectKind::Issue,
-            [
-                "number",
-                "title",
-                "body",
-                "author",
-                "state",
-                "close_reason",
-                "closed_by",
-                "created_at",
-                "updated_at",
-                "closed_at",
-                "locked",
-                "lock_reason",
-                "assignees",
-                "milestone",
-                "issue_type",
-            ]
-            .map(String::from)
-            .to_vec()
-        )]
+        [
+            (
+                ObjectKind::Issue,
+                issue.iter().map(|field| field.to_string()).collect()
+            ),
+            (
+                ObjectKind::Comment,
+                comment.iter().map(|field| field.to_string()).collect()
+            ),
+        ]
     );
 }
 

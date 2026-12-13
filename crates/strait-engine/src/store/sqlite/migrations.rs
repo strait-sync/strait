@@ -5,7 +5,7 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 7] = [V1, V2, V3, V4, V5, V6, V7];
+pub(super) const MIGRATIONS: [&str; 8] = [V1, V2, V3, V4, V5, V6, V7, V8];
 
 pub(super) const V1: &str = "
 CREATE TABLE config_instances (
@@ -215,6 +215,15 @@ ALTER TABLE copies ADD COLUMN written_fingerprint TEXT;
 ALTER TABLE copies ADD COLUMN field_mask TEXT;
 ALTER TABLE copies ADD COLUMN source_fingerprint TEXT;
 ALTER TABLE copies ADD COLUMN rendering_version INTEGER;
+";
+
+/// Comments: the issue each one is on, by its key on the same instance, indexed so that an
+/// issue's comments are found without a scan, and when the source created it, in Unix
+/// seconds, which orders an issue's comments. A comment's number is its issue's (ST-6).
+pub(super) const V8: &str = "
+ALTER TABLE objects ADD COLUMN parent TEXT;
+ALTER TABLE objects ADD COLUMN created_at INTEGER;
+CREATE INDEX objects_parent ON objects (instance, kind, parent);
 ";
 
 #[cfg(test)]

@@ -178,6 +178,7 @@ impl Run<'_> {
             action: Action::Create,
             replica: None,
             copy: None,
+            parent: None,
             mask: Vec::new(),
             object: ReplicaObject::Repository(ReplicaRepository {
                 namespace: destination.namespace.clone(),
@@ -243,6 +244,7 @@ impl Run<'_> {
             action: Action::Update,
             replica: Some(replica.key.clone()),
             copy: None,
+            parent: None,
             mask: Vec::new(),
             object: ReplicaObject::ReplicaSettings(settings),
         };

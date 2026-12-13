@@ -1,0 +1,34 @@
+{
+  "url": "https://api.github.com/repos/acme/widgets/issues/comments/1300001",
+  "html_url": "https://github.com/acme/widgets/issues/3#issuecomment-1300001",
+  "issue_url": "https://api.github.com/repos/acme/widgets/issues/3",
+  "id": 1300001,
+  "node_id": "IC_x",
+  "user": {
+    "login": "monalisa",
+    "id": 2,
+    "node_id": "X",
+    "html_url": "https://github.com/monalisa",
+    "type": "User",
+    "site_admin": false
+  },
+  "created_at": "2026-11-02T08:00:00Z",
+  "updated_at": "2026-11-02T08:00:00Z",
+  "author_association": "MEMBER",
+  "body": "Same here, see #4.",
+  "reactions": {
+    "url": "https://api.github.com/x/reactions",
+    "total_count": 5,
+    "+1": 3,
+    "-1": 0,
+    "laugh": 0,
+    "hooray": 0,
+    "confused": 0,
+    "heart": 2,
+    "rocket": 0,
+    "eyes": 0
+  },
+  "performed_via_github_app": null,
+  "pin": null,
+  "minimized": null
+}

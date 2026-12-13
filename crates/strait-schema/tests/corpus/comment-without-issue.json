@@ -1,0 +1,27 @@
+{
+  "type": "Comment",
+  "about": "a comment needs the issue it is on",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "comment",
+      "key": "1300001"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "author": {
+      "instance": "github",
+      "id": 583231,
+      "login": "octocat",
+      "url": "https://github.com/octocat",
+      "kind": "user"
+    },
+    "created_at": "2026-11-02T08:00:00Z",
+    "updated_at": "2026-11-02T08:00:00Z"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,318 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Comments: read with their issue's delta read, recorded by their source fingerprint, and
+//! rendered and written to each replica under their issue's copy, in the order the source
+//! created them (GH-18, ENG-17, ENG-22, FJ-24). A comment whose issue has no copy yet waits
+//! for it (ENG-80).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use strait_sdk::fingerprint;
+use strait_sdk::model::{Comment, ObjectKind, Origin, Snapshot};
+use strait_sdk::protocol::{
+    Compose, ObjectPath, Outcome, Parse, Read, ReplicaComment, ReplicaObject, Swept,
+};
+
+use super::copies::{CopyWrite, Fetched, Wrote};
+use super::issues::IssuesRead;
+use super::{Connected, Destination, Run, outcome_error, path_of, second};
+use crate::render::{self, RENDERING_VERSION};
+use crate::store::{ObjectRecord, ObjectStore, Queued, RepositoryStore};
+use crate::{ConnectorOperation, Error};
+
+/// The fields of a replica comment, each with the source field it is written from.
+const COMMENT_FIELDS: [(&str, &str); 1] = [("body", "body")];
+
+impl Run<'_> {
+    /// Records a comment as read, with its issue's number, if its source fingerprint changed
+    /// (ENG-17, ST-6).
+    pub(super) fn record_comment(
+        &mut self,
+        comment: &Comment,
+        number: u64,
+    ) -> Result<String, Error> {
+        let fingerprint = source_fingerprint(comment);
+        if self.store.fingerprint(&comment.origin)?.as_deref() == Some(fingerprint.as_str()) {
+            return Ok(fingerprint);
+        }
+        let record = ObjectRecord {
+            origin: &comment.origin,
+            repository: &comment.repository,
+            number,
+            parent: Some(&comment.issue),
+            created_at: Some(comment.created_at),
+            fingerprint: &fingerprint,
+            actors: vec![(&comment.author, "author")],
+        };
+        self.store.record_object(&record, self.clock.now())?;
+        self.report.comments_read += 1;
+        Ok(fingerprint)
+    }
+
+    /// Brings a replica's comments on one destination up to date: each comment whose copy is
+    /// missing or behind, by its issue's number then in the order the source created them,
+    /// rendered and written under its issue's copy, its copy recorded from the write's
+    /// re-read (ENG-22, FJ-24, FJ-35). Only once the replica exists.
+    ///
+    /// Copies keep the source's order: when this pass's listing left an object of the
+    /// repository unrecorded, nothing is created; and a comment that can't be read or
+    /// created stops the creates after it on its issue. A comment whose issue has no copy
+    /// waits for it (ENG-80). Updates go on either way.
+    ///
+    /// Returns whether every comment's copy is up to date: provisioning completes only then
+    /// (GIT-28).
+    pub(super) async fn drain_comments(
+        &mut self,
+        source: &Connected,
+        destination: &Destination,
+        swept: &Swept,
+        read: &IssuesRead,
+    ) -> Result<bool, Error> {
+        let repository = &swept.repository.origin;
+        let Some(replica) = self.store.replica(repository, &destination.id)? else {
+            return Ok(false);
+        };
+        let queue = self.store.queue(
+            repository,
+            ObjectKind::Comment,
+            &destination.id,
+            RENDERING_VERSION,
+        )?;
+        let mask = comment_mask(&read.comment_readable);
+        let creating = !read.held.contains(&repository.key);
+        let mut complete = creating;
+        // The issues whose comment creates stopped, so that copies keep the source's order.
+        let mut stopped: BTreeSet<String> = BTreeSet::new();
+        // Each issue's copy, looked up once.
+        let mut issue_copies = BTreeMap::new();
+        for queued in queue {
+            let copy = queued.copy.as_ref();
+            let Some(issue_key) = queued.parent.clone() else {
+                return Err(outcome_error(
+                    ConnectorOperation::List,
+                    Outcome::ProtocolError {
+                        detail: "a comment recorded without its issue".into(),
+                    },
+                ));
+            };
+            if copy.is_none() && (!creating || stopped.contains(&issue_key)) {
+                continue;
+            }
+            let issue = Origin {
+                instance: queued.origin.instance.clone(),
+                kind: ObjectKind::Issue,
+                key: issue_key.clone(),
+            };
+            if !issue_copies.contains_key(&issue_key) {
+                let found = self.store.copy(&issue, &destination.id)?;
+                issue_copies.insert(issue_key.clone(), found);
+            }
+            let Some(issue_copy) = issue_copies[&issue_key].clone() else {
+                // Its issue has no copy yet: it waits (ENG-80).
+                complete = false;
+                continue;
+            };
+            let fetched = match read.comments.get(&queued.origin.key) {
+                Some(comment) => Fetched::Found(comment.clone()),
+                None => self.read_comment(source, swept, &queued, &issue).await?,
+            };
+            let comment = match fetched {
+                Fetched::Found(comment) => comment,
+                Fetched::Gone if copy.is_none() => {
+                    // Gone before any copy: nothing to write or remove, and the creates
+                    // after it go on (ENG-92).
+                    self.store.forget(&queued.origin)?;
+                    continue;
+                }
+                Fetched::Gone | Fetched::Unread => {
+                    if copy.is_none() {
+                        stopped.insert(issue_key);
+                    }
+                    complete = false;
+                    continue;
+                }
+            };
+            let source_fingerprint = self.record_comment(&comment, queued.number)?;
+            let (object, degraded) =
+                self.render_comment(source, destination, swept, &comment, queued.number)?;
+            let wrote = self
+                .write_copy(
+                    destination,
+                    CopyWrite {
+                        origin: &comment.origin,
+                        replica: &replica,
+                        copy,
+                        parent: Some(&issue_copy.key),
+                        rendered: &object,
+                        object: ReplicaObject::Comment,
+                        mask: &mask,
+                        source_fingerprint: &source_fingerprint,
+                        degraded,
+                    },
+                )
+                .await?;
+            match wrote {
+                Wrote::Unchanged => {}
+                Wrote::Written { created } => {
+                    self.report.count_written(ObjectKind::Comment, created)
+                }
+                Wrote::Unfinished { created } => {
+                    self.report.count_written(ObjectKind::Comment, created);
+                    complete = false;
+                }
+                Wrote::Failed => {
+                    if copy.is_none() {
+                        stopped.insert(issue_key);
+                    }
+                    complete = false;
+                }
+            }
+        }
+        Ok(complete)
+    }
+
+    /// Reads one queued comment that this pass's listing didn't cover, on the issue the state
+    /// records it on. One the source can't read whole, or reports not found while a copy of
+    /// it exists, keeps its copy where it was: deletions are confirmed apart (#38).
+    async fn read_comment(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+        queued: &Queued,
+        issue: &Origin,
+    ) -> Result<Fetched<Comment>, Error> {
+        let read = source
+            .connector
+            .read(Read {
+                origin: queued.origin.clone(),
+                repository: Some(swept.repository.origin.clone()),
+                path: path_of(&swept.repository),
+                number: Some(queued.number),
+                parent: Some(issue.clone()),
+            })
+            .await;
+        match self.settle(source, read)? {
+            Ok(Snapshot::Comment(comment)) => Ok(Fetched::Found(comment)),
+            Ok(Snapshot::Issue(_)) => Err(outcome_error(
+                ConnectorOperation::Read,
+                Outcome::ProtocolError {
+                    detail: "a comment's read answered an issue".into(),
+                },
+            )),
+            Err(Outcome::NotFound) => {
+                tracing::warn!(
+                    comment = %queued.origin.key,
+                    "the source reports the comment not found"
+                );
+                Ok(Fetched::Gone)
+            }
+            Err(outcome @ Outcome::Incomplete { .. }) => {
+                tracing::warn!(
+                    comment = %queued.origin.key,
+                    "the comment wasn't read, and its copy stays where it was: {outcome}"
+                );
+                Ok(Fetched::Unread)
+            }
+            Err(outcome) => Err(outcome_error(ConnectorOperation::Read, outcome)),
+        }
+    }
+
+    /// A comment's copy as the destination gets it: one `parse` on the source, one
+    /// `compose` on the destination (ENG-42). Returns it with the fields its rendering
+    /// degraded: the body for a `compose` fallback, `minimized` for a collapse that holds
+    /// the text fenced (ENG-46).
+    fn render_comment(
+        &self,
+        source: &Connected,
+        destination: &Destination,
+        swept: &Swept,
+        comment: &Comment,
+        number: u64,
+    ) -> Result<(ReplicaComment, Vec<String>), Error> {
+        let path = path_of(&swept.repository);
+        let parsed = source
+            .connector
+            .parse(Parse {
+                repository: path.clone(),
+                texts: render::comment_parse_texts(comment),
+            })
+            .map_err(|outcome| outcome_error(ConnectorOperation::Parse, outcome))?;
+        let url = source
+            .connector
+            .url_of(&ObjectPath::Comment {
+                repository: path.clone(),
+                number,
+                key: comment.origin.key.clone(),
+            })
+            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
+        let manifest = source.connector.manifest();
+        let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
+        let url_of = |object: &ObjectPath| source.connector.url_of(object).ok();
+        let (body, fenced) = render::comment(
+            comment,
+            &render::Source {
+                forge,
+                url: &url,
+                repository: &path,
+            },
+            &parsed,
+            &url_of,
+        );
+        let composed = destination
+            .connected
+            .connector
+            .compose(Compose {
+                texts: vec![body],
+                external_tracker: None,
+            })
+            .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
+        let Ok([body]) = <[_; 1]>::try_from(composed) else {
+            return Err(outcome_error(
+                ConnectorOperation::Compose,
+                Outcome::ProtocolError {
+                    detail: "compose answered another number of texts".into(),
+                },
+            ));
+        };
+        let mut degraded = Vec::new();
+        if !body.degraded.is_empty() {
+            degraded.push("body".to_string());
+        }
+        if fenced {
+            degraded.push("minimized".to_string());
+        }
+        Ok((ReplicaComment { body: body.text }, degraded))
+    }
+}
+
+/// A comment's source fingerprint: its canonical snapshot with times truncated to seconds
+/// (ENG-17, ST-6).
+fn source_fingerprint(comment: &Comment) -> String {
+    let mut comment = comment.clone();
+    comment.created_at = second(comment.created_at);
+    comment.updated_at = second(comment.updated_at);
+    fingerprint::of(&Snapshot::Comment(comment))
+}
+
+/// A comment copy's field mask (ENG-26): each field the engine writes whose source field the
+/// source connector declares readable.
+fn comment_mask(readable: &BTreeSet<String>) -> Vec<String> {
+    COMMENT_FIELDS
+        .iter()
+        .filter(|(_, source)| readable.contains(*source))
+        .map(|(field, _)| field.to_string())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comment_body_the_source_doesnt_read_is_never_in_the_mask() {
+        let readable = |fields: &[&str]| fields.iter().map(|f| f.to_string()).collect();
+        assert_eq!(comment_mask(&readable(&["body", "author"])), ["body"]);
+        assert!(comment_mask(&readable(&["author"])).is_empty());
+    }
+}

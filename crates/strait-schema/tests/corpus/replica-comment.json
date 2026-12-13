@@ -1,0 +1,9 @@
+{
+  "type": "ReplicaComment",
+  "about": "a comment's rendered body",
+  "value": {
+    "body": "<!-- strait:attribution -->\n…"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

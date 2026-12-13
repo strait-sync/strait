@@ -1,0 +1,10 @@
+{
+  "type": "Reaction",
+  "about": "a count of none is no reaction",
+  "value": {
+    "emoji": "👍",
+    "count": 0
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

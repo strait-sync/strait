@@ -8,19 +8,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::Timestamp;
-use strait_sdk::field_mask::FieldMask;
 use strait_sdk::fingerprint;
-use strait_sdk::model::{Issue, LockReason, ObjectKind, Snapshot};
+use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Snapshot};
 use strait_sdk::protocol::{
-    Action, Compose, CopyKey, Cursor, CursorNow, List, ObjectPath, Outcome, Parse, Read,
-    ReplicaIssue, ReplicaObject, Swept, WriteItem,
+    Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Parse, Read, ReplicaIssue,
+    ReplicaObject, Swept,
 };
 
-use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
+use super::copies::{CopyWrite, Fetched, Wrote};
+use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, RENDERING_VERSION};
-use crate::store::{CopyRecord, ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
-use crate::sync_log::CopyOf;
+use crate::store::{ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
@@ -31,22 +29,28 @@ const ISSUE_FIELDS: [(&str, &str); 4] = [
     ("locked", "locked"),
 ];
 
-/// The issues a pass read from its source, by key, and the repositories with an issue that
-/// may be missing from the state: their creates wait, so that copies keep the source's
-/// order (FJ-20). With them, the issue fields the source's probe declared readable.
+/// The issues and comments a pass read from its source, by key, and the repositories with
+/// an issue or a comment that may be missing from the state: their creates wait, so that
+/// copies keep the source's order (FJ-20). With them, the issue and comment fields the
+/// source's probe declared readable.
 pub(super) struct IssuesRead {
     issues: BTreeMap<String, Issue>,
-    held: BTreeSet<String>,
+    pub(super) comments: BTreeMap<String, Comment>,
+    pub(super) held: BTreeSet<String>,
     readable: BTreeSet<String>,
+    pub(super) comment_readable: BTreeSet<String>,
 }
 
 impl IssuesRead {
-    /// Nothing read yet, from a source that reads `readable` of each issue.
-    pub(super) fn new(readable: BTreeSet<String>) -> Self {
+    /// Nothing read yet, from a source that reads `readable` of each issue and
+    /// `comment_readable` of each comment.
+    pub(super) fn new(readable: BTreeSet<String>, comment_readable: BTreeSet<String>) -> Self {
         IssuesRead {
             issues: BTreeMap::new(),
+            comments: BTreeMap::new(),
             held: BTreeSet::new(),
             readable,
+            comment_readable,
         }
     }
 }
@@ -62,11 +66,12 @@ impl Run<'_> {
     ) -> bool {
         let repository = &swept.repository.origin.key;
         match self.list_issues(source, swept).await {
-            Ok((issues, complete)) => {
+            Ok((issues, comments, complete)) => {
                 if !complete {
                     read.held.insert(repository.clone());
                 }
                 read.issues.extend(issues);
+                read.comments.extend(comments);
                 complete
             }
             Err(error) => {
@@ -81,11 +86,12 @@ impl Run<'_> {
         }
     }
 
-    /// Reads a repository's issues changed since its cursor, and records each one whose
-    /// source fingerprint changed; an unchanged one writes nothing (ENG-17). Returns them by
-    /// key, and whether the listing was complete: the repository's cursor advances only
-    /// then, once every issue it covers is recorded, and an issue the source couldn't read
-    /// whole keeps its copy and the cursor where they were (GH-36, ENG-18, ENG-19).
+    /// Reads a repository's issues changed since its cursor, with their comments, and records
+    /// each one whose source fingerprint changed; an unchanged one writes nothing (ENG-17).
+    /// Returns them by key, and whether the listing was complete: the repository's cursor
+    /// advances only then, once every object it covers is recorded, and an object the source
+    /// couldn't read whole keeps its copy and the cursor where they were (GH-36, ENG-18,
+    /// ENG-19).
     ///
     /// A first read, with no cursor yet, is the provisioning read: a cursor at the present
     /// is taken before it, and kept in place of the listing's, so that what changes while
@@ -94,7 +100,7 @@ impl Run<'_> {
         &mut self,
         source: &Connected,
         swept: &Swept,
-    ) -> Result<(BTreeMap<String, Issue>, bool), Error> {
+    ) -> Result<(BTreeMap<String, Issue>, BTreeMap<String, Comment>, bool), Error> {
         let repository = &swept.repository.origin;
         let cursor = self
             .store
@@ -115,28 +121,54 @@ impl Run<'_> {
         let listed = self
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
-        let mut issues = BTreeMap::new();
-        for Snapshot::Issue(issue) in listed.snapshots {
-            if issue.repository != *repository {
+        let (mut issues, mut listed_comments) = (BTreeMap::new(), Vec::new());
+        for snapshot in listed.snapshots {
+            let scope = match &snapshot {
+                Snapshot::Issue(issue) => &issue.repository,
+                Snapshot::Comment(comment) => &comment.repository,
+            };
+            if scope != repository {
                 return Err(outcome_error(
                     ConnectorOperation::List,
                     Outcome::ProtocolError {
-                        detail: "an issue listed under another repository".into(),
+                        detail: "an object listed under another repository".into(),
                     },
                 ));
             }
-            self.record_issue(&issue)?;
-            issues.insert(issue.origin.key.clone(), issue);
+            match snapshot {
+                Snapshot::Issue(issue) => {
+                    self.record_issue(&issue)?;
+                    issues.insert(issue.origin.key.clone(), issue);
+                }
+                Snapshot::Comment(comment) => listed_comments.push(comment),
+            }
+        }
+        // A comment is recorded with its issue's number, from the same listing, in the
+        // order the source created them (ST-6).
+        let mut comments = BTreeMap::new();
+        let mut unplaced = false;
+        for comment in listed_comments {
+            let Some(issue) = issues.get(&comment.issue.key) else {
+                tracing::warn!(
+                    comment = %comment.origin.key,
+                    "a comment listed without its issue isn't synced"
+                );
+                unplaced = true;
+                continue;
+            };
+            self.record_comment(&comment, issue.number)?;
+            comments.insert(comment.origin.key.clone(), comment);
         }
         for incomplete in &listed.incomplete {
             tracing::warn!(
-                issue = %incomplete.origin.key,
+                object = %incomplete.origin.key,
+                kind = %incomplete.origin.kind,
                 fields = %incomplete.fields.join(", "),
-                "an issue the source couldn't read whole isn't synced: {}",
+                "an object the source couldn't read whole isn't synced: {}",
                 incomplete.reason
             );
         }
-        let complete = listed.incomplete.is_empty();
+        let complete = listed.incomplete.is_empty() && !unplaced;
         if complete {
             self.store.set_cursor(
                 &source.instance,
@@ -145,7 +177,7 @@ impl Run<'_> {
                 taken.as_ref().unwrap_or(&listed.cursor),
             )?;
         }
-        Ok((issues, complete))
+        Ok((issues, comments, complete))
     }
 
     /// A cursor of a repository's issues at the present, by the source's clock (GH-27); none
@@ -183,6 +215,8 @@ impl Run<'_> {
             origin: &issue.origin,
             repository: &issue.repository,
             number: issue.number,
+            parent: None,
+            created_at: None,
             fingerprint: &fingerprint,
             actors,
         };
@@ -226,140 +260,116 @@ impl Run<'_> {
             if copy.is_none() && !creating {
                 continue;
             }
-            let issue = match read.issues.get(&queued.origin.key) {
-                Some(issue) => issue.clone(),
-                None => match self.read_issue(source, swept, &queued).await? {
-                    Some(issue) => issue,
-                    None => {
-                        creating &= copy.is_some();
-                        complete = false;
-                        continue;
-                    }
-                },
+            let fetched = match read.issues.get(&queued.origin.key) {
+                Some(issue) => Fetched::Found(issue.clone()),
+                None => self.read_issue(source, swept, &queued).await?,
             };
-            let source_fingerprint = self.record_issue(&issue)?;
-            let (object, fallbacks) = self.render_issue(source, destination, swept, &issue)?;
-            let expected = FieldMask::new(&mask).fingerprint(&object);
-            if let Some(copy) = copy
-                && copy.written_fingerprint.as_deref() == Some(expected.as_str())
-            {
-                // The rendering is what Strait last wrote, and nothing else wrote since as far
-                // as the state knows: no write. Read before write is #23 (ENG-29).
-                self.store.record_copy(
-                    &issue.origin,
-                    &destination.id,
-                    &issue_copy(
-                        destination,
-                        &replica,
-                        &copy.key,
-                        Some(&expected),
-                        &mask,
-                        &source_fingerprint,
-                    ),
-                )?;
-                continue;
-            }
-            let item = WriteItem {
-                action: if copy.is_some() {
-                    Action::Update
-                } else {
-                    Action::Create
-                },
-                replica: Some(replica.key.clone()),
-                copy: copy.map(|copy| copy.key.clone()),
-                object: ReplicaObject::Issue(object),
-                mask: mask.clone(),
-            };
-            let written = write_one(&destination.connected, item).await;
-            let written = match self.settle(&destination.connected, written)? {
-                Ok(written) => written,
-                Err(outcome) => {
-                    tracing::warn!(
-                        issue = %issue.origin.key,
-                        destination = %destination.id.destination,
-                        "the issue's copy wasn't written: {outcome}"
-                    );
-                    self.report.failures += 1;
+            let issue = match fetched {
+                Fetched::Found(issue) => issue,
+                Fetched::Gone if copy.is_none() => {
+                    // Gone before any copy: a stub takes its number, and the creates after
+                    // it go on (ENG-92).
+                    let stub = self
+                        .write_stub(destination, &replica, &queued, &mut complete)
+                        .await?;
+                    creating &= stub;
+                    continue;
+                }
+                Fetched::Gone | Fetched::Unread => {
                     creating &= copy.is_some();
                     complete = false;
                     continue;
                 }
             };
-            // A create the destination took is recorded whatever a later call of the item
-            // met: unfinished, with no written fingerprint, it is written again next pass as
-            // an update, never created again (ENG-83).
-            let unfinished = match written.unfinished.clone() {
-                Some(outcome) => {
-                    let outcome = self
-                        .settle(&destination.connected, Err::<(), _>(outcome))?
-                        .unwrap_err();
-                    tracing::warn!(
-                        issue = %issue.origin.key,
-                        destination = %destination.id.destination,
-                        "the issue's copy was written, not finished: {outcome}"
-                    );
-                    self.report.failures += 1;
-                    complete = false;
-                    true
-                }
-                None => false,
-            };
-            let (Some(written_copy), written_fingerprint) = (&written.copy, &written.fingerprint)
-            else {
-                return Err(outcome_error(
-                    ConnectorOperation::Write,
-                    Outcome::ProtocolError {
-                        detail: "an issue's write answered no copy".into(),
-                    },
-                ));
-            };
-            if written_fingerprint.is_none() != unfinished {
-                return Err(outcome_error(
-                    ConnectorOperation::Write,
-                    Outcome::ProtocolError {
-                        detail: "an issue's write answered a fingerprint and unfinished, \
-                                 or neither"
-                            .into(),
-                    },
-                ));
-            }
-            self.store.record_copy(
-                &issue.origin,
-                &destination.id,
-                &issue_copy(
+            let source_fingerprint = self.record_issue(&issue)?;
+            let (object, fallbacks) = self.render_issue(source, destination, swept, &issue)?;
+            let wrote = self
+                .write_copy(
                     destination,
-                    &replica,
-                    written_copy,
-                    written_fingerprint.as_deref(),
-                    &mask,
-                    &source_fingerprint,
-                ),
-            )?;
-            if copy.is_some() {
-                self.report.issues_updated += 1;
-            } else {
-                self.report.issues_created += 1;
+                    CopyWrite {
+                        origin: &issue.origin,
+                        replica: &replica,
+                        copy,
+                        parent: None,
+                        rendered: &object,
+                        object: ReplicaObject::Issue,
+                        mask: &mask,
+                        source_fingerprint: &source_fingerprint,
+                        degraded: fallbacks,
+                    },
+                )
+                .await?;
+            match wrote {
+                Wrote::Unchanged => {}
+                Wrote::Written { created } => self.report.count_written(ObjectKind::Issue, created),
+                Wrote::Unfinished { created } => {
+                    self.report.count_written(ObjectKind::Issue, created);
+                    complete = false;
+                }
+                Wrote::Failed => {
+                    creating &= copy.is_some();
+                    complete = false;
+                }
             }
-            let mut degraded = written.degraded.clone();
-            degraded.extend(fallbacks);
-            let copy = CopyOf {
-                sync: destination.id.sync.clone(),
-                destination: destination.id.destination.clone(),
-                key: written_copy.key.clone(),
-            };
-            self.log_degraded(&issue.origin, destination, copy, &degraded)?;
         }
         Ok(complete)
     }
 
-    /// Reads one queued issue that this pass's listing didn't cover. One that isn't where
-    /// the state records it is skipped: deletions and transfers are confirmed apart (#38).
+    /// Writes a "Deleted at the source" stub in place of an issue the source reports not
+    /// found before any copy of it was written, so that the destination's numbers keep the
+    /// source's: Forgejo numbers issues in creation order (ENG-92, FJ-20). Returns whether
+    /// it was created, for the creates after it to go on.
+    async fn write_stub(
+        &mut self,
+        destination: &Destination,
+        replica: &Replica,
+        queued: &Queued,
+        complete: &mut bool,
+    ) -> Result<bool, Error> {
+        let stub = render::deleted_issue_stub(&queued.origin);
+        let mask = ISSUE_FIELDS.map(|(field, _)| field.to_string());
+        let wrote = self
+            .write_copy(
+                destination,
+                CopyWrite {
+                    origin: &queued.origin,
+                    replica,
+                    copy: None,
+                    parent: None,
+                    rendered: &stub,
+                    object: ReplicaObject::Issue,
+                    mask: &mask,
+                    source_fingerprint: &queued.fingerprint,
+                    degraded: Vec::new(),
+                },
+            )
+            .await?;
+        Ok(match wrote {
+            Wrote::Unchanged | Wrote::Written { .. } => {
+                self.report.stubs_created += 1;
+                true
+            }
+            Wrote::Unfinished { .. } => {
+                self.report.stubs_created += 1;
+                *complete = false;
+                true
+            }
+            Wrote::Failed => {
+                *complete = false;
+                false
+            }
+        })
+    }
+
+    /// Reads one queued issue that this pass's listing didn't cover. One the source can't
+    /// read whole, or reports not found while a copy of it exists, keeps its copy where it
+    /// was: deletions and transfers are confirmed apart (#38).
     async fn read_issue(
         &mut self,
         source: &Connected,
         swept: &Swept,
         queued: &Queued,
-    ) -> Result<Option<Issue>, Error> {
+    ) -> Result<Fetched<Issue>, Error> {
         let read = source
             .connector
             .read(Read {
@@ -367,16 +377,27 @@ impl Run<'_> {
                 repository: Some(swept.repository.origin.clone()),
                 path: path_of(&swept.repository),
                 number: Some(queued.number),
+                parent: None,
             })
             .await;
         match self.settle(source, read)? {
-            Ok(Snapshot::Issue(issue)) => Ok(Some(issue)),
-            Err(outcome @ (Outcome::NotFound | Outcome::Incomplete { .. })) => {
+            Ok(Snapshot::Issue(issue)) => Ok(Fetched::Found(issue)),
+            Ok(Snapshot::Comment(_)) => Err(outcome_error(
+                ConnectorOperation::Read,
+                Outcome::ProtocolError {
+                    detail: "an issue's read answered a comment".into(),
+                },
+            )),
+            Err(Outcome::NotFound) => {
+                tracing::warn!(issue = %queued.origin.key, "the source reports the issue not found");
+                Ok(Fetched::Gone)
+            }
+            Err(outcome @ Outcome::Incomplete { .. }) => {
                 tracing::warn!(
                     issue = %queued.origin.key,
                     "the issue wasn't read, and its copy stays where it was: {outcome}"
                 );
-                Ok(None)
+                Ok(Fetched::Unread)
             }
             Err(outcome) => Err(outcome_error(ConnectorOperation::Read, outcome)),
         }
@@ -464,7 +485,6 @@ impl Run<'_> {
 /// An issue's source fingerprint: its canonical snapshot with times truncated to seconds
 /// (ENG-17, ST-6).
 fn source_fingerprint(issue: &Issue) -> String {
-    let second = |at: Timestamp| Timestamp::from_second(at.as_second()).unwrap_or(at);
     let mut issue = issue.clone();
     issue.created_at = second(issue.created_at);
     issue.updated_at = second(issue.updated_at);
@@ -495,30 +515,11 @@ fn issue_lock(issue: &Issue, lock_issues: bool) -> (bool, Option<LockReason>) {
     (issue.locked, issue.lock_reason.filter(|_| issue.locked))
 }
 
-/// An issue's copy as the state records it, written from `source_fingerprint` by this
-/// rendering version, its written fingerprint over `mask`; none for an unfinished write.
-fn issue_copy<'a>(
-    destination: &'a Destination,
-    replica: &'a Replica,
-    copy: &'a CopyKey,
-    written_fingerprint: Option<&'a str>,
-    mask: &[String],
-    source_fingerprint: &'a str,
-) -> CopyRecord<'a> {
-    CopyRecord {
-        instance: &destination.connected.instance,
-        replica: &replica.key,
-        copy,
-        written_fingerprint,
-        field_mask: mask.join(","),
-        source_fingerprint,
-        rendering_version: RENDERING_VERSION,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    use jiff::Timestamp;
 
     use strait_sdk::model::{Actor, ActorKind, IssueState, LockReason, Origin};
 
@@ -582,6 +583,7 @@ mod tests {
             assignees: Vec::new(),
             milestone: None,
             issue_type: None,
+            reactions: Vec::new(),
         }
     }
 

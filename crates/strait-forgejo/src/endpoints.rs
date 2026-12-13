@@ -41,9 +41,12 @@ const ISSUE: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}");
 const EDIT_ISSUE: Template = template("PATCH", "/repos/{owner}/{repo}/issues/{index}");
 const LOCK_ISSUE: Template = template("PUT", "/repos/{owner}/{repo}/issues/{index}/lock");
 const UNLOCK_ISSUE: Template = template("DELETE", "/repos/{owner}/{repo}/issues/{index}/lock");
+const CREATE_COMMENT: Template = template("POST", "/repos/{owner}/{repo}/issues/{index}/comments");
+const COMMENT: Template = template("GET", "/repos/{owner}/{repo}/issues/comments/{id}");
+const EDIT_COMMENT: Template = template("PATCH", "/repos/{owner}/{repo}/issues/comments/{id}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 11] = [
+pub const ROUTES: [Template; 14] = [
     CURRENT_USER,
     CREATE_USER_REPOSITORY,
     USER,
@@ -55,6 +58,9 @@ pub const ROUTES: [Template; 11] = [
     EDIT_ISSUE,
     LOCK_ISSUE,
     UNLOCK_ISSUE,
+    CREATE_COMMENT,
+    COMMENT,
+    EDIT_COMMENT,
 ];
 
 /// The template on the list a request's method and path, under the API root, match.
@@ -100,6 +106,12 @@ pub(crate) enum Route<'a> {
     LockIssue(&'a RepositoryPath, u64),
     /// `DELETE /repos/{owner}/{repo}/issues/{index}/lock`.
     UnlockIssue(&'a RepositoryPath, u64),
+    /// `POST /repos/{owner}/{repo}/issues/{index}/comments`: by Strait's account (FJ-24).
+    CreateComment(&'a RepositoryPath, u64),
+    /// `GET /repos/{owner}/{repo}/issues/comments/{id}`: the re-read after a write (FJ-35).
+    Comment(&'a RepositoryPath, u64),
+    /// `PATCH /repos/{owner}/{repo}/issues/comments/{id}`.
+    EditComment(&'a RepositoryPath, u64),
 }
 
 impl Route<'_> {
@@ -116,6 +128,9 @@ impl Route<'_> {
             Route::EditIssue(..) => EDIT_ISSUE,
             Route::LockIssue(..) => LOCK_ISSUE,
             Route::UnlockIssue(..) => UNLOCK_ISSUE,
+            Route::CreateComment(..) => CREATE_COMMENT,
+            Route::Comment(..) => COMMENT,
+            Route::EditComment(..) => EDIT_COMMENT,
         }
     }
 
@@ -149,6 +164,16 @@ impl Route<'_> {
             Route::LockIssue(path, index) | Route::UnlockIssue(path, index) => {
                 let mut segments = repository(path);
                 segments.extend(["issues".to_string(), index.to_string(), "lock".into()]);
+                segments
+            }
+            Route::CreateComment(path, index) => {
+                let mut segments = repository(path);
+                segments.extend(["issues".to_string(), index.to_string(), "comments".into()]);
+                segments
+            }
+            Route::Comment(path, id) | Route::EditComment(path, id) => {
+                let mut segments = repository(path);
+                segments.extend(["issues".to_string(), "comments".into(), id.to_string()]);
                 segments
             }
         }

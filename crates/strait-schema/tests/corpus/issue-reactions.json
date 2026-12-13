@@ -1,0 +1,37 @@
+{
+  "type": "Issue",
+  "about": "an issue with its reactions",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900003"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "number": 3,
+    "title": "Widgets break",
+    "author": {
+      "instance": "github",
+      "id": 583231,
+      "login": "octocat",
+      "url": "https://github.com/octocat",
+      "kind": "user"
+    },
+    "state": "open",
+    "locked": false,
+    "created_at": "2026-11-01T08:00:00Z",
+    "updated_at": "2026-11-30T09:00:00Z",
+    "reactions": [
+      {
+        "emoji": "🎉",
+        "count": 1
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

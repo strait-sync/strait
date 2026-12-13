@@ -52,6 +52,7 @@ fn create_issue(issue: ReplicaIssue) -> WriteItem {
         action: Action::Create,
         replica: Some(replica()),
         copy: None,
+        parent: None,
         object: ReplicaObject::Issue(issue),
         mask: full_mask(),
     }
@@ -65,6 +66,7 @@ fn update_issue(issue: ReplicaIssue, mask: Vec<String>) -> WriteItem {
             key: "301".into(),
             number: Some(4),
         }),
+        parent: None,
         object: ReplicaObject::Issue(issue),
         mask,
     }
@@ -215,6 +217,7 @@ async fn an_update_without_a_copy_number_is_refused_before_any_call() {
             action: Action::Update,
             replica: Some(replica()),
             copy: None,
+            parent: None,
             object: ReplicaObject::Issue(issue("New", IssueState::Open)),
             mask: full_mask(),
         }])

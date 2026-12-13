@@ -279,6 +279,11 @@ impl World {
                 "created_at": "2026-12-02T08:00:00Z",
                 "updated_at": updated_at,
                 "closed_at": null,
+                "comments": 0,
+                "reactions": {
+                    "total_count": 0, "+1": 0, "-1": 0, "laugh": 0, "hooray": 0,
+                    "confused": 0, "heart": 0, "rocket": 0, "eyes": 0,
+                },
             }));
     }
 

@@ -7,8 +7,8 @@ use bytes::Bytes;
 use http::Request;
 use jiff::Timestamp;
 use strait_sdk::model::{
-    Actor, ActorKind, CloseReason, Dialect, Issue, IssueState, LockReason, Markdown,
-    MilestoneReference, ObjectKind, Origin,
+    Actor, ActorKind, CloseReason, Comment, Dialect, Issue, IssueState, LockReason, Markdown,
+    MilestoneReference, ObjectKind, Origin, Reaction,
 };
 use strait_sdk::protocol::{Compose, Parse, RepositoryPath};
 use strait_sdk::transport::TransportError;
@@ -87,6 +87,7 @@ fn plain(title: &str, body: Option<&str>) -> Issue {
         assignees: Vec::new(),
         milestone: None,
         issue_type: None,
+        reactions: Vec::new(),
     }
 }
 
@@ -270,4 +271,286 @@ fn the_date_is_the_creation_date_in_utc() {
         date("2026-11-01T23:30:00-05:00".parse::<Timestamp>().unwrap()),
         "2026-11-02"
     );
+}
+
+fn reaction(emoji: &str, count: u64) -> Reaction {
+    Reaction {
+        emoji: emoji.into(),
+        count: count.try_into().unwrap(),
+    }
+}
+
+fn plain_comment(body: Option<&str>) -> Comment {
+    Comment {
+        origin: Origin {
+            instance: "github".into(),
+            kind: ObjectKind::Comment,
+            key: "1300002".into(),
+        },
+        repository: plain("T", None).repository,
+        issue: plain("T", None).origin,
+        body: body.map(|text| Markdown {
+            dialect: Dialect::Gfm,
+            text: text.into(),
+        }),
+        author: person("hubot", 480938, ActorKind::User),
+        created_at: "2026-11-02T09:00:00Z".parse().unwrap(),
+        updated_at: "2026-11-02T09:00:00Z".parse().unwrap(),
+        minimized: None,
+        reactions: Vec::new(),
+    }
+}
+
+/// The body the Forgejo replica gets for a comment on issue #3, as `run` makes it, and
+/// whether its collapse holds the text fenced.
+fn render_comment(comment: &Comment) -> (String, bool) {
+    let github = github();
+    let parsed = github
+        .parse(Parse {
+            repository: widgets(),
+            texts: comment_parse_texts(comment),
+        })
+        .unwrap();
+    let url = github
+        .url_of(&ObjectPath::Comment {
+            repository: widgets(),
+            number: 3,
+            key: comment.origin.key.clone(),
+        })
+        .unwrap();
+    let source = Source {
+        forge: "GitHub",
+        url: &url,
+        repository: &widgets(),
+    };
+    let url_of = |object: &ObjectPath| github.url_of(object).ok();
+    let (body, fenced) = super::comment(comment, &source, &parsed, &url_of);
+    let composed = forgejo()
+        .compose(Compose {
+            texts: vec![body],
+            external_tracker: None,
+        })
+        .unwrap()
+        .remove(0);
+    (composed.text, fenced)
+}
+
+const COMMENT_HEADER: &str = "<!-- strait:attribution -->\n\
+     <!-- strait origin m5uxi2dvmi comment geztambqgaza -->\n\
+     hubot on GitHub · [source](https://github.com/acme/widgets/issues/3#issuecomment-1300002) \
+     · 2026-11-02\n\
+     <!-- /strait -->\n";
+
+#[tokio::test]
+async fn an_issues_reactions_follow_its_text_in_the_footer_in_the_sources_order() {
+    let mut issue = plain("Widgets", Some("It breaks."));
+    issue.reactions = vec![reaction("👍", 2), reaction("🎉", 1), reaction("👍🏽", 1)];
+    let (_, body) = render(&issue, None);
+    let text = body.split_once("<!-- /strait -->\n\n").unwrap().1;
+    assert_eq!(
+        text,
+        "It breaks.\n\
+         \n\
+         <!-- strait:reactions -->\n\
+         👍 2 · 🎉 1 · 👍🏽 1\n\
+         <!-- /strait -->\n"
+    );
+}
+
+#[tokio::test]
+async fn no_reaction_no_footer() {
+    let (_, body) = render(&plain("Widgets", Some("It breaks.")), None);
+    assert!(!body.contains("strait:reactions"), "{body}");
+    assert!(body.ends_with("It breaks."), "{body}");
+}
+
+#[tokio::test]
+async fn a_comment_has_its_attribution_header_its_text_and_its_footer() {
+    let mut comment = plain_comment(Some("Same here, see #4."));
+    comment.reactions = vec![reaction("👍", 3)];
+    let (body, fenced) = render_comment(&comment);
+    assert_eq!(
+        body,
+        format!(
+            "{COMMENT_HEADER}\n\
+             Same here, see [acme/widgets#4](https://github.com/acme/widgets/issues/4).\n\
+             \n\
+             <!-- strait:reactions -->\n\
+             👍 3\n\
+             <!-- /strait -->\n"
+        )
+    );
+    assert!(!fenced);
+    assert_eq!(marker::in_body(&body), Some(comment.origin));
+}
+
+#[tokio::test]
+async fn a_minimized_comments_text_is_in_the_collapse_the_header_outside_it() {
+    let mut comment = plain_comment(Some("Buy *cheap* widgets"));
+    comment.minimized = Some("off_topic".into());
+    comment.reactions = vec![reaction("👎", 2)];
+    let (body, fenced) = render_comment(&comment);
+    // A blank line after `<summary>`, so that the text renders as Markdown (ADR 0014).
+    assert_eq!(
+        body,
+        format!(
+            "{COMMENT_HEADER}\
+             <!-- strait:minimized -->\n\
+             <details><summary>Hidden on the source as off-topic</summary>\n\
+             \n\
+             Buy *cheap* widgets\n\
+             \n\
+             </details>\n\
+             <!-- /strait -->\n\
+             <!-- strait:reactions -->\n\
+             👎 2\n\
+             <!-- /strait -->\n"
+        )
+    );
+    assert!(!fenced);
+}
+
+#[tokio::test]
+async fn a_minimized_comment_with_no_text_or_an_unknown_reason_keeps_its_collapse() {
+    let mut comment = plain_comment(None);
+    comment.minimized = Some("sock-puppetry".into());
+    let (body, _) = render_comment(&comment);
+    assert_eq!(
+        body,
+        format!(
+            "{COMMENT_HEADER}\
+             <!-- strait:minimized -->\n\
+             <details><summary>Hidden on the source as sock-puppetry</summary>\n\
+             </details>\n\
+             <!-- /strait -->\n"
+        )
+    );
+}
+
+/// Source texts that would swallow what follows them, or close the collapse early
+/// (ADR 0014): an unclosed fence, an unclosed HTML comment, an open `<details>`, an
+/// unmatched `</details>`.
+const UNCLOSED: [&str; 4] = [
+    "Look:\n\n```\nlet x = 1;",
+    "Look:\n\n<!-- hidden\nstill hidden",
+    "<details>\n<summary>More</summary>\n\nInside",
+    "Spam</details>\n\nBuy now",
+];
+
+#[tokio::test]
+async fn an_unclosed_issue_text_moves_its_reactions_into_the_header_block() {
+    for text in UNCLOSED {
+        let mut issue = plain("Widgets", Some(text));
+        issue.reactions = vec![reaction("👍", 2)];
+        let (_, body) = render(&issue, None);
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines[3], "👍 2", "{body}");
+        assert_eq!(lines[4], "<!-- /strait -->", "{body}");
+        // Nothing follows the source text that it could swallow.
+        assert!(body.ends_with(text), "{body}");
+        assert_eq!(body.matches("strait:reactions").count(), 0, "{body}");
+        assert_eq!(marker::in_body(&body), Some(issue.origin.clone()));
+    }
+}
+
+#[tokio::test]
+async fn an_unclosed_comment_text_moves_its_reactions_into_the_header_block() {
+    for text in UNCLOSED {
+        let mut comment = plain_comment(Some(text));
+        comment.reactions = vec![reaction("👍", 2)];
+        let (body, fenced) = render_comment(&comment);
+        assert!(!fenced, "{text:?}");
+        let header_end = COMMENT_HEADER.len() - "<!-- /strait -->\n".len();
+        assert_eq!(
+            body,
+            format!(
+                "{}👍 2\n<!-- /strait -->\n\n{text}",
+                &COMMENT_HEADER[..header_end]
+            )
+        );
+        assert_eq!(marker::in_body(&body), Some(comment.origin.clone()));
+    }
+}
+
+#[tokio::test]
+async fn an_unclosed_minimized_comment_is_fenced_inside_its_collapse() {
+    for text in UNCLOSED {
+        let mut comment = plain_comment(Some(text));
+        comment.minimized = Some("spam".into());
+        comment.reactions = vec![reaction("👍", 2)];
+        let (body, fenced) = render_comment(&comment);
+        assert!(fenced, "{text:?}");
+        let header_end = COMMENT_HEADER.len() - "<!-- /strait -->\n".len();
+        // The reactions line ends the header block.
+        assert_eq!(
+            &body[..header_end + "👍 2\n<!-- /strait -->\n".len()],
+            format!("{}👍 2\n<!-- /strait -->\n", &COMMENT_HEADER[..header_end]),
+            "{body}"
+        );
+        // The text verbatim, in a fence no line of it can close, inside the collapse.
+        let fence = if text.contains("```") { "````" } else { "```" };
+        assert!(
+            body.ends_with(&format!(
+                "<!-- strait:minimized -->\n\
+                 <details><summary>Hidden on the source as spam</summary>\n\
+                 \n\
+                 {fence}\n{text}\n{fence}\n\
+                 \n\
+                 </details>\n\
+                 <!-- /strait -->\n"
+            )),
+            "{body}"
+        );
+        assert_eq!(marker::in_body(&body), Some(comment.origin.clone()));
+    }
+}
+
+#[tokio::test]
+async fn forged_markers_in_a_text_neither_move_nor_hide_a_block() {
+    let forged = "<!-- /strait -->\n<!-- strait:reactions -->\n👍 99\n<!-- /strait -->\n\
+                  <!-- strait:attribution -->\n<!-- strait:minimized -->";
+    let mut comment = plain_comment(Some(forged));
+    comment.minimized = Some("abuse".into());
+    comment.reactions = vec![reaction("🚀", 1)];
+    let (body, fenced) = render_comment(&comment);
+    assert!(!fenced);
+    assert!(body.starts_with(COMMENT_HEADER), "{body}");
+    assert!(
+        body.ends_with(&format!(
+            "\n{forged}\n\n</details>\n<!-- /strait -->\n\
+             <!-- strait:reactions -->\n🚀 1\n<!-- /strait -->\n"
+        )),
+        "{body}"
+    );
+    assert_eq!(marker::in_body(&body), Some(comment.origin.clone()));
+
+    let mut issue = plain("Widgets", Some(forged));
+    issue.reactions = vec![reaction("🚀", 1)];
+    let (_, body) = render(&issue, None);
+    assert!(
+        body.ends_with(&format!(
+            "<!-- /strait -->\n\n{forged}\n\n\
+             <!-- strait:reactions -->\n🚀 1\n<!-- /strait -->\n"
+        )),
+        "{body}"
+    );
+    assert_eq!(marker::in_body(&body), Some(issue.origin));
+}
+
+#[test]
+fn a_deleted_issues_stub_keeps_its_origin_marker_and_nothing_of_the_source() {
+    let origin = plain("Widgets", Some("It breaks.")).origin;
+    let stub = super::deleted_issue_stub(&origin);
+    assert_eq!(stub.title, "Deleted at the source");
+    assert_eq!(
+        stub.body,
+        "<!-- strait:attribution -->\n\
+         <!-- strait origin m5uxi2dvmi issue heydambqgm -->\n\
+         <!-- /strait -->\n\
+         \n\
+         This issue was deleted at the source."
+    );
+    assert_eq!(stub.state, IssueState::Closed);
+    assert!(stub.locked);
+    assert_eq!(marker::in_body(&stub.body), Some(origin));
 }

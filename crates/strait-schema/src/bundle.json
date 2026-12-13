@@ -119,6 +119,63 @@
       ],
       "type": "string"
     },
+    "Comment": {
+      "additionalProperties": false,
+      "description": "A source comment on an issue as a canonical snapshot (ADR 0004, GH-31). `reply_to` and `internal` come with a later model version: GitHub never sets them.",
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/Actor"
+        },
+        "body": {
+          "$ref": "#/$defs/Markdown",
+          "description": "Absent when the comment has no body."
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "issue": {
+          "$ref": "#/$defs/Origin",
+          "description": "The origin of the issue the comment is on."
+        },
+        "minimized": {
+          "description": "Why the comment is hidden on the source; absent when it isn't. One of `spam`, `abuse`, `off_topic`, `outdated`, `resolved`, `duplicate` and `low_quality`, or a reason no model version knows yet, kept as it arrives: the enum is open (ADR 0014, ADR 0012). Empty when the source hides the comment and gives no reason.",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "reactions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Reaction"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Counts per emoji key, in the source's order, each at least one (ADR 0004, GH-32)."
+        },
+        "repository": {
+          "$ref": "#/$defs/Origin",
+          "description": "The origin of the repository the comment's issue belongs to: its scope, never part of its key."
+        },
+        "updated_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "origin",
+        "repository",
+        "issue",
+        "author",
+        "created_at",
+        "updated_at"
+      ],
+      "type": "object"
+    },
     "Compose": {
       "additionalProperties": false,
       "description": "The arguments of `compose`: every text of one replica object, batched (PROTO-26, ENG-42).",
@@ -417,7 +474,7 @@
     },
     "Issue": {
       "additionalProperties": false,
-      "description": "A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, reactions, due and start dates and `confidential` come with later model versions.",
+      "description": "A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, due and start dates and `confidential` come with later model versions.",
       "properties": {
         "assignees": {
           "anyOf": [
@@ -472,6 +529,20 @@
         },
         "origin": {
           "$ref": "#/$defs/Origin"
+        },
+        "reactions": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Reaction"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Counts per emoji key, in the source's order, each at least one (ADR 0004, GH-32)."
         },
         "repository": {
           "$ref": "#/$defs/Origin",
@@ -755,7 +826,8 @@
       "enum": [
         "repository",
         "issue",
-        "milestone"
+        "milestone",
+        "comment"
       ],
       "type": "string"
     },
@@ -802,6 +874,32 @@
             "kind",
             "repository",
             "number"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A comment, by its issue's repository and number and its own native key.",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "comment"
+            },
+            "number": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            }
+          },
+          "required": [
+            "kind",
+            "repository",
+            "number",
+            "key"
           ],
           "type": "object"
         }
@@ -1183,16 +1281,39 @@
       ],
       "type": "object"
     },
+    "Reaction": {
+      "additionalProperties": false,
+      "description": "How many reacted with one emoji: no actors (ADR 0004). The key is the Unicode emoji sequence with U+FE0F removed, skin tones kept apart, a forge's shortcodes mapped to it; a custom emoji is `custom:<name>` (GH-32).",
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "emoji": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "emoji",
+        "count"
+      ],
+      "type": "object"
+    },
     "Read": {
       "additionalProperties": false,
-      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6).",
+      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number.",
       "properties": {
         "number": {
+          "description": "For an issue, its number; for a comment, its issue's.",
           "minimum": 0,
           "type": "integer"
         },
         "origin": {
           "$ref": "#/$defs/Origin"
+        },
+        "parent": {
+          "$ref": "#/$defs/Origin",
+          "description": "For a comment, the origin of the issue it is on, as the sync state recorded it."
         },
         "path": {
           "$ref": "#/$defs/RepositoryPath",
@@ -1338,6 +1459,19 @@
         }
       ]
     },
+    "ReplicaComment": {
+      "additionalProperties": false,
+      "description": "A comment as the engine writes it to one destination: its body already rendered for it, with the header block, the collapse when it is minimized and the reactions footer (ENG-41, ENG-45, FJ-24).",
+      "properties": {
+        "body": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
     "ReplicaIssue": {
       "additionalProperties": false,
       "description": "An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23), and its lock as policy sets it (ENG-68).",
@@ -1435,6 +1569,22 @@
             },
             "tag": {
               "const": "issue"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ReplicaComment"
+            },
+            "tag": {
+              "const": "comment"
             }
           },
           "required": [
@@ -1631,6 +1781,22 @@
             },
             "tag": {
               "const": "issue"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Comment"
+            },
+            "tag": {
+              "const": "comment"
             }
           },
           "required": [
@@ -1956,6 +2122,10 @@
         },
         "object": {
           "$ref": "#/$defs/ReplicaObject"
+        },
+        "parent": {
+          "$ref": "#/$defs/CopyKey",
+          "description": "For a create of an object that lives inside another's copy, that copy: a comment's issue."
         },
         "replica": {
           "$ref": "#/$defs/ReplicaKey",

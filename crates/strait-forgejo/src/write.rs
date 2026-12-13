@@ -20,7 +20,7 @@ use strait_sdk::protocol::{
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::{call, decode, missing};
+use crate::{call, comments, decode, missing};
 
 pub(crate) async fn item(
     transport: &HttpService,
@@ -65,13 +65,9 @@ pub(crate) async fn item(
                 }
                 reread_issue(transport, endpoints, replica.clone(), number, &issue, mask).await
             };
-            Ok(finished.await.unwrap_or_else(|outcome| Written {
-                key: replica,
-                copy: Some(copy),
-                degraded: Vec::new(),
-                fingerprint: None,
-                unfinished: Some(outcome),
-            }))
+            Ok(finished
+                .await
+                .unwrap_or_else(|outcome| unfinished(replica, copy, outcome)))
         }
         (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
@@ -95,6 +91,14 @@ pub(crate) async fn item(
                 }
             }
             reread_issue(transport, endpoints, replica, number, &issue, mask).await
+        }
+        (Action::Create, ReplicaObject::Comment(comment), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            comments::create(transport, endpoints, replica, item.parent, comment, mask).await
+        }
+        (Action::Update, ReplicaObject::Comment(comment), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            comments::update(transport, endpoints, replica, item.copy, comment, mask).await
         }
         _ => Err(Outcome::ProtocolError {
             detail: "a write item the Forgejo connector doesn't take".into(),
@@ -307,8 +311,20 @@ fn lock_words(reason: Option<LockReason>) -> &'static str {
     }
 }
 
+/// The result of a create whose object exists but whose later calls failed: unfinished,
+/// never failed, naming its copy so that it is never created again (ENG-83).
+pub(crate) fn unfinished(replica: ReplicaKey, copy: CopyKey, outcome: Outcome) -> Written {
+    Written {
+        key: replica,
+        copy: Some(copy),
+        degraded: Vec::new(),
+        fingerprint: None,
+        unfinished: Some(outcome),
+    }
+}
+
 /// A Forgejo id or number, which is never negative.
-fn index(value: Option<i64>, field: &'static str) -> Result<u64, Outcome> {
+pub(crate) fn index(value: Option<i64>, field: &'static str) -> Result<u64, Outcome> {
     value
         .and_then(|value| u64::try_from(value).ok())
         .ok_or_else(|| missing(field))
@@ -325,7 +341,11 @@ async fn write_settings(
     Ok(())
 }
 
-fn json_request(endpoints: &Endpoints, route: &Route<'_>, body: &impl Serialize) -> Request<Bytes> {
+pub(crate) fn json_request(
+    endpoints: &Endpoints,
+    route: &Route<'_>,
+    body: &impl Serialize,
+) -> Request<Bytes> {
     let body = serde_json::to_vec(body).expect("forgejo-api options always serialize");
     endpoints.request(route, Some(body))
 }

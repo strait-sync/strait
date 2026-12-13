@@ -1,35 +1,40 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Rendering an issue for a destination, at write time; nothing rendered is stored
-//! (ENG-41).
+//! Rendering an issue or a comment for a destination, at write time; nothing rendered is
+//! stored (ENG-41).
 //!
-//! The engine lays the body out: the header block, its opening marker, the origin marker
-//! and the closing marker as block lines (ENG-45, ENG-50), the header lines between them,
-//! and the source text after a blank line, its spans shifted by the header's length. Every
-//! value from the source in a header line is a span the destination formats, so it is never
-//! read as Markdown or as a reference there (ENG-47, ENG-51). The destination's `compose`
-//! then makes one call for the title and the body together (ENG-42).
+//! The engine lays the body out ([`layout`]): the header block, its opening marker, the
+//! origin marker and the closing marker as block lines (ENG-45, ENG-50), the header lines
+//! between them, the source text, its spans shifted to where it starts, a minimized
+//! comment's collapse and the reactions footer. Every value from the source in a header or
+//! footer line is a span the destination formats, so it is never read as Markdown or as a
+//! reference there (ENG-47, ENG-51). The destination's `compose` then makes one call for
+//! the object's texts together (ENG-42).
 //!
 //! Resolution is the interim one until references are synced (#34): a number takes the link
 //! form to the source, a commit in the issue's own repository stays a bare SHA, a URL is
 //! written as it is, and anything else is neutralised text.
 
+mod layout;
 pub(crate) mod marker;
 
-use strait_sdk::model::{Actor, ActorKind, CloseReason, Issue, IssueState, LockReason};
+use jiff::Timestamp;
+use strait_sdk::model::{
+    Actor, ActorKind, CloseReason, Comment, Issue, IssueState, LockReason, Origin,
+};
 use strait_sdk::protocol::{
-    ByteRange, ComposeText, Composed, ObjectPath, Parsed, Rendering, RepositoryPath, ResolvedSpan,
-    SourceText, Target, TextKind,
+    ComposeText, Composed, ObjectPath, Parsed, Rendering, ReplicaIssue, RepositoryPath,
+    ResolvedSpan, SourceText, Target, TextKind,
 };
 use url::Url;
 
+use layout::{After, Layout, Part, fixed, text_span};
+
 /// The rendering version: a copy rendered by another is queued again (ST-6). Version 2
 /// locks every copy, and fingerprints the fields of its mask alone (ENG-68, ENG-26).
-pub(crate) const RENDERING_VERSION: u64 = 2;
-
-const HEADER_OPENING: &str = "<!-- strait:attribution -->";
-const BLOCK_CLOSING: &str = "<!-- /strait -->";
+/// Version 3 adds the reactions footer (ENG-45).
+pub(crate) const RENDERING_VERSION: u64 = 3;
 
 /// What the attribution line names of the source.
 pub(crate) struct Source<'a> {
@@ -48,6 +53,27 @@ pub(crate) struct Texts {
     pub(crate) body: ComposeText,
 }
 
+/// The spans `parse` found in a text, each resolved, at their offsets in it.
+fn resolved(
+    text: &str,
+    parsed: &Parsed,
+    source: &Source<'_>,
+    url_of: &dyn Fn(&ObjectPath) -> Option<Url>,
+) -> Vec<ResolvedSpan> {
+    parsed
+        .spans
+        .iter()
+        .filter_map(|span| {
+            let slice = text.get(span.start as usize..span.end as usize)?;
+            Some(ResolvedSpan {
+                start: span.start,
+                end: span.end,
+                rendering: resolve(&span.target, slice, source.repository, url_of),
+            })
+        })
+        .collect()
+}
+
 /// Lays an issue out for `compose`: its title, and its body behind the header block, each
 /// with the spans `parse` found in the source text resolved. `parsed` holds the title's
 /// then the body's, as [`parse_texts`] asks for them. `cut` puts the full title on the
@@ -59,49 +85,94 @@ pub(crate) fn issue(
     cut: bool,
     url_of: &dyn Fn(&ObjectPath) -> Option<Url>,
 ) -> Texts {
-    let resolve = |text: &str, parsed: Option<&Parsed>, shift: usize| -> Vec<ResolvedSpan> {
-        parsed
-            .into_iter()
-            .flat_map(|parsed| &parsed.spans)
-            .filter_map(|span| {
-                let slice = text.get(span.start as usize..span.end as usize)?;
-                Some(ResolvedSpan {
-                    start: span.start + shift as u64,
-                    end: span.end + shift as u64,
-                    rendering: resolve(&span.target, slice, source.repository, url_of),
-                })
-            })
-            .collect()
-    };
-
-    let mut body = Header::open(&marker::comment(&issue.origin));
-    attribution(&mut body, issue, source);
+    let mut body = Layout::open(&marker::comment(&issue.origin));
+    attribution(&mut body, &issue.author, issue.created_at, source);
     people(&mut body, issue);
     fields(&mut body, issue, cut);
-    body.close();
-    let source_text = issue.body.as_ref().map_or("", |body| body.text.as_str());
-    if !source_text.is_empty() {
-        body.text.push('\n');
-        let shift = body.text.len();
-        body.spans
-            .extend(resolve(source_text, parsed.get(1), shift));
-        body.text.push_str(source_text);
-    }
-
+    let laid_out = body.finish(
+        After {
+            text: issue.body.as_ref().map_or("", |body| body.text.as_str()),
+            parsed: parsed.get(1),
+            minimized: None,
+            reactions: &issue.reactions,
+        },
+        |text, parsed| resolved(text, parsed, source, url_of),
+    );
     Texts {
         title: ComposeText {
             kind: TextKind::Title,
             text: issue.title.clone(),
-            spans: resolve(&issue.title, parsed.first(), 0),
+            spans: parsed
+                .first()
+                .map(|parsed| resolved(&issue.title, parsed, source, url_of))
+                .unwrap_or_default(),
             blocks: Vec::new(),
         },
-        body: ComposeText {
-            kind: TextKind::Body,
-            text: body.text,
-            spans: body.spans,
-            blocks: body.blocks,
-        },
+        body: laid_out.body,
     }
+}
+
+/// A comment's body laid out for `compose`: the header block with its attribution, the
+/// source text, the collapse when it is minimized, and the reactions (ENG-45). `parsed`
+/// holds its body's, as [`comment_parse_texts`] asks for it. Returns it with whether the
+/// collapse holds the text fenced, a loss recorded as degraded (ENG-46).
+pub(crate) fn comment(
+    comment: &Comment,
+    source: &Source<'_>,
+    parsed: &[Parsed],
+    url_of: &dyn Fn(&ObjectPath) -> Option<Url>,
+) -> (ComposeText, bool) {
+    let mut body = Layout::open(&marker::comment(&comment.origin));
+    attribution(&mut body, &comment.author, comment.created_at, source);
+    let laid_out = body.finish(
+        After {
+            text: comment.body.as_ref().map_or("", |body| body.text.as_str()),
+            parsed: parsed.first(),
+            minimized: comment.minimized.as_deref(),
+            reactions: &comment.reactions,
+        },
+        |text, parsed| resolved(text, parsed, source, url_of),
+    );
+    (laid_out.body, laid_out.fenced)
+}
+
+/// The source texts `parse` reads for a comment: its body, if it has one.
+/// The title of a stub in place of an issue deleted at the source (ENG-71).
+pub(crate) const DELETED_TITLE: &str = "Deleted at the source";
+
+/// The stub written in place of an issue deleted at the source: its title, one line of stub
+/// text after a header block holding the origin marker alone, with no attribution and no
+/// source link, closed and locked (ENG-71, ADR 0013). Nothing in it comes from the source,
+/// so it needs no `compose`.
+pub(crate) fn deleted_issue_stub(origin: &Origin) -> ReplicaIssue {
+    let laid_out = Layout::open(&marker::comment(origin)).finish(
+        After {
+            text: "This issue was deleted at the source.",
+            parsed: None,
+            minimized: None,
+            reactions: &[],
+        },
+        |_, _| Vec::new(),
+    );
+    ReplicaIssue {
+        title: DELETED_TITLE.to_string(),
+        body: laid_out.body.text,
+        state: IssueState::Closed,
+        locked: true,
+        lock_reason: None,
+    }
+}
+
+pub(crate) fn comment_parse_texts(comment: &Comment) -> Vec<SourceText> {
+    comment
+        .body
+        .iter()
+        .filter(|body| !body.text.is_empty())
+        .map(|body| SourceText {
+            kind: TextKind::Body,
+            text: body.text.clone(),
+        })
+        .collect()
 }
 
 /// An issue's title and body as the destination's `compose` makes them, the title cut to
@@ -200,99 +271,11 @@ fn resolve(
     }
 }
 
-/// The header block as it is built: its text, the spans the destination formats, and its
-/// block lines.
-struct Header {
-    text: String,
-    spans: Vec<ResolvedSpan>,
-    blocks: Vec<ByteRange>,
-    /// The current header line's parts.
-    line: Vec<Part>,
-}
-
-/// A piece of a header line: fixed text, or a value the destination formats.
-enum Part {
-    Fixed(String),
-    Span(Rendering),
-}
-
-fn fixed(text: impl Into<String>) -> Part {
-    Part::Fixed(text.into())
-}
-
-fn text_span(text: impl Into<String>) -> Part {
-    // A header line is one line: a value from the source never breaks it.
-    let text: String = text.into();
-    Part::Span(Rendering::Text {
-        text: text.replace(['\r', '\n'], " "),
-    })
-}
-
-/// What stands in the text for a span: `compose` replaces it whole, so it is fixed, never a
-/// value from the source that the destination's scan could read as Markdown.
-const PLACEHOLDER: &str = "x";
-
-impl Header {
-    fn open(origin_marker: &str) -> Header {
-        let mut header = Header {
-            text: String::new(),
-            spans: Vec::new(),
-            blocks: Vec::new(),
-            line: Vec::new(),
-        };
-        header.block_line(HEADER_OPENING);
-        header.block_line(origin_marker);
-        header
-    }
-
-    fn block_line(&mut self, line: &str) {
-        let start = self.text.len() as u64;
-        self.text.push_str(line);
-        self.blocks.push(ByteRange {
-            start,
-            end: self.text.len() as u64,
-        });
-        self.text.push('\n');
-    }
-
-    /// Ends a header line made of items joined by ` · `, if it has any (ENG-45).
-    fn line(&mut self, items: Vec<Vec<Part>>) {
-        for (index, item) in items.into_iter().enumerate() {
-            if index > 0 {
-                self.line.push(fixed(" · "));
-            }
-            self.line.extend(item);
-        }
-        if self.line.is_empty() {
-            return;
-        }
-        for part in std::mem::take(&mut self.line) {
-            match part {
-                Part::Fixed(text) => self.text.push_str(&text),
-                Part::Span(rendering) => {
-                    let start = self.text.len() as u64;
-                    self.text.push_str(PLACEHOLDER);
-                    self.spans.push(ResolvedSpan {
-                        start,
-                        end: self.text.len() as u64,
-                        rendering,
-                    });
-                }
-            }
-        }
-        self.text.push('\n');
-    }
-
-    fn close(&mut self) {
-        self.block_line(BLOCK_CLOSING);
-    }
-}
-
 /// `octocat on GitHub · source · 2024-03-01`: the author's login as text, never a profile
 /// link, the source forge's name, a link to the source object, and its creation date in UTC
 /// (ENG-47).
-fn attribution(header: &mut Header, issue: &Issue, source: &Source<'_>) {
-    let mut author = actor(&issue.author);
+fn attribution(header: &mut Layout, author: &Actor, created_at: Timestamp, source: &Source<'_>) {
+    let mut author = actor(author);
     author.push(fixed(format!(" on {}", source.forge)));
     header.line(vec![
         author,
@@ -300,12 +283,12 @@ fn attribution(header: &mut Header, issue: &Issue, source: &Source<'_>) {
             text: "source".into(),
             url: source.url.to_string(),
         })],
-        vec![fixed(date(issue.created_at))],
+        vec![fixed(date(created_at))],
     ]);
 }
 
 /// `Assigned to alice, bob · Closed by carol on 2024-05-02` (ADR 0014).
-fn people(header: &mut Header, issue: &Issue) {
+fn people(header: &mut Layout, issue: &Issue) {
     let mut items = Vec::new();
     if !issue.assignees.is_empty() {
         let mut item = vec![fixed("Assigned to ")];
@@ -335,7 +318,7 @@ fn people(header: &mut Header, issue: &Issue) {
 
 /// The fields line, in ADR 0014's order: the full title when cut, type, close reason, lock,
 /// and the milestone, which has no copy yet (ENG-48).
-fn fields(header: &mut Header, issue: &Issue, cut: bool) {
+fn fields(header: &mut Layout, issue: &Issue, cut: bool) {
     let mut items = Vec::new();
     if cut {
         items.push(vec![fixed("Title: "), text_span(&issue.title)]);
@@ -375,7 +358,7 @@ fn actor(actor: &Actor) -> Vec<Part> {
     }
 }
 
-fn date(at: jiff::Timestamp) -> String {
+fn date(at: Timestamp) -> String {
     at.strftime("%Y-%m-%d").to_string()
 }
 

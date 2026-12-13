@@ -134,8 +134,9 @@ impl FakeForge {
     }
 
     /// A repository's issues updated since the cursor's window, oldest update first, every
-    /// page. A page that fails after the first leaves the listing cut off: `incomplete`,
-    /// never a shorter list; a transient failure stays what it is.
+    /// page, each followed by its comments. A page that fails after the first leaves the
+    /// listing cut off: `incomplete`, never a shorter list; a transient failure stays what it
+    /// is.
     pub(crate) async fn list_issues(&self, arguments: List) -> Result<Listed, Outcome> {
         if arguments.kind != ObjectKind::Issue {
             return Err(Outcome::Refused {
@@ -180,9 +181,47 @@ impl FakeForge {
             cursor: next.encode(),
         };
         for issue in issues {
-            match self.issue(&arguments.repository, issue) {
-                Ok(issue) => listed.snapshots.push(Snapshot::Issue(issue)),
-                Err(incomplete) => listed.incomplete.push(incomplete),
+            let commented = issue.comments > 0;
+            let issue = match self.issue(&arguments.repository, issue) {
+                Ok(issue) => issue,
+                Err(incomplete) => {
+                    listed.incomplete.push(incomplete);
+                    continue;
+                }
+            };
+            // Each issue's comments in one call, after it; an issue with none takes none.
+            let comments = if commented {
+                match self
+                    .issue_comments(
+                        &arguments.repository,
+                        &arguments.path,
+                        &issue.origin,
+                        issue.number,
+                    )
+                    .await
+                {
+                    Ok(comments) => comments,
+                    Err(outcome @ (Outcome::RateLimited { .. } | Outcome::Unavailable)) => {
+                        return Err(outcome);
+                    }
+                    Err(outcome) => {
+                        listed.incomplete.push(IncompleteObject {
+                            origin: issue.origin,
+                            fields: vec!["comments".into()],
+                            reason: outcome.to_string(),
+                        });
+                        continue;
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            listed.snapshots.push(Snapshot::Issue(issue));
+            for comment in comments {
+                match comment {
+                    Ok(comment) => listed.snapshots.push(Snapshot::Comment(comment)),
+                    Err(incomplete) => listed.incomplete.push(incomplete),
+                }
             }
         }
         Ok(listed)
@@ -309,6 +348,7 @@ impl FakeForge {
             assignees: Vec::new(),
             milestone: None,
             issue_type: None,
+            reactions: crate::comments::reactions(issue.reactions),
         })
     }
 }

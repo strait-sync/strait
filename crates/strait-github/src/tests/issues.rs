@@ -15,6 +15,9 @@ const ISSUE_3: &str = include_str!("../../tests/fixtures/issue-3.json");
 const ISSUE_6: &str = include_str!("../../tests/fixtures/issue-6.json");
 const ISSUE_7: &str = include_str!("../../tests/fixtures/issue-7.json");
 const ISSUE_8: &str = include_str!("../../tests/fixtures/issue-8.json");
+const COMMENTS_3: &str = include_str!("../../tests/fixtures/issue-3-comments.json");
+const COMMENTS_7: &str = include_str!("../../tests/fixtures/issue-7-comments.json");
+const COMMENT_1300001: &str = include_str!("../../tests/fixtures/comment-1300001.json");
 const GOLDEN: &str = include_str!("../../tests/fixtures/issues-snapshots.golden.json");
 
 fn known(counts: &[(&str, u64)]) -> Known {
@@ -181,7 +184,8 @@ fn with_link(body: &str, link: &str) -> Response<Bytes> {
         .unwrap()
 }
 
-/// Two pages, the second through a relative `Link`, then each closed issue's own GET.
+/// Two pages, the second through a relative `Link`, then, issue by issue, each closed
+/// issue's own GET and the comments of each issue that has any.
 fn recorded_listing() -> Replay {
     Replay::new([
         with_link(
@@ -189,10 +193,23 @@ fn recorded_listing() -> Replay {
             r#"</repositories/4242/issues?state=all&page=2>; rel="next""#,
         ),
         ok(ISSUES_2),
+        ok(COMMENTS_3),
         ok(ISSUE_6),
         ok(ISSUE_7),
+        ok(COMMENTS_7),
         ok(ISSUE_8),
     ])
+}
+
+fn issue_numbers(listed: &Listed) -> Vec<u64> {
+    listed
+        .snapshots
+        .iter()
+        .filter_map(|snapshot| match snapshot {
+            Snapshot::Issue(issue) => Some(issue.number),
+            Snapshot::Comment(_) => None,
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -201,12 +218,11 @@ async fn a_full_read_drops_pull_requests_and_reads_who_closed_each_closed_issue(
     let github = connector(&replay, "https://github.com");
     let listed = github.list(list_arguments(None)).await.unwrap();
 
-    let numbers: Vec<u64> = listed
-        .snapshots
-        .iter()
-        .map(|Snapshot::Issue(issue)| issue.number)
-        .collect();
-    assert_eq!(numbers, [3, 6, 7, 8], "the pull request #5 is dropped");
+    assert_eq!(
+        issue_numbers(&listed),
+        [3, 6, 7, 8],
+        "the pull request #5 is dropped"
+    );
     assert!(listed.incomplete.is_empty());
 
     let uris: Vec<String> = replay
@@ -222,11 +238,78 @@ async fn a_full_read_drops_pull_requests_and_reads_who_closed_each_closed_issue(
         [
             "https://api.github.com/repos/acme/widgets/issues?state=all&sort=updated&direction=asc&per_page=100",
             "https://api.github.com/repositories/4242/issues?state=all&page=2",
+            "https://api.github.com/repos/acme/widgets/issues/3/comments?per_page=100",
             "https://api.github.com/repos/acme/widgets/issues/6",
             "https://api.github.com/repos/acme/widgets/issues/7",
+            "https://api.github.com/repos/acme/widgets/issues/7/comments?per_page=100",
             "https://api.github.com/repos/acme/widgets/issues/8",
         ]
     );
+}
+
+/// GH-A6: each changed issue's comments are read once, in one paginated call, and an issue
+/// with none takes no call; each comment follows its issue's snapshot's read.
+#[tokio::test]
+async fn each_changed_issues_comments_are_read_once() {
+    let replay = recorded_listing();
+    let listed = connector(&replay, "https://github.com")
+        .list(list_arguments(None))
+        .await
+        .unwrap();
+    let comments: Vec<(String, String)> = listed
+        .snapshots
+        .iter()
+        .filter_map(|snapshot| match snapshot {
+            Snapshot::Comment(comment) => {
+                Some((comment.issue.key.clone(), comment.origin.key.clone()))
+            }
+            Snapshot::Issue(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        comments,
+        [
+            ("900003".to_string(), "1300001".to_string()),
+            ("900003".to_string(), "1300002".to_string()),
+            ("900007".to_string(), "1300003".to_string()),
+            ("900007".to_string(), "1300004".to_string()),
+        ]
+    );
+    let comment_reads = replay
+        .requests()
+        .iter()
+        .filter(|(_, uri, _, _)| uri.contains("/comments"))
+        .count();
+    assert_eq!(comment_reads, 2);
+}
+
+/// An issue whose comments were cut off mid-pagination isn't propagated: it is incomplete,
+/// naming its comments, and the issues around it are read (GH-36).
+#[tokio::test]
+async fn an_issue_whose_comments_were_cut_off_is_incomplete_and_names_them() {
+    let replay = Replay::new([
+        ok(ISSUES_1),
+        with_link(
+            COMMENTS_3,
+            r#"<https://api.github.com/repositories/4242/issues/3/comments?page=2>; rel="next""#,
+        ),
+        status(StatusCode::NOT_FOUND),
+        ok(ISSUE_6),
+    ]);
+    let listed = connector(&replay, "https://github.com")
+        .list(list_arguments(None))
+        .await
+        .unwrap();
+    assert_eq!(issue_numbers(&listed), [6]);
+    assert!(
+        listed
+            .snapshots
+            .iter()
+            .all(|snapshot| matches!(snapshot, Snapshot::Issue(_)))
+    );
+    assert_eq!(listed.incomplete.len(), 1);
+    assert_eq!(listed.incomplete[0].origin.key, "900003");
+    assert_eq!(listed.incomplete[0].fields, ["comments"]);
 }
 
 /// Golden snapshots (GH-A11): origins on ids, never numbers; `ghost` and bot Actors; each
@@ -266,8 +349,10 @@ async fn the_next_delta_read_starts_when_the_server_answered_the_first_page() {
             .body(Bytes::from(ISSUES_1))
             .unwrap(),
         ok(ISSUES_2),
+        ok(COMMENTS_3),
         ok(ISSUE_6),
         ok(ISSUE_7),
+        ok(COMMENTS_7),
         ok(ISSUE_8),
     ]);
     let github = connector(&replay, "https://github.com");
@@ -389,20 +474,40 @@ async fn a_listing_cut_off_mid_pagination_is_incomplete_never_shorter() {
 
 #[tokio::test]
 async fn an_issue_whose_closer_cant_be_read_is_incomplete_and_names_the_field() {
-    let replay = Replay::new([ok(ISSUES_1), ok(&ISSUE_6.replace("900006", "123"))]);
+    let replay = Replay::new([
+        ok(ISSUES_1),
+        ok(COMMENTS_3),
+        ok(&ISSUE_6.replace("900006", "123")),
+    ]);
     let listed: Listed = connector(&replay, "https://github.com")
         .list(list_arguments(None))
         .await
         .unwrap();
-    let numbers: Vec<u64> = listed
-        .snapshots
-        .iter()
-        .map(|Snapshot::Issue(issue)| issue.number)
-        .collect();
-    assert_eq!(numbers, [3]);
+    assert_eq!(issue_numbers(&listed), [3]);
     assert_eq!(listed.incomplete.len(), 1);
     assert_eq!(listed.incomplete[0].origin.key, "900006");
     assert_eq!(listed.incomplete[0].fields, ["closed_by"]);
+}
+
+/// A count or rollup an answer leaves out is never read as none: the issue is incomplete and
+/// names it (GH-36).
+#[tokio::test]
+async fn an_issue_without_its_comment_count_or_reactions_is_incomplete_and_names_them() {
+    let mut page: serde_json::Value = serde_json::from_str(ISSUES_1).unwrap();
+    let issue = page.as_array_mut().unwrap().first_mut().unwrap();
+    assert_eq!(issue["number"], 3);
+    let issue = issue.as_object_mut().unwrap();
+    issue.remove("comments");
+    issue.remove("reactions");
+    let replay = Replay::new([ok(&page.to_string()), ok(ISSUE_6)]);
+    let listed: Listed = connector(&replay, "https://github.com")
+        .list(list_arguments(None))
+        .await
+        .unwrap();
+    assert_eq!(issue_numbers(&listed), [6]);
+    assert_eq!(listed.incomplete.len(), 1);
+    assert_eq!(listed.incomplete[0].origin.key, "900003");
+    assert_eq!(listed.incomplete[0].fields, ["comments", "reactions"]);
 }
 
 fn read_arguments(key: &str, number: u64) -> Read {
@@ -418,6 +523,7 @@ fn read_arguments(key: &str, number: u64) -> Read {
             name: "widgets".into(),
         },
         number: Some(number),
+        parent: None,
     }
 }
 
@@ -425,7 +531,9 @@ fn read_arguments(key: &str, number: u64) -> Read {
 async fn a_read_gets_one_issue_by_its_recorded_number() {
     let replay = Replay::new([ok(ISSUE_8)]);
     let github = connector(&replay, "https://github.com");
-    let Snapshot::Issue(issue) = github.read(read_arguments("900008", 8)).await.unwrap();
+    let Snapshot::Issue(issue) = github.read(read_arguments("900008", 8)).await.unwrap() else {
+        panic!("an issue read answers an issue");
+    };
     assert_eq!(
         issue.closed_by.unwrap().kind,
         strait_sdk::model::ActorKind::Ghost
@@ -456,4 +564,64 @@ async fn url_of_an_issue_is_its_github_com_page() {
         })
         .unwrap();
     assert_eq!(url.as_str(), "https://github.com/acme/widgets/issues/12");
+}
+
+#[tokio::test]
+async fn url_of_a_comment_is_its_anchor_on_its_issues_page() {
+    let replay = Replay::new([]);
+    let url = connector(&replay, "https://github.com")
+        .url_of(&ObjectPath::Comment {
+            repository: list_arguments(None).path,
+            number: 3,
+            key: "1300001".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        url.as_str(),
+        "https://github.com/acme/widgets/issues/3#issuecomment-1300001"
+    );
+}
+
+fn comment_read(key: &str, number: u64) -> Read {
+    Read {
+        origin: Origin {
+            instance: "gh".into(),
+            kind: ObjectKind::Comment,
+            key: key.into(),
+        },
+        parent: Some(Origin {
+            instance: "gh".into(),
+            kind: ObjectKind::Issue,
+            key: "900003".into(),
+        }),
+        ..read_arguments(key, number)
+    }
+}
+
+#[tokio::test]
+async fn a_read_gets_one_comment_on_its_recorded_issue() {
+    let replay = Replay::new([ok(COMMENT_1300001)]);
+    let Snapshot::Comment(comment) = connector(&replay, "https://github.com")
+        .read(comment_read("1300001", 3))
+        .await
+        .unwrap()
+    else {
+        panic!("a comment read answers a comment");
+    };
+    assert_eq!(comment.issue.key, "900003");
+    assert_eq!(comment.repository, widgets());
+    assert_eq!(comment.reactions.len(), 2);
+    let (_, uri, _, _) = replay.requests().remove(0);
+    assert_eq!(
+        uri,
+        "https://api.github.com/repos/acme/widgets/issues/comments/1300001"
+    );
+
+    // On another issue than the state records: not this one.
+    let replay = Replay::new([ok(COMMENT_1300001)]);
+    let outcome = connector(&replay, "https://github.com")
+        .read(comment_read("1300001", 4))
+        .await
+        .unwrap_err();
+    assert_eq!(outcome, Outcome::NotFound);
 }

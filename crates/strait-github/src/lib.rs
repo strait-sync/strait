@@ -7,7 +7,9 @@
 //! the engine's transport (GH-1): the engine presents the credential, sets the User-Agent
 //! and counts every request; the connector builds requests and reads responses.
 
+mod actor;
 mod client;
+mod comments;
 mod cost;
 mod cursor;
 mod endpoints;
@@ -16,11 +18,12 @@ mod issues;
 mod outcome;
 mod parse;
 mod probe;
+mod reactions;
 mod rest;
 mod sweep;
 
 use async_trait::async_trait;
-use strait_sdk::model::Snapshot;
+use strait_sdk::model::{ObjectKind, Snapshot};
 use strait_sdk::protocol::{
     CredentialKind, Cursor, CursorNow, Detection, GitRemote, Known, List, Listed, Manifest,
     Namespace, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe, Read, RepositoryPath, Role,
@@ -99,7 +102,11 @@ impl Connector for GitHub {
     }
 
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
-        issues::read(&self.client, &self.endpoints, &self.instance, arguments).await
+        let (client, endpoints, instance) = (&self.client, &self.endpoints, &self.instance);
+        match arguments.origin.kind {
+            ObjectKind::Comment => comments::read(client, endpoints, instance, arguments).await,
+            _ => issues::read(client, endpoints, instance, arguments).await,
+        }
     }
 
     async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {
@@ -136,6 +143,15 @@ impl Connector for GitHub {
             }
             ObjectPath::Issue { repository, number } => {
                 self.endpoints.issue_page(repository, *number)
+            }
+            ObjectPath::Comment {
+                repository,
+                number,
+                key,
+            } => {
+                let mut page = self.endpoints.issue_page(repository, *number);
+                page.set_fragment(Some(&format!("issuecomment-{key}")));
+                page
             }
         })
     }

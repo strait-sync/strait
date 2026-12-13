@@ -1,0 +1,74 @@
+[
+  {
+    "url": "https://api.github.com/repos/acme/widgets/issues/comments/1300003",
+    "html_url": "https://github.com/acme/widgets/issues/7#issuecomment-1300003",
+    "issue_url": "https://api.github.com/repos/acme/widgets/issues/7",
+    "id": 1300003,
+    "node_id": "IC_x",
+    "user": {
+      "login": "dependabot[bot]",
+      "id": 49699333,
+      "node_id": "X",
+      "html_url": "https://github.com/dependabot[bot]",
+      "type": "Bot",
+      "site_admin": false
+    },
+    "created_at": "2026-11-05T08:00:00Z",
+    "updated_at": "2026-11-05T08:00:00Z",
+    "author_association": "MEMBER",
+    "body": "Superseded.",
+    "reactions": {
+      "url": "https://api.github.com/x/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "pin": null,
+    "minimized": {
+      "reason": "OUTDATED"
+    }
+  },
+  {
+    "url": "https://api.github.com/repos/acme/widgets/issues/comments/1300004",
+    "html_url": "https://github.com/acme/widgets/issues/7#issuecomment-1300004",
+    "issue_url": "https://api.github.com/repos/acme/widgets/issues/7",
+    "id": 1300004,
+    "node_id": "IC_x",
+    "user": {
+      "login": "ghost",
+      "id": 10137,
+      "node_id": "X",
+      "html_url": "https://github.com/ghost",
+      "type": "User",
+      "site_admin": false
+    },
+    "created_at": "2026-11-05T09:00:00Z",
+    "updated_at": "2026-11-05T09:00:00Z",
+    "author_association": "MEMBER",
+    "body": "",
+    "reactions": {
+      "url": "https://api.github.com/x/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "pin": null,
+    "minimized": {
+      "reason": "sock-puppetry"
+    }
+  }
+]

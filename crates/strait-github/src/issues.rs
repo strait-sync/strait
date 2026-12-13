@@ -5,14 +5,16 @@
 //!
 //! A delta read is `GET /repos/{o}/{r}/issues?since=…&state=all&sort=updated`, every page;
 //! items carrying `pull_request` are dropped, since pull requests are rollout step 2. The
-//! listing doesn't carry `closed_by`, so each closed issue is read once more on its own. A
-//! field the connector failed to read makes the issue incomplete, never an empty value.
+//! listing doesn't carry `closed_by`, so each closed issue is read once more on its own,
+//! and each issue's comments are read in one paginated call, which an issue with none
+//! skips (GH-18). A field the connector failed to read makes the issue incomplete, never
+//! an empty value.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use strait_sdk::model::{
-    Actor, ActorKind, CloseReason, Dialect, Issue, IssueState, LockReason, Markdown,
-    MilestoneReference, ObjectKind, Origin, Snapshot,
+    Actor, CloseReason, Dialect, Issue, IssueState, LockReason, Markdown, MilestoneReference,
+    ObjectKind, Origin, Snapshot,
 };
 use strait_sdk::protocol::{
     Cursor, CursorNow, IncompleteObject, List, Listed, Outcome, Read, RepositoryPath,
@@ -20,12 +22,12 @@ use strait_sdk::protocol::{
 use strait_sdk::request::{url_with_segments, with_query};
 use url::Url;
 
+use crate::actor::RestUser;
 use crate::client::Client;
+use crate::comments::{self, OfIssue};
 use crate::endpoints::Endpoints;
+use crate::reactions::RestReactions;
 use crate::rest;
-
-/// The shared account GitHub credits a deleted account's objects to (GH-29).
-const GHOST_ID: u64 = 10137;
 
 /// Issues per page, GitHub's most.
 const PER_PAGE: &str = "100";
@@ -120,10 +122,57 @@ pub(crate) async fn list(
         } else {
             None
         };
-        match item.into_issue(instance, &arguments.repository, closed_by) {
-            Ok(issue) => listed.snapshots.push(Snapshot::Issue(issue)),
-            Err(incomplete) => listed.incomplete.push(incomplete),
+        let commented = item.comments.is_some_and(|comments| comments > 0);
+        let issue = match item.into_issue(instance, &arguments.repository, closed_by) {
+            Ok(issue) => issue,
+            Err(incomplete) => {
+                listed.incomplete.push(incomplete);
+                continue;
+            }
+        };
+        let mut read_comments = Vec::new();
+        if commented {
+            let read = comments::of_issue(
+                client,
+                endpoints,
+                instance,
+                OfIssue {
+                    repository: &arguments.repository,
+                    path: &arguments.path,
+                    issue: &issue.origin,
+                    number: issue.number,
+                },
+            )
+            .await;
+            match read {
+                Ok(read) => {
+                    for comment in read {
+                        match comment {
+                            Ok(comment) => read_comments.push(Snapshot::Comment(comment)),
+                            Err(incomplete) => listed.incomplete.push(incomplete),
+                        }
+                    }
+                }
+                Err(
+                    outcome @ (Outcome::RateLimited { .. }
+                    | Outcome::Unavailable
+                    | Outcome::UnreadableResponse { .. }),
+                ) => return Err(outcome),
+                Err(outcome) => {
+                    // An issue whose comments weren't all read isn't propagated, and the
+                    // cursor stays before it (GH-36).
+                    listed.incomplete.push(IncompleteObject {
+                        origin: issue.origin,
+                        fields: vec!["comments".into()],
+                        reason: outcome.to_string(),
+                    });
+                    continue;
+                }
+            }
         }
+        // The issue, then its comments in the order GitHub created them.
+        listed.snapshots.push(Snapshot::Issue(issue));
+        listed.snapshots.extend(read_comments);
     }
     Ok(listed)
 }
@@ -246,15 +295,13 @@ struct RestIssue {
     #[serde(default, deserialize_with = "present")]
     closed_by: Option<Option<RestUser>>,
     pull_request: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct RestUser {
-    login: String,
-    id: u64,
-    html_url: String,
-    #[serde(rename = "type")]
-    kind: String,
+    /// How many comments the issue has: none, and they aren't read.
+    /// How many comments the issue has; absent from an answer that cut it, which leaves
+    /// the issue incomplete (GH-36).
+    #[serde(default)]
+    comments: Option<u64>,
+    #[serde(default)]
+    reactions: Option<RestReactions>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -274,26 +321,6 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Some)
-}
-
-impl RestUser {
-    /// The Actor: `{ instance, id, login, url, kind }`, with no email, display name or avatar.
-    /// The shared `ghost` is kind `ghost`, an app kind `bot` (GH-29).
-    fn actor(&self, instance: &str) -> Result<Actor, String> {
-        let kind = match self.kind.as_str() {
-            "Bot" => ActorKind::Bot,
-            _ if self.id == GHOST_ID => ActorKind::Ghost,
-            _ => ActorKind::User,
-        };
-        let url = Url::parse(&self.html_url).map_err(|_| "url".to_string())?;
-        Ok(Actor {
-            instance: instance.to_string(),
-            id: self.id,
-            login: self.login.clone(),
-            url: url.to_string(),
-            kind,
-        })
-    }
 }
 
 impl RestIssue {
@@ -326,6 +353,17 @@ impl RestIssue {
         if self.user.is_none() {
             unread.push("author".into());
         }
+        // A missing count or rollup is never read as none (GH-36).
+        if self.comments.is_none() {
+            unread.push("comments".into());
+        }
+        let reactions = match &self.reactions {
+            Some(reactions) => reactions.counts(),
+            None => {
+                unread.push("reactions".into());
+                Vec::new()
+            }
+        };
         let state = match self.state.as_str() {
             "open" => Some(IssueState::Open),
             "closed" => Some(IssueState::Closed),
@@ -404,6 +442,7 @@ impl RestIssue {
                 title: milestone.title,
             }),
             issue_type: self.issue_type.map(|kind| kind.name),
+            reactions,
         })
     }
 }

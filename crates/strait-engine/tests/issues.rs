@@ -412,3 +412,71 @@ async fn a_deleted_issue_flags_its_repository_once() {
     }
     assert_eq!(copies(&world), numbered(&["One", "Two"]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_gone_before_its_copy_is_a_stub_and_the_creates_after_it_go_on() {
+    let world = World::new().await;
+    // The replica first, for the destination to refuse on.
+    world.run_once().await;
+    world.clock.advance(SignedDuration::from_mins(1));
+    for title in ["First", "Opened by mistake", "Third"] {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", title, Some("Body text"));
+    }
+    world.clock.advance(SignedDuration::from_mins(1));
+    world
+        .destination
+        .refuse_issue_creates("replicas", "widgets", 1);
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.issues_created, report.failures),
+        (0, 1),
+        "{report:?}"
+    );
+
+    // Deleted a minute later, before any copy of it was written.
+    world.source.delete_issue("acme", "widgets", 2);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.issues_created, report.stubs_created, report.failures),
+        (2, 1, 0),
+        "{report:?}"
+    );
+    let copies = world.destination.issues("replicas", "widgets");
+    let numbered: Vec<_> = copies
+        .iter()
+        .map(|copy| (copy.number, copy.title.as_str()))
+        .collect();
+    // The stub keeps number 2, so the third issue keeps its number (ENG-92, FJ-20).
+    assert_eq!(
+        numbered,
+        [(1, "First"), (2, "Deleted at the source"), (3, "Third")]
+    );
+    let stub = &copies[1];
+    assert_eq!(stub.state, IssueState::Closed);
+    assert!(stub.locked);
+    let body = stub.body.as_deref().unwrap();
+    assert!(
+        body.starts_with("<!-- strait:attribution -->\n<!-- strait origin "),
+        "{body}"
+    );
+    assert!(
+        !body.contains("Opened by mistake") && !body.contains("ada"),
+        "{body}"
+    );
+
+    // Nothing more to do: the stub is the issue's copy.
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(
+        (
+            report.issues_created,
+            report.issues_updated,
+            report.stubs_created
+        ),
+        (0, 0, 0),
+        "{report:?}"
+    );
+}

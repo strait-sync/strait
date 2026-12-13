@@ -10,7 +10,7 @@
 //! with the engine, so the forge's dates and the engine's intervals are on one clock.
 //!
 //! Each object kind has its own module, with what a test does to it and its API routes:
-//! [`repositories`] and [`issues`]; [`git`] serves Git's smart HTTP.
+//! [`repositories`], [`issues`] and [`comments`]; [`git`] serves Git's smart HTTP.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -35,6 +35,7 @@ use url::Url;
 
 use crate::api;
 
+mod comments;
 mod git;
 mod issues;
 mod repositories;
@@ -110,6 +111,11 @@ struct ForgeState {
     repositories: BTreeMap<(String, String), api::Repository>,
     /// Each repository's issues, by repository id and number.
     issues: BTreeMap<u64, BTreeMap<u64, api::Issue>>,
+    /// Each repository's comments, by repository id and comment id, which orders them as
+    /// they were created.
+    comments: BTreeMap<u64, BTreeMap<u64, api::Comment>>,
+    /// Comment creates refused, by repository id.
+    refused_comments: BTreeMap<u64, usize>,
     /// Issues a listing serves per page.
     issue_page_size: usize,
     /// The number each repository's next issue takes: a deleted issue's is never reused.
@@ -177,6 +183,8 @@ impl Forge {
                     tokens: BTreeMap::new(),
                     repositories: BTreeMap::new(),
                     issues: BTreeMap::new(),
+                    comments: BTreeMap::new(),
+                    refused_comments: BTreeMap::new(),
                     issue_page_size: 100,
                     next_numbers: BTreeMap::new(),
                     cut_off_listings: BTreeMap::new(),
@@ -377,6 +385,14 @@ impl Forge {
             .route(
                 "/api/repositories/{owner}/{name}/issues/{number}/lock",
                 put(issues::lock_issue).delete(issues::unlock_issue),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/issues/{number}/comments",
+                get(comments::list_comments).post(comments::create_comment),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/comments/{id}",
+                get(comments::get_comment).patch(comments::edit_comment),
             )
             .fallback(git::git)
             .layer(middleware::from_fn_with_state(self.clone(), record))
