@@ -71,7 +71,7 @@ mod tests {
     use strait_sdk::model::ObjectKind;
 
     use super::*;
-    use crate::store::Sqlite;
+    use crate::store::{RepositoryStore, Sqlite};
 
     fn origin(key: &str) -> Origin {
         Origin {

@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Objects other than repositories: the cursors their reads advance, their rows with the
+//! Actors they credit, and their copies on each destination (ST-5 to ST-7, ST-14).
+
+use jiff::Timestamp;
+use strait_sdk::model::{Actor, ObjectKind, Origin};
+use strait_sdk::protocol::{CopyKey, Cursor, KnownCount, ReplicaKey};
+
+use super::{DestinationId, Result};
+
+/// What the state records of a source object besides its origin: its repository, its
+/// number, its source fingerprint and the Actors it credits, never its text (ST-5, ST-6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObjectRecord<'a> {
+    pub(crate) origin: &'a Origin,
+    pub(crate) repository: &'a Origin,
+    pub(crate) number: u64,
+    pub(crate) fingerprint: &'a str,
+    /// Each Actor the object credits, and the role it credits them in: `author`,
+    /// `assignee`, `closed_by`.
+    pub(crate) actors: Vec<(&'a Actor, &'static str)>,
+}
+
+/// An object whose copy on a destination is missing or behind: its source fingerprint
+/// differs from the one the copy was written from, or the copy was rendered by another
+/// rendering version (ENG-22).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Queued {
+    pub(crate) origin: Origin,
+    pub(crate) number: u64,
+    pub(crate) fingerprint: String,
+    pub(crate) copy: Option<RecordedCopy>,
+}
+
+/// An object's copy on one destination, as the state records it (ST-6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordedCopy {
+    pub(crate) key: CopyKey,
+    pub(crate) written_fingerprint: Option<String>,
+}
+
+/// A copy to record, after a write or a check that found it as Strait renders it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CopyRecord<'a> {
+    /// The destination instance and the repository replica the copy is in.
+    pub(crate) instance: &'a str,
+    pub(crate) replica: &'a ReplicaKey,
+    pub(crate) copy: &'a CopyKey,
+    pub(crate) written_fingerprint: &'a str,
+    /// The fields the written fingerprint covers.
+    pub(crate) field_mask: &'a str,
+    pub(crate) source_fingerprint: &'a str,
+    pub(crate) rendering_version: u64,
+}
+
+pub(crate) trait ObjectStore {
+    /// A source connector's cursor, one per (source instance, scope, object kind) (ST-14).
+    fn cursor(&self, instance: &str, scope: &str, kind: ObjectKind) -> Result<Option<Cursor>>;
+    fn set_cursor(
+        &mut self,
+        instance: &str,
+        scope: &str,
+        kind: ObjectKind,
+        cursor: &Cursor,
+    ) -> Result<()>;
+
+    /// How many objects of each kind the state holds per repository of a source instance:
+    /// what `detect` compares the source's counts with (ENG-16).
+    fn known(&self, instance: &str) -> Result<Vec<KnownCount>>;
+    /// An object's recorded source fingerprint.
+    fn fingerprint(&self, origin: &Origin) -> Result<Option<String>>;
+    /// Records an object as read: its row, its Actors and the index from each Actor to it,
+    /// in one transaction. An Actor no object credits any more leaves the state.
+    fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
+    /// The objects of `kind` in a repository whose copy on a destination is missing or
+    /// behind, by number (ENG-22).
+    fn queue(
+        &self,
+        repository: &Origin,
+        kind: ObjectKind,
+        destination: &DestinationId,
+        rendering_version: u64,
+    ) -> Result<Vec<Queued>>;
+    /// Records an object's copy on a destination, replacing what was recorded.
+    fn record_copy(
+        &mut self,
+        origin: &Origin,
+        destination: &DestinationId,
+        record: &CopyRecord<'_>,
+    ) -> Result<()>;
+    /// The objects crediting an Actor, found through the Actor-id index alone (ST-A2).
+    /// Redaction will read it; until it is built, only the tests do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn credited(&self, instance: &str, actor: u64) -> Result<Vec<Origin>>;
+}

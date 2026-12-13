@@ -9,6 +9,8 @@
 //! instance's Git origin (GIT-3), passed in the environment: never in an argument, a remote
 //! URL or a log line.
 
+mod output;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
@@ -20,7 +22,9 @@ use url::Url;
 
 use crate::secret::Secret;
 use crate::store::Refs;
-use crate::{Error, USER_AGENT};
+use crate::{Error, GitError, USER_AGENT};
+
+use output::{complaint, parse_push, parse_refs, parse_version};
 
 /// The oldest Git with `fetch --porcelain` (GIT-1).
 const MINIMUM_VERSION: (u32, u32) = (2, 41);
@@ -121,16 +125,18 @@ impl Git {
 
     /// Runs `command` and returns its stdout, or an error naming `what` with Git's own
     /// complaint (see `complaint`).
-    async fn run(&self, mut command: Command, what: &str) -> Result<String, Error> {
+    async fn run(&self, mut command: Command, what: &'static str) -> Result<String, Error> {
         let output = command
             .output()
             .await
             .map_err(Error::io(format!("running git to {what}")))?;
         if !output.status.success() {
-            return Err(Error::Git(format!("{what}: {}", complaint(&output.stderr))));
+            return Err(Error::Git(GitError::Failed {
+                what,
+                complaint: complaint(&output.stderr),
+            }));
         }
-        String::from_utf8(output.stdout)
-            .map_err(|_| Error::Git(format!("{what}: the output isn't UTF-8")))
+        String::from_utf8(output.stdout).map_err(|_| Error::Git(GitError::NotUtf8 { what }))
     }
 
     /// Refuses a Git older than 2.41.
@@ -139,14 +145,12 @@ impl Git {
         command.arg("--version");
         let output = self.run(command, "read its version").await?;
         let version = parse_version(&output)
-            .ok_or_else(|| Error::Git(format!("an unknown version: {}", output.trim())))?;
+            .ok_or_else(|| Error::Git(GitError::UnknownVersion(output.trim().to_string())))?;
         if version < MINIMUM_VERSION {
-            return Err(Error::Git(format!(
-                "Strait needs git {}.{} or later, found {}",
-                MINIMUM_VERSION.0,
-                MINIMUM_VERSION.1,
-                output.trim()
-            )));
+            return Err(Error::Git(GitError::TooOld {
+                needs: MINIMUM_VERSION,
+                found: output.trim().to_string(),
+            }));
         }
         Ok(())
     }
@@ -243,10 +247,10 @@ impl Git {
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => Err(Error::Git(format!(
-                "compare two commits: {}",
-                complaint(&output.stderr)
-            ))),
+            _ => Err(Error::Git(GitError::Failed {
+                what: "compare two commits",
+                complaint: complaint(&output.stderr),
+            })),
         }
     }
 
@@ -321,15 +325,19 @@ impl Git {
             .map_err(Error::io("running git to measure a repository"))?;
         let _ = writer.await;
         if !output.status.success() {
-            return Err(Error::Git(format!(
-                "measure a repository: {}",
-                complaint(&output.stderr)
-            )));
+            return Err(Error::Git(GitError::Failed {
+                what: "measure a repository",
+                complaint: complaint(&output.stderr),
+            }));
         }
         String::from_utf8_lossy(&output.stdout)
             .trim()
             .parse()
-            .map_err(|_| Error::Git("measure a repository: an unexpected answer".into()))
+            .map_err(|_| {
+                Error::Git(GitError::UnexpectedAnswer {
+                    what: "measure a repository",
+                })
+            })
     }
 
     /// The refs under `prefix` in a local repository.
@@ -422,7 +430,7 @@ impl Git {
             .await
             .map_err(Error::io("running git to write the empty tree"))?;
         if !output.status.success() {
-            return Err(Error::Git("write the empty tree".into()));
+            return Err(Error::Git(GitError::EmptyTree));
         }
         let tree = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
@@ -525,7 +533,10 @@ impl Git {
             .map_err(Error::io("running git to push"))?;
         let reported = parse_push(&String::from_utf8_lossy(&output.stdout));
         if reported.is_empty() {
-            return Err(Error::Git(format!("push: {}", complaint(&output.stderr))));
+            return Err(Error::Git(GitError::Failed {
+                what: "push",
+                complaint: complaint(&output.stderr),
+            }));
         }
         Ok(reported)
     }
@@ -534,77 +545,10 @@ impl Git {
 /// The ref Strait pushes first to every replica (GIT-20).
 pub(crate) const MARKER_REF: &str = "refs/strait/replica";
 
-/// Git's own `fatal:` and `error:` lines, with each URL cut to its origin. A process log
-/// never carries the forge's words (its `remote:` lines) or a path, which names an owner
-/// (ADR 0016).
-fn complaint(stderr: &[u8]) -> String {
-    let stderr = String::from_utf8_lossy(stderr);
-    let lines: Vec<String> = stderr
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("fatal:") || line.starts_with("error:"))
-        .map(|line| {
-            line.split(' ')
-                .map(|word| {
-                    let quote = |c: char| c == '\'' || c == '"';
-                    match Url::parse(word.trim_matches(quote)) {
-                        Ok(url) if url.has_host() => url.origin().ascii_serialization(),
-                        _ => word.to_string(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
-    if lines.is_empty() {
-        "git failed".to_string()
-    } else {
-        lines.join("; ")
-    }
-}
-
-fn parse_version(output: &str) -> Option<(u32, u32)> {
-    let version = output.trim().strip_prefix("git version ")?;
-    let mut parts = version.split(|c: char| !c.is_ascii_digit());
-    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
-}
-
-/// `<id><separator><ref>` lines, keeping branches and tags only when `filter` is set.
-fn parse_refs(output: &str, separator: char, filter: bool) -> Refs {
-    output
-        .lines()
-        .filter_map(|line| line.split_once(separator))
-        .filter(|(_, name)| {
-            !filter || name.starts_with("refs/heads/") || name.starts_with("refs/tags/")
-        })
-        .map(|(id, name)| (name.to_string(), id.to_string()))
-        .collect()
-}
-
-/// `git push --porcelain`'s ref lines: `<flag>\t<from>:<to>\t<summary>`.
 /// Whether the destination refused the ref, rather than its lease: only such a refusal can
 /// be a whole push refused for another ref.
 fn rejected_by_remote(result: &Pushed) -> bool {
     matches!(result, Pushed::Refused(why) if why.starts_with("[remote rejected]"))
-}
-
-fn parse_push(output: &str) -> BTreeMap<String, Pushed> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(3, '\t');
-            let flag = fields.next()?;
-            let (_, to) = fields.next()?.split_once(':')?;
-            let summary = fields.next().unwrap_or_default();
-            let result = match flag {
-                " " | "+" | "-" | "*" | "=" => Pushed::Done,
-                "!" if summary.trim() == "[rejected] (stale info)" => Pushed::Stale,
-                "!" => Pushed::Refused(summary.trim().to_string()),
-                _ => return None,
-            };
-            Some((to.to_string(), result))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -612,52 +556,6 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-
-    #[test]
-    fn a_complaint_holds_gits_words_only() {
-        let stderr = b"remote: secret words from the forge\n\
-            fatal: repository 'https://forge.example/ada/private.git/' not found\n\
-            hint: something\n\
-            error: failed to push some refs to https://forge.example/ada/private.git\n";
-        assert_eq!(
-            complaint(stderr),
-            "fatal: repository https://forge.example not found; \
-             error: failed to push some refs to https://forge.example"
-        );
-        assert_eq!(complaint(b"remote: only the forge\n"), "git failed");
-    }
-
-    #[test]
-    fn versions_parse() {
-        assert_eq!(parse_version("git version 2.41.0\n"), Some((2, 41)));
-        assert_eq!(
-            parse_version("git version 2.39.3 (Apple Git-145)"),
-            Some((2, 39))
-        );
-        assert_eq!(parse_version("nope"), None);
-        assert!(parse_version("git version 2.40.1").unwrap() < MINIMUM_VERSION);
-    }
-
-    #[test]
-    fn push_lines_parse_per_ref() {
-        let output = "To http://forge/x.git\n\
-            *\tabc:refs/heads/new\t[new branch]\n\
-            +\tdef:refs/heads/main\t1234...5678 (forced update)\n\
-            -\t:refs/tags/old\t[deleted]\n\
-            =\tabc:refs/strait/replica\t[up to date]\n\
-            !\tghi:refs/heads/blocked\t[remote rejected] (hook declined)\n\
-            !\tjkl:refs/heads/moved\t[rejected] (stale info)\n\
-            Done\n";
-        let parsed = parse_push(output);
-        assert_eq!(parsed.len(), 6);
-        assert_eq!(parsed["refs/heads/moved"], Pushed::Stale);
-        assert_eq!(parsed["refs/heads/main"], Pushed::Done);
-        assert_eq!(parsed["refs/tags/old"], Pushed::Done);
-        assert_eq!(
-            parsed["refs/heads/blocked"],
-            Pushed::Refused("[remote rejected] (hook declined)".into())
-        );
-    }
 
     /// A scratch repository with a few commits, branches and tags, and refs/pull/* refs.
     struct Fixture {

@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! `strait run --once`: probe every sync's namespaces, sweep each source namespace once,
+//! drain each destination's write queue, and return (CLI-15).
+//!
+//! No selection yet, so every repository a source namespace owns is provisioned.
+//!
+//! A sync runs in phases: probe its namespaces, detect what changed, read, then drain. Each
+//! object kind has its own module with a read phase, which records what the source changed,
+//! and a drain phase, which brings one repository's replica on one destination up to date:
+//! `repositories` (the replica itself, its settings and its refs) and `issues`.
+
+mod connect;
+mod issues;
+mod namespaces;
+pub(crate) mod repositories;
+
+pub(crate) use connect::{Connected, Destination};
+use issues::IssuesRead;
+
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::protocol::{Known, Outcome, RepositoryPath, Side, WriteItem, Written};
+
+use crate::config::Config;
+use crate::git::Git;
+use crate::pacing::Pacing;
+use crate::pacing::clock::Clock;
+use crate::pacing::transport;
+use crate::registry::Registry;
+use crate::store::{
+    ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore, Sqlite, Store,
+};
+use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
+use crate::{
+    ConfiguredNamespace, ConnectorError, ConnectorOperation, DataDir, Error, NamespaceError,
+};
+
+/// What one run did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    pub repositories: usize,
+    pub provisioned: usize,
+    /// Repositories a destination can't host, each logged: an action-needed condition for
+    /// a person to resolve, such as a path a native repository holds (ADR 0016).
+    pub not_provisioned: usize,
+    pub refs_pushed: usize,
+    pub refs_deleted: usize,
+    pub refs_refused: usize,
+    /// Refs whose drift on a replica was corrected, each logged in the sync log (GIT-13).
+    pub corrections: usize,
+    /// Kept tips pruned so that a replica stays within its destination's size limit
+    /// (GIT-18).
+    pub tips_pruned: usize,
+    /// Issues read from a source whose source fingerprint changed, new ones included
+    /// (ENG-17).
+    pub issues_read: usize,
+    /// Issue copies created and updated on destinations.
+    pub issues_created: usize,
+    pub issues_updated: usize,
+    /// Repositories or syncs that failed, each logged.
+    pub failures: usize,
+}
+
+/// Sweeps every sync once and drains its write queues, every request paced by `pacing`
+/// and the time read from its clock.
+pub async fn run_once(
+    config: &Config,
+    data: &DataDir,
+    registry: &Registry,
+    pacing: &Pacing,
+) -> Result<Report, Error> {
+    let mut run = Run::open(config, data, registry, pacing).await?;
+    for key in config.syncs.keys() {
+        if let Err(error) = run.sync(key).await {
+            tracing::error!(sync = %key, "the sync failed: {error}");
+            run.report.failures += 1;
+        }
+        run.record_pacing()?;
+    }
+    Ok(run.report)
+}
+
+fn config_keys(config: &Config) -> ConfigKeys {
+    let mut keys = ConfigKeys {
+        instances: config
+            .instances
+            .iter()
+            .map(|(id, instance)| (id.clone(), instance.kind.clone()))
+            .collect(),
+        ..Default::default()
+    };
+    for (key, sync) in &config.syncs {
+        let (instance, _, _) = config.instance_of(&sync.source.credential);
+        keys.syncs
+            .push((key.clone(), instance.to_string(), sync.source.namespace()));
+        for (name, destination) in &sync.destinations {
+            let (instance, _, _) = config.instance_of(&destination.credential);
+            keys.destinations.push((
+                DestinationId {
+                    sync: key.clone(),
+                    destination: name.clone(),
+                },
+                instance.to_string(),
+                destination.namespace(),
+            ));
+        }
+    }
+    keys
+}
+
+/// What a command works with: the configuration, the state and the sync log of an open
+/// data directory, Git, and the connectors.
+pub(crate) struct Run<'a> {
+    pub(crate) config: &'a Config,
+    registry: &'a Registry,
+    pacing: &'a Pacing,
+    pub(crate) clock: &'a dyn Clock,
+    pub(crate) git: Git,
+    pub(crate) store: Sqlite,
+    pub(crate) log: SyncLog,
+    cache_root: PathBuf,
+    http: reqwest::Client,
+    pub(crate) report: Report,
+}
+
+impl<'a> Run<'a> {
+    /// Checks Git, and opens the state, recording the configuration keys it knows, and the
+    /// sync log. The runs of failures the state records are taken up.
+    pub(crate) async fn open(
+        config: &'a Config,
+        data: &DataDir,
+        registry: &'a Registry,
+        pacing: &'a Pacing,
+    ) -> Result<Run<'a>, Error> {
+        let git = Git::new();
+        git.check_version().await?;
+        let mut store = Sqlite::open(&data.state_file())?;
+        store.record_config_keys(&config_keys(config))?;
+        pacing.backoff().restore(store.failure_starts()?);
+        pacing.budgets().restore(store.budgets()?);
+        // Opened, or created again if it was lost: losing it never stops sync (ST-30).
+        let log = SyncLog::open(&data.log_file()).map_err(Error::Log)?;
+        Ok(Run {
+            config,
+            registry,
+            pacing,
+            clock: pacing.clock(),
+            git,
+            store,
+            log,
+            cache_root: data.git_cache(config.git_cache_dir.as_deref()),
+            http: transport::client(),
+            report: Report::default(),
+        })
+    }
+}
+
+impl Run<'_> {
+    /// Records when each origin's current run of failures started, so that a restart keeps
+    /// it (ENG-13), and what each budget spent in its current windows, so that the next
+    /// run shares them (ST-18).
+    pub(crate) fn record_pacing(&mut self) -> Result<(), Error> {
+        self.store
+            .record_failure_starts(&self.pacing.backoff().starts())?;
+        self.store.record_budgets(&self.pacing.budgets().save())?;
+        Ok(())
+    }
+
+    /// An operation's result, settled: an unreadable response is `unavailable`, recorded in
+    /// the instance's run of them, and backs the instance's origins off (ENG-88, ENG-13).
+    fn settle<T>(
+        &mut self,
+        connected: &Connected,
+        result: Result<T, Outcome>,
+    ) -> Result<Result<T, Outcome>, Error> {
+        if matches!(result, Err(Outcome::UnreadableResponse { .. })) {
+            connected.unreadable();
+        }
+        settle(
+            &mut self.store,
+            &connected.instance,
+            result,
+            self.clock.now(),
+        )
+    }
+
+    async fn sync(&mut self, key: &str) -> Result<(), Error> {
+        let sync = &self.config.syncs[key];
+
+        // Every namespace of the sync is probed before anything is read or written: one
+        // that doesn't answer, or is refused, fails the sync and changes nothing.
+        let source = self.connect(&sync.source.credential)?;
+        let namespace = sync.source.namespace();
+        let named = ConfiguredNamespace {
+            side: Side::Source,
+            key: format!("syncs.{key}.source"),
+            namespace: namespace.clone(),
+        };
+        let (probed, _) = self
+            .probe(&source, &named, NamespaceOf::Source(key.to_string()))
+            .await?;
+        let mut destinations = Vec::new();
+        for name in sync.destinations.keys() {
+            let mut destination = self.destination(key, name)?;
+            let destination_named = ConfiguredNamespace {
+                side: Side::Destination,
+                key: format!("syncs.{key}.destinations.{name}"),
+                namespace: destination.namespace.clone(),
+            };
+            let (_, limits) = self
+                .probe(
+                    &destination.connected,
+                    &destination_named,
+                    NamespaceOf::Destination(destination.id.clone()),
+                )
+                .await?;
+            destination.size_limit = limits.size;
+            destination.title_limit = limits.title;
+            destinations.push(destination);
+        }
+
+        // Detect: the engine passes what it knows and keeps the cursor (ENG-16, ST-14).
+        let scope = &namespace.login;
+        let cursor = self
+            .store
+            .cursor(&source.instance, scope, ObjectKind::Repository)?;
+        let known = Known {
+            counts: self.store.known(&source.instance)?,
+        };
+        let detected = source
+            .connector
+            .detect(&namespace, cursor.as_ref(), &known)
+            .await;
+        let detection = self
+            .settle(&source, detected)?
+            .map_err(|outcome| match outcome {
+                // Never read as every repository vanished (ENG-91).
+                Outcome::NotFound => Error::Namespace(NamespaceError::Vanished(named.clone())),
+                outcome => outcome_error(ConnectorOperation::Detect, outcome),
+            })?;
+        if detection.namespace_id != probed.id {
+            return Err(Error::Namespace(NamespaceError::SweptAnother(named)));
+        }
+        self.report.repositories += detection.repositories.len();
+
+        // Read the source's refs. The cursor advances only once every repository it covers
+        // has its refs recorded (ENG-19).
+        let mut all_recorded = self
+            .read_repositories(&source, &detection.repositories)
+            .await?;
+        // Read the objects detection reported changed, for exactly the pairs it reported
+        // (ENG-16). The detection cursor advances only once every one is recorded (ENG-19).
+        let mut issues = IssuesRead::default();
+        for changed in &detection.changed {
+            let Some(swept) = detection
+                .repositories
+                .iter()
+                .find(|swept| swept.repository.origin.key == changed.repository)
+            else {
+                tracing::warn!(
+                    repository = %changed.repository,
+                    "a change reported for a repository the sweep didn't report is ignored"
+                );
+                continue;
+            };
+            if changed.kind != ObjectKind::Issue {
+                continue;
+            }
+            all_recorded &= self.read_issues(&source, swept, &mut issues).await;
+        }
+        if all_recorded {
+            self.store.set_cursor(
+                &source.instance,
+                scope,
+                ObjectKind::Repository,
+                &detection.cursor,
+            )?;
+        }
+
+        // Drain each destination's write queue, derived from the state (ENG-22).
+        for destination in &destinations {
+            for swept in &detection.repositories {
+                if let Err(error) = self.drain_repository(&source, destination, swept).await {
+                    tracing::warn!(
+                        repository = %swept.repository.origin.key,
+                        sync = %destination.id.sync,
+                        destination = %destination.id.destination,
+                        "the replica wasn't brought up to date: {error}"
+                    );
+                    self.report.failures += 1;
+                }
+                if let Err(error) = self
+                    .drain_issues(&source, destination, swept, &issues)
+                    .await
+                {
+                    tracing::warn!(
+                        repository = %swept.repository.origin.key,
+                        sync = %destination.id.sync,
+                        destination = %destination.id.destination,
+                        "the replica's issues weren't brought up to date: {error}"
+                    );
+                    self.report.failures += 1;
+                }
+            }
+        }
+        tracing::info!(
+            sync = %key,
+            repositories = detection.repositories.len(),
+            "sweep done"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn cache(&self, repository: &Origin) -> PathBuf {
+        self.cache_root
+            .join(&repository.instance)
+            .join(format!("{}.git", repository.key))
+    }
+
+    /// One `degraded` entry for an object whose own values the destination couldn't hold
+    /// exactly, naming those fields (ENG-39).
+    fn log_degraded(
+        &mut self,
+        origin: &Origin,
+        destination: &Destination,
+        copy: CopyOf,
+        degraded: &[String],
+    ) -> Result<(), Error> {
+        if degraded.is_empty() {
+            return Ok(());
+        }
+        // One entry per object, naming each of its fields the destination lost (ENG-39).
+        let fields = degraded.join(", ");
+        let entry = Entry {
+            origin: Some(origin.clone()),
+            copy: Some(copy),
+            field: Some(fields.clone()),
+            ..Entry::new(Kind::Degraded, self.clock.now())
+        };
+        self.log.append(&entry).map_err(Error::Log)?;
+        tracing::warn!(
+            object = %origin.key,
+            kind = %origin.kind,
+            destination = %destination.id.destination,
+            fields,
+            "degraded: the destination couldn't hold these values exactly"
+        );
+        Ok(())
+    }
+}
+
+fn path_of(repository: &strait_sdk::model::Repository) -> RepositoryPath {
+    RepositoryPath {
+        owner: repository.owner.clone(),
+        name: repository.name.clone(),
+    }
+}
+
+async fn write_one(connected: &Connected, item: WriteItem) -> Result<Written, Outcome> {
+    connected
+        .connector
+        .write(vec![item])
+        .await
+        .into_iter()
+        .next()
+        .unwrap_or(Err(Outcome::ProtocolError {
+            detail: "a write answered no result".into(),
+        }))
+}
+
+/// What the engine makes of a connector's result (ENG-88). A response the connector can't
+/// read is logged by what it couldn't read, recorded in the instance's run of unreadable
+/// responses, and becomes `unavailable`; a success ends that run.
+fn settle<T>(
+    store: &mut impl Store,
+    instance: &str,
+    result: Result<T, Outcome>,
+    now: Timestamp,
+) -> Result<Result<T, Outcome>, Error> {
+    match result {
+        Ok(value) => {
+            store.clear_unreadable(instance)?;
+            Ok(Ok(value))
+        }
+        Err(Outcome::UnreadableResponse { unreadable: what }) => {
+            store.record_unreadable(instance, now)?;
+            let since = store.unreadable_since(instance)?.unwrap_or(now);
+            tracing::warn!(
+                instance,
+                %since,
+                "a response the connector can't read, treated as unavailable: {what}"
+            );
+            Ok(Err(Outcome::Unavailable))
+        }
+        Err(outcome) => Ok(Err(outcome)),
+    }
+}
+
+fn outcome_error(operation: ConnectorOperation, outcome: Outcome) -> Error {
+    Error::Connector(ConnectorError { operation, outcome })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_response_is_unavailable_and_its_run_kept_until_a_success() {
+        use strait_sdk::protocol::Unreadable;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Sqlite::open(&dir.path().join("state.sqlite")).unwrap();
+        let first = Timestamp::from_second(1_000).unwrap();
+        let later = Timestamp::from_second(2_000).unwrap();
+        let unreadable =
+            || -> Result<(), Outcome> { Err(Outcome::from(Unreadable::Status { status: 418 })) };
+
+        let settled = settle(&mut store, "home", unreadable(), first).unwrap();
+        assert_eq!(settled, Err(Outcome::Unavailable));
+        let settled = settle(&mut store, "home", unreadable(), later).unwrap();
+        assert_eq!(settled, Err(Outcome::Unavailable));
+        assert_eq!(store.unreadable_since("home").unwrap(), Some(first));
+
+        // Another outcome passes through, and neither starts nor ends the run.
+        let settled = settle::<()>(&mut store, "home", Err(Outcome::NotFound), later).unwrap();
+        assert_eq!(settled, Err(Outcome::NotFound));
+        assert_eq!(store.unreadable_since("home").unwrap(), Some(first));
+
+        assert_eq!(settle(&mut store, "home", Ok(7), later).unwrap(), Ok(7));
+        assert_eq!(store.unreadable_since("home").unwrap(), None);
+    }
+}

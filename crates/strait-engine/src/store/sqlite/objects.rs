@@ -1,0 +1,424 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Objects other than repositories: `cursors`, their `objects` rows, `actors`,
+//! `object_actors` and `copies` (ST-5 to ST-7, ST-14).
+
+use jiff::Timestamp;
+use rusqlite::{OptionalExtension, params};
+use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::protocol::{CopyKey, Cursor, KnownCount};
+
+use super::{Sqlite, count, stored, time};
+use crate::store::{
+    CopyRecord, DestinationId, ObjectRecord, ObjectStore, Queued, RecordedCopy, Result,
+};
+
+impl ObjectStore for Sqlite {
+    fn cursor(&self, instance: &str, scope: &str, kind: ObjectKind) -> Result<Option<Cursor>> {
+        self.connection
+            .query_row(
+                "SELECT blob FROM cursors WHERE instance = ?1 AND scope = ?2 AND kind = ?3",
+                params![instance, scope, kind.as_str()],
+                |row| {
+                    // Kept as a blob of the cursor's UTF-8 bytes.
+                    let blob = row.get::<_, Vec<u8>>(0)?;
+                    String::from_utf8(blob).map(Cursor).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Blob,
+                            Box::new(error),
+                        )
+                    })
+                },
+            )
+            .optional()
+    }
+
+    fn set_cursor(
+        &mut self,
+        instance: &str,
+        scope: &str,
+        kind: ObjectKind,
+        cursor: &Cursor,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO cursors (instance, scope, kind, blob) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (instance, scope, kind) DO UPDATE SET blob = excluded.blob",
+            params![instance, scope, kind.as_str(), cursor.0.as_bytes()],
+        )?;
+        Ok(())
+    }
+
+    fn known(&self, instance: &str) -> Result<Vec<KnownCount>> {
+        let mut statement = self.connection.prepare(
+            "SELECT repository, kind, count(*) FROM objects
+             WHERE instance = ?1 AND repository IS NOT NULL
+             GROUP BY repository, kind ORDER BY repository, kind",
+        )?;
+        let rows = statement.query_map(params![instance], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut known = Vec::new();
+        for row in rows {
+            let (repository, kind, objects) = row?;
+            if let Some(kind) = ObjectKind::parse(&kind) {
+                known.push(KnownCount {
+                    repository,
+                    kind,
+                    count: count(objects),
+                });
+            }
+        }
+        Ok(known)
+    }
+
+    fn fingerprint(&self, origin: &Origin) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT fingerprint FROM objects WHERE instance = ?1 AND kind = ?2 AND key = ?3",
+                params![origin.instance, origin.kind.as_str(), origin.key],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()> {
+        let origin = record.origin;
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO objects (instance, kind, key, detected_at, repository, number,
+                                  fingerprint, fingerprint_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4)
+             ON CONFLICT (instance, kind, key) DO UPDATE SET
+                 repository = excluded.repository, number = excluded.number,
+                 fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at",
+            params![
+                origin.instance,
+                origin.kind.as_str(),
+                origin.key,
+                time(at),
+                record.repository.key,
+                stored(record.number),
+                record.fingerprint
+            ],
+        )?;
+        transaction.execute(
+            "DELETE FROM object_actors WHERE instance = ?1 AND kind = ?2 AND key = ?3",
+            params![origin.instance, origin.kind.as_str(), origin.key],
+        )?;
+        for (actor, role) in &record.actors {
+            transaction.execute(
+                "INSERT INTO actors (instance, id, login, kind) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (instance, id) DO UPDATE SET
+                     login = excluded.login, kind = excluded.kind",
+                params![
+                    actor.instance,
+                    stored(actor.id),
+                    actor.login,
+                    actor.kind.to_string()
+                ],
+            )?;
+            transaction.execute(
+                "INSERT INTO object_actors (instance, kind, key, actor, role)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+                params![
+                    origin.instance,
+                    origin.kind.as_str(),
+                    origin.key,
+                    stored(actor.id),
+                    role
+                ],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM actors WHERE instance = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM object_actors credit
+                 WHERE credit.instance = actors.instance AND credit.actor = actors.id)",
+            params![origin.instance],
+        )?;
+        transaction.commit()
+    }
+
+    fn queue(
+        &self,
+        repository: &Origin,
+        kind: ObjectKind,
+        destination: &DestinationId,
+        rendering_version: u64,
+    ) -> Result<Vec<Queued>> {
+        let mut statement = self.connection.prepare(
+            "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
+                    c.written_fingerprint
+             FROM objects o LEFT JOIN copies c
+               ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
+              AND c.sync = ?4 AND c.destination = ?5
+             WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?3
+               AND o.fingerprint IS NOT NULL AND o.number IS NOT NULL
+               AND (c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
+                    OR c.rendering_version IS NOT ?6)
+             ORDER BY o.number",
+        )?;
+        statement
+            .query_map(
+                params![
+                    repository.instance,
+                    repository.key,
+                    kind.as_str(),
+                    destination.sync,
+                    destination.destination,
+                    stored(rendering_version)
+                ],
+                |row| {
+                    let copy_key: Option<String> = row.get(3)?;
+                    Ok(Queued {
+                        origin: Origin {
+                            instance: repository.instance.clone(),
+                            kind,
+                            key: row.get(0)?,
+                        },
+                        number: count(row.get(1)?),
+                        fingerprint: row.get(2)?,
+                        copy: match copy_key {
+                            Some(key) => Some(RecordedCopy {
+                                key: CopyKey {
+                                    key,
+                                    number: row.get::<_, Option<i64>>(4)?.map(count),
+                                },
+                                written_fingerprint: row.get(5)?,
+                            }),
+                            None => None,
+                        },
+                    })
+                },
+            )?
+            .collect()
+    }
+
+    fn record_copy(
+        &mut self,
+        origin: &Origin,
+        destination: &DestinationId,
+        record: &CopyRecord<'_>,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance, copy_key,
+                                 copy_owner, copy_name, status, copy_number,
+                                 written_fingerprint, field_mask, source_fingerprint,
+                                 rendering_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'written', ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT (instance, kind, key, sync, destination) DO UPDATE SET
+                 copy_instance = excluded.copy_instance, copy_key = excluded.copy_key,
+                 copy_owner = excluded.copy_owner, copy_name = excluded.copy_name,
+                 status = excluded.status, copy_number = excluded.copy_number,
+                 written_fingerprint = excluded.written_fingerprint,
+                 field_mask = excluded.field_mask,
+                 source_fingerprint = excluded.source_fingerprint,
+                 rendering_version = excluded.rendering_version",
+            params![
+                origin.instance,
+                origin.kind.as_str(),
+                origin.key,
+                destination.sync,
+                destination.destination,
+                record.instance,
+                record.copy.key,
+                record.replica.path.owner,
+                record.replica.path.name,
+                record.copy.number.map(stored),
+                record.written_fingerprint,
+                record.field_mask,
+                record.source_fingerprint,
+                stored(record.rendering_version)
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn credited(&self, instance: &str, actor: u64) -> Result<Vec<Origin>> {
+        let mut statement = self.connection.prepare(CREDITED)?;
+        statement
+            .query_map(params![instance, stored(actor)], |row| {
+                let kind: String = row.get(0)?;
+                Ok((kind, row.get::<_, String>(1)?))
+            })?
+            .filter_map(|row| match row {
+                Ok((kind, key)) => ObjectKind::parse(&kind).map(|kind| {
+                    Ok(Origin {
+                        instance: instance.to_string(),
+                        kind,
+                        key,
+                    })
+                }),
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
+    }
+}
+
+/// The objects crediting an Actor, through the Actor-id index (ST-A2).
+#[cfg_attr(not(test), allow(dead_code))]
+const CREDITED: &str = "SELECT DISTINCT kind, key FROM object_actors
+                        WHERE instance = ?1 AND actor = ?2 ORDER BY kind, key";
+
+#[cfg(test)]
+mod tests {
+    use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
+
+    use super::*;
+    use crate::store::sqlite::fixtures::*;
+
+    #[test]
+    fn an_issue_is_recorded_with_its_actors_and_counted_per_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let (ada, bob) = (actor(1, "ada"), actor(2, "bob"));
+        record(
+            &mut store,
+            "900003",
+            3,
+            "f3",
+            &[(&ada, "author"), (&bob, "assignee")],
+        );
+        record(&mut store, "900004", 4, "f4", &[(&ada, "author")]);
+
+        assert_eq!(
+            store.fingerprint(&issue("900003")).unwrap().as_deref(),
+            Some("f3")
+        );
+        assert_eq!(store.fingerprint(&issue("1")).unwrap(), None);
+        assert_eq!(
+            store.known("github").unwrap(),
+            [KnownCount {
+                repository: "4242".into(),
+                kind: ObjectKind::Issue,
+                count: 2,
+            }]
+        );
+        assert_eq!(
+            store.credited("github", 1).unwrap(),
+            [issue("900003"), issue("900004")]
+        );
+        assert_eq!(store.credited("github", 2).unwrap(), [issue("900003")]);
+
+        // bob is credited by nothing any more: his row goes.
+        record(&mut store, "900003", 3, "f3b", &[(&ada, "author")]);
+        assert_eq!(store.credited("github", 2).unwrap(), []);
+        let actors: i64 = store
+            .connection
+            .query_row("SELECT count(*) FROM actors", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(actors, 1);
+    }
+
+    #[test]
+    fn the_objects_crediting_an_actor_are_found_through_the_actor_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let plan: Vec<String> = store
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {CREDITED}"))
+            .unwrap()
+            .query_map(params!["github", 1], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|step| step.contains("object_actors_actor")),
+            "{plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("objects ")),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
+    fn the_queue_holds_issues_with_no_copy_or_a_copy_behind_by_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let ada = actor(1, "ada");
+        record(&mut store, "900004", 4, "f4", &[(&ada, "author")]);
+        record(&mut store, "900003", 3, "f3", &[(&ada, "author")]);
+        let queue = |store: &Sqlite, version| {
+            store
+                .queue(&repository(), ObjectKind::Issue, &destination(), version)
+                .unwrap()
+        };
+        let numbers = |queued: Vec<Queued>| queued.iter().map(|q| q.number).collect::<Vec<_>>();
+        assert_eq!(numbers(queue(&store, 1)), [3, 4]);
+        assert!(queue(&store, 1).iter().all(|queued| queued.copy.is_none()));
+
+        let replica = ReplicaKey {
+            key: "17".into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "widgets".into(),
+            },
+        };
+        let copy = CopyKey {
+            key: "301".into(),
+            number: Some(1),
+        };
+        store
+            .record_copy(
+                &issue("900003"),
+                &destination(),
+                &CopyRecord {
+                    instance: "home",
+                    replica: &replica,
+                    copy: &copy,
+                    written_fingerprint: "w3",
+                    field_mask: "title,body,state",
+                    source_fingerprint: "f3",
+                    rendering_version: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(numbers(queue(&store, 1)), [4]);
+
+        // Behind: the source fingerprint moved, or the rendering did.
+        record(&mut store, "900003", 3, "f3b", &[(&ada, "author")]);
+        let queued = queue(&store, 1);
+        assert_eq!(numbers(queued.clone()), [3, 4]);
+        assert_eq!(
+            queued[0].copy,
+            Some(RecordedCopy {
+                key: copy.clone(),
+                written_fingerprint: Some("w3".into()),
+            })
+        );
+        record(&mut store, "900003", 3, "f3", &[(&ada, "author")]);
+        assert_eq!(numbers(queue(&store, 2)), [3, 4]);
+    }
+
+    #[test]
+    fn a_cursor_round_trips_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        assert_eq!(
+            store
+                .cursor("github", "acme", ObjectKind::Repository)
+                .unwrap(),
+            None
+        );
+        let blob = Cursor("{\"version\":1}\n\u{0}é\u{10FFFF}".to_string());
+        store
+            .set_cursor("github", "acme", ObjectKind::Repository, &blob)
+            .unwrap();
+        drop(store);
+        let store = open(&dir);
+        assert_eq!(
+            store
+                .cursor("github", "acme", ObjectKind::Repository)
+                .unwrap(),
+            Some(blob)
+        );
+    }
+}

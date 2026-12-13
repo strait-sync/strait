@@ -1,0 +1,417 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A replica's refs: the marker first, then every branch and tag that differs from the
+//! source, each under its lease, and drift corrected (GIT-9 to GIT-13, GIT-20).
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use strait_sdk::model::Origin;
+use strait_sdk::protocol::{Side, Swept};
+
+use super::copy_of;
+use crate::git::{MARKER_REF, Pushed, RefUpdate};
+use crate::render::marker;
+use crate::replicate::{Destination, Run};
+use crate::store::{Refs, Replica, RepositoryStore};
+use crate::sync_log::{Entry, Kind};
+use crate::{Error, GitError};
+
+impl Run<'_> {
+    /// Pushes `refs/strait/replica` before the settings and any other ref (GIT-20).
+    pub(super) async fn push_marker(
+        &mut self,
+        destination: &Destination,
+        swept: &Swept,
+        replica: &Replica,
+    ) -> Result<(), Error> {
+        let origin = &swept.repository.origin;
+        let cache = self.cache(origin);
+        let commit = self
+            .git
+            .marker_commit(&cache, &marker::encode(origin), swept.repository.created_at)
+            .await?;
+        let pushed = self.store.pushed_refs(origin, &destination.id)?;
+        if pushed.get(MARKER_REF) == Some(&commit) {
+            return Ok(());
+        }
+        let update = RefUpdate {
+            name: MARKER_REF.to_string(),
+            new: Some(commit.clone()),
+            lease: pushed.get(MARKER_REF).cloned(),
+        };
+        self.store
+            .record_intents(origin, &destination.id, &[(MARKER_REF, Some(&commit))])?;
+        let results = self.push(destination, &cache, replica, &[update]).await?;
+        match &results[MARKER_REF] {
+            Pushed::Done => {
+                self.store
+                    .record_push(origin, &destination.id, MARKER_REF, Some(&commit))?;
+                Ok(())
+            }
+            Pushed::Stale => Err(Error::Git(GitError::MarkerOfAnother)),
+            Pushed::Refused(why) => {
+                self.store
+                    .clear_intent(origin, &destination.id, MARKER_REF)?;
+                Err(Error::Git(GitError::MarkerRefused {
+                    summary: summary(why).to_string(),
+                }))
+            }
+        }
+    }
+
+    /// Settles the pushes a crash interrupted, before anything else is pushed to the
+    /// replica (GIT-12): a ref that holds its intended value is Strait's own write, recorded
+    /// with no drift and no log entry; one that still holds the value last pushed never
+    /// got the push. Any other value is drift a lease will find, after a crash: those refs
+    /// are returned.
+    pub(super) async fn settle_intents(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        replica: &Replica,
+    ) -> Result<BTreeSet<String>, Error> {
+        let intents = self.store.intents(origin, &destination.id)?;
+        let mut interrupted = BTreeSet::new();
+        if intents.is_empty() {
+            return Ok(interrupted);
+        }
+        let found = self.list_replica(destination, replica).await?;
+        for (name, intent) in intents {
+            let holds = found.get(&name);
+            if holds == intent.intended.as_ref() {
+                self.store.record_push(
+                    origin,
+                    &destination.id,
+                    &name,
+                    intent.intended.as_deref(),
+                )?;
+            } else if holds == intent.pushed.as_ref() {
+                self.store.clear_intent(origin, &destination.id, &name)?;
+            } else {
+                interrupted.insert(name);
+            }
+        }
+        Ok(interrupted)
+    }
+
+    /// Pushes every branch and tag whose source tip differs from what Strait last pushed,
+    /// and deletes those the source deleted, each under its lease (GIT-9, GIT-11), after
+    /// recording what each is about to hold (GIT-12). Only refs Strait tracks are touched
+    /// (GIT-10). A ref whose lease fails is drift, corrected (GIT-13); so is one a crash
+    /// left `interrupted` holding a value of someone else's.
+    pub(super) async fn push_refs(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        replica: &Replica,
+        interrupted: &BTreeSet<String>,
+    ) -> Result<(), Error> {
+        let source = self
+            .store
+            .source_refs(origin)?
+            .map(|recorded| recorded.refs)
+            .unwrap_or_default();
+        let pushed = self.store.pushed_refs(origin, &destination.id)?;
+        let mut updates = queue(&source, &pushed);
+        for name in interrupted {
+            if !updates.iter().any(|update| update.name == *name) {
+                updates.push(RefUpdate {
+                    name: name.clone(),
+                    new: source.get(name).cloned(),
+                    lease: pushed.get(name).cloned(),
+                });
+            }
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let cache = self.cache(origin);
+        self.prune_for_size(destination, replica, &cache, &source)
+            .await?;
+        let backups = self
+            .rewritten_backups(destination, replica, &cache, &updates)
+            .await?;
+        let intents: Vec<(&str, Option<&str>)> = updates
+            .iter()
+            .map(|update| (update.name.as_str(), update.new.as_deref()))
+            .collect();
+        self.store
+            .record_intents(origin, &destination.id, &intents)?;
+        let all: Vec<RefUpdate> = backups.iter().chain(&updates).cloned().collect();
+        let results = self.push(destination, &cache, replica, &all).await?;
+        for backup in &backups {
+            if results.get(&backup.name) != Some(&Pushed::Done) {
+                tracing::warn!(
+                    repository = %origin.key,
+                    destination = %destination.id.destination,
+                    r#ref = %backup.name,
+                    "a rewritten tip wasn't kept on the replica"
+                );
+            }
+        }
+        let mut stale = Vec::new();
+        for update in updates {
+            match &results[&update.name] {
+                Pushed::Done => {
+                    self.store.record_push(
+                        origin,
+                        &destination.id,
+                        &update.name,
+                        update.new.as_deref(),
+                    )?;
+                    if update.new.is_some() {
+                        self.report.refs_pushed += 1;
+                    } else {
+                        self.report.refs_deleted += 1;
+                    }
+                }
+                Pushed::Stale => stale.push(update),
+                Pushed::Refused(why) => {
+                    self.store
+                        .clear_intent(origin, &destination.id, &update.name)?;
+                    // A ref name is the organization's, never a person's text (ADR 0016).
+                    tracing::warn!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        r#ref = %update.name,
+                        "a ref push was refused by the destination: {}",
+                        summary(why)
+                    );
+                    self.report.refs_refused += 1;
+                }
+            }
+        }
+        if !stale.is_empty() {
+            self.correct(destination, origin, replica, &stale, interrupted)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Corrects drift on the refs whose lease failed (GIT-13). For each, the correction is
+    /// logged first (ENG-86), marked "after a crash" when it follows an interrupted push;
+    /// the destination's tip is kept under `refs/strait/overwritten/<ref>/<timestamp>`
+    /// unless a kept tip of that ref already points at it; then the ref is force-updated to
+    /// the source's tip under a lease naming the tip it overwrites.
+    async fn correct(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        replica: &Replica,
+        stale: &[RefUpdate],
+        interrupted: &BTreeSet<String>,
+    ) -> Result<(), Error> {
+        let found = self.list_replica(destination, replica).await?;
+        let cache = self.cache(origin);
+        for update in stale {
+            let holds = found.get(&update.name).cloned();
+            if holds == update.new {
+                // It got there by Strait's own push, which a crash kept from being recorded.
+                self.store.record_push(
+                    origin,
+                    &destination.id,
+                    &update.name,
+                    update.new.as_deref(),
+                )?;
+                continue;
+            }
+            let entry = Entry {
+                origin: Some(origin.clone()),
+                copy: Some(copy_of(destination, replica)),
+                r#ref: Some(update.name.clone()),
+                before: holds.clone(),
+                after: update.new.clone(),
+                after_crash: interrupted.contains(&update.name),
+                ..Entry::new(Kind::Correction, self.clock.now())
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+            if let Some(tip) = &holds {
+                self.keep_overwritten(destination, replica, &cache, &found, &update.name, tip)
+                    .await?;
+            }
+            let restore = RefUpdate {
+                name: update.name.clone(),
+                new: update.new.clone(),
+                lease: holds,
+            };
+            let results = self
+                .push(destination, &cache, replica, std::slice::from_ref(&restore))
+                .await?;
+            match &results[&restore.name] {
+                Pushed::Done => {
+                    self.store.record_push(
+                        origin,
+                        &destination.id,
+                        &restore.name,
+                        restore.new.as_deref(),
+                    )?;
+                    self.report.corrections += 1;
+                    tracing::warn!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        r#ref = %restore.name,
+                        "drift on the replica: the ref was moved by someone else, and restored"
+                    );
+                }
+                Pushed::Stale => {
+                    // Moved again meanwhile: a lease that fails is never sent, so nothing
+                    // was written, and no crash. The next run finds the drift by its lease.
+                    self.store
+                        .clear_intent(origin, &destination.id, &restore.name)?;
+                    tracing::warn!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        r#ref = %restore.name,
+                        "drift on the replica: the ref moved again while being restored"
+                    );
+                    self.report.failures += 1;
+                }
+                Pushed::Refused(why) => {
+                    self.store
+                        .clear_intent(origin, &destination.id, &restore.name)?;
+                    tracing::warn!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        r#ref = %restore.name,
+                        "drift on the replica wasn't corrected: the destination refused the \
+                         restore: {}",
+                        summary(why)
+                    );
+                    self.report.refs_refused += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every ref the replica holds, Strait's own included.
+    pub(crate) async fn list_replica(
+        &self,
+        destination: &Destination,
+        replica: &Replica,
+    ) -> Result<Refs, Error> {
+        let remote = destination
+            .connected
+            .git_remote(&replica.key.path, Side::Destination)
+            .await?;
+        self.git
+            .ls_remote_all(&remote.url, remote.auth.as_ref())
+            .await
+    }
+
+    pub(crate) async fn push(
+        &self,
+        destination: &Destination,
+        cache: &Path,
+        replica: &Replica,
+        updates: &[RefUpdate],
+    ) -> Result<std::collections::BTreeMap<String, Pushed>, Error> {
+        let remote = destination
+            .connected
+            .git_remote(&replica.key.path, Side::Destination)
+            .await?;
+        self.git
+            .push(cache, &remote.url, remote.auth.as_ref(), updates)
+            .await
+    }
+}
+
+/// A branch or a tag: a ref Strait replicates from the source (GIT-10).
+pub(crate) fn tracked(name: &str) -> bool {
+    name.starts_with("refs/heads/") || name.starts_with("refs/tags/")
+}
+
+/// The refs to push to bring a replica from `pushed` to `source`, derived and never stored
+/// (ENG-22): changed or new branches and tags, and those the source deleted. Strait's own
+/// refs, such as the marker, are never in it.
+fn queue(source: &Refs, pushed: &Refs) -> Vec<RefUpdate> {
+    let changed = source
+        .iter()
+        .filter(|(name, tip)| tracked(name) && pushed.get(*name) != Some(*tip))
+        .map(|(name, tip)| RefUpdate {
+            name: name.clone(),
+            new: Some(tip.clone()),
+            lease: pushed.get(name).cloned(),
+        });
+    let deleted = pushed
+        .iter()
+        .filter(|(name, _)| tracked(name) && !source.contains_key(*name))
+        .map(|(name, value)| RefUpdate {
+            name: name.clone(),
+            new: None,
+            lease: Some(value.clone()),
+        });
+    changed.chain(deleted).collect()
+}
+
+/// Git's bracketed summary of a refusal, without the destination's own words.
+fn summary(why: &str) -> &str {
+    why.split(" (").next().unwrap_or(why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refs(pairs: &[(&str, &str)]) -> Refs {
+        pairs
+            .iter()
+            .map(|(name, id)| (name.to_string(), id.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_queue_holds_what_differs_under_the_last_pushed_value() {
+        let source = refs(&[
+            ("refs/heads/main", "b"),
+            ("refs/heads/same", "s"),
+            ("refs/heads/new", "n"),
+            ("refs/tags/v1", "t"),
+        ]);
+        let pushed = refs(&[
+            ("refs/heads/main", "a"),
+            ("refs/heads/same", "s"),
+            ("refs/heads/gone", "g"),
+            ("refs/tags/v1", "t"),
+            ("refs/strait/replica", "m"),
+        ]);
+        let queue = queue(&source, &pushed);
+        assert_eq!(
+            queue,
+            [
+                RefUpdate {
+                    name: "refs/heads/main".into(),
+                    new: Some("b".into()),
+                    lease: Some("a".into()),
+                },
+                RefUpdate {
+                    name: "refs/heads/new".into(),
+                    new: Some("n".into()),
+                    lease: None,
+                },
+                RefUpdate {
+                    name: "refs/heads/gone".into(),
+                    new: None,
+                    lease: Some("g".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_differs_nothing_is_queued() {
+        let both = refs(&[("refs/heads/main", "a"), ("refs/tags/v1", "t")]);
+        assert!(queue(&both, &both).is_empty());
+    }
+
+    #[test]
+    fn a_refusal_summary_drops_the_destinations_words() {
+        assert_eq!(
+            summary("[remote rejected] (hook declined: secret text)"),
+            "[remote rejected]"
+        );
+        assert_eq!(summary("[rejected] (stale info)"), "[rejected]");
+    }
+}

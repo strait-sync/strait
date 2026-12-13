@@ -15,14 +15,14 @@
 //! form to the source, a commit in the issue's own repository stays a bare SHA, a URL is
 //! written as it is, and anything else is neutralised text.
 
+pub(crate) mod marker;
+
 use strait_sdk::model::{Actor, ActorKind, CloseReason, Issue, IssueState, LockReason};
 use strait_sdk::protocol::{
     ByteRange, ComposeText, Composed, ObjectPath, Parsed, Rendering, RepositoryPath, ResolvedSpan,
     SourceText, Target, TextKind,
 };
 use url::Url;
-
-use crate::marker;
 
 /// The rendering version: a copy rendered by another is queued again (ST-6).
 pub(crate) const RENDERING_VERSION: u64 = 1;
