@@ -31,4 +31,5 @@ url.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+strait-fake-forge = { workspace = true, features = ["forge"] }
 tempfile.workspace = true

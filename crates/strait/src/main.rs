@@ -41,7 +41,9 @@ enum Command {
     },
 }
 
-/// The core connectors linked into this binary (PROTO-18).
+/// The connectors linked into this binary, all of them workspace crates (PROTO-18): the
+/// core connectors, and the example connector, which targets only a fake forge and lets
+/// `strait run --once` be tried with no network (PROTO-34).
 fn registry() -> Registry {
     Registry::new()
         .with(strait_github::manifest, |context| {
@@ -49,6 +51,9 @@ fn registry() -> Registry {
         })
         .with(strait_forgejo::manifest, |context| {
             Arc::new(strait_forgejo::Forgejo::new(context))
+        })
+        .with(strait_fake_forge::manifest, |context| {
+            Arc::new(strait_fake_forge::FakeForge::new(context))
         })
 }
 
