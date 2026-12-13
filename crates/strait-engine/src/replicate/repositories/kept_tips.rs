@@ -13,10 +13,11 @@ use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::Side;
 
+use super::{LS_REMOTE_INTERVAL, tracked};
 use crate::Error;
 use crate::config::KeepTips;
 use crate::git::{Pushed, RefUpdate};
-use crate::replicate::{Destination, LS_REMOTE_INTERVAL, Run, tracked};
+use crate::replicate::{Destination, Run};
 use crate::store::{DestinationId, Refs, Replica, Store};
 
 impl Destination {
