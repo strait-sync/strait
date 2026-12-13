@@ -62,24 +62,7 @@ pub async fn run_once(
     registry: &Registry,
     clock: &dyn Clock,
 ) -> Result<Report, Error> {
-    let git = Git::new();
-    git.check_version().await?;
-    let mut store = Sqlite::open(&data.state_file())?;
-    store.record_config_keys(&config_keys(config))?;
-    // Opened, or created again if it was lost: losing it never stops sync (ST-30).
-    let log = SyncLog::open(&data.log_file()).map_err(Error::Log)?;
-    let mut run = Run {
-        config,
-        registry,
-        clock,
-        git,
-        store,
-        log,
-        cache_root: data.git_cache(config.git_cache_dir.as_deref()),
-        http: transport::client(),
-        counts: Counts::default(),
-        report: Report::default(),
-    };
+    let mut run = Run::open(config, data, registry, clock).await?;
     for key in config.syncs.keys() {
         if let Err(error) = run.sync(key).await {
             tracing::error!(sync = %key, "the sync failed: {error}");
@@ -151,8 +134,8 @@ impl Connected {
 }
 
 /// One destination of a sync.
-struct Destination {
-    id: DestinationId,
+pub(crate) struct Destination {
+    pub(crate) id: DestinationId,
     namespace: Namespace,
     protections: Protections,
     /// How long overwritten and rewritten tips stay on its replicas, `None` for not at all
@@ -174,17 +157,66 @@ impl Destination {
     }
 }
 
-struct Run<'a> {
-    config: &'a Config,
+/// What a command works with: the configuration, the state and the sync log of an open
+/// data directory, Git, and the connectors.
+pub(crate) struct Run<'a> {
+    pub(crate) config: &'a Config,
     registry: &'a Registry,
-    clock: &'a dyn Clock,
-    git: Git,
-    store: Sqlite,
-    log: SyncLog,
+    pub(crate) clock: &'a dyn Clock,
+    pub(crate) git: Git,
+    pub(crate) store: Sqlite,
+    pub(crate) log: SyncLog,
     cache_root: PathBuf,
     http: reqwest::Client,
     counts: Counts,
     report: Report,
+}
+
+impl<'a> Run<'a> {
+    /// Checks Git, and opens the state, recording the configuration keys it knows, and the
+    /// sync log.
+    pub(crate) async fn open(
+        config: &'a Config,
+        data: &DataDir,
+        registry: &'a Registry,
+        clock: &'a dyn Clock,
+    ) -> Result<Run<'a>, Error> {
+        let git = Git::new();
+        git.check_version().await?;
+        let mut store = Sqlite::open(&data.state_file())?;
+        store.record_config_keys(&config_keys(config))?;
+        // Opened, or created again if it was lost: losing it never stops sync (ST-30).
+        let log = SyncLog::open(&data.log_file()).map_err(Error::Log)?;
+        Ok(Run {
+            config,
+            registry,
+            clock,
+            git,
+            store,
+            log,
+            cache_root: data.git_cache(config.git_cache_dir.as_deref()),
+            http: transport::client(),
+            counts: Counts::default(),
+            report: Report::default(),
+        })
+    }
+
+    /// The destination `name` of the sync `key`, connected and not probed.
+    pub(crate) fn destination(&self, key: &str, name: &str) -> Result<Destination, Error> {
+        let destination = &self.config.syncs[key].destinations[name];
+        Ok(Destination {
+            id: DestinationId {
+                sync: key.to_string(),
+                destination: name.to_string(),
+            },
+            namespace: destination.namespace(),
+            protections: destination.protections.clone(),
+            keep_overwritten: destination.keep_overwritten_tips.0,
+            keep_rewritten: destination.keep_rewritten_tips.0,
+            size_limit: None,
+            connected: self.connect(&destination.credential)?,
+        })
+    }
 }
 
 impl Run<'_> {
@@ -267,35 +299,23 @@ impl Run<'_> {
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))
             .await?;
         let mut destinations = Vec::new();
-        for (name, destination) in &sync.destinations {
-            let id = DestinationId {
-                sync: key.to_string(),
-                destination: name.clone(),
-            };
-            let connected = self.connect(&destination.credential)?;
-            let namespace = destination.namespace();
+        for name in sync.destinations.keys() {
+            let mut destination = self.destination(key, name)?;
             let path = format!("syncs.{key}.destinations.{name}");
             let destination_named = Named {
                 side: Side::Destination,
                 path: &path,
-                namespace: &namespace,
+                namespace: &destination.namespace,
             };
             let (_, size_limit) = self
                 .probe(
-                    &connected,
+                    &destination.connected,
                     &destination_named,
-                    NamespaceOf::Destination(id.clone()),
+                    NamespaceOf::Destination(destination.id.clone()),
                 )
                 .await?;
-            destinations.push(Destination {
-                id,
-                namespace,
-                protections: destination.protections.clone(),
-                keep_overwritten: destination.keep_overwritten_tips.0,
-                keep_rewritten: destination.keep_rewritten_tips.0,
-                size_limit,
-                connected,
-            });
+            destination.size_limit = size_limit;
+            destinations.push(destination);
         }
 
         // Detect: the engine passes what it knows and keeps the cursor (ENG-16, ST-14).
@@ -333,7 +353,10 @@ impl Run<'_> {
         let now = self.clock.now();
         let mut all_recorded = true;
         for swept in &detection.repositories {
-            self.store.record_object(&swept.repository.origin, now)?;
+            let repository = &swept.repository;
+            let name = format!("{}/{}", repository.owner, repository.name);
+            self.store
+                .record_repository(&repository.origin, &name, now)?;
             if let Err(error) = self.refresh_source(&source, swept, now).await {
                 tracing::warn!(
                     repository = %swept.repository.origin.key,
@@ -374,7 +397,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn cache(&self, repository: &Origin) -> PathBuf {
+    pub(crate) fn cache(&self, repository: &Origin) -> PathBuf {
         self.cache_root
             .join(&repository.instance)
             .join(format!("{}.git", repository.key))
@@ -865,7 +888,7 @@ impl Run<'_> {
         let prefix = kept_prefix(KeptKind::Overwritten, name);
         let cache_prefix = format!(
             "{}{}",
-            cache_kept_root(destination),
+            cache_kept_root(&destination.id.sync, &destination.id.destination),
             &prefix["refs/strait/".len()..]
         );
         let in_cache = self.git.refs_under(cache, &cache_prefix).await?;
@@ -1071,7 +1094,7 @@ impl Run<'_> {
             }
         }
         if cache.join("HEAD").exists() {
-            let root = cache_kept_root(destination);
+            let root = cache_kept_root(&destination.id.sync, &destination.id.destination);
             for name in self.git.refs_under(&cache, &root).await?.into_keys() {
                 if expired(&format!("refs/strait/{}", &name[root.len()..])) {
                     self.git.set_ref(&cache, &name, None).await?;
@@ -1083,7 +1106,7 @@ impl Run<'_> {
     }
 
     /// Every ref the replica holds, Strait's own included.
-    async fn list_replica(
+    pub(crate) async fn list_replica(
         &self,
         destination: &Destination,
         replica: &Replica,
@@ -1094,7 +1117,7 @@ impl Run<'_> {
         self.git.ls_remote_all(&remote, auth.as_ref()).await
     }
 
-    async fn push(
+    pub(crate) async fn push(
         &self,
         destination: &Destination,
         cache: &Path,
@@ -1177,11 +1200,8 @@ fn kept_prefix(kind: KeptKind, name: &str) -> String {
 /// (GIT-13): `refs/strait/kept/<sync>/<destination>/`, then the kept tip's name after
 /// `refs/strait/`. The cache serves every destination of the source repository, and each
 /// keeps its tips for its own time.
-fn cache_kept_root(destination: &Destination) -> String {
-    format!(
-        "refs/strait/kept/{}/{}/",
-        destination.id.sync, destination.id.destination
-    )
+pub(crate) fn cache_kept_root(sync: &str, destination: &str) -> String {
+    format!("refs/strait/kept/{sync}/{destination}/")
 }
 
 /// A kept tip's timestamp, as its ref name ends: `20261213T101500Z`, in UTC.

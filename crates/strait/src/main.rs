@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 use strait_engine::clock::SystemClock;
 use strait_engine::config::Config;
 use strait_engine::paths::Environment;
+use strait_engine::purge::{self, Place, Selector};
 use strait_engine::{DataDir, Error, Registry};
 
 /// Usage errors exit 3 on every command (CLI-24).
@@ -38,6 +39,32 @@ enum Command {
         /// Sweep every source once, drain the write queues and exit.
         #[arg(long)]
         once: bool,
+    },
+    /// Strait's own refs on replicas.
+    Refs {
+        #[command(subcommand)]
+        command: RefsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RefsCommand {
+    /// Delete a repository's kept tips of one ref, or every ref of Strait's pointing at one
+    /// commit, on its replicas and in the cache. Never refs/strait/replica. The replicas keep
+    /// the objects until their own garbage collection.
+    #[command(group = clap::ArgGroup::new("selector").required(true))]
+    Purge {
+        /// The repository: its source full name, or id:<n> for its source id.
+        repository: String,
+        /// The branch or tag whose kept tips go: main, heads/main or refs/heads/main.
+        #[arg(long = "ref", value_name = "REF", group = "selector")]
+        name: Option<String>,
+        /// The commit whose refs go, by at least 7 digits of its id.
+        #[arg(long, value_name = "SHA", group = "selector")]
+        commit: Option<String>,
+        /// Delete without asking.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -93,26 +120,55 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("strait: {error}");
-            ExitCode::FAILURE
+            match error {
+                Error::Usage(_) | Error::Address(_) => ExitCode::from(USAGE_ERROR),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }
 
-async fn run(cli: Cli) -> Result<(), Error> {
+/// The configuration and the data directory a command runs on, the writer lock taken.
+fn open(
+    cli_config: Option<PathBuf>,
+    cli_data_dir: Option<PathBuf>,
+) -> Result<(Config, DataDir), Error> {
     let environment = Environment::current();
+    let config_file = environment
+        .config_file(cli_config)
+        .ok_or_else(|| Error::Config("no configuration file: pass --config".into()))?;
+    let data_dir = environment
+        .data_dir(cli_data_dir)
+        .ok_or_else(|| Error::Config("no data directory: pass --data-dir".into()))?;
+    let config = Config::load(&config_file)?;
+    let data = DataDir::open(&data_dir)?;
+    Ok((config, data))
+}
+
+async fn run(cli: Cli) -> Result<(), Error> {
     match cli.command {
         Command::Run { once: false } => Err(Error::Config(
             "the daemon isn't built in this release; use `strait run --once`".into(),
         )),
+        Command::Refs {
+            command:
+                RefsCommand::Purge {
+                    repository,
+                    name,
+                    commit,
+                    yes,
+                },
+        } => {
+            let selector = match (name, commit) {
+                (Some(name), None) => Selector::Ref(name),
+                (None, Some(commit)) => Selector::commit(&commit)?,
+                _ => unreachable!("clap takes exactly one of --ref and --commit"),
+            };
+            let (config, data) = open(cli.config, cli.data_dir)?;
+            refs_purge(&config, &data, &repository, &selector, yes).await
+        }
         Command::Run { once: true } => {
-            let config_file = environment
-                .config_file(cli.config)
-                .ok_or_else(|| Error::Config("no configuration file: pass --config".into()))?;
-            let data_dir = environment
-                .data_dir(cli.data_dir)
-                .ok_or_else(|| Error::Config("no data directory: pass --data-dir".into()))?;
-            let config = Config::load(&config_file)?;
-            let data = DataDir::open(&data_dir)?;
+            let (config, data) = open(cli.config, cli.data_dir)?;
             let report = strait_engine::run_once(&config, &data, &registry(), &SystemClock).await?;
             tracing::info!(
                 repositories = report.repositories,
@@ -130,6 +186,81 @@ async fn run(cli: Cli) -> Result<(), Error> {
             Ok(())
         }
     }
+}
+
+/// `strait refs purge`: prints exactly what it will delete, then deletes it with `--yes`
+/// or an interactive confirmation; without a terminal and without `--yes`, it exits 1
+/// having deleted nothing (CLI-21, GIT-19).
+async fn refs_purge(
+    config: &Config,
+    data: &DataDir,
+    address: &str,
+    selector: &Selector,
+    yes: bool,
+) -> Result<(), Error> {
+    let registry = registry();
+    let plan = purge::plan(config, data, &registry, &SystemClock, address, selector).await?;
+    let repository = &plan.repository;
+    if plan.targets.is_empty() {
+        println!(
+            "Nothing to delete: no ref of Strait's for {} (id:{}) matches.",
+            repository.name, repository.origin.key
+        );
+        return Ok(());
+    }
+    println!(
+        "This deletes {} ref(s) of {} (id:{}):",
+        plan.targets.len(),
+        repository.name,
+        repository.origin.key
+    );
+    for target in &plan.targets {
+        let place = match &target.place {
+            Place::Replica { sync, destination } => format!("replica {sync}.{destination}"),
+            Place::Cache => "cache".to_string(),
+        };
+        println!("  {place}: {} {}", target.name, target.value);
+    }
+    println!("The replicas keep the objects until their own garbage collection.");
+    if !yes && !confirm()? {
+        return Err(Error::NotConfirmed);
+    }
+    let purged = purge::purge(config, data, &registry, &SystemClock, &plan).await?;
+    println!("Deleted {} ref(s).", purged.deleted);
+    if !purged.kept.is_empty() {
+        for target in &purged.kept {
+            eprintln!(
+                "strait: not deleted, refused or moved since: {}",
+                target.name
+            );
+        }
+        return Err(Error::Failures(purged.kept.len()));
+    }
+    Ok(())
+}
+
+/// Asks on the terminal; without one, nothing is confirmed.
+fn confirm() -> Result<bool, Error> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        eprintln!("strait: no terminal to confirm on: pass --yes to delete");
+        return Ok(false);
+    }
+    print!("Delete them? [y/N] ");
+    std::io::stdout().flush().map_err(|source| Error::Io {
+        context: "asking for a confirmation".into(),
+        source,
+    })?;
+    let mut answer = String::new();
+    stdin
+        .lock()
+        .read_line(&mut answer)
+        .map_err(|source| Error::Io {
+            context: "reading the confirmation".into(),
+            source,
+        })?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
 #[cfg(test)]
@@ -158,6 +289,38 @@ mod tests {
         assert!(matches!(cli.command, Command::Run { once: true }));
         assert_eq!(cli.config, Some(PathBuf::from("/c.toml")));
         assert_eq!(cli.data_dir, Some(PathBuf::from("/d")));
+    }
+
+    #[test]
+    fn refs_purge_takes_exactly_one_of_ref_and_commit() {
+        let cli =
+            Cli::try_parse_from(["strait", "refs", "purge", "acme/api", "--ref", "main"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Refs {
+                command: RefsCommand::Purge { ref name, yes: false, .. }
+            } if name.as_deref() == Some("main")
+        ));
+        let cli = Cli::try_parse_from([
+            "strait", "refs", "purge", "id:7", "--commit", "abcdef0", "--yes",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Refs {
+                command: RefsCommand::Purge { yes: true, .. }
+            }
+        ));
+        for refused in [
+            &["strait", "refs", "purge", "acme/api"][..],
+            &[
+                "strait", "refs", "purge", "acme/api", "--ref", "a", "--commit", "abcdef0",
+            ],
+            &["strait", "refs", "purge", "--ref", "main"],
+        ] {
+            let error = Cli::try_parse_from(refused).unwrap_err();
+            assert!(error.use_stderr(), "{refused:?}");
+        }
     }
 
     #[test]

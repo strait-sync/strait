@@ -1,0 +1,257 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! `strait refs purge <repo> (--ref <ref> | --commit <sha>)` (GIT-19): deletes every
+//! matching `refs/strait/*` ref of one repository, on each destination's replica and in the
+//! cache, and never `refs/strait/replica`. It runs in two steps, so that the command prints
+//! exactly what it will delete before it deletes anything (CLI-21): [`plan`] lists, and
+//! [`purge`] deletes what the plan lists, each ref under a lease naming the value listed.
+//!
+//! The destination keeps the objects until its own garbage collection: a purge deletes
+//! Strait's refs, never the objects, a stated limit.
+
+use std::collections::BTreeMap;
+
+use crate::address::{self, Repository};
+use crate::clock::Clock;
+use crate::config::Config;
+use crate::git::{MARKER_REF, Pushed, RefUpdate};
+use crate::run::{KeptTip, Run, cache_kept_root};
+use crate::store::{DestinationId, Store};
+use crate::sync_log::{CopyOf, Entry, Kind};
+use crate::{DataDir, Error, Registry};
+
+/// What a purge deletes: the kept tips of one branch or tag, or every ref of Strait's that
+/// points at one commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selector {
+    /// A branch or a tag: `main`, `heads/main` or `refs/heads/main`. A bare name is a
+    /// branch's or a tag's, whichever has kept tips.
+    Ref(String),
+    /// A commit, by at least 7 hexadecimal digits of its id.
+    Commit(String),
+}
+
+impl Selector {
+    /// A commit selector, refused unless it is at least 7 hexadecimal digits.
+    pub fn commit(id: &str) -> Result<Selector, Error> {
+        if id.len() < 7 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(Error::Usage(format!(
+                "--commit takes at least 7 hexadecimal digits of a commit id, not {id:?}"
+            )));
+        }
+        Ok(Selector::Commit(id.to_ascii_lowercase()))
+    }
+
+    /// Whether the ref `name` of Strait's, which points at `value`, is to be deleted.
+    /// `name` is as a replica holds it, `refs/strait/<kind>/<ref>/<timestamp>`.
+    fn matches(&self, name: &str, value: &str) -> bool {
+        match self {
+            Selector::Commit(id) => value.starts_with(id.as_str()),
+            Selector::Ref(of) => KeptTip::parse(name).is_some_and(|tip| {
+                let candidates = match of.strip_prefix("refs/") {
+                    Some(_) => vec![of.clone()],
+                    None if of.starts_with("heads/") || of.starts_with("tags/") => {
+                        vec![format!("refs/{of}")]
+                    }
+                    None => vec![format!("refs/heads/{of}"), format!("refs/tags/{of}")],
+                };
+                candidates.contains(&tip.of)
+            }),
+        }
+    }
+}
+
+/// Where a ref to delete is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Place {
+    /// On the replica a destination of a sync holds.
+    Replica { sync: String, destination: String },
+    /// In the repository's bare cache.
+    Cache,
+}
+
+/// One ref a purge deletes, and the value it was listed at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub place: Place,
+    pub name: String,
+    pub value: String,
+}
+
+/// What a purge would delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub repository: Repository,
+    pub targets: Vec<Target>,
+}
+
+/// What a purge did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Purged {
+    pub deleted: usize,
+    /// Targets a destination refused, or that moved since they were listed: not deleted.
+    pub kept: Vec<Target>,
+}
+
+/// Lists the refs of Strait's that match `selector`, for the repository `address` names,
+/// on each replica of it and in its cache. Deletes nothing.
+pub async fn plan(
+    config: &Config,
+    data: &DataDir,
+    registry: &Registry,
+    clock: &dyn Clock,
+    address: &str,
+    selector: &Selector,
+) -> Result<Plan, Error> {
+    let run = Run::open(config, data, registry, clock).await?;
+    let repository = address::resolve(&run.store, address)?;
+    let origin = &repository.origin;
+    let mut targets = Vec::new();
+    for (key, name) in destinations(config) {
+        let id = DestinationId {
+            sync: key.clone(),
+            destination: name.clone(),
+        };
+        let Some(replica) = run.store.replica(origin, &id)? else {
+            continue;
+        };
+        let destination = run.destination(&key, &name)?;
+        let found = run.list_replica(&destination, &replica).await?;
+        targets.extend(
+            found
+                .into_iter()
+                .filter(|(ref_name, value)| {
+                    strait_ref(ref_name) && selector.matches(ref_name, value)
+                })
+                .map(|(ref_name, value)| Target {
+                    place: Place::Replica {
+                        sync: key.clone(),
+                        destination: name.clone(),
+                    },
+                    name: ref_name,
+                    value,
+                }),
+        );
+    }
+    let cache = run.cache(origin);
+    if cache.join("HEAD").exists() {
+        let roots: Vec<String> = destinations(config)
+            .map(|(key, name)| cache_kept_root(&key, &name))
+            .collect();
+        for (ref_name, value) in run.git.refs_under(&cache, "refs/strait/").await? {
+            // A tip kept in the cache for a destination is matched as the replica would
+            // hold it.
+            let as_on_replica = roots
+                .iter()
+                .find_map(|root| ref_name.strip_prefix(root.as_str()))
+                .map(|rest| format!("refs/strait/{rest}"))
+                .unwrap_or_else(|| ref_name.clone());
+            if strait_ref(&ref_name) && selector.matches(&as_on_replica, &value) {
+                targets.push(Target {
+                    place: Place::Cache,
+                    name: ref_name,
+                    value,
+                });
+            }
+        }
+    }
+    Ok(Plan {
+        repository,
+        targets,
+    })
+}
+
+/// Deletes what `plan` lists: on each replica in one push, each ref under a lease naming the
+/// value listed, and in the cache. Each ref gets a `ref purge` entry in the sync log, written
+/// before it is deleted (ENG-86, ST-25).
+pub async fn purge(
+    config: &Config,
+    data: &DataDir,
+    registry: &Registry,
+    clock: &dyn Clock,
+    plan: &Plan,
+) -> Result<Purged, Error> {
+    let mut run = Run::open(config, data, registry, clock).await?;
+    let origin = &plan.repository.origin;
+    let cache = run.cache(origin);
+    let mut by_place: BTreeMap<&Place, Vec<&Target>> = BTreeMap::new();
+    for target in &plan.targets {
+        by_place.entry(&target.place).or_default().push(target);
+    }
+    let mut purged = Purged::default();
+    for (place, targets) in by_place {
+        let copy = match place {
+            Place::Replica { sync, destination } => {
+                let id = DestinationId {
+                    sync: sync.clone(),
+                    destination: destination.clone(),
+                };
+                let replica = run.store.replica(origin, &id)?.ok_or_else(|| {
+                    Error::Usage(format!(
+                        "{} has no replica on {sync}.{destination} any more",
+                        plan.repository.name
+                    ))
+                })?;
+                Some((run.destination(sync, destination)?, replica))
+            }
+            Place::Cache => None,
+        };
+        for target in &targets {
+            let entry = Entry {
+                origin: Some(origin.clone()),
+                copy: copy.as_ref().map(|(destination, replica)| CopyOf {
+                    sync: destination.id.sync.clone(),
+                    destination: destination.id.destination.clone(),
+                    key: replica.key.key.clone(),
+                }),
+                r#ref: Some(target.name.clone()),
+                before: Some(target.value.clone()),
+                ..Entry::new(Kind::RefPurge, run.clock.now())
+            };
+            run.log.append(&entry).map_err(Error::Log)?;
+        }
+        match &copy {
+            Some((destination, replica)) => {
+                let deletions: Vec<RefUpdate> = targets
+                    .iter()
+                    .map(|target| RefUpdate {
+                        name: target.name.clone(),
+                        new: None,
+                        lease: Some(target.value.clone()),
+                    })
+                    .collect();
+                let results = run.push(destination, &cache, replica, &deletions).await?;
+                for target in targets {
+                    if results.get(&target.name) == Some(&Pushed::Done) {
+                        purged.deleted += 1;
+                    } else {
+                        purged.kept.push(target.clone());
+                    }
+                }
+            }
+            None => {
+                for target in targets {
+                    run.git.set_ref(&cache, &target.name, None).await?;
+                    purged.deleted += 1;
+                }
+            }
+        }
+    }
+    Ok(purged)
+}
+
+/// Every destination of every sync in the configuration, by sync key and destination key.
+fn destinations(config: &Config) -> impl Iterator<Item = (String, String)> + '_ {
+    config.syncs.iter().flat_map(|(key, sync)| {
+        sync.destinations
+            .keys()
+            .map(move |name| (key.clone(), name.clone()))
+    })
+}
+
+/// A ref of Strait's that a purge may delete: under `refs/strait/`, and never the
+/// repository marker (GIT-19).
+fn strait_ref(name: &str) -> bool {
+    name.starts_with("refs/strait/") && name != MARKER_REF
+}

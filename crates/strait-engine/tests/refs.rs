@@ -12,6 +12,7 @@ mod support;
 use std::collections::BTreeMap;
 
 use jiff::SignedDuration;
+use strait_engine::purge::{Place, Selector};
 use strait_engine::sync_log::Kind;
 use strait_fake_forge::PushFault;
 use support::{World, refs};
@@ -33,6 +34,16 @@ fn replicated(world: &World) -> BTreeMap<String, String> {
         .into_iter()
         .filter(|(name, _)| !name.starts_with("refs/strait/"))
         .collect()
+}
+
+/// The replica's forge refuses pushes to `refs/strait/overwritten/*`, with an `update` hook.
+fn refuse_overwritten_tips(world: &World) {
+    support::sh(
+        &world.replica(),
+        "printf '#!/bin/sh\\ncase \"$1\" in refs/strait/overwritten/*) exit 1;; esac\\n' \
+             > hooks/update
+         chmod +x hooks/update",
+    );
 }
 
 fn source(world: &World) -> BTreeMap<String, String> {
@@ -321,12 +332,7 @@ async fn rewritten_tips_are_kept_only_when_opted_in() {
 async fn an_overwritten_tip_the_forge_refuses_is_kept_in_the_cache() {
     let world = World::new().await;
     world.run_once().await;
-    support::sh(
-        &world.replica(),
-        "printf '#!/bin/sh\\ncase \"$1\" in refs/strait/overwritten/*) exit 1;; esac\\n' \
-             > hooks/update
-         chmod +x hooks/update",
-    );
+    refuse_overwritten_tips(&world);
     let drifted = world.drift("main", "native");
     world.commit_on_source("two");
     let report = world.run_once().await;
@@ -334,10 +340,7 @@ async fn an_overwritten_tip_the_forge_refuses_is_kept_in_the_cache() {
     assert_eq!(replicated(&world), source(&world));
     assert!(kept(&world).is_empty());
 
-    let cache = world
-        .dir
-        .join("data/git/alpha")
-        .join(format!("{}.git", world.origin("widgets").key));
+    let cache = world.cache();
     let in_cache: Vec<String> = refs(&cache)
         .into_iter()
         .filter(|(name, _)| name.contains("/overwritten/"))
@@ -399,4 +402,118 @@ async fn a_push_past_the_size_limit_prunes_the_oldest_kept_tips_first() {
         [drifted[1].clone()]
     );
     assert_eq!(replicated(&world), source(&world));
+}
+
+/// `refs purge --ref` lists the kept tips of that branch on the replica, deletes only
+/// those, never `refs/strait/replica`, and logs a `ref purge` entry for each (GIT-19,
+/// GIT-A6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_by_ref_deletes_that_refs_kept_tips_and_logs_it() {
+    let world = World::with("keep_rewritten_tips = true").await;
+    world.run_once().await;
+    let drifted = world.drift("main", "native");
+    world.commit_on_source("two");
+    world.push(&format!(
+        "git push -q {widgets} :feature",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+    world.run_once().await;
+    let before = kept(&world);
+    assert_eq!(
+        before.len(),
+        2,
+        "one overwritten main, one rewritten feature"
+    );
+    let marker = refs(&world.replica())["refs/strait/replica"].clone();
+
+    let plan = world
+        .plan_purge("acme/widgets", &Selector::Ref("main".into()))
+        .await
+        .unwrap();
+    assert_eq!(plan.repository.origin, world.origin("widgets"));
+    assert_eq!(plan.targets.len(), 1, "{plan:#?}");
+    let target = &plan.targets[0];
+    assert_eq!(
+        target.place,
+        Place::Replica {
+            sync: "main".into(),
+            destination: "home".into()
+        }
+    );
+    assert!(
+        target
+            .name
+            .starts_with("refs/strait/overwritten/heads/main/")
+    );
+    assert_eq!(target.value, drifted);
+    assert_eq!(kept(&world), before, "a plan deletes nothing");
+
+    let entries = world.log().len();
+    let purged = world.purge(&plan).await;
+    assert_eq!((purged.deleted, purged.kept.len()), (1, 0));
+    let after = kept(&world);
+    assert_eq!(after.len(), 1);
+    assert!(
+        after
+            .keys()
+            .all(|name| name.contains("/rewritten/heads/feature/"))
+    );
+    assert_eq!(refs(&world.replica())["refs/strait/replica"], marker);
+
+    let log = world.log();
+    assert_eq!(log.len(), entries + 1);
+    let entry = &log.last().unwrap().entry;
+    assert_eq!(entry.kind, Kind::RefPurge);
+    assert_eq!(entry.r#ref.as_deref(), Some(target.name.as_str()));
+    assert_eq!(entry.before.as_deref(), Some(drifted.as_str()));
+    assert_eq!(entry.origin, Some(world.origin("widgets")));
+}
+
+/// `refs purge --commit` reaches a tip kept in the cache, never the marker, and takes the
+/// repository by `id:<n>` (GIT-19, CLI-23).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_by_commit_reaches_the_cache() {
+    let world = World::new().await;
+    world.run_once().await;
+    refuse_overwritten_tips(&world);
+    let drifted = world.drift("main", "native");
+    world.commit_on_source("two");
+    world.run_once().await;
+
+    let address = format!("id:{}", world.origin("widgets").key);
+    let plan = world
+        .plan_purge(&address, &Selector::commit(&drifted[..10]).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(plan.targets.len(), 1, "{plan:#?}");
+    assert_eq!(plan.targets[0].place, Place::Cache);
+    let purged = world.purge(&plan).await;
+    assert_eq!(purged.deleted, 1);
+    assert!(
+        !refs(&world.cache())
+            .keys()
+            .any(|name| name.contains("/overwritten/"))
+    );
+
+    // The marker's commit never matches.
+    let marker = refs(&world.replica())["refs/strait/replica"].clone();
+    let plan = world
+        .plan_purge(&address, &Selector::commit(&marker).unwrap())
+        .await
+        .unwrap();
+    assert!(plan.targets.is_empty(), "{plan:#?}");
+}
+
+/// A name no repository answers to, or a commit that isn't one, is a usage error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_of_an_unknown_repository_is_refused() {
+    let world = World::new().await;
+    world.run_once().await;
+    let error = world
+        .plan_purge("acme/nothing", &Selector::Ref("main".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "no repository is known as acme/nothing");
+    assert!(Selector::commit("abc").is_err());
+    assert!(Selector::commit("not-a-commit").is_err());
 }

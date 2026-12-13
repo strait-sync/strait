@@ -239,6 +239,31 @@ impl Forge {
         self.path(owner, name)
     }
 
+    /// Renames `owner/name` to `owner/new_name`, its bare repository with it. It keeps its
+    /// id.
+    pub fn rename(&self, owner: &str, name: &str, new_name: &str) {
+        let mut state = self.state();
+        let mut repository = state
+            .repositories
+            .remove(&(owner.to_string(), name.to_string()))
+            .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
+        std::fs::rename(self.path(owner, name), self.path(owner, new_name))
+            .expect("the bare repository moves");
+        repository.name = new_name.to_string();
+        state
+            .repositories
+            .insert((owner.to_string(), new_name.to_string()), repository);
+    }
+
+    /// Deletes `owner/name` and its bare repository.
+    pub fn delete(&self, owner: &str, name: &str) {
+        self.state()
+            .repositories
+            .remove(&(owner.to_string(), name.to_string()))
+            .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
+        std::fs::remove_dir_all(self.path(owner, name)).expect("the bare repository goes");
+    }
+
     /// Records a push to `owner/name` at the clock's time, as a test that changed the bare
     /// repository's refs directly tells the forge.
     pub fn pushed(&self, owner: &str, name: &str) {

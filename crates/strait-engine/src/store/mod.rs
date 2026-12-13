@@ -87,6 +87,13 @@ pub(crate) struct SourceRefs {
     pub(crate) checked_at: Timestamp,
 }
 
+/// A repository by its origin and its last-known source full name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub origin: Origin,
+    pub name: String,
+}
+
 /// A push to one ref that Strait recorded it intended and never saw land (GIT-12): the
 /// value it intended, `None` for a deletion, beside the value it last pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,8 +124,17 @@ pub(crate) trait Store {
         cursor: &Cursor,
     ) -> Result<()>;
 
-    /// Records an object the source reported, if the state doesn't know it yet.
-    fn record_object(&mut self, origin: &Origin, detected_at: Timestamp) -> Result<()>;
+    /// Records a repository the source reported, if the state doesn't know it yet, and its
+    /// full name as the source last reported it (CLI-23).
+    fn record_repository(
+        &mut self,
+        origin: &Origin,
+        name: &str,
+        detected_at: Timestamp,
+    ) -> Result<()>;
+    /// The repositories whose last-known full name is `name`, compared without case, and
+    /// whose key is `key`, where each is given.
+    fn repositories(&self, name: Option<&str>, key: Option<&str>) -> Result<Vec<Named>>;
 
     /// The source refs of a repository, `None` if they were never fetched.
     fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>>;

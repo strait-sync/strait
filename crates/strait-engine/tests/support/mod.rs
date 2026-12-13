@@ -13,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use strait_engine::clock::{Clock, FakeClock};
 use strait_engine::config::Config;
 use strait_engine::sync_log::{Logged, SyncLog};
-use strait_engine::{DataDir, Registry, Report, run_once};
+use strait_engine::{DataDir, Registry, Report, purge, run_once};
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{ObjectKind, Origin};
 
@@ -30,6 +30,10 @@ pub struct World {
     pub destination: Forge,
     pub clock: FakeClock,
     pub config: Config,
+    /// The data directory, open for the world's life: its writer lock is taken once. A lock
+    /// released and taken again at once may still be held by a child process another test
+    /// thread forked meanwhile, until that child runs its program.
+    pub data: DataDir,
 }
 
 impl World {
@@ -113,6 +117,7 @@ impl World {
         .unwrap();
 
         World {
+            data: DataDir::open(&root.join("data")).unwrap(),
             _dir: dir,
             dir: root,
             source,
@@ -123,13 +128,40 @@ impl World {
     }
 
     pub async fn run_once(&self) -> Report {
-        let data = DataDir::open(&self.dir.join("data")).unwrap();
-        let registry = Registry::new().with(strait_fake_forge::manifest, |context| {
-            Arc::new(FakeForge::new(context))
-        });
-        run_once(&self.config, &data, &registry, &self.clock)
+        run_once(&self.config, &self.data, &registry(), &self.clock)
             .await
             .unwrap()
+    }
+
+    /// What `strait refs purge <address>` would delete.
+    pub async fn plan_purge(
+        &self,
+        address: &str,
+        selector: &purge::Selector,
+    ) -> Result<purge::Plan, strait_engine::Error> {
+        purge::plan(
+            &self.config,
+            &self.data,
+            &registry(),
+            &self.clock,
+            address,
+            selector,
+        )
+        .await
+    }
+
+    /// Deletes what a plan lists.
+    pub async fn purge(&self, plan: &purge::Plan) -> purge::Purged {
+        purge::purge(&self.config, &self.data, &registry(), &self.clock, plan)
+            .await
+            .unwrap()
+    }
+
+    /// The bare cache of acme's `widgets`.
+    pub fn cache(&self) -> PathBuf {
+        self.dir
+            .join("data/git/alpha")
+            .join(format!("{}.git", self.origin("widgets").key))
     }
 
     pub fn work(&self, script: &str) {
@@ -207,6 +239,13 @@ impl World {
         *seen = requests.len();
         git
     }
+}
+
+/// The connectors the engine runs: the example connector only.
+fn registry() -> Registry {
+    Registry::new().with(strait_fake_forge::manifest, |context| {
+        Arc::new(FakeForge::new(context))
+    })
 }
 
 /// Runs a shell script in `dir` with a clean Git configuration, and returns its stdout.

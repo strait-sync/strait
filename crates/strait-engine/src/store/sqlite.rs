@@ -13,12 +13,12 @@ use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{Cursor, Namespace, ProbedNamespace, ReplicaKey, RepositoryPath};
 
 use super::{
-    Authority, ConfigKeys, DestinationId, Intent, NamespaceOf, Refs, Replica, Result, SourceRefs,
-    Store,
+    Authority, ConfigKeys, DestinationId, Intent, Named, NamespaceOf, Refs, Replica, Result,
+    SourceRefs, Store,
 };
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-const MIGRATIONS: [&str; 4] = [V1, V2, V3, V4];
+const MIGRATIONS: [&str; 5] = [V1, V2, V3, V4, V5];
 
 const V1: &str = "
 CREATE TABLE config_instances (
@@ -152,6 +152,13 @@ CREATE TABLE replica_tips (
     checked_at TEXT NOT NULL,
     PRIMARY KEY (instance, repository, sync, destination)
 );
+";
+
+/// A repository's last-known source full name, which commands resolve a name against
+/// (CLI-23).
+const V5: &str = "
+ALTER TABLE objects ADD COLUMN name TEXT;
+CREATE INDEX objects_name ON objects (lower(name));
 ";
 
 pub(crate) struct Sqlite {
@@ -299,18 +306,47 @@ impl Store for Sqlite {
         Ok(())
     }
 
-    fn record_object(&mut self, origin: &Origin, detected_at: Timestamp) -> Result<()> {
+    fn record_repository(
+        &mut self,
+        origin: &Origin,
+        name: &str,
+        detected_at: Timestamp,
+    ) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO objects (instance, kind, key, detected_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT DO NOTHING",
+            "INSERT INTO objects (instance, kind, key, detected_at, name)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (instance, kind, key) DO UPDATE SET name = excluded.name",
             params![
                 origin.instance,
                 origin.kind.as_str(),
                 origin.key,
-                time(detected_at)
+                time(detected_at),
+                name
             ],
         )?;
         Ok(())
+    }
+
+    fn repositories(&self, name: Option<&str>, key: Option<&str>) -> Result<Vec<Named>> {
+        let mut statement = self.connection.prepare(
+            "SELECT instance, key, name FROM objects
+             WHERE kind = ?1 AND name IS NOT NULL
+               AND (?2 IS NULL OR lower(name) = lower(?2))
+               AND (?3 IS NULL OR key = ?3)
+             ORDER BY instance, key",
+        )?;
+        statement
+            .query_map(params![ObjectKind::Repository.as_str(), name, key], |row| {
+                Ok(Named {
+                    origin: Origin {
+                        instance: row.get(0)?,
+                        kind: ObjectKind::Repository,
+                        key: row.get(1)?,
+                    },
+                    name: row.get(2)?,
+                })
+            })?
+            .collect()
     }
 
     fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>> {
