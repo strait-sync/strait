@@ -39,7 +39,7 @@ The deployment, its configuration file, the commands, the data directory, the st
   | `origins` | for `https://github.com`: `github.com`, `api.github.com`, `uploads.github.com`; otherwise the origin of `url` | [ADR 0011](../adr/0011-connector-protocol.md#credentials) |
   | `repeated_listings` | `false` when `url`'s host is `gitlab.com` or `codeberg.org`, `true` otherwise | ENG-11 [ADR 0008](../adr/0008-change-detection.md#the-reconciliation-pass) |
   | `reserve` | `0.2` of every window | ENG-3 [ADR 0008](../adr/0008-change-detection.md#budgets) |
-  | `[instances.<id>.budgets.<bucket>]`: `windows = [{ limit, period }]`, `serial` | read from the forge's headers; Forgejo's `api`: `[{ limit = 5000, period = "1h" }]`, `serial = true`; Forgejo's `git`: no limit | ENG-2, FJ-4 [ADR 0008](../adr/0008-change-detection.md#budgets) |
+  | `[instances.<id>.budgets.<bucket>]`: `windows = [{ limit, period }]`, `serial` | read from the forge's headers; Forgejo's `api`: `[{ limit = 5000, period = "1h" }]`, `serial = true`; Forgejo's `git`: no limit; GitHub's `git`: `[{ limit = 15, period = "1s" }]` | ENG-2, FJ-4, GIT-7 [ADR 0008](../adr/0008-change-detection.md#budgets) |
   | `[instances.<id>.backoff]`: `initial`, `max` | `30s`, `30m` | ENG-13 [ADR 0015](../adr/0015-rejected-objects.md#transient-failures) |
   | `scratch_namespace` | none: no scratch proofs | NEU-19 [ADR 0011](../adr/0011-connector-protocol.md#proving-neutralisation) |
   | `[instances.<id>.settings]` | a plugin's own settings (PROTO-16) | [ADR 0012](../adr/0012-schema-and-model-evolution.md#one-schema-three-versioned-surfaces) |
