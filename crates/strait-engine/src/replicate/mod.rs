@@ -7,6 +7,8 @@
 //! The first tracer's scope: no selection yet, so every repository a source namespace owns
 //! is provisioned; repositories and their branches and tags only.
 
+pub(crate) mod repositories;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

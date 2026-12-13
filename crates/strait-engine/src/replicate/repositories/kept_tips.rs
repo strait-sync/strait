@@ -16,7 +16,7 @@ use strait_sdk::protocol::Side;
 use crate::Error;
 use crate::config::KeepTips;
 use crate::git::{Pushed, RefUpdate};
-use crate::run::{Destination, LS_REMOTE_INTERVAL, Run, tracked};
+use crate::replicate::{Destination, LS_REMOTE_INTERVAL, Run, tracked};
 use crate::store::{DestinationId, Refs, Replica, Store};
 
 impl Destination {

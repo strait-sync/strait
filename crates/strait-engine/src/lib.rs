@@ -11,13 +11,12 @@ pub mod address;
 pub mod config;
 mod data_dir;
 mod git;
-mod kept_tips;
 pub mod pacing;
 pub mod paths;
 pub mod purge;
 mod registry;
 mod render;
-mod run;
+mod replicate;
 mod secret;
 mod store;
 pub mod sync_log;
@@ -25,7 +24,7 @@ pub mod sync_log;
 pub use data_dir::DataDir;
 pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};
-pub use run::{Report, run_once};
+pub use replicate::{Report, run_once};
 
 /// The User-Agent of every request Strait sends, which identifies no deployment (CLI-18).
 pub const USER_AGENT: &str = concat!(
