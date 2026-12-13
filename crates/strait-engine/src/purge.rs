@@ -20,7 +20,7 @@ use crate::pacing::Pacing;
 use crate::replicate::Run;
 use crate::replicate::repositories::copy_of;
 use crate::replicate::repositories::kept_tips::{KeptTip, on_replica};
-use crate::store::{DestinationId, Store};
+use crate::store::{DestinationId, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
 use crate::{DataDir, Error, Registry};
 

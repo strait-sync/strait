@@ -32,7 +32,9 @@ use crate::pacing::Pacing;
 use crate::pacing::clock::Clock;
 use crate::pacing::transport;
 use crate::registry::Registry;
-use crate::store::{ConfigKeys, DestinationId, NamespaceOf, Sqlite, Store};
+use crate::store::{
+    ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore, Sqlite, Store,
+};
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::{DataDir, Error};
 

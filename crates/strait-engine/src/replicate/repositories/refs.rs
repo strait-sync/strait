@@ -15,7 +15,7 @@ use crate::Error;
 use crate::git::{MARKER_REF, Pushed, RefUpdate};
 use crate::render::marker;
 use crate::replicate::{Destination, Run};
-use crate::store::{Refs, Replica, Store};
+use crate::store::{Refs, Replica, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
 
 impl Run<'_> {

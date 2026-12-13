@@ -18,7 +18,7 @@ use crate::Error;
 use crate::config::KeepTips;
 use crate::git::{Pushed, RefUpdate};
 use crate::replicate::{Destination, Run};
-use crate::store::{DestinationId, Refs, Replica, Store};
+use crate::store::{DestinationId, Refs, Replica, RepositoryStore};
 
 impl Destination {
     /// How long a kept tip of `kind` stays on this destination's replicas.

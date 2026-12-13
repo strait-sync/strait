@@ -17,7 +17,7 @@ use strait_sdk::protocol::{
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::Error;
 use crate::render::{self, ISSUE_FIELD_MASK, RENDERING_VERSION};
-use crate::store::{CopyRecord, ObjectRecord, Queued, Replica, Store};
+use crate::store::{CopyRecord, ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
 
 /// The issues a pass read from its source, by key, and the repositories with an issue that

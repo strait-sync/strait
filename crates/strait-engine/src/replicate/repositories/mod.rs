@@ -16,7 +16,7 @@ use strait_sdk::protocol::{
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::Error;
 use crate::config::Protections;
-use crate::store::{Authority, Replica, Store};
+use crate::store::{Authority, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
 
 pub(crate) use refs::tracked;

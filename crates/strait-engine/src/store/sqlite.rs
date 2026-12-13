@@ -19,8 +19,9 @@ use crate::pacing::budget::{Saved, SavedBudget};
 
 use super::{
     Authority, ConfigKeys, CopyRecord, DestinationId, Intent, Lookup, NamespaceOf, ObjectRecord,
-    Queued, RecordedCopy, Refs, Replica, Result, SourceRefs, Store,
+    Queued, RecordedCopy, Refs, Replica, Result, SourceRefs,
 };
+use super::{ConfigStore, ObjectStore, PacingStore, RepositoryStore};
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
 const MIGRATIONS: [&str; 7] = [V1, V2, V3, V4, V5, V6, V7];
@@ -250,7 +251,7 @@ fn parse_time(text: String) -> rusqlite::Result<Timestamp> {
     })
 }
 
-impl Store for Sqlite {
+impl ConfigStore for Sqlite {
     fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()> {
         let transaction = self.connection.transaction()?;
         for (id, kind) in &keys.instances {
@@ -318,42 +319,9 @@ impl Store for Sqlite {
         };
         Ok(())
     }
+}
 
-    fn cursor(&self, instance: &str, scope: &str, kind: ObjectKind) -> Result<Option<Cursor>> {
-        self.connection
-            .query_row(
-                "SELECT blob FROM cursors WHERE instance = ?1 AND scope = ?2 AND kind = ?3",
-                params![instance, scope, kind.as_str()],
-                |row| {
-                    // Kept as a blob of the cursor's UTF-8 bytes.
-                    let blob = row.get::<_, Vec<u8>>(0)?;
-                    String::from_utf8(blob).map(Cursor).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            0,
-                            rusqlite::types::Type::Blob,
-                            Box::new(error),
-                        )
-                    })
-                },
-            )
-            .optional()
-    }
-
-    fn set_cursor(
-        &mut self,
-        instance: &str,
-        scope: &str,
-        kind: ObjectKind,
-        cursor: &Cursor,
-    ) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO cursors (instance, scope, kind, blob) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (instance, scope, kind) DO UPDATE SET blob = excluded.blob",
-            params![instance, scope, kind.as_str(), cursor.0.as_bytes()],
-        )?;
-        Ok(())
-    }
-
+impl RepositoryStore for Sqlite {
     fn record_repository(
         &mut self,
         origin: &Origin,
@@ -779,6 +747,43 @@ impl Store for Sqlite {
         )?;
         Ok(())
     }
+}
+
+impl ObjectStore for Sqlite {
+    fn cursor(&self, instance: &str, scope: &str, kind: ObjectKind) -> Result<Option<Cursor>> {
+        self.connection
+            .query_row(
+                "SELECT blob FROM cursors WHERE instance = ?1 AND scope = ?2 AND kind = ?3",
+                params![instance, scope, kind.as_str()],
+                |row| {
+                    // Kept as a blob of the cursor's UTF-8 bytes.
+                    let blob = row.get::<_, Vec<u8>>(0)?;
+                    String::from_utf8(blob).map(Cursor).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Blob,
+                            Box::new(error),
+                        )
+                    })
+                },
+            )
+            .optional()
+    }
+
+    fn set_cursor(
+        &mut self,
+        instance: &str,
+        scope: &str,
+        kind: ObjectKind,
+        cursor: &Cursor,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO cursors (instance, scope, kind, blob) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (instance, scope, kind) DO UPDATE SET blob = excluded.blob",
+            params![instance, scope, kind.as_str(), cursor.0.as_bytes()],
+        )?;
+        Ok(())
+    }
 
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>> {
         let mut statement = self.connection.prepare(
@@ -990,7 +995,9 @@ impl Store for Sqlite {
             })
             .collect()
     }
+}
 
+impl PacingStore for Sqlite {
     fn unreadable_since(&self, instance: &str) -> Result<Option<Timestamp>> {
         self.connection
             .query_row(

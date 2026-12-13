@@ -9,7 +9,7 @@ use strait_sdk::protocol::{Namespace, NamespaceKind, Probe, ProbedNamespace, Sid
 use super::{Connected, Run};
 use crate::Error;
 use crate::pacing::budget::Account;
-use crate::store::{NamespaceOf, Store};
+use crate::store::{ConfigStore, NamespaceOf};
 
 impl Run<'_> {
     /// Probes a namespace with its credential and applies the rules (GH-9, FJ-6): it must
