@@ -94,6 +94,7 @@ impl Meter {
         Meter(Arc::new(record))
     }
 
+    /// Hands a report to the engine.
     pub fn report(&self, cost: Cost) {
         (self.0)(cost)
     }

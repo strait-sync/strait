@@ -17,7 +17,7 @@ use url::Url;
 
 use crate::Error;
 use crate::backoff::Schedule;
-use crate::budget::{Bucket, InstanceBudgets, Reserve, Window};
+use crate::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
 use crate::secret::Secret;
 
 /// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).
@@ -445,21 +445,21 @@ impl Instance {
     /// default. Forgejo sends no headers: its `api` gets 5,000 requests an hour, serial, and
     /// its `git` no limit until one is set (FJ-4). Every other bucket's limits come from the
     /// forge's headers (ENG-2).
-    pub fn bucket(&self, name: &str) -> Bucket {
+    pub fn bucket(&self, name: &str) -> BucketLimits {
         let default = match (self.kind.as_str(), name) {
-            (FORGEJO, "api") => Bucket {
+            (FORGEJO, "api") => BucketLimits {
                 windows: vec![Window {
                     limit: 5_000,
                     period: SignedDuration::from_hours(1),
                 }],
                 serial: true,
             },
-            _ => Bucket::default(),
+            _ => BucketLimits::default(),
         };
         let Some(keys) = self.budgets.get(name) else {
             return default;
         };
-        Bucket {
+        BucketLimits {
             windows: match &keys.windows {
                 Some(windows) => windows
                     .iter()
@@ -787,13 +787,13 @@ mod tests {
         // GitHub's limits come from its headers: no configured window.
         let github = &config.instances["github"];
         for bucket in ["rest", "graphql", "search", "git"] {
-            assert_eq!(github.bucket(bucket), Bucket::default(), "{bucket}");
+            assert_eq!(github.bucket(bucket), BucketLimits::default(), "{bucket}");
         }
         // Forgejo's `api`: 5,000 an hour, serial; its `git`: no limit.
         let forgejo = &config.instances["home"];
         assert_eq!(
             forgejo.bucket("api"),
-            Bucket {
+            BucketLimits {
                 windows: vec![Window {
                     limit: 5_000,
                     period: SignedDuration::from_hours(1)
@@ -801,7 +801,7 @@ mod tests {
                 serial: true,
             }
         );
-        assert_eq!(forgejo.bucket("git"), Bucket::default());
+        assert_eq!(forgejo.bucket("git"), BucketLimits::default());
 
         // Repeated listings are off by default on GitLab.com and Codeberg only.
         for (url, expected) in [
@@ -839,7 +839,7 @@ mod tests {
         assert_eq!(home.scratch_namespace.as_deref(), Some("strait-scratch"));
         assert_eq!(
             home.bucket("api"),
-            Bucket {
+            BucketLimits {
                 windows: vec![
                     Window {
                         limit: 10,
@@ -856,7 +856,7 @@ mod tests {
         );
         assert_eq!(
             home.bucket("git"),
-            Bucket {
+            BucketLimits {
                 windows: Vec::new(),
                 serial: true
             }

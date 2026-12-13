@@ -47,6 +47,7 @@ impl Pacing {
         }
     }
 
+    /// The clock every wait is measured and slept on.
     pub fn clock(&self) -> &dyn Clock {
         &*self.inner.clock
     }
@@ -93,6 +94,11 @@ pub(crate) struct Paced {
 }
 
 impl Paced {
+    /// The time on the pacing's clock.
+    pub(crate) fn now(&self) -> jiff::Timestamp {
+        self.pacing.clock().now()
+    }
+
     /// Waits until `origin` is out of its backoff.
     pub(crate) async fn ready(&self, origin: &str) {
         let clock = self.pacing.clock();
@@ -116,7 +122,7 @@ impl Paced {
 
     /// A transient failure of `origin`: it backs off.
     pub(crate) fn fail(&self, origin: &str, retry_after: Option<SignedDuration>) {
-        let now = self.pacing.clock().now();
+        let now = self.now();
         let until = self
             .pacing
             .backoff()

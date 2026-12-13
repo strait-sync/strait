@@ -33,6 +33,7 @@ use crate::clock::Clock;
 /// One window of a bucket: at most `limit` in any `period`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
+    /// The most that may be spent in any `period`.
     pub limit: u64,
     pub period: SignedDuration,
 }
@@ -44,8 +45,10 @@ impl Window {
     }
 }
 
+/// What may be spent of a limit: never more than `1 - reserve` of it, and never nothing, so
+/// that a window of one still lets its one request through.
 fn spendable(limit: u64, reserve: Reserve) -> u64 {
-    limit - reserve.of(limit)
+    limit.saturating_sub(reserve.of(limit)).max(1)
 }
 
 /// The share of every window never spent, in `[0, 1)`: `0.2` by default (ENG-3).
@@ -55,6 +58,7 @@ pub struct Reserve(f64);
 impl Reserve {
     pub const DEFAULT: Reserve = Reserve(0.2);
 
+    /// A reserve of `share` of every window, refused outside `[0, 1)`.
     pub fn new(share: f64) -> Result<Reserve, String> {
         if (0.0..1.0).contains(&share) {
             Ok(Reserve(share))
@@ -63,13 +67,14 @@ impl Reserve {
         }
     }
 
+    /// The share reserved.
     pub fn share(&self) -> f64 {
         self.0
     }
 
-    /// The reserve of a limit, in whole requests: always less than the limit.
+    /// The reserve of a limit, in whole requests, rounded up: at least the share.
     fn of(&self, limit: u64) -> u64 {
-        ((limit as f64) * self.0).floor() as u64
+        ((limit as f64) * self.0).ceil() as u64
     }
 }
 
@@ -79,9 +84,9 @@ impl Default for Reserve {
     }
 }
 
-/// How one bucket of an instance is budgeted, beyond what the forge reports.
+/// The limits of one bucket of an instance, beyond what the forge reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Bucket {
+pub struct BucketLimits {
     /// The configured windows; none where the forge's headers say.
     pub windows: Vec<Window>,
     /// At most one request in flight.
@@ -92,7 +97,7 @@ pub struct Bucket {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct InstanceBudgets {
     pub(crate) reserve: Reserve,
-    pub(crate) buckets: BTreeMap<String, Bucket>,
+    pub(crate) buckets: BTreeMap<String, BucketLimits>,
 }
 
 /// Who a budget belongs to on its instance.
@@ -141,7 +146,7 @@ struct State {
 
 impl State {
     /// When a request costing one may be sent, if not now.
-    fn wait(&self, now: Timestamp, budget: &Bucket, reserve: Reserve) -> Option<Timestamp> {
+    fn wait(&self, now: Timestamp, budget: &BucketLimits, reserve: Reserve) -> Option<Timestamp> {
         let mut until = self.blocked_until.filter(|blocked| *blocked > now);
         for window in &budget.windows {
             let start = now - window.period;
@@ -177,7 +182,7 @@ impl State {
     }
 
     /// Forgets the spends no window and no report needs any more.
-    fn prune(&mut self, now: Timestamp, budget: &Bucket) {
+    fn prune(&mut self, now: Timestamp, budget: &BucketLimits) {
         let longest = budget
             .windows
             .iter()
@@ -250,7 +255,7 @@ impl Inner {
         }
     }
 
-    fn settings(&self, instance: &str, bucket: &str) -> (Bucket, Reserve) {
+    fn limits(&self, instance: &str, bucket: &str) -> (BucketLimits, Reserve) {
         let instance = self.instances.get(instance);
         let bucket = instance
             .and_then(|instance| instance.buckets.get(bucket))
@@ -331,23 +336,23 @@ impl Budgets {
         instance: &str,
         credential: &str,
         bucket: &str,
-    ) -> (Arc<Budget>, Bucket, Reserve) {
+    ) -> (Arc<Budget>, BucketLimits, Reserve) {
         let mut inner = self.inner.lock().unwrap();
         let key = inner.key(instance, credential, bucket);
-        let (settings, reserve) = inner.settings(instance, bucket);
+        let (limits, reserve) = inner.limits(instance, bucket);
         let budget = inner
             .budgets
             .entry(key)
             .or_insert_with(|| Arc::new(Budget::new()))
             .clone();
-        (budget, settings, reserve)
+        (budget, limits, reserve)
     }
 
     /// Waits until the budget lets one more request through, then counts it.
     pub(crate) async fn acquire(&self, instance: &str, credential: &str, bucket: &str) -> Ticket {
         loop {
-            let (budget, settings, _) = self.budget(instance, credential, bucket);
-            let serial = if settings.serial {
+            let (budget, limits, _) = self.budget(instance, credential, bucket);
+            let serial = if limits.serial {
                 Some(
                     budget
                         .serial
@@ -360,18 +365,18 @@ impl Budgets {
                 None
             };
             // A probe may have moved the credential to its account's budget meanwhile.
-            let (current, settings, reserve) = self.budget(instance, credential, bucket);
+            let (current, limits, reserve) = self.budget(instance, credential, bucket);
             if !Arc::ptr_eq(&budget, &current) {
                 continue;
             }
             let now = self.clock.now();
             let wait = {
                 let mut state = budget.state.lock().unwrap();
-                match state.wait(now, &settings, reserve) {
+                match state.wait(now, &limits, reserve) {
                     Some(until) => Some(until),
                     None => {
                         let request = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
-                        state.prune(now, &settings);
+                        state.prune(now, &limits);
                         state.spends.push_back(Spend {
                             at: now,
                             request,
@@ -472,7 +477,7 @@ mod tests {
 
     const T0: i64 = 1_000_000;
 
-    fn budgets(clock: &FakeClock, reserve: f64, buckets: &[(&str, Bucket)]) -> Budgets {
+    fn budgets(clock: &FakeClock, reserve: f64, buckets: &[(&str, BucketLimits)]) -> Budgets {
         let budgets = Budgets::new(Arc::new(clock.clone()));
         budgets.configure(
             "alpha",
@@ -487,8 +492,8 @@ mod tests {
         budgets
     }
 
-    fn hourly(limit: u64, serial: bool) -> Bucket {
-        Bucket {
+    fn hourly(limit: u64, serial: bool) -> BucketLimits {
+        BucketLimits {
             windows: vec![Window {
                 limit,
                 period: SignedDuration::from_hours(1),
@@ -748,10 +753,10 @@ mod tests {
             assert!(Reserve::new(refused).is_err(), "{refused}");
         }
         assert_eq!(Reserve::DEFAULT.of(5_000), 1_000);
-        assert_eq!(
-            spendable(1, Reserve::DEFAULT),
-            1,
-            "a window of one keeps its one"
-        );
+        assert_eq!(spendable(100, Reserve::DEFAULT), 80);
+        // Rounded up: never less than 20% kept, but a window of one keeps its one.
+        assert_eq!(spendable(4, Reserve::DEFAULT), 3);
+        assert_eq!(spendable(9, Reserve::DEFAULT), 7);
+        assert_eq!(spendable(1, Reserve::DEFAULT), 1);
     }
 }

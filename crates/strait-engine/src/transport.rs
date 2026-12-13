@@ -167,7 +167,7 @@ impl Transport {
         };
         let status = response.status();
         tracing::trace!(%method, %host, bucket = bucket.0, status = status.as_u16(), "request sent");
-        let now = self.paced.pacing.clock().now();
+        let now = self.paced.now();
         let retry_after = retry_after(response.headers(), now);
         if let Some(wait) = retry_after {
             charge.block_until(now.saturating_add(wait).expect("a wait stays in range"));
@@ -201,8 +201,9 @@ impl Transport {
         drop(ticket);
         let paced = self.paced.clone();
         builder = builder.extension(Meter::new(move |cost| {
-            charge.report(&cost, paced.pacing.clock().now());
-            if cost.secondary_limit {
+            charge.report(&cost, paced.now());
+            // A 429 already backed the origin off above: once per failure.
+            if cost.secondary_limit && status != StatusCode::TOO_MANY_REQUESTS {
                 paced.fail(&origin, None);
             }
         }));
@@ -559,6 +560,27 @@ mod tests {
         assert_eq!(
             pacing.backoff().until(&origin),
             Some(clock.now() + SignedDuration::from_secs(30))
+        );
+    }
+
+    /// A secondary-limit `429` is one failure: the origin backs off once, not twice.
+    #[tokio::test]
+    async fn a_secondary_limit_429_backs_the_origin_off_once() {
+        let (url, _) = server().await;
+        let (pacing, _) = pacing();
+        let service = transport(&url, Presentation::Bearer, &pacing);
+        let response = get(&service, &url, "slow-down", "api").await.unwrap();
+        report(
+            &response,
+            Cost {
+                secondary_limit: true,
+                ..Cost::default()
+            },
+        );
+        let origin = url.origin().ascii_serialization();
+        assert_eq!(
+            pacing.backoff().until(&origin),
+            Some(T0 + SignedDuration::from_secs(30))
         );
     }
 
