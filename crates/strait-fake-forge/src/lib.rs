@@ -37,7 +37,7 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 #[cfg(feature = "forge")]
-pub use forge::{Forge, Recorded};
+pub use forge::{Forge, PushFault, Recorded};
 
 /// The `kind` of a fake-forge instance.
 pub const KIND: &str = "fake-forge";

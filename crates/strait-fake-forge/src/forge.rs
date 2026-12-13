@@ -52,6 +52,18 @@ pub struct Recorded {
     pub user_agent: Option<String>,
 }
 
+/// What the forge does with one push to a repository, as a test scripts it to stand for a
+/// crash on either side of the push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushFault {
+    /// Takes the push and answers it.
+    Pass,
+    /// Answers `500` without taking the push: it never landed.
+    Before,
+    /// Takes the push, then answers `500`: it landed, and the pusher never learns it.
+    After,
+}
+
 /// A fake forge. Clones share one forge.
 #[derive(Clone)]
 pub struct Forge {
@@ -71,6 +83,8 @@ struct ForgeState {
     /// Each token, and the login of the user it is.
     tokens: BTreeMap<String, String>,
     repositories: BTreeMap<(String, String), api::Repository>,
+    /// What the next pushes to a repository meet, in order.
+    push_faults: BTreeMap<(String, String), std::collections::VecDeque<PushFault>>,
     requests: Vec<Recorded>,
 }
 
@@ -119,6 +133,7 @@ impl Forge {
                     namespaces: BTreeMap::new(),
                     tokens: BTreeMap::new(),
                     repositories: BTreeMap::new(),
+                    push_faults: BTreeMap::new(),
                     requests: Vec::new(),
                 }),
             }),
@@ -232,6 +247,30 @@ impl Forge {
             .get_mut(&(owner.to_string(), name.to_string()))
             .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
         repository.pushed_at = Some(now);
+    }
+
+    /// Scripts what the next pushes to `owner/name` meet, one fault per push in order;
+    /// pushes past the script pass.
+    pub fn fail_pushes(
+        &self,
+        owner: &str,
+        name: &str,
+        faults: impl IntoIterator<Item = PushFault>,
+    ) {
+        self.state()
+            .push_faults
+            .entry((owner.to_string(), name.to_string()))
+            .or_default()
+            .extend(faults);
+    }
+
+    /// The fault the next push to `owner/name` meets.
+    fn next_push_fault(&self, owner: &str, name: &str) -> PushFault {
+        self.state()
+            .push_faults
+            .get_mut(&(owner.to_string(), name.to_string()))
+            .and_then(|faults| faults.pop_front())
+            .unwrap_or(PushFault::Pass)
     }
 
     /// The time on the forge's clock, which dates the repositories it creates and the
@@ -531,9 +570,21 @@ async fn git(State(forge): State<Forge>, request: Request) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     let query = request.uri().query().unwrap_or_default().to_string();
+    let receive = push && path.ends_with("/git-receive-pack");
+    let fault = if receive {
+        forge.next_push_fault(&owner, &name)
+    } else {
+        PushFault::Pass
+    };
+    if fault == PushFault::Before {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let response = http_backend(&forge.shared.root, &path, &query, request).await;
-    if push && path.ends_with("/git-receive-pack") && response.status().is_success() {
+    if receive && response.status().is_success() {
         forge.pushed(&owner, &name);
+    }
+    if fault == PushFault::After {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     response
 }
