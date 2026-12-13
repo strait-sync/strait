@@ -21,6 +21,8 @@ mod cursor;
 #[cfg(feature = "forge")]
 mod forge;
 mod issues;
+mod labels;
+mod milestones;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -32,8 +34,8 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Snapshot};
 use strait_sdk::protocol::{
     Account, Action, Changed, Compose, Composed, CredentialKind, Cursor, CursorNow, Detection,
-    GitRemote, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed,
-    Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaKey,
+    GitRemote, KindFields, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse,
+    Parsed, Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaKey,
     ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept,
     Unreadable, WriteItem, Written,
 };
@@ -177,6 +179,22 @@ impl FakeForge {
                 self.update_comment(replica, item.copy, comment, FieldMask::new(&item.mask))
                     .await
             }
+            (Action::Create, ReplicaObject::Label(label), Some(replica)) => {
+                self.create_label(replica, label, FieldMask::new(&item.mask))
+                    .await
+            }
+            (Action::Update, ReplicaObject::Label(label), Some(replica)) => {
+                self.update_label(replica, item.copy, label, FieldMask::new(&item.mask))
+                    .await
+            }
+            (Action::Create, ReplicaObject::Milestone(milestone), Some(replica)) => {
+                self.create_milestone(replica, milestone, FieldMask::new(&item.mask))
+                    .await
+            }
+            (Action::Update, ReplicaObject::Milestone(milestone), Some(replica)) => {
+                self.update_milestone(replica, item.copy, milestone, FieldMask::new(&item.mask))
+                    .await
+            }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the example connector doesn't take".into(),
             }),
@@ -312,7 +330,20 @@ impl Connector for FakeForge {
                     kind: ObjectKind::Comment,
                     fields: fields.comment,
                 },
+                Readable {
+                    kind: ObjectKind::Label,
+                    fields: fields.label,
+                },
+                Readable {
+                    kind: ObjectKind::Milestone,
+                    fields: fields.milestone,
+                },
             ],
+            // The forge stamps its own close time on a milestone, as Forgejo does.
+            degraded: vec![KindFields {
+                kind: ObjectKind::Milestone,
+                fields: vec!["closed_at".to_string()],
+            }],
         })
     }
 
@@ -320,7 +351,9 @@ impl Connector for FakeForge {
     /// the cursor's, or that the cursor doesn't know, has its refs reported moved; one whose
     /// newest issue update passed the cursor's, or came at or after the forge's time when
     /// the cursor was read, or whose issue count is neither the engine's nor the one a
-    /// complete read explained, has its issues reported changed.
+    /// complete read explained, has its issues reported changed; one whose label or
+    /// milestone count or newest update moved, or whose newest came at or after that time,
+    /// has its labels or milestones reported changed.
     async fn detect(
         &self,
         namespace: &Namespace,
@@ -353,10 +386,25 @@ impl Connector for FakeForge {
                     || previous.explained(repository.id) == Some(repository.issue_count);
                 if previous.issues_moved(repository.id, repository.issues_updated_at) || !counted {
                     changed.push(Changed {
-                        repository: key,
+                        repository: key.clone(),
                         kind: ObjectKind::Issue,
                     });
                 }
+                let labels = (repository.label_count, repository.labels_updated_at);
+                let milestones = (repository.milestone_count, repository.milestones_updated_at);
+                if previous.labels_moved(repository.id, labels) {
+                    changed.push(Changed {
+                        repository: key.clone(),
+                        kind: ObjectKind::Label,
+                    });
+                }
+                if previous.milestones_moved(repository.id, milestones) {
+                    changed.push(Changed {
+                        repository: key,
+                        kind: ObjectKind::Milestone,
+                    });
+                }
+                next.record_collections(repository.id, labels, milestones);
                 next.record(
                     repository.id,
                     pushed_at,
@@ -382,7 +430,11 @@ impl Connector for FakeForge {
     /// page. A page that fails after the first leaves the listing cut off: `incomplete`,
     /// never a shorter list; a transient failure stays what it is.
     async fn list(&self, arguments: List) -> Result<Listed, Outcome> {
-        self.list_issues(arguments).await
+        match arguments.kind {
+            ObjectKind::Label => self.list_labels(arguments).await,
+            ObjectKind::Milestone => self.list_milestones(arguments).await,
+            _ => self.list_issues(arguments).await,
+        }
     }
 
     /// One issue, by its number, or one comment, by its id on its issue; another issue at
@@ -425,6 +477,14 @@ impl Connector for FakeForge {
                 .read_comment_copy(replica, &copy.key)
                 .await
                 .map(ReplicaObject::Comment),
+            (ObjectKind::Label, Some(copy)) => self
+                .read_label_copy(replica, copy)
+                .await
+                .map(ReplicaObject::Label),
+            (ObjectKind::Milestone, Some(copy)) => self
+                .read_milestone_copy(replica, copy)
+                .await
+                .map(ReplicaObject::Milestone),
             (kind, Some(_)) => Err(Outcome::Refused {
                 lacking: format!("a read of a {kind} copy"),
             }),

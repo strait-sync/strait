@@ -1,0 +1,11 @@
+{
+  "type": "ReplicaLabel",
+  "about": "a label to write",
+  "value": {
+    "name": "area/ui",
+    "color": "#d73a4a",
+    "description": ""
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Milestones: what a test creates and edits, and the API's milestone routes. A milestone
+//! closed takes the forge's time as its `closed_at`, never a date a client gives, as on
+//! Forgejo.
+
+use axum::Json;
+use axum::extract::{Path as Segments, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use jiff::Timestamp;
+use strait_sdk::model::MilestoneState;
+
+use super::issues::issues_of;
+use super::{Forge, ForgeState};
+use crate::api;
+
+impl Forge {
+    /// Creates an open milestone on `owner/name`, dated by the clock, and returns its id.
+    pub fn create_milestone(&self, owner: &str, name: &str, title: &str) -> u64 {
+        let now = self.now();
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        let create = api::CreateMilestone {
+            title: title.to_string(),
+            description: None,
+            state: MilestoneState::Open,
+            due: None,
+        };
+        state.create_milestone(repository, create, now).id
+    }
+
+    /// Changes the milestone `id` of `owner/name`, which moves its update date to the
+    /// clock's time.
+    pub fn edit_milestone(
+        &self,
+        owner: &str,
+        name: &str,
+        id: u64,
+        edit: impl FnOnce(&mut api::Milestone),
+    ) {
+        let now = self.now();
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        let milestone = state
+            .milestones
+            .get_mut(&repository)
+            .and_then(|milestones| milestones.get_mut(&id))
+            .unwrap_or_else(|| panic!("no milestone {id} on {owner}/{name}"));
+        edit(milestone);
+        milestone.updated_at = now;
+    }
+
+    /// Deletes the milestone `id` of `owner/name`.
+    pub fn delete_milestone(&self, owner: &str, name: &str, id: u64) {
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        let removed = state
+            .milestones
+            .get_mut(&repository)
+            .and_then(|milestones| milestones.remove(&id));
+        assert!(removed.is_some(), "no milestone {id} on {owner}/{name}");
+    }
+
+    /// The milestones of `owner/name`, by id.
+    pub fn milestones(&self, owner: &str, name: &str) -> Vec<api::Milestone> {
+        let state = self.state();
+        let repository = state.repository_id(owner, name);
+        state
+            .milestones
+            .get(&repository)
+            .map(|milestones| milestones.values().cloned().collect())
+            .unwrap_or_default()
+    }
+}
+
+impl ForgeState {
+    fn create_milestone(
+        &mut self,
+        repository: u64,
+        create: api::CreateMilestone,
+        now: Timestamp,
+    ) -> api::Milestone {
+        let id = self.next_id();
+        let milestones = self.milestones.entry(repository).or_default();
+        let number = milestones
+            .values()
+            .map(|milestone| milestone.number)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let milestone = api::Milestone {
+            id,
+            number,
+            title: create.title,
+            description: create.description.filter(|text| !text.is_empty()),
+            state: create.state,
+            due: create.due,
+            created_at: now,
+            updated_at: now,
+            closed_at: (create.state == MilestoneState::Closed).then_some(now),
+        };
+        milestones.insert(id, milestone.clone());
+        milestone
+    }
+}
+
+pub(super) async fn list_milestones(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let state = forge.state();
+    let mut milestones: Vec<api::Milestone> = state
+        .milestones
+        .get(&repository)
+        .map(|milestones| milestones.values().cloned().collect())
+        .unwrap_or_default();
+    milestones.sort_by_key(|milestone| milestone.number);
+    Json(milestones).into_response()
+}
+
+pub(super) async fn create_milestone(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+    Json(create): Json<api::CreateMilestone>,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let now = forge.now();
+    let milestone = forge.state().create_milestone(repository, create, now);
+    (StatusCode::CREATED, Json(milestone)).into_response()
+}
+
+pub(super) async fn get_milestone(
+    State(forge): State<Forge>,
+    Segments((owner, name, id)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    match forge
+        .state()
+        .milestones
+        .get(&repository)
+        .and_then(|milestones| milestones.get(&id))
+    {
+        Some(milestone) => Json(milestone.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub(super) async fn edit_milestone(
+    State(forge): State<Forge>,
+    Segments((owner, name, id)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+    Json(edit): Json<api::EditMilestone>,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let now = forge.now();
+    let mut state = forge.state();
+    let Some(milestone) = state
+        .milestones
+        .get_mut(&repository)
+        .and_then(|milestones| milestones.get_mut(&id))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Some(title) = edit.title {
+        milestone.title = title;
+    }
+    if let Some(description) = edit.description {
+        milestone.description = Some(description).filter(|text| !text.is_empty());
+    }
+    if let Some(state) = edit.state {
+        if state != milestone.state {
+            milestone.closed_at = (state == MilestoneState::Closed).then_some(now);
+        }
+        milestone.state = state;
+    }
+    if edit.clear_due {
+        milestone.due = None;
+    } else if let Some(due) = edit.due {
+        milestone.due = Some(due);
+    }
+    milestone.updated_at = now;
+    Json(milestone.clone()).into_response()
+}

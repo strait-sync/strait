@@ -47,9 +47,17 @@ const UNLOCK_ISSUE: Template = template("DELETE", "/repos/{owner}/{repo}/issues/
 const CREATE_COMMENT: Template = template("POST", "/repos/{owner}/{repo}/issues/{index}/comments");
 const COMMENT: Template = template("GET", "/repos/{owner}/{repo}/issues/comments/{id}");
 const EDIT_COMMENT: Template = template("PATCH", "/repos/{owner}/{repo}/issues/comments/{id}");
+const REPLACE_ISSUE_LABELS: Template =
+    template("PUT", "/repos/{owner}/{repo}/issues/{index}/labels");
+const CREATE_LABEL: Template = template("POST", "/repos/{owner}/{repo}/labels");
+const LABEL: Template = template("GET", "/repos/{owner}/{repo}/labels/{id}");
+const EDIT_LABEL: Template = template("PATCH", "/repos/{owner}/{repo}/labels/{id}");
+const CREATE_MILESTONE: Template = template("POST", "/repos/{owner}/{repo}/milestones");
+const MILESTONE: Template = template("GET", "/repos/{owner}/{repo}/milestones/{id}");
+const EDIT_MILESTONE: Template = template("PATCH", "/repos/{owner}/{repo}/milestones/{id}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 16] = [
+pub const ROUTES: [Template; 23] = [
     CURRENT_USER,
     CREATE_USER_REPOSITORY,
     USER,
@@ -66,6 +74,13 @@ pub const ROUTES: [Template; 16] = [
     CREATE_COMMENT,
     COMMENT,
     EDIT_COMMENT,
+    REPLACE_ISSUE_LABELS,
+    CREATE_LABEL,
+    LABEL,
+    EDIT_LABEL,
+    CREATE_MILESTONE,
+    MILESTONE,
+    EDIT_MILESTONE,
 ];
 
 /// The template on the list a request's method and path, under the API root, match.
@@ -124,6 +139,22 @@ pub(crate) enum Route<'a> {
     Comment(&'a RepositoryPath, u64),
     /// `PATCH /repos/{owner}/{repo}/issues/comments/{id}`.
     EditComment(&'a RepositoryPath, u64),
+    /// `PUT /repos/{owner}/{repo}/issues/{index}/labels`: an issue's labels, all of them,
+    /// by id (FJ-23).
+    ReplaceIssueLabels(&'a RepositoryPath, u64),
+    /// `POST /repos/{owner}/{repo}/labels`.
+    CreateLabel(&'a RepositoryPath),
+    /// `GET /repos/{owner}/{repo}/labels/{id}`: the read before a write and the re-read after
+    /// it (FJ-35).
+    Label(&'a RepositoryPath, u64),
+    /// `PATCH /repos/{owner}/{repo}/labels/{id}`.
+    EditLabel(&'a RepositoryPath, u64),
+    /// `POST /repos/{owner}/{repo}/milestones`.
+    CreateMilestone(&'a RepositoryPath),
+    /// `GET /repos/{owner}/{repo}/milestones/{id}`: by id, never by title (FJ-33).
+    Milestone(&'a RepositoryPath, u64),
+    /// `PATCH /repos/{owner}/{repo}/milestones/{id}`.
+    EditMilestone(&'a RepositoryPath, u64),
 }
 
 impl Route<'_> {
@@ -145,6 +176,13 @@ impl Route<'_> {
             Route::CreateComment(..) => CREATE_COMMENT,
             Route::Comment(..) => COMMENT,
             Route::EditComment(..) => EDIT_COMMENT,
+            Route::ReplaceIssueLabels(..) => REPLACE_ISSUE_LABELS,
+            Route::CreateLabel(_) => CREATE_LABEL,
+            Route::Label(..) => LABEL,
+            Route::EditLabel(..) => EDIT_LABEL,
+            Route::CreateMilestone(_) => CREATE_MILESTONE,
+            Route::Milestone(..) => MILESTONE,
+            Route::EditMilestone(..) => EDIT_MILESTONE,
         }
     }
 
@@ -191,6 +229,31 @@ impl Route<'_> {
             Route::Comment(path, id) | Route::EditComment(path, id) => {
                 let mut segments = repository(path);
                 segments.extend(["issues".to_string(), "comments".into(), id.to_string()]);
+                segments
+            }
+            Route::ReplaceIssueLabels(path, index) => {
+                let mut segments = repository(path);
+                segments.extend(["issues".to_string(), index.to_string(), "labels".into()]);
+                segments
+            }
+            Route::CreateLabel(path) => {
+                let mut segments = repository(path);
+                segments.push("labels".into());
+                segments
+            }
+            Route::Label(path, id) | Route::EditLabel(path, id) => {
+                let mut segments = repository(path);
+                segments.extend(["labels".to_string(), id.to_string()]);
+                segments
+            }
+            Route::CreateMilestone(path) => {
+                let mut segments = repository(path);
+                segments.push("milestones".into());
+                segments
+            }
+            Route::Milestone(path, id) | Route::EditMilestone(path, id) => {
+                let mut segments = repository(path);
+                segments.extend(["milestones".to_string(), id.to_string()]);
                 segments
             }
         }

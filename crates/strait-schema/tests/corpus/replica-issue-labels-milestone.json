@@ -1,0 +1,17 @@
+{
+  "type": "ReplicaIssue",
+  "about": "an issue carrying label and milestone copies natively",
+  "value": {
+    "title": "T",
+    "body": "B",
+    "state": "open",
+    "locked": true,
+    "labels": [
+      "11",
+      "12"
+    ],
+    "milestone": "21"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -39,22 +39,28 @@ impl Run<'_> {
             namespace_owner: probe.namespace_owner == Some(true),
             size: probe.repository_size_limit,
             title: probe.title_limit.map(|limit| limit.get()),
-            readable: probe
-                .readable
-                .iter()
-                .flat_map(|readable| {
-                    readable
-                        .fields
-                        .iter()
-                        .map(|field| (readable.kind, field.clone()))
-                })
-                .collect(),
+            readable: kind_fields(
+                probe
+                    .readable
+                    .iter()
+                    .map(|readable| (readable.kind, &readable.fields)),
+            ),
+            degraded: kind_fields(probe.degraded.iter().map(|of| (of.kind, &of.fields))),
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store
             .record_namespace(&of, &named.namespace, &probed)?;
         Ok((probed, declared))
     }
+}
+
+/// A probe's fields by kind, as pairs.
+fn kind_fields<'a>(
+    declared: impl Iterator<Item = (ObjectKind, &'a Vec<String>)>,
+) -> BTreeSet<(ObjectKind, String)> {
+    declared
+        .flat_map(|(kind, fields)| fields.iter().map(move |field| (kind, field.clone())))
+        .collect()
 }
 
 /// What a probe's answer allows (GH-9, FJ-6, CLI-11): a namespace that answers to the
@@ -95,6 +101,9 @@ pub(crate) struct Declared {
     pub(super) size: Option<u64>,
     pub(super) title: Option<u64>,
     readable: BTreeSet<(ObjectKind, String)>,
+    /// On a destination, the fields of each kind it holds degraded whatever their value
+    /// (ADR 0014).
+    pub(super) degraded: BTreeSet<(ObjectKind, String)>,
 }
 
 impl Declared {
@@ -130,6 +139,7 @@ mod tests {
             repository_size_limit: None,
             title_limit: None,
             readable: Vec::new(),
+            degraded: Vec::new(),
         }
     }
 

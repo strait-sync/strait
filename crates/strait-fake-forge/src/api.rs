@@ -33,12 +33,21 @@
 //! | `POST /api/repositories/{owner}/{name}/issues/{number}/comments` | [`CreateComment`] → `201` [`Comment`], by the token's account |
 //! | `GET /api/repositories/{owner}/{name}/comments/{id}` | the [`Comment`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/comments/{id}` | [`EditComment`] → `200` [`Comment`] |
+//! | `GET /api/repositories/{owner}/{name}/labels` | every [`Label`], by id |
+//! | `POST /api/repositories/{owner}/{name}/labels` | [`CreateLabel`] → `201` [`Label`] |
+//! | `GET /api/repositories/{owner}/{name}/labels/{id}` | the [`Label`], or `404` |
+//! | `PATCH /api/repositories/{owner}/{name}/labels/{id}` | [`EditLabel`] → `200` [`Label`] |
+//! | `GET /api/repositories/{owner}/{name}/milestones` | every [`Milestone`], by number |
+//! | `POST /api/repositories/{owner}/{name}/milestones` | [`CreateMilestone`] → `201` [`Milestone`] |
+//! | `GET /api/repositories/{owner}/{name}/milestones/{id}` | the [`Milestone`], or `404` |
+//! | `PATCH /api/repositories/{owner}/{name}/milestones/{id}` | [`EditMilestone`] → `200` [`Milestone`]; a milestone closed takes the forge's time as its `closed_at`, as on Forgejo |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP |
 //! | `/{owner}/{name}` | a repository's page, never served |
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
-use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
+use strait_sdk::model::{IssueState, MilestoneState, ObjectFormat, Visibility};
 use strait_sdk::protocol::NamespaceKind;
 
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
@@ -70,12 +79,29 @@ pub struct Fields {
     pub issue: Vec<String>,
     #[serde(default)]
     pub comment: Vec<String>,
+    #[serde(default)]
+    pub label: Vec<String>,
+    #[serde(default)]
+    pub milestone: Vec<String>,
 }
 
 impl Default for Fields {
-    /// Every issue and comment field the connector reads.
+    /// Every issue, comment, label and milestone field the connector reads.
     fn default() -> Self {
         Fields {
+            label: ["name", "color", "description"].map(String::from).to_vec(),
+            milestone: [
+                "number",
+                "title",
+                "description",
+                "state",
+                "due",
+                "created_at",
+                "updated_at",
+                "closed_at",
+            ]
+            .map(String::from)
+            .to_vec(),
             comment: [
                 "body",
                 "author",
@@ -97,6 +123,8 @@ impl Default for Fields {
                 "closed_at",
                 "locked",
                 "lock_reason",
+                "labels",
+                "milestone",
                 "reactions",
             ]
             .map(String::from)
@@ -143,6 +171,15 @@ pub struct Repository {
     pub issue_count: u64,
     #[serde(default)]
     pub issues_updated_at: Option<Timestamp>,
+    /// How many labels and milestones it holds, and when the newest update to one was.
+    #[serde(default)]
+    pub label_count: u64,
+    #[serde(default)]
+    pub labels_updated_at: Option<Timestamp>,
+    #[serde(default)]
+    pub milestone_count: u64,
+    #[serde(default)]
+    pub milestones_updated_at: Option<Timestamp>,
 }
 
 /// The repositories a namespace owns, with the namespace they were listed for.
@@ -203,6 +240,84 @@ pub struct Issue {
     /// How many comments it has, as the forge serves it: none, and a source reads none.
     #[serde(default)]
     pub comments: u64,
+    /// The ids of its labels, and its milestone's, with that milestone's title as the
+    /// forge serves it.
+    #[serde(default)]
+    pub labels: Vec<u64>,
+    #[serde(default)]
+    pub milestone: Option<u64>,
+    #[serde(default)]
+    pub milestone_title: Option<String>,
+}
+
+/// One label of a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Label {
+    pub id: u64,
+    pub name: String,
+    /// `#rrggbb`.
+    pub color: String,
+    pub description: Option<String>,
+    pub updated_at: Timestamp,
+}
+
+/// A label to create.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateLabel {
+    pub name: String,
+    pub color: String,
+    pub description: Option<String>,
+}
+
+/// The fields of a label to change; a field left out is left alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditLabel {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// One milestone of a repository, numbered in the order it was created.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Milestone {
+    pub id: u64,
+    pub number: u64,
+    pub title: String,
+    pub description: Option<String>,
+    pub state: MilestoneState,
+    pub due: Option<Date>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    /// When it was closed, by the forge's clock: never a date a client gives.
+    pub closed_at: Option<Timestamp>,
+}
+
+/// A milestone to create.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateMilestone {
+    pub title: String,
+    pub description: Option<String>,
+    pub state: MilestoneState,
+    pub due: Option<Date>,
+}
+
+/// The fields of a milestone to change; a field left out is left alone, and `clear_due`
+/// clears its due date.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditMilestone {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<MilestoneState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<Date>,
+    #[serde(default)]
+    pub clear_due: bool,
 }
 
 /// How many reacted with one emoji.
@@ -255,6 +370,11 @@ pub struct CreateIssue {
     pub title: String,
     pub body: Option<String>,
     pub state: IssueState,
+    /// Its labels and milestone, by id.
+    #[serde(default)]
+    pub labels: Vec<u64>,
+    #[serde(default)]
+    pub milestone: Option<u64>,
 }
 
 /// A lock: its reason, which the forge requires, as Forgejo does.
@@ -272,4 +392,10 @@ pub struct EditIssue {
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<IssueState>,
+    /// Its labels, all of them, by id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<u64>>,
+    /// Its milestone by id, `0` for none, as on Forgejo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<u64>,
 }

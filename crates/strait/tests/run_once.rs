@@ -275,6 +275,7 @@ impl World {
                 "locked": false,
                 "active_lock_reason": null,
                 "assignees": [],
+                "labels": [],
                 "milestone": null,
                 "created_at": "2026-12-02T08:00:00Z",
                 "updated_at": updated_at,
@@ -438,7 +439,8 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
                 .to_string()
         })
         .collect();
-    assert_eq!(queries, ["query Probe", "query Sweep"]);
+    // The sweep, then the collection listing of what it swept (GH-15).
+    assert_eq!(queries, ["query Probe", "query Sweep", "query Collections"]);
 
     // The order: create, the marker first of all refs, the settings, then the refs.
     let events = world.events();
@@ -516,8 +518,9 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
         .collect();
     assert_eq!(
         github,
-        ["/api/graphql", "/api/graphql"],
-        "the probe and the sweep, and no Git request without a pushedAt move"
+        ["/api/graphql", "/api/graphql", "/api/graphql"],
+        "the probe, the sweep and the collection listing, and no Git request without a \
+         pushedAt move"
     );
 
     // At the source: a force push, a branch deletion, a tag deletion, a new branch and
@@ -1201,4 +1204,104 @@ async fn run_once_carries_issues_in_order_with_their_edits() {
             .ends_with("&since=2026-12-02T13%3A00%3A00Z"),
         "{listings:?}"
     );
+}
+
+/// Ticket #24 (FJ-A7, GH-A11, part): an issue carrying a label and a milestone shows both
+/// natively on its Forgejo copy, the label written as it is, never `exclusive`, its colour
+/// normalised, and the milestone's due date by the pinned rule; a cleared due date is
+/// written as Forgejo's "no date".
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_carrying_a_label_and_a_milestone_shows_both_natively_on_forgejo() {
+    let world = World::new().await;
+    world.github.labels.lock().unwrap().insert(
+        "acme/widgets".into(),
+        vec![serde_json::json!({
+            "id": 208045947,
+            "node_id": "LA_kwDOAAAQkc8AAAAMZbxPuw",
+            "name": "area/ui",
+            "color": "C5DEF5",
+            "default": false,
+            "description": null,
+            "created_at": "2026-12-01T09:00:00Z",
+            "updated_at": "2026-12-01T09:00:00Z",
+        })],
+    );
+    world.github.milestones.lock().unwrap().insert(
+        "acme/widgets".into(),
+        vec![serde_json::json!({
+            "id": 7001,
+            "node_id": "MI_kwDOAAAQkc4AAAG9",
+            "number": 1,
+            "title": "v1.0",
+            "description": "The first release",
+            "state": "open",
+            "created_at": "2026-12-01T09:00:00Z",
+            "updated_at": "2026-12-01T09:00:00Z",
+            "due_on": "2026-12-24T08:00:00Z",
+            "closed_at": null,
+        })],
+    );
+    world.open_issue(1, "Widgets break", "Steps", "2026-12-02T10:00:00Z");
+    world.edit_issue(1, |issue| {
+        issue["labels"] = world.github.labels.lock().unwrap()["acme/widgets"]
+            .clone()
+            .into();
+        issue["milestone"] = serde_json::json!({ "id": 7001, "number": 1, "title": "v1.0" });
+    });
+
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_no_token_logged(&output);
+    assert_requests_clean(&world);
+
+    // The label and the milestone go before the issue (GIT-28).
+    let creates: Vec<_> = world
+        .forgejo_writes()
+        .into_iter()
+        .filter(|write| write.starts_with("POST /api/v1/repos/replicas/widgets/"))
+        .collect();
+    assert_eq!(
+        creates,
+        [
+            "POST /api/v1/repos/replicas/widgets/labels",
+            "POST /api/v1/repos/replicas/widgets/milestones",
+            "POST /api/v1/repos/replicas/widgets/issues",
+        ]
+    );
+    let label = world.forgejo.labels.lock().unwrap()["replicas/widgets"][0].clone();
+    assert_eq!(label["name"], "area/ui");
+    assert_eq!(label["color"], "#c5def5");
+    assert!(label["exclusive"].is_null(), "{label}");
+    let milestone = world.forgejo.milestones.lock().unwrap()["replicas/widgets"][0].clone();
+    assert_eq!(milestone["title"], "v1.0");
+    // 08:00 UTC is still the 24th: its last second in UTC.
+    assert_eq!(milestone["due_on"], "2026-12-24T23:59:59Z");
+
+    let copy = world.forgejo.issues.lock().unwrap()["replicas/widgets"][0].clone();
+    assert_eq!(copy["labels"][0]["id"], label["id"]);
+    assert_eq!(copy["milestone"]["id"], milestone["id"]);
+    assert!(
+        !copy["body"].as_str().unwrap().contains("Milestone:"),
+        "{copy}"
+    );
+
+    // The due date cleared on GitHub is written as Forgejo's "no date".
+    {
+        let mut milestones = world.github.milestones.lock().unwrap();
+        let milestone = &mut milestones.get_mut("acme/widgets").unwrap()[0];
+        milestone["due_on"] = serde_json::Value::Null;
+        milestone["updated_at"] = "2026-12-03T09:00:00Z".into();
+    }
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
+    world.forgejo.clear();
+    let output = world.run_once().await;
+    assert_success(&output);
+    let edit = world
+        .forgejo
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "PATCH" && request.path.contains("/milestones/"))
+        .expect("the milestone's copy is edited");
+    let option: serde_json::Value = serde_json::from_slice(&edit.body).unwrap();
+    assert_eq!(option["due_on"], "9999-12-31T23:59:59Z");
 }

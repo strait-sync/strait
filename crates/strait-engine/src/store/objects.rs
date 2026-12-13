@@ -17,8 +17,9 @@ use super::{DestinationId, Result};
 pub(crate) struct ObjectRecord<'a> {
     pub(crate) origin: &'a Origin,
     pub(crate) repository: &'a Origin,
-    /// An issue's number; for a comment, its issue's, which a read of it needs (ST-6).
-    pub(crate) number: u64,
+    /// An issue's or a milestone's number; for a comment, its issue's, which a read of it
+    /// needs (ST-6). A label has none.
+    pub(crate) number: Option<u64>,
     /// For a comment, the issue it is on.
     pub(crate) parent: Option<&'a Origin>,
     /// For a comment, when the source created it: an issue's comments queue in that order.
@@ -35,7 +36,8 @@ pub(crate) struct ObjectRecord<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Queued {
     pub(crate) origin: Origin,
-    pub(crate) number: u64,
+    /// As recorded: none for a label.
+    pub(crate) number: Option<u64>,
     /// For a comment, the key of the issue it is on, on the same instance.
     pub(crate) parent: Option<String>,
     pub(crate) fingerprint: String,
@@ -78,6 +80,16 @@ pub(crate) trait ObjectStore {
         cursor: &Cursor,
     ) -> Result<()>;
 
+    /// When a cadence last ran for a scope of a source instance (ENG-10).
+    fn cadence(&self, instance: &str, scope: &str, cadence: &str) -> Result<Option<Timestamp>>;
+    fn set_cadence(
+        &mut self,
+        instance: &str,
+        scope: &str,
+        cadence: &str,
+        at: Timestamp,
+    ) -> Result<()>;
+
     /// How many objects of each kind the state holds per repository of a source instance:
     /// what `detect` compares the source's counts with (ENG-16).
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>>;
@@ -90,7 +102,7 @@ pub(crate) trait ObjectStore {
     /// behind or unfinished, by number, then by when the source created them, then in the
     /// order they were first recorded: a comment's number is its issue's, so an issue's
     /// comments queue in the order the source created them, whatever pass recorded each
-    /// (ENG-22, ENG-83).
+    /// (ENG-22, ENG-83). Labels, which have no number, queue in the order first recorded.
     fn queue(
         &self,
         repository: &Origin,

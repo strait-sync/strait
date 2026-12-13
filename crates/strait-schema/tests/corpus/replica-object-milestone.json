@@ -1,0 +1,15 @@
+{
+  "type": "ReplicaObject",
+  "about": "a milestone to write",
+  "value": {
+    "tag": "milestone",
+    "data": {
+      "title": "v1.0",
+      "description": "D",
+      "state": "closed",
+      "due": "2026-12-24"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

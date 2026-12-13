@@ -148,6 +148,28 @@
             { "type": "array", "items": { "$ref": "protocol.json#/$defs/Readable" } },
             { "type": "null" }
           ]
+        },
+        "degraded": {
+          "description": "On a destination, the fields of each object kind it can't hold exactly on this instance, whatever their value, by their names in the model: a capability's loss, which the engine records once per capability scope, never per object (ADR 0014, FJ-33).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/KindFields" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "KindFields": {
+      "description": "Some fields of one object kind, by their names in the model.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "fields": {
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
         }
       }
     },
@@ -195,6 +217,10 @@
             { "type": "array", "items": { "$ref": "protocol.json#/$defs/KnownCount" } },
             { "type": "null" }
           ]
+        },
+        "collections_due": {
+          "description": "Whether the collection-listing cadence is due this cycle: collections are listed past their first 100 items (ENG-10, GH-15). Absent is false.",
+          "type": "boolean"
         }
       }
     },
@@ -486,6 +512,52 @@
         "lock_reason": {
           "description": "The reason a lock gives where the destination takes one, a value of the canonical model the destination connector puts in its forge's words: with the lock protection off, the source's reason. None gives the fixed signposting text: under the protection, and for a source locked with no reason. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).",
           "anyOf": [{ "$ref": "model.json#/$defs/LockReason" }, { "type": "null" }]
+        },
+        "labels": {
+          "description": "The keys of the label copies it carries natively, in the replica, sorted: a label with no copy there is left out, and the issue is written without it (FJ-23, ADR 0015).",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
+        },
+        "milestone": {
+          "description": "The key of the milestone copy it belongs to natively; absent when it has none, or its milestone has no copy there (FJ-23, ENG-48).",
+          "type": "string"
+        }
+      }
+    },
+    "ReplicaLabel": {
+      "description": "A label as the engine writes it to one destination: its fields native (FJ-32).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "color", "description"],
+      "properties": {
+        "name": { "type": "string" },
+        "color": {
+          "description": "As `#rrggbb`, in lowercase.",
+          "type": "string"
+        },
+        "description": {
+          "description": "Empty when the label has none.",
+          "type": "string"
+        }
+      }
+    },
+    "ReplicaMilestone": {
+      "description": "A milestone as the engine writes it to one destination: its fields native (FJ-33).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "description", "state"],
+      "properties": {
+        "title": { "type": "string" },
+        "description": {
+          "description": "Empty when the milestone has none.",
+          "type": "string"
+        },
+        "state": { "$ref": "model.json#/$defs/MilestoneState" },
+        "due": {
+          "description": "Absent when the milestone has no due date: a destination connector writes a cleared date in its forge's words, and reads them back as absent (FJ-33).",
+          "$ref": "model.json#/$defs/CivilDate"
         }
       }
     },
@@ -535,6 +607,24 @@
           "properties": {
             "tag": { "const": "comment" },
             "data": { "$ref": "protocol.json#/$defs/ReplicaComment" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "label" },
+            "data": { "$ref": "protocol.json#/$defs/ReplicaLabel" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "milestone" },
+            "data": { "$ref": "protocol.json#/$defs/ReplicaMilestone" }
           }
         }
       ]

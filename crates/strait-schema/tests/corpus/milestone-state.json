@@ -1,0 +1,7 @@
+{
+  "type": "MilestoneState",
+  "about": "a milestone's state",
+  "value": "closed",
+  "validator": "accept",
+  "serde": "accept"
+}

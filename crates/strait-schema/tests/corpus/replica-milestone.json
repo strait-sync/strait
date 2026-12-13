@@ -1,0 +1,11 @@
+{
+  "type": "ReplicaMilestone",
+  "about": "a milestone to write, its due date cleared",
+  "value": {
+    "title": "v1.0",
+    "description": "",
+    "state": "open"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

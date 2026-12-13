@@ -5,7 +5,7 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 8] = [V1, V2, V3, V4, V5, V6, V7, V8];
+pub(super) const MIGRATIONS: [&str; 9] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 pub(super) const V1: &str = "
 CREATE TABLE config_instances (
@@ -224,6 +224,18 @@ pub(super) const V8: &str = "
 ALTER TABLE objects ADD COLUMN parent TEXT;
 ALTER TABLE objects ADD COLUMN created_at INTEGER;
 CREATE INDEX objects_parent ON objects (instance, kind, parent);
+";
+
+/// Version 9: when each cadence last ran per (source instance, scope), such as the
+/// collection listing past the first 100 items (ENG-10).
+pub(super) const V9: &str = "
+CREATE TABLE cadences (
+    instance TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    cadence TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (instance, scope, cadence)
+);
 ";
 
 #[cfg(test)]

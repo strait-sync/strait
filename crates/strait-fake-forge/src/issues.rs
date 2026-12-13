@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Issues: read from the fake forge as a source, and written to it as a destination: the
-//! fields in the item's mask and nothing else, the lock a call of its own, as on Forgejo.
+//! fields in the item's mask and nothing else, the lock a call of its own, as on Forgejo,
+//! and its labels and milestone by their copies' ids.
 
 use http::Method;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{
-    Actor, ActorKind, Dialect, Issue, IssueState, LockReason, Markdown, ObjectKind, Origin,
-    Snapshot,
+    Actor, ActorKind, Dialect, Issue, IssueState, LockReason, Markdown, MilestoneReference,
+    ObjectKind, Origin, Snapshot,
 };
 use strait_sdk::protocol::{
     CopyKey, Cursor, CursorNow, IncompleteObject, LOCK_SIGNPOST, List, Listed, Outcome, Read,
@@ -42,6 +43,15 @@ impl FakeForge {
                 issue.state
             } else {
                 IssueState::Open
+            },
+            labels: if mask.has("labels") {
+                ids(&issue.labels)?
+            } else {
+                Vec::new()
+            },
+            milestone: match &issue.milestone {
+                Some(milestone) if mask.has("milestone") => Some(id(milestone)?),
+                _ => None,
             },
         };
         let url = self.issues_url(&replica.path, None);
@@ -84,6 +94,15 @@ impl FakeForge {
             title: mask.has("title").then(|| issue.title.clone()),
             body: mask.has("body").then(|| issue.body.clone()),
             state: mask.has("state").then_some(issue.state),
+            labels: match mask.has("labels") {
+                true => Some(ids(&issue.labels)?),
+                false => None,
+            },
+            milestone: match (&issue.milestone, mask.has("milestone")) {
+                (Some(milestone), true) => Some(id(milestone)?),
+                (None, true) => Some(0),
+                (_, false) => None,
+            },
         };
         let url = self.issues_url(&replica.path, Some(number));
         let edited: api::Issue = self.call(Method::PATCH, url, Some(&edit)).await?;
@@ -362,7 +381,26 @@ impl FakeForge {
                 .filter(|_| issue.locked)
                 .and_then(lock_reason),
             assignees: Vec::new(),
-            milestone: None,
+            labels: issue
+                .labels
+                .iter()
+                .map(|id| Origin {
+                    instance: self.instance.clone(),
+                    kind: ObjectKind::Label,
+                    key: id.to_string(),
+                })
+                .collect(),
+            milestone: issue
+                .milestone
+                .zip(issue.milestone_title)
+                .map(|(id, title)| MilestoneReference {
+                    origin: Origin {
+                        instance: self.instance.clone(),
+                        kind: ObjectKind::Milestone,
+                        key: id.to_string(),
+                    },
+                    title,
+                }),
             issue_type: None,
             reactions: crate::comments::reactions(issue.reactions),
         })
@@ -373,13 +411,28 @@ impl FakeForge {
 /// it: its lock reason left out, as on Forgejo, which never shows it but in a timeline
 /// comment.
 fn stored_issue(stored: api::Issue) -> ReplicaIssue {
+    let mut labels: Vec<String> = stored.labels.iter().map(u64::to_string).collect();
+    labels.sort();
     ReplicaIssue {
+        labels,
+        milestone: stored.milestone.map(|id| id.to_string()),
         title: stored.title,
         body: stored.body.unwrap_or_default(),
         state: stored.state,
         locked: stored.locked,
         lock_reason: None,
     }
+}
+
+/// A copy's key as the forge's id.
+pub(crate) fn id(key: &str) -> Result<u64, Outcome> {
+    key.parse().map_err(|_| Outcome::ProtocolError {
+        detail: "a copy key that isn't the forge's id".into(),
+    })
+}
+
+fn ids(keys: &[String]) -> Result<Vec<u64>, Outcome> {
+    keys.iter().map(|key| id(key)).collect()
 }
 
 /// The forge's words for each of the model's lock reasons, which are GitHub's.

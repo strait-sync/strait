@@ -474,7 +474,7 @@
     },
     "Issue": {
       "additionalProperties": false,
-      "description": "A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, due and start dates and `confidential` come with later model versions.",
+      "description": "A source issue as a canonical snapshot (ADR 0004, GH-30). Due and start dates and `confidential` come with later model versions.",
       "properties": {
         "assignees": {
           "anyOf": [
@@ -512,6 +512,20 @@
         "issue_type": {
           "description": "The issue's type, by name: types are defined per organization (ADR 0004).",
           "type": "string"
+        },
+        "labels": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Origin"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The labels it carries, by origin, in the source's order: a label's own fields are its object's, so editing one never changes the issues carrying it (ADR 0004)."
         },
         "lock_reason": {
           "$ref": "#/$defs/LockReason"
@@ -579,10 +593,40 @@
       ],
       "type": "string"
     },
+    "KindFields": {
+      "additionalProperties": false,
+      "description": "Some fields of one object kind, by their names in the model.",
+      "properties": {
+        "fields": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "Known": {
       "additionalProperties": false,
       "description": "What the engine knows of a source namespace, passed into `detect`, since a connector never reads the sync state (ENG-16).",
       "properties": {
+        "collections_due": {
+          "description": "Whether the collection-listing cadence is due this cycle: collections are listed past their first 100 items (ENG-10, GH-15). Absent is false.",
+          "type": "boolean"
+        },
         "counts": {
           "anyOf": [
             {
@@ -620,6 +664,37 @@
         "repository",
         "kind",
         "count"
+      ],
+      "type": "object"
+    },
+    "Label": {
+      "additionalProperties": false,
+      "description": "A source label as a canonical snapshot (ADR 0004, GH-34). `archived` and `exclusive` come with a later model version: GitHub never sets them.",
+      "properties": {
+        "color": {
+          "description": "Normalised to `#rrggbb`, in lowercase, by the source connector (ADR 0004, GH-34).",
+          "type": "string"
+        },
+        "description": {
+          "description": "Absent when the label has none.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "repository": {
+          "$ref": "#/$defs/Origin",
+          "description": "The origin of the repository the label belongs to: its scope, never part of its key."
+        }
+      },
+      "required": [
+        "origin",
+        "repository",
+        "name",
+        "color"
       ],
       "type": "object"
     },
@@ -771,6 +846,58 @@
       ],
       "type": "object"
     },
+    "Milestone": {
+      "additionalProperties": false,
+      "description": "A source milestone as a canonical snapshot (ADR 0004, GH-34). `start` comes with a later model version: GitHub never sets it.",
+      "properties": {
+        "closed_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was closed; absent while it is open."
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "description": {
+          "description": "Absent when the milestone has none.",
+          "type": "string"
+        },
+        "due": {
+          "$ref": "#/$defs/CivilDate",
+          "description": "The due date, a civil date: a source that keeps a timestamp converts it by a rule its connector pins (ADR 0004, GH-34). Absent when it has none."
+        },
+        "number": {
+          "description": "The milestone's number in its repository, an ordinary field (ADR 0004).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "repository": {
+          "$ref": "#/$defs/Origin",
+          "description": "The origin of the repository the milestone belongs to: its scope, never part of its key."
+        },
+        "state": {
+          "$ref": "#/$defs/MilestoneState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "origin",
+        "repository",
+        "number",
+        "title",
+        "state",
+        "created_at",
+        "updated_at"
+      ],
+      "type": "object"
+    },
     "MilestoneReference": {
       "additionalProperties": false,
       "description": "The milestone an issue belongs to: its origin, and its title, which a destination with no copy of it renders (ENG-48).",
@@ -787,6 +914,14 @@
         "title"
       ],
       "type": "object"
+    },
+    "MilestoneState": {
+      "description": "Whether a milestone is open.",
+      "enum": [
+        "open",
+        "closed"
+      ],
+      "type": "string"
     },
     "Namespace": {
       "additionalProperties": false,
@@ -827,7 +962,8 @@
         "repository",
         "issue",
         "milestone",
-        "comment"
+        "comment",
+        "label"
       ],
       "type": "string"
     },
@@ -1221,6 +1357,20 @@
         "account": {
           "$ref": "#/$defs/Account"
         },
+        "degraded": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/KindFields"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "On a destination, the fields of each object kind it can't hold exactly on this instance, whatever their value, by their names in the model: a capability's loss, which the engine records once per capability scope, never per object (ADR 0014, FJ-33)."
+        },
         "namespace": {
           "$ref": "#/$defs/ProbedNamespace",
           "description": "The namespace that answers to the configured login, of either kind; absent when none does."
@@ -1503,6 +1653,20 @@
         "body": {
           "type": "string"
         },
+        "labels": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The keys of the label copies it carries natively, in the replica, sorted: a label with no copy there is left out, and the issue is written without it (FJ-23, ADR 0015)."
+        },
         "lock_reason": {
           "anyOf": [
             {
@@ -1517,6 +1681,10 @@
         "locked": {
           "description": "Whether the copy is locked: always under the destination's lock protection, as the source is with it off (ENG-68, FJ-22).",
           "type": "boolean"
+        },
+        "milestone": {
+          "description": "The key of the milestone copy it belongs to natively; absent when it has none, or its milestone has no copy there (FJ-23, ENG-48).",
+          "type": "string"
         },
         "state": {
           "$ref": "#/$defs/IssueState"
@@ -1547,6 +1715,55 @@
       "required": [
         "key",
         "path"
+      ],
+      "type": "object"
+    },
+    "ReplicaLabel": {
+      "additionalProperties": false,
+      "description": "A label as the engine writes it to one destination: its fields native (FJ-32).",
+      "properties": {
+        "color": {
+          "description": "As `#rrggbb`, in lowercase.",
+          "type": "string"
+        },
+        "description": {
+          "description": "Empty when the label has none.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "description"
+      ],
+      "type": "object"
+    },
+    "ReplicaMilestone": {
+      "additionalProperties": false,
+      "description": "A milestone as the engine writes it to one destination: its fields native (FJ-33).",
+      "properties": {
+        "description": {
+          "description": "Empty when the milestone has none.",
+          "type": "string"
+        },
+        "due": {
+          "$ref": "#/$defs/CivilDate",
+          "description": "Absent when the milestone has no due date: a destination connector writes a cleared date in its forge's words, and reads them back as absent (FJ-33)."
+        },
+        "state": {
+          "$ref": "#/$defs/MilestoneState"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "state"
       ],
       "type": "object"
     },
@@ -1609,6 +1826,38 @@
             },
             "tag": {
               "const": "comment"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ReplicaLabel"
+            },
+            "tag": {
+              "const": "label"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ReplicaMilestone"
+            },
+            "tag": {
+              "const": "milestone"
             }
           },
           "required": [
@@ -1821,6 +2070,38 @@
             },
             "tag": {
               "const": "comment"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Label"
+            },
+            "tag": {
+              "const": "label"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Milestone"
+            },
+            "tag": {
+              "const": "milestone"
             }
           },
           "required": [

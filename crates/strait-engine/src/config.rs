@@ -32,6 +32,14 @@ const GITHUB: &str = "github";
 pub struct Config {
     /// Where the bare caches live, `<data dir>/git` by default (GIT-4).
     pub git_cache_dir: Option<PathBuf>,
+    /// How often collections are listed past their first 100 items, `1h` by default
+    /// (ENG-10, CLI-5). See [`Config::collection_listing_interval`].
+    #[serde(
+        default,
+        rename = "collection_listing_interval",
+        deserialize_with = "some_duration"
+    )]
+    pub collection_listing: Option<SignedDuration>,
     #[serde(default)]
     pub instances: BTreeMap<String, Instance>,
     #[serde(default)]
@@ -95,6 +103,18 @@ pub struct BackoffKeys {
     pub initial: Option<SignedDuration>,
     #[serde(default, deserialize_with = "some_duration")]
     pub max: Option<SignedDuration>,
+}
+
+impl Config {
+    /// The collection-listing cadence's default (ENG-10).
+    pub const COLLECTION_LISTING_INTERVAL: SignedDuration = SignedDuration::from_hours(1);
+
+    /// How often collections are listed past their first 100 items: labels and releases
+    /// beyond them are read only then (ENG-10, GH-15).
+    pub fn collection_listing_interval(&self) -> SignedDuration {
+        self.collection_listing
+            .unwrap_or(Config::COLLECTION_LISTING_INTERVAL)
+    }
 }
 
 fn reserve<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Reserve, D::Error> {

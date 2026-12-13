@@ -30,7 +30,15 @@ pub(crate) struct Marks {
     /// counts a complete read explained, such as one an issue deletion lowered.
     #[serde(default)]
     issue_counts: BTreeMap<u64, u64>,
+    /// Each repository's label and milestone count, and the newest update to one.
+    #[serde(default)]
+    labels: BTreeMap<u64, Collection>,
+    #[serde(default)]
+    milestones: BTreeMap<u64, Collection>,
 }
+
+/// A collection's count and the newest update to one of its items, as `detect` read them.
+pub(crate) type Collection = (u64, Option<Timestamp>);
 
 impl Default for Marks {
     fn default() -> Self {
@@ -40,6 +48,8 @@ impl Default for Marks {
             pushed_at: BTreeMap::new(),
             issues: BTreeMap::new(),
             issue_counts: BTreeMap::new(),
+            labels: BTreeMap::new(),
+            milestones: BTreeMap::new(),
         }
     }
 }
@@ -78,6 +88,38 @@ impl Marks {
             self.issues.get(&id) < Some(&updated_at)
                 || self.window_start.is_some_and(|start| updated_at >= start)
         })
+    }
+
+    /// Whether a repository's labels may have changed since these marks: their count or
+    /// newest update differs, or that update came at or after the time they were read. A
+    /// repository these marks don't know, with labels, has.
+    pub(crate) fn labels_moved(&self, id: u64, now: Collection) -> bool {
+        self.collection_moved(self.labels.get(&id), now)
+    }
+
+    /// The same for milestones.
+    pub(crate) fn milestones_moved(&self, id: u64, now: Collection) -> bool {
+        self.collection_moved(self.milestones.get(&id), now)
+    }
+
+    fn collection_moved(&self, previous: Option<&Collection>, now: Collection) -> bool {
+        let recent = now
+            .1
+            .is_some_and(|at| self.window_start.is_some_and(|start| at >= start));
+        match previous {
+            Some(previous) => *previous != now || recent,
+            None => now.0 > 0,
+        }
+    }
+
+    pub(crate) fn record_collections(
+        &mut self,
+        id: u64,
+        labels: Collection,
+        milestones: Collection,
+    ) {
+        self.labels.insert(id, labels);
+        self.milestones.insert(id, milestones);
     }
 
     /// The issue count a complete read explained, if these marks know the repository.

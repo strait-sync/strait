@@ -448,6 +448,7 @@ fn known_issues(world: &World, count: u64) -> Known {
             kind: ObjectKind::Issue,
             count,
         }],
+        collections_due: None,
     }
 }
 
@@ -528,7 +529,7 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
         .iter()
         .filter_map(|snapshot| match snapshot {
             strait_sdk::model::Snapshot::Issue(issue) => Some(issue.title.as_str()),
-            strait_sdk::model::Snapshot::Comment(_) => None,
+            _ => None,
         })
         .collect();
     assert_eq!(titles, ["One", "Two"]);
@@ -605,6 +606,8 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
         path: widgets_path(),
     };
     let issue = |title: &str, state| strait_sdk::protocol::ReplicaIssue {
+        labels: Vec::new(),
+        milestone: None,
         title: title.into(),
         body: "body".into(),
         state,
@@ -680,6 +683,8 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
         path: widgets_path(),
     };
     let issue = |reason| strait_sdk::protocol::ReplicaIssue {
+        labels: Vec::new(),
+        milestone: None,
         title: "One".into(),
         body: "body".into(),
         state: strait_sdk::model::IssueState::Open,
@@ -729,6 +734,8 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
 
     // Unlocked when the item says so; left locked when its mask leaves the lock alone.
     let unlocked = strait_sdk::protocol::ReplicaIssue {
+        labels: Vec::new(),
+        milestone: None,
         locked: false,
         lock_reason: None,
         ..issue(None)
@@ -785,6 +792,8 @@ async fn a_lock_call_that_fails_leaves_the_created_issue_unfinished() {
             copy: None,
             parent: None,
             object: ReplicaObject::Issue(strait_sdk::protocol::ReplicaIssue {
+                labels: Vec::new(),
+                milestone: None,
                 title: "One".into(),
                 body: String::new(),
                 state: strait_sdk::model::IssueState::Open,
@@ -816,7 +825,15 @@ async fn the_probe_declares_the_issue_and_comment_fields_the_forge_serves() {
     };
     let fields = readable().await;
     let kinds: Vec<_> = fields.iter().map(|readable| readable.kind).collect();
-    assert_eq!(kinds, [ObjectKind::Issue, ObjectKind::Comment]);
+    assert_eq!(
+        kinds,
+        [
+            ObjectKind::Issue,
+            ObjectKind::Comment,
+            ObjectKind::Label,
+            ObjectKind::Milestone
+        ]
+    );
     assert!(fields[0].fields.iter().any(|field| field == "locked"));
     assert!(fields[0].fields.iter().any(|field| field == "reactions"));
     assert!(fields[1].fields.iter().any(|field| field == "minimized"));
@@ -934,6 +951,8 @@ async fn a_refused_create_is_a_validation_outcome() {
         copy: None,
         parent: None,
         object: ReplicaObject::Issue(strait_sdk::protocol::ReplicaIssue {
+            labels: Vec::new(),
+            milestone: None,
             title: "One".into(),
             body: String::new(),
             state: strait_sdk::model::IssueState::Open,
@@ -1024,6 +1043,7 @@ async fn an_issues_comments_follow_it_in_a_listing_and_read_alone() {
         .map(|snapshot| match snapshot {
             strait_sdk::model::Snapshot::Issue(issue) => issue.title.clone(),
             strait_sdk::model::Snapshot::Comment(comment) => comment.origin.key.clone(),
+            other => panic!("an issue listing answered {other:?}"),
         })
         .collect();
     assert_eq!(
@@ -1099,6 +1119,8 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             .read_copy(read(ObjectKind::Issue, Some(issue_copy.clone())))
             .await,
         Ok(ReplicaObject::Issue(ReplicaIssue {
+            labels: Vec::new(),
+            milestone: None,
             title: "Native".into(),
             body: "by hand".into(),
             state: IssueState::Open,

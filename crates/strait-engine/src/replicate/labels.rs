@@ -1,0 +1,235 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Labels: listed whole when detection flags them, and reported by issue reads too (GH-15,
+//! GH-20), recorded by their source fingerprint, and written to each replica before its
+//! issues, which carry them natively once their copies exist (SCOPE-16, GIT-28, FJ-32).
+//!
+//! A label has no number and no read of its own: one queued that this pass didn't read is
+//! looked for in a listing of its repository's labels. Deletions are #39's: a label the
+//! source no longer lists leaves the queue and keeps its copy.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use strait_sdk::fingerprint;
+use strait_sdk::model::{Label, ObjectKind, Snapshot};
+use strait_sdk::protocol::{List, Outcome, ReplicaLabel, ReplicaObject, Swept};
+
+use super::copies::{CopyWrite, Fetched, Wrote};
+use super::{Connected, Destination, Run, mask, outcome_error, path_of};
+use crate::render::RENDERING_VERSION;
+use crate::store::{ObjectRecord, ObjectStore, RepositoryStore};
+use crate::{ConnectorOperation, Error};
+
+/// The fields of a replica label, each with the source field it is written from.
+const LABEL_FIELDS: [(&str, &str); 3] = [
+    ("name", "name"),
+    ("color", "color"),
+    ("description", "description"),
+];
+
+/// The labels a pass read from its source, by key, and the repositories whose labels it
+/// listed whole; with the label fields the source's probe declared readable.
+pub(super) struct LabelsRead {
+    labels: BTreeMap<String, Label>,
+    listed: BTreeSet<String>,
+    readable: BTreeSet<String>,
+}
+
+impl LabelsRead {
+    pub(super) fn new(readable: BTreeSet<String>) -> Self {
+        LabelsRead {
+            labels: BTreeMap::new(),
+            listed: BTreeSet::new(),
+            readable,
+        }
+    }
+}
+
+impl Run<'_> {
+    /// Lists one repository's labels into `read`, recording each whose source fingerprint
+    /// changed. Returns whether every one was recorded: the detection cursor advances only
+    /// then (ENG-19).
+    pub(super) async fn read_labels(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+        read: &mut LabelsRead,
+    ) -> bool {
+        match self.list_labels(source, swept, read).await {
+            Ok(complete) => complete,
+            Err(error) => {
+                tracing::warn!(
+                    repository = %swept.repository.origin.key,
+                    "the repository's labels weren't read: {error}"
+                );
+                self.report.failures += 1;
+                false
+            }
+        }
+    }
+
+    async fn list_labels(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+        read: &mut LabelsRead,
+    ) -> Result<bool, Error> {
+        let repository = &swept.repository.origin;
+        let listed = source
+            .connector
+            .list(List {
+                kind: ObjectKind::Label,
+                repository: repository.clone(),
+                path: path_of(&swept.repository),
+                cursor: None,
+            })
+            .await;
+        let listed = self
+            .settle(source, listed)?
+            .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
+        read.listed.insert(repository.key.clone());
+        for snapshot in listed.snapshots {
+            match snapshot {
+                Snapshot::Label(label) if label.repository == *repository => {
+                    self.read_label(label, read)?;
+                }
+                _ => {
+                    return Err(outcome_error(
+                        ConnectorOperation::List,
+                        Outcome::ProtocolError {
+                            detail: "a label listing answered another object".into(),
+                        },
+                    ));
+                }
+            }
+        }
+        for incomplete in &listed.incomplete {
+            tracing::warn!(
+                label = %incomplete.origin.key,
+                fields = %incomplete.fields.join(", "),
+                "a label the source couldn't read whole isn't synced: {}",
+                incomplete.reason
+            );
+        }
+        Ok(listed.incomplete.is_empty())
+    }
+
+    /// Records a label read in this pass, from a listing of labels or of issues (GH-20).
+    pub(super) fn read_label(&mut self, label: Label, read: &mut LabelsRead) -> Result<(), Error> {
+        self.record_label(&label)?;
+        read.labels.insert(label.origin.key.clone(), label);
+        Ok(())
+    }
+
+    /// Records a label as read, if its source fingerprint changed (ENG-17, ST-6).
+    fn record_label(&mut self, label: &Label) -> Result<String, Error> {
+        let fingerprint = fingerprint::of(&Snapshot::Label(label.clone()));
+        if self.store.fingerprint(&label.origin)?.as_deref() == Some(fingerprint.as_str()) {
+            return Ok(fingerprint);
+        }
+        let record = ObjectRecord {
+            origin: &label.origin,
+            repository: &label.repository,
+            number: None,
+            parent: None,
+            created_at: None,
+            fingerprint: &fingerprint,
+            actors: Vec::new(),
+        };
+        self.store.record_object(&record, self.clock.now())?;
+        self.report.labels_read += 1;
+        Ok(fingerprint)
+    }
+
+    /// Brings a replica's labels on one destination up to date: each whose copy is missing
+    /// or behind, written with its fields native and recorded from the write's re-read
+    /// (FJ-32, FJ-35). Only once the replica exists. Returns whether every label's copy is
+    /// up to date: provisioning completes only then (GIT-28).
+    pub(super) async fn drain_labels(
+        &mut self,
+        source: &Connected,
+        destination: &Destination,
+        swept: &Swept,
+        read: &mut LabelsRead,
+    ) -> Result<bool, Error> {
+        let repository = &swept.repository.origin;
+        let Some(replica) = self
+            .store
+            .replica(repository, &destination.id)?
+            .filter(|replica| replica.authority.writes())
+        else {
+            return Ok(false);
+        };
+        let queue = self.store.queue(
+            repository,
+            ObjectKind::Label,
+            &destination.id,
+            RENDERING_VERSION,
+        )?;
+        let mask = mask(&LABEL_FIELDS, &read.readable);
+        let (mut complete, mut relisted) = (true, false);
+        for queued in queue {
+            if !read.labels.contains_key(&queued.origin.key)
+                && !read.listed.contains(&repository.key)
+                && !relisted
+            {
+                // Not read this pass: its repository's labels are listed, once.
+                relisted = true;
+                complete &= self.read_labels(source, swept, read).await;
+            }
+            let fetched = match read.labels.get(&queued.origin.key) {
+                Some(label) => Fetched::Found(label.clone()),
+                None if read.listed.contains(&repository.key) => Fetched::Gone,
+                None => Fetched::Unread,
+            };
+            let label = match fetched {
+                Fetched::Found(label) => label,
+                Fetched::Gone => {
+                    // Off the queue; a copy stays until deletions are confirmed (#39).
+                    self.store.forget(&queued.origin)?;
+                    continue;
+                }
+                Fetched::Unread => {
+                    complete = false;
+                    continue;
+                }
+            };
+            let source_fingerprint = self.record_label(&label)?;
+            let object = ReplicaLabel {
+                name: label.name.clone(),
+                color: label.color.clone(),
+                description: label.description.clone().unwrap_or_default(),
+            };
+            let wrote = self
+                .write_copy(
+                    destination,
+                    CopyWrite {
+                        origin: &label.origin,
+                        repository,
+                        replica: &replica,
+                        number: None,
+                        copy: queued.copy.as_ref(),
+                        parent: None,
+                        rendered: &object,
+                        object: ReplicaObject::Label,
+                        mask: &mask,
+                        source_fingerprint: &source_fingerprint,
+                        degraded: Vec::new(),
+                    },
+                )
+                .await?;
+            match wrote {
+                Wrote::Unchanged => {}
+                Wrote::Written { created } => self.report.count_written(ObjectKind::Label, created),
+                Wrote::Unfinished { created } => {
+                    self.report.count_written(ObjectKind::Label, created);
+                    complete = false;
+                }
+                Wrote::Failed => complete = false,
+                Wrote::ReplicaLost => return Ok(false),
+            }
+        }
+        Ok(complete)
+    }
+}

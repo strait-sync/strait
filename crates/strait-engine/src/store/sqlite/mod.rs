@@ -128,7 +128,7 @@ mod fixtures {
                 &ObjectRecord {
                     origin: &origin,
                     repository: &repository,
-                    number,
+                    number: Some(number),
                     parent: None,
                     created_at: None,
                     fingerprint,

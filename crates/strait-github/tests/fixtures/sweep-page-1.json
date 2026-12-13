@@ -8,6 +8,7 @@
         "nodes": [
           {
             "databaseId": 4242,
+            "id": "R_kgDO4242",
             "name": "widgets",
             "owner": { "login": "acme", "id": "O_kgDOAAAD6Q" },
             "isArchived": false,

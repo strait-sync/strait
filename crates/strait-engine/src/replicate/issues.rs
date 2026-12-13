@@ -4,7 +4,8 @@
 //! Issues: read from a source by delta, recorded by their source fingerprint, and rendered
 //! and written to each replica in source-number order (ENG-17, ENG-22, FJ-20), locked as
 //! the destination's protection says, each write setting the fields of its mask alone
-//! (ENG-26, ENG-68).
+//! (ENG-26, ENG-68). An issue carries its labels and milestone natively where their copies
+//! exist (FJ-23); a milestone with no copy is rendered on the fields line (ENG-48).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,17 +17,20 @@ use strait_sdk::protocol::{
 };
 
 use super::copies::{CopyWrite, Fetched, Wrote};
+use super::labels::LabelsRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, RENDERING_VERSION};
 use crate::store::{ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
-const ISSUE_FIELDS: [(&str, &str); 4] = [
+const ISSUE_FIELDS: [(&str, &str); 6] = [
     ("title", "title"),
     ("body", "body"),
     ("state", "state"),
     ("locked", "locked"),
+    ("labels", "labels"),
+    ("milestone", "milestone"),
 ];
 
 /// The issues and comments a pass read from its source, by key, and the repositories with
@@ -56,16 +60,18 @@ impl IssuesRead {
 }
 
 impl Run<'_> {
-    /// Reads one repository's changed issues into `read`. Returns whether every one was
-    /// recorded: the detection cursor advances only then (ENG-19).
+    /// Reads one repository's changed issues into `read`, and the labels they carry into
+    /// `labels` (GH-20). Returns whether every one was recorded: the detection cursor
+    /// advances only then (ENG-19).
     pub(super) async fn read_issues(
         &mut self,
         source: &Connected,
         swept: &Swept,
         read: &mut IssuesRead,
+        labels: &mut LabelsRead,
     ) -> bool {
         let repository = &swept.repository.origin.key;
-        match self.list_issues(source, swept).await {
+        match self.list_issues(source, swept, labels).await {
             Ok((issues, comments, complete)) => {
                 if !complete {
                     read.held.insert(repository.clone());
@@ -100,6 +106,7 @@ impl Run<'_> {
         &mut self,
         source: &Connected,
         swept: &Swept,
+        labels: &mut LabelsRead,
     ) -> Result<(BTreeMap<String, Issue>, BTreeMap<String, Comment>, bool), Error> {
         let repository = &swept.repository.origin;
         let cursor = self
@@ -124,10 +131,12 @@ impl Run<'_> {
         let (mut issues, mut listed_comments) = (BTreeMap::new(), Vec::new());
         for snapshot in listed.snapshots {
             let scope = match &snapshot {
-                Snapshot::Issue(issue) => &issue.repository,
-                Snapshot::Comment(comment) => &comment.repository,
+                Snapshot::Issue(issue) => Some(&issue.repository),
+                Snapshot::Comment(comment) => Some(&comment.repository),
+                Snapshot::Label(label) => Some(&label.repository),
+                _ => None,
             };
-            if scope != repository {
+            if scope != Some(repository) {
                 return Err(outcome_error(
                     ConnectorOperation::List,
                     Outcome::ProtocolError {
@@ -141,6 +150,8 @@ impl Run<'_> {
                     issues.insert(issue.origin.key.clone(), issue);
                 }
                 Snapshot::Comment(comment) => listed_comments.push(comment),
+                Snapshot::Label(label) => self.read_label(label, labels)?,
+                _ => {}
             }
         }
         // A comment is recorded with its issue's number, from the same listing, in the
@@ -214,7 +225,7 @@ impl Run<'_> {
         let record = ObjectRecord {
             origin: &issue.origin,
             repository: &issue.repository,
-            number: issue.number,
+            number: Some(issue.number),
             parent: None,
             created_at: None,
             fingerprint: &fingerprint,
@@ -343,7 +354,7 @@ impl Run<'_> {
                     origin: &queued.origin,
                     repository,
                     replica,
-                    number: Some(queued.number),
+                    number: queued.number,
                     copy: None,
                     parent: None,
                     rendered: &stub,
@@ -386,16 +397,16 @@ impl Run<'_> {
                 origin: queued.origin.clone(),
                 repository: Some(swept.repository.origin.clone()),
                 path: path_of(&swept.repository),
-                number: Some(queued.number),
+                number: queued.number,
                 parent: None,
             })
             .await;
         match self.settle(source, read)? {
             Ok(Snapshot::Issue(issue)) => Ok(Fetched::Found(issue)),
-            Ok(Snapshot::Comment(_)) => Err(outcome_error(
+            Ok(_) => Err(outcome_error(
                 ConnectorOperation::Read,
                 Outcome::ProtocolError {
-                    detail: "an issue's read answered a comment".into(),
+                    detail: "an issue's read answered another kind".into(),
                 },
             )),
             Err(Outcome::NotFound) => {
@@ -414,8 +425,9 @@ impl Run<'_> {
     }
 
     /// An issue's copy as the destination gets it: one `parse` on the source, one `compose`
-    /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), and
-    /// its lock (ENG-68). Returns it with the fallbacks `compose` used, each a degraded
+    /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), its
+    /// lock (ENG-68), and its labels and milestone by the keys of their copies, where they
+    /// have one (FJ-23). Returns it with the fallbacks `compose` used, each a degraded
     /// field.
     fn render_issue(
         &self,
@@ -425,6 +437,13 @@ impl Run<'_> {
         issue: &Issue,
     ) -> Result<(ReplicaIssue, Vec<String>), Error> {
         let path = path_of(&swept.repository);
+        let (labels, milestone) = self.native_collections(destination, issue)?;
+        // A milestone held natively isn't rendered on the fields line too (ENG-48).
+        let mut issue = issue.clone();
+        if milestone.is_some() {
+            issue.milestone = None;
+        }
+        let issue = &issue;
         let parsed = source
             .connector
             .parse(Parse {
@@ -481,6 +500,8 @@ impl Run<'_> {
         let (locked, lock_reason) = issue_lock(issue, destination.protections.lock_issues);
         Ok((
             ReplicaIssue {
+                labels,
+                milestone,
                 title: title.text,
                 body: body.text,
                 state: issue.state,
@@ -489,6 +510,31 @@ impl Run<'_> {
             },
             fallbacks,
         ))
+    }
+
+    /// The keys of the copies of an issue's labels on a destination, sorted, and of its
+    /// milestone's: those with no copy yet are left out (FJ-23).
+    fn native_collections(
+        &self,
+        destination: &Destination,
+        issue: &Issue,
+    ) -> Result<(Vec<String>, Option<String>), Error> {
+        let mut labels = Vec::new();
+        for label in &issue.labels {
+            if let Some(copy) = self.store.copy(label, &destination.id)? {
+                labels.push(copy.key.key);
+            }
+        }
+        labels.sort();
+        labels.dedup();
+        let milestone = match &issue.milestone {
+            Some(milestone) => self
+                .store
+                .copy(&milestone.origin, &destination.id)?
+                .map(|copy| copy.key.key),
+            None => None,
+        };
+        Ok((labels, milestone))
     }
 }
 
@@ -541,12 +587,18 @@ mod tests {
 
     #[test]
     fn a_field_the_source_doesnt_read_is_never_in_the_mask() {
-        let all = readable(&["title", "body", "state", "locked", "lock_reason"]);
-        assert_eq!(issue_mask(&all, true), ["title", "body", "state", "locked"]);
-        assert_eq!(
-            issue_mask(&all, false),
-            ["title", "body", "state", "locked"]
-        );
+        let all = readable(&[
+            "title",
+            "body",
+            "state",
+            "locked",
+            "lock_reason",
+            "labels",
+            "milestone",
+        ]);
+        let every = ["title", "body", "state", "locked", "labels", "milestone"];
+        assert_eq!(issue_mask(&all, true), every);
+        assert_eq!(issue_mask(&all, false), every);
 
         // With the lock protection off, the lock comes from the source alone: a source that
         // can't read it leaves the copy's lock as it is (ENG-26).
@@ -591,6 +643,7 @@ mod tests {
             locked,
             lock_reason: reason,
             assignees: Vec::new(),
+            labels: Vec::new(),
             milestone: None,
             issue_type: None,
             reactions: Vec::new(),

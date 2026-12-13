@@ -6,7 +6,7 @@
 //! One query per page of repositories, over `organization(login:)` or `user(login:)` by the
 //! configured kind, reads the namespace's `databaseId` and each repository's own fields, and
 //! the newest issue, milestone and label with each connection's `totalCount`. It never lists
-//! collections. It asks only for the repositories the namespace owns (`ownerAffiliations:
+//! collections: the collection listing does, after it (GH-15). It asks only for the repositories the namespace owns (`ownerAffiliations:
 //! [OWNER]`, ENG-58), and drops any whose owner isn't the namespace, so a repository the
 //! namespace only collaborates on is never read.
 
@@ -39,6 +39,7 @@ macro_rules! sweep_query {
       pageInfo { hasNextPage endCursor }
       nodes {
         databaseId
+        id
         name
         owner { login id }
         isArchived
@@ -76,9 +77,16 @@ pub(crate) const USER_QUERY: &str = sweep_query!("user");
 pub(crate) struct SweptRepository {
     pub(crate) repository: Repository,
     pub(crate) pushed_at: Option<Timestamp>,
+    /// The repository's node id, which the collection listing reads it by (GH-15).
+    pub(crate) node_id: String,
     /// The issues' `totalCount`, pull requests excluded, and the newest issue's `updatedAt`
     /// (GH-13).
     pub(crate) issues: Newest,
+    /// The milestones' `totalCount` and the newest milestone's `updatedAt` (GH-14).
+    pub(crate) milestones: Newest,
+    /// The labels' `totalCount` and the newest label's `createdAt`: labels can't be ordered
+    /// by update time (GH-15).
+    pub(crate) labels: Newest,
 }
 
 /// A collection's `totalCount` and its newest member's stamp.
@@ -204,6 +212,7 @@ struct PageInfo {
 #[serde(rename_all = "camelCase")]
 struct Node {
     database_id: Option<u64>,
+    id: String,
     name: String,
     owner: Owner,
     is_archived: bool,
@@ -221,20 +230,38 @@ struct Node {
     has_discussions_enabled: bool,
     repository_topics: Topics,
     issues: Stamped,
+    milestones: Stamped,
+    labels: Stamped,
 }
 
-/// A connection's `totalCount` and its first node's `updatedAt`, ordered newest first.
+/// A connection's `totalCount` and its first node's stamp, ordered newest first: its
+/// `updatedAt`, or for labels its `createdAt`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stamped {
     total_count: u64,
-    nodes: Vec<Option<UpdatedAt>>,
+    nodes: Vec<Option<Stamp>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UpdatedAt {
+struct Stamp {
+    #[serde(alias = "createdAt")]
     updated_at: Timestamp,
+}
+
+impl Stamped {
+    fn newest(self) -> Newest {
+        Newest {
+            count: self.total_count,
+            stamp: self
+                .nodes
+                .into_iter()
+                .flatten()
+                .next()
+                .map(|node| node.updated_at),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -315,20 +342,13 @@ impl Node {
             object_format: ObjectFormat::Sha1,
             created_at: self.created_at,
         };
-        let issues = Newest {
-            count: self.issues.total_count,
-            stamp: self
-                .issues
-                .nodes
-                .into_iter()
-                .flatten()
-                .next()
-                .map(|node| node.updated_at),
-        };
         Some(SweptRepository {
             repository,
             pushed_at: self.pushed_at,
-            issues,
+            node_id: self.id,
+            issues: self.issues.newest(),
+            milestones: self.milestones.newest(),
+            labels: self.labels.newest(),
         })
     }
 }

@@ -314,6 +314,10 @@ fn fields(object: &ReplicaObject) -> Option<(ObjectKind, Value)> {
     let (kind, value) = match object {
         ReplicaObject::Issue(issue) => (ObjectKind::Issue, serde_json::to_value(issue)),
         ReplicaObject::Comment(comment) => (ObjectKind::Comment, serde_json::to_value(comment)),
+        ReplicaObject::Label(label) => (ObjectKind::Label, serde_json::to_value(label)),
+        ReplicaObject::Milestone(milestone) => {
+            (ObjectKind::Milestone, serde_json::to_value(milestone))
+        }
         _ => return None,
     };
     Some((kind, value.expect("a schema value always serializes")))

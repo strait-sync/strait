@@ -5,8 +5,8 @@
 
 use bytes::Bytes;
 use forgejo_api::structs::{
-    CreateIssueOption, CreateRepoOption, EditIssueOption, EditRepoOption, Issue, IssueLockOption,
-    ObjectFormatName, Repository, StateType,
+    CreateIssueOption, CreateRepoOption, EditIssueOption, EditRepoOption, Issue, IssueLabelsOption,
+    IssueLockOption, ObjectFormatName, Repository, StateType,
 };
 use http::Request;
 use serde::Serialize;
@@ -20,7 +20,7 @@ use strait_sdk::protocol::{
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::{call, comments, decode, missing};
+use crate::{call, comments, decode, labels, milestones, missing};
 
 pub(crate) async fn item(
     transport: &HttpService,
@@ -78,6 +78,11 @@ pub(crate) async fn item(
             };
             let request = edit_issue_request(endpoints, &replica.path, number, &issue, mask);
             let edited: Issue = decode(call(transport, request).await?)?;
+            if mask.has("labels") && carried_labels(&edited)? != issue.labels {
+                // An edit takes no labels: they are replaced, all of them, by id (FJ-23).
+                let request = replace_labels_request(endpoints, &replica.path, number, &issue)?;
+                call(transport, request).await?;
+            }
             if mask.has("locked") {
                 // Locked or unlocked only when it isn't already: never locked again to
                 // change the reason (FJ-22).
@@ -99,6 +104,22 @@ pub(crate) async fn item(
         (Action::Update, ReplicaObject::Comment(comment), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
             comments::update(transport, endpoints, replica, item.copy, comment, mask).await
+        }
+        (Action::Create, ReplicaObject::Label(label), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            labels::create(transport, endpoints, replica, label, mask).await
+        }
+        (Action::Update, ReplicaObject::Label(label), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            labels::update(transport, endpoints, replica, item.copy, label, mask).await
+        }
+        (Action::Create, ReplicaObject::Milestone(milestone), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            milestones::create(transport, endpoints, replica, milestone, mask).await
+        }
+        (Action::Update, ReplicaObject::Milestone(milestone), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            milestones::update(transport, endpoints, replica, item.copy, milestone, mask).await
         }
         _ => Err(Outcome::ProtocolError {
             detail: "a write item the Forgejo connector doesn't take".into(),
@@ -192,9 +213,10 @@ async fn create_repository(
     })
 }
 
-/// Creates an issue: its title, and its body and state when the mask holds them; a closed
-/// issue is created closed, with no reason, which Forgejo doesn't hold (FJ-20, FJ-23). The
-/// lock is a second call (FJ-22).
+/// Creates an issue: its title, and its body, state, labels and milestone when the mask holds
+/// them, the labels and milestone by their copies' ids; a closed issue is created closed,
+/// with no reason, which Forgejo doesn't hold (FJ-20, FJ-23). The lock is a second call
+/// (FJ-22).
 pub(crate) fn create_issue_request(
     endpoints: &Endpoints,
     replica: &RepositoryPath,
@@ -210,16 +232,26 @@ pub(crate) fn create_issue_request(
             .has("state")
             .then_some(issue.state == IssueState::Closed),
         due_date: None,
-        labels: None,
-        milestone: None,
+        labels: mask.has("labels").then(|| {
+            issue
+                .labels
+                .iter()
+                .filter_map(|id| id.parse().ok())
+                .collect()
+        }),
+        milestone: mask
+            .has("milestone")
+            .then(|| issue.milestone.as_deref().and_then(|id| id.parse().ok()))
+            .flatten(),
         r#ref: None,
         title: issue.title.clone(),
     };
     json_request(endpoints, &Route::CreateIssue(replica), &option)
 }
 
-/// Updates an issue's title, body and state, those of them in the mask, and nothing else.
-/// The lock is a call of its own.
+/// Updates an issue's title, body, state and milestone, those of them in the mask, and
+/// nothing else; a milestone cleared is `0`, as Forgejo takes it. The lock and the labels
+/// are calls of their own.
 pub(crate) fn edit_issue_request(
     endpoints: &Endpoints,
     replica: &RepositoryPath,
@@ -237,9 +269,59 @@ pub(crate) fn edit_issue_request(
     if mask.has("state") {
         option["state"] = json!(issue.state.to_string());
     }
+    if mask.has("milestone") {
+        let id: u64 = issue
+            .milestone
+            .as_deref()
+            .and_then(|id| id.parse().ok())
+            .unwrap_or(0);
+        option["milestone"] = json!(id);
+    }
     let option: EditIssueOption =
         serde_json::from_value(option).expect("every field of EditIssueOption is optional");
     json_request(endpoints, &Route::EditIssue(replica, number), &option)
+}
+
+/// Replaces an issue's labels with the replica issue's, by their copies' ids: none clears
+/// them (FJ-23).
+pub(crate) fn replace_labels_request(
+    endpoints: &Endpoints,
+    replica: &RepositoryPath,
+    number: u64,
+    issue: &ReplicaIssue,
+) -> Result<Request<Bytes>, Outcome> {
+    let ids = issue
+        .labels
+        .iter()
+        .map(|id| {
+            id.parse::<u64>()
+                .map(|id| json!(id))
+                .map_err(|_| Outcome::ProtocolError {
+                    detail: "a label copy key that isn't a Forgejo id".into(),
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let option = IssueLabelsOption {
+        labels: Some(ids),
+        updated_at: None,
+    };
+    Ok(json_request(
+        endpoints,
+        &Route::ReplaceIssueLabels(replica, number),
+        &option,
+    ))
+}
+
+/// The ids of the labels an issue carries, sorted, as a replica issue holds them.
+fn carried_labels(stored: &Issue) -> Result<Vec<String>, Outcome> {
+    let mut ids = stored
+        .labels
+        .iter()
+        .flatten()
+        .map(|label| index(label.id, "labels.id").map(|id| id.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.sort();
+    Ok(ids)
 }
 
 /// Locks an issue with a reason, which Forgejo requires whatever its API description says:
@@ -296,6 +378,11 @@ pub(crate) fn stored_issue(stored: Issue) -> Result<(CopyKey, ReplicaIssue), Out
         StateType::Closed => IssueState::Closed,
     };
     let issue = ReplicaIssue {
+        labels: carried_labels(&stored)?,
+        milestone: match &stored.milestone {
+            Some(milestone) => Some(index(milestone.id, "milestone.id")?.to_string()),
+            None => None,
+        },
         title: stored.title.ok_or_else(|| missing("title"))?,
         body: stored.body.unwrap_or_default(),
         state,

@@ -1,0 +1,10 @@
+{
+  "type": "Known",
+  "about": "the collection-listing cadence due",
+  "value": {
+    "counts": [],
+    "collections_due": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

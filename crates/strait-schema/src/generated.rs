@@ -464,7 +464,7 @@ pub mod types {
         pub origin: Origin,
         pub reason: ::std::string::String,
     }
-    ///A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, due and start dates and `confidential` come with later model versions.
+    ///A source issue as a canonical snapshot (ADR 0004, GH-30). Due and start dates and `confidential` come with later model versions.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Issue {
@@ -489,6 +489,13 @@ pub mod types {
         ///The issue's type, by name: types are defined per organization (ADR 0004).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub issue_type: ::std::option::Option<::std::string::String>,
+        ///The labels it carries, by origin, in the source's order: a label's own fields are its object's, so editing one never changes the issues carrying it (ADR 0004).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub labels: ::std::vec::Vec<Origin>,
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub lock_reason: ::std::option::Option<LockReason>,
         pub locked: bool,
@@ -565,6 +572,18 @@ pub mod types {
             value.parse()
         }
     }
+    ///Some fields of one object kind, by their names in the model.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct KindFields {
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub fields: ::std::vec::Vec<::std::string::String>,
+        pub kind: ObjectKind,
+    }
     ///What the engine knows of a source namespace, passed into `detect`, since a connector never reads the sync state (ENG-16).
     #[derive(
         ::serde::Deserialize,
@@ -577,6 +596,9 @@ pub mod types {
     )]
     #[serde(deny_unknown_fields)]
     pub struct Known {
+        ///Whether the collection-listing cadence is due this cycle: collections are listed past their first 100 items (ENG-10, GH-15). Absent is false.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub collections_due: ::std::option::Option<bool>,
         ///Object counts per repository and kind.
         #[serde(
             default,
@@ -593,6 +615,20 @@ pub mod types {
         pub kind: ObjectKind,
         ///The repository's native key.
         pub repository: ::std::string::String,
+    }
+    ///A source label as a canonical snapshot (ADR 0004, GH-34). `archived` and `exclusive` come with a later model version: GitHub never sets them.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Label {
+        ///Normalised to `#rrggbb`, in lowercase, by the source connector (ADR 0004, GH-34).
+        pub color: ::std::string::String,
+        ///Absent when the label has none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub description: ::std::option::Option<::std::string::String>,
+        pub name: ::std::string::String,
+        pub origin: Origin,
+        ///The origin of the repository the label belongs to: its scope, never part of its key.
+        pub repository: Origin,
     }
     ///The arguments of `list`: a repository's objects of one kind that changed since the cursor, or all of them without one (ADR 0011).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -720,12 +756,90 @@ pub mod types {
         pub dialect: Dialect,
         pub text: ::std::string::String,
     }
+    ///A source milestone as a canonical snapshot (ADR 0004, GH-34). `start` comes with a later model version: GitHub never sets it.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Milestone {
+        ///When it was closed; absent while it is open.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub closed_at: ::std::option::Option<::jiff::Timestamp>,
+        pub created_at: ::jiff::Timestamp,
+        ///Absent when the milestone has none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub description: ::std::option::Option<::std::string::String>,
+        ///The due date, a civil date: a source that keeps a timestamp converts it by a rule its connector pins (ADR 0004, GH-34). Absent when it has none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub due: ::std::option::Option<::jiff::civil::Date>,
+        ///The milestone's number in its repository, an ordinary field (ADR 0004).
+        pub number: u64,
+        pub origin: Origin,
+        ///The origin of the repository the milestone belongs to: its scope, never part of its key.
+        pub repository: Origin,
+        pub state: MilestoneState,
+        pub title: ::std::string::String,
+        pub updated_at: ::jiff::Timestamp,
+    }
     ///The milestone an issue belongs to: its origin, and its title, which a destination with no copy of it renders (ENG-48).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct MilestoneReference {
         pub origin: Origin,
         pub title: ::std::string::String,
+    }
+    ///Whether a milestone is open.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum MilestoneState {
+        #[serde(rename = "open")]
+        Open,
+        #[serde(rename = "closed")]
+        Closed,
+    }
+    impl ::std::fmt::Display for MilestoneState {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Open => f.write_str("open"),
+                Self::Closed => f.write_str("closed"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for MilestoneState {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "open" => Ok(Self::Open),
+                "closed" => Ok(Self::Closed),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for MilestoneState {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for MilestoneState {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///A namespace as the configuration names it, with `org` or `user` (CLI-8, CLI-9).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -866,6 +980,8 @@ pub mod types {
         Milestone,
         #[serde(rename = "comment")]
         Comment,
+        #[serde(rename = "label")]
+        Label,
     }
     impl ::std::fmt::Display for ObjectKind {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -874,6 +990,7 @@ pub mod types {
                 Self::Issue => f.write_str("issue"),
                 Self::Milestone => f.write_str("milestone"),
                 Self::Comment => f.write_str("comment"),
+                Self::Label => f.write_str("label"),
             }
         }
     }
@@ -887,6 +1004,7 @@ pub mod types {
                 "issue" => Ok(Self::Issue),
                 "milestone" => Ok(Self::Milestone),
                 "comment" => Ok(Self::Comment),
+                "label" => Ok(Self::Label),
                 _ => Err("invalid value".into()),
             }
         }
@@ -1019,6 +1137,13 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct Probe {
         pub account: Account,
+        ///On a destination, the fields of each object kind it can't hold exactly on this instance, whatever their value, by their names in the model: a capability's loss, which the engine records once per capability scope, never per object (ADR 0014, FJ-33).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub degraded: ::std::vec::Vec<KindFields>,
         ///The namespace that answers to the configured login, of either kind; absent when none does.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub namespace: ::std::option::Option<ProbedNamespace>,
@@ -1134,11 +1259,21 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct ReplicaIssue {
         pub body: ::std::string::String,
+        ///The keys of the label copies it carries natively, in the replica, sorted: a label with no copy there is left out, and the issue is written without it (FJ-23, ADR 0015).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub labels: ::std::vec::Vec<::std::string::String>,
         ///The reason a lock gives where the destination takes one, a value of the canonical model the destination connector puts in its forge's words: with the lock protection off, the source's reason. None gives the fixed signposting text: under the protection, and for a source locked with no reason. Only a lock sends it: a copy already locked is never locked again to change its reason, and the reason is never compared on read (FJ-22).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub lock_reason: ::std::option::Option<LockReason>,
         ///Whether the copy is locked: always under the destination's lock protection, as the source is with it off (ENG-68, FJ-22).
         pub locked: bool,
+        ///The key of the milestone copy it belongs to natively; absent when it has none, or its milestone has no copy there (FJ-23, ENG-48).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub milestone: ::std::option::Option<::std::string::String>,
         pub state: IssueState,
         pub title: ::std::string::String,
     }
@@ -1148,6 +1283,28 @@ pub mod types {
     pub struct ReplicaKey {
         pub key: ::std::string::String,
         pub path: RepositoryPath,
+    }
+    ///A label as the engine writes it to one destination: its fields native (FJ-32).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReplicaLabel {
+        ///As `#rrggbb`, in lowercase.
+        pub color: ::std::string::String,
+        ///Empty when the label has none.
+        pub description: ::std::string::String,
+        pub name: ::std::string::String,
+    }
+    ///A milestone as the engine writes it to one destination: its fields native (FJ-33).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReplicaMilestone {
+        ///Empty when the milestone has none.
+        pub description: ::std::string::String,
+        ///Absent when the milestone has no due date: a destination connector writes a cleared date in its forge's words, and reads them back as absent (FJ-33).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub due: ::std::option::Option<::jiff::civil::Date>,
+        pub state: MilestoneState,
+        pub title: ::std::string::String,
     }
     ///A replica object: what the engine writes to one destination.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1161,6 +1318,10 @@ pub mod types {
         Issue(ReplicaIssue),
         #[serde(rename = "comment")]
         Comment(ReplicaComment),
+        #[serde(rename = "label")]
+        Label(ReplicaLabel),
+        #[serde(rename = "milestone")]
+        Milestone(ReplicaMilestone),
     }
     impl ::std::convert::From<ReplicaRepository> for ReplicaObject {
         fn from(value: ReplicaRepository) -> Self {
@@ -1180,6 +1341,16 @@ pub mod types {
     impl ::std::convert::From<ReplicaComment> for ReplicaObject {
         fn from(value: ReplicaComment) -> Self {
             Self::Comment(value)
+        }
+    }
+    impl ::std::convert::From<ReplicaLabel> for ReplicaObject {
+        fn from(value: ReplicaLabel) -> Self {
+            Self::Label(value)
+        }
+    }
+    impl ::std::convert::From<ReplicaMilestone> for ReplicaObject {
+        fn from(value: ReplicaMilestone) -> Self {
+            Self::Milestone(value)
         }
     }
     ///A replica repository, as Strait creates it (FJ-14, GIT-25).
@@ -1366,6 +1537,10 @@ pub mod types {
         Issue(Issue),
         #[serde(rename = "comment")]
         Comment(Comment),
+        #[serde(rename = "label")]
+        Label(Label),
+        #[serde(rename = "milestone")]
+        Milestone(Milestone),
     }
     impl ::std::convert::From<Issue> for Snapshot {
         fn from(value: Issue) -> Self {
@@ -1375,6 +1550,16 @@ pub mod types {
     impl ::std::convert::From<Comment> for Snapshot {
         fn from(value: Comment) -> Self {
             Self::Comment(value)
+        }
+    }
+    impl ::std::convert::From<Label> for Snapshot {
+        fn from(value: Label) -> Self {
+            Self::Label(value)
+        }
+    }
+    impl ::std::convert::From<Milestone> for Snapshot {
+        fn from(value: Milestone) -> Self {
+            Self::Milestone(value)
         }
     }
     ///One text of a source object, as the source wrote it.
@@ -1775,18 +1960,18 @@ pub mod types {
 }
 /// Strait's canonical model
 ///
-/// The forge-independent objects every connector translates to and from (ADR 0004). Repositories and issues so far.
+/// The forge-independent objects every connector translates to and from (ADR 0004). Repositories, issues, comments, labels and milestones so far.
 pub mod model {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 3,
+        minor: 4,
         patch: 0,
     };
     pub use super::types::{
         Actor, ActorKind, CloseReason, Comment, Dialect, Features, Issue, IssueState,
-        LockReason, Markdown, MilestoneReference, ObjectFormat, ObjectKind, Origin,
-        Reaction, Repository, Snapshot, Visibility,
+        Label, LockReason, Markdown, Milestone, MilestoneReference, MilestoneState,
+        ObjectFormat, ObjectKind, Origin, Reaction, Repository, Snapshot, Visibility,
     };
 }
 /// Strait's connector protocol
@@ -1796,18 +1981,19 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 6,
+        minor: 7,
         patch: 0,
     };
     pub use super::types::{
         Account, Action, ByteRange, Changed, Compose, ComposeText, Composed, CopyKey,
         CredentialKind, Cursor, CursorNow, Detection, Fallback, GitRemote,
-        IncompleteObject, Known, KnownCount, List, Listed, Manifest, Namespace,
-        NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe,
-        ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaComment,
-        ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
-        RepositoryPath, ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax,
-        Target, Technique, TextKind, Unreadable, WriteItem, Written,
+        IncompleteObject, KindFields, Known, KnownCount, List, Listed, Manifest,
+        Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Presentation,
+        Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaComment,
+        ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject,
+        ReplicaRepository, ReplicaSettings, RepositoryPath, ResolvedSpan, Role, Side,
+        SourceText, Span, Swept, Syntax, Target, Technique, TextKind, Unreadable,
+        WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -1861,14 +2047,18 @@ pub fn round_trip(
             "IncompleteObject" => through::<types::IncompleteObject>(value),
             "Issue" => through::<types::Issue>(value),
             "IssueState" => through::<types::IssueState>(value),
+            "KindFields" => through::<types::KindFields>(value),
             "Known" => through::<types::Known>(value),
             "KnownCount" => through::<types::KnownCount>(value),
+            "Label" => through::<types::Label>(value),
             "List" => through::<types::List>(value),
             "Listed" => through::<types::Listed>(value),
             "LockReason" => through::<types::LockReason>(value),
             "Manifest" => through::<types::Manifest>(value),
             "Markdown" => through::<types::Markdown>(value),
+            "Milestone" => through::<types::Milestone>(value),
             "MilestoneReference" => through::<types::MilestoneReference>(value),
+            "MilestoneState" => through::<types::MilestoneState>(value),
             "Namespace" => through::<types::Namespace>(value),
             "NamespaceKind" => through::<types::NamespaceKind>(value),
             "ObjectFormat" => through::<types::ObjectFormat>(value),
@@ -1889,6 +2079,8 @@ pub fn round_trip(
             "ReplicaComment" => through::<types::ReplicaComment>(value),
             "ReplicaIssue" => through::<types::ReplicaIssue>(value),
             "ReplicaKey" => through::<types::ReplicaKey>(value),
+            "ReplicaLabel" => through::<types::ReplicaLabel>(value),
+            "ReplicaMilestone" => through::<types::ReplicaMilestone>(value),
             "ReplicaObject" => through::<types::ReplicaObject>(value),
             "ReplicaRepository" => through::<types::ReplicaRepository>(value),
             "ReplicaSettings" => through::<types::ReplicaSettings>(value),

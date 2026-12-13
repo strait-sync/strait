@@ -14,6 +14,7 @@ impl ObjectKind {
             ObjectKind::Issue => "issue",
             ObjectKind::Milestone => "milestone",
             ObjectKind::Comment => "comment",
+            ObjectKind::Label => "label",
         }
     }
 
@@ -24,6 +25,7 @@ impl ObjectKind {
             "issue" => Some(ObjectKind::Issue),
             "milestone" => Some(ObjectKind::Milestone),
             "comment" => Some(ObjectKind::Comment),
+            "label" => Some(ObjectKind::Label),
             _ => None,
         }
     }
@@ -81,6 +83,7 @@ mod tests {
             ObjectKind::Issue,
             ObjectKind::Milestone,
             ObjectKind::Comment,
+            ObjectKind::Label,
         ] {
             assert_eq!(kind.as_str(), kind.to_string());
             assert_eq!(ObjectKind::parse(kind.as_str()), Some(kind));
