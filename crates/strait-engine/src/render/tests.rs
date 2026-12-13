@@ -536,3 +536,21 @@ async fn forged_markers_in_a_text_neither_move_nor_hide_a_block() {
     );
     assert_eq!(marker::in_body(&body), Some(issue.origin));
 }
+
+#[test]
+fn a_deleted_issues_stub_keeps_its_origin_marker_and_nothing_of_the_source() {
+    let origin = plain("Widgets", Some("It breaks.")).origin;
+    let stub = super::deleted_issue_stub(&origin);
+    assert_eq!(stub.title, "Deleted at the source");
+    assert_eq!(
+        stub.body,
+        "<!-- strait:attribution -->\n\
+         <!-- strait origin m5uxi2dvmi issue heydambqgm -->\n\
+         <!-- /strait -->\n\
+         \n\
+         This issue was deleted at the source."
+    );
+    assert_eq!(stub.state, IssueState::Closed);
+    assert!(stub.locked);
+    assert_eq!(marker::in_body(&stub.body), Some(origin));
+}

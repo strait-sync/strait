@@ -15,10 +15,10 @@ use strait_sdk::protocol::{
     ReplicaObject, Swept,
 };
 
-use super::copies::{CopyWrite, Wrote};
+use super::copies::{CopyWrite, Fetched, Wrote};
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, RENDERING_VERSION};
-use crate::store::{ObjectRecord, ObjectStore, Queued, RepositoryStore};
+use crate::store::{ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
@@ -260,16 +260,26 @@ impl Run<'_> {
             if copy.is_none() && !creating {
                 continue;
             }
-            let issue = match read.issues.get(&queued.origin.key) {
-                Some(issue) => issue.clone(),
-                None => match self.read_issue(source, swept, &queued).await? {
-                    Some(issue) => issue,
-                    None => {
-                        creating &= copy.is_some();
-                        complete = false;
-                        continue;
-                    }
-                },
+            let fetched = match read.issues.get(&queued.origin.key) {
+                Some(issue) => Fetched::Found(issue.clone()),
+                None => self.read_issue(source, swept, &queued).await?,
+            };
+            let issue = match fetched {
+                Fetched::Found(issue) => issue,
+                Fetched::Gone if copy.is_none() => {
+                    // Gone before any copy: a stub takes its number, and the creates after
+                    // it go on (ENG-92).
+                    let stub = self
+                        .write_stub(destination, &replica, &queued, &mut complete)
+                        .await?;
+                    creating &= stub;
+                    continue;
+                }
+                Fetched::Gone | Fetched::Unread => {
+                    creating &= copy.is_some();
+                    complete = false;
+                    continue;
+                }
             };
             let source_fingerprint = self.record_issue(&issue)?;
             let (object, fallbacks) = self.render_issue(source, destination, swept, &issue)?;
@@ -305,14 +315,61 @@ impl Run<'_> {
         Ok(complete)
     }
 
-    /// Reads one queued issue that this pass's listing didn't cover. One that isn't where
-    /// the state records it is skipped: deletions and transfers are confirmed apart (#38).
+    /// Writes a "Deleted at the source" stub in place of an issue the source reports not
+    /// found before any copy of it was written, so that the destination's numbers keep the
+    /// source's: Forgejo numbers issues in creation order (ENG-92, FJ-20). Returns whether
+    /// it was created, for the creates after it to go on.
+    async fn write_stub(
+        &mut self,
+        destination: &Destination,
+        replica: &Replica,
+        queued: &Queued,
+        complete: &mut bool,
+    ) -> Result<bool, Error> {
+        let stub = render::deleted_issue_stub(&queued.origin);
+        let mask = ISSUE_FIELDS.map(|(field, _)| field.to_string());
+        let wrote = self
+            .write_copy(
+                destination,
+                CopyWrite {
+                    origin: &queued.origin,
+                    replica,
+                    copy: None,
+                    parent: None,
+                    rendered: &stub,
+                    object: ReplicaObject::Issue,
+                    mask: &mask,
+                    source_fingerprint: &queued.fingerprint,
+                    degraded: Vec::new(),
+                },
+            )
+            .await?;
+        Ok(match wrote {
+            Wrote::Unchanged | Wrote::Written { .. } => {
+                self.report.stubs_created += 1;
+                true
+            }
+            Wrote::Unfinished { .. } => {
+                self.report.stubs_created += 1;
+                *complete = false;
+                true
+            }
+            Wrote::Failed => {
+                *complete = false;
+                false
+            }
+        })
+    }
+
+    /// Reads one queued issue that this pass's listing didn't cover. One the source can't
+    /// read whole, or reports not found while a copy of it exists, keeps its copy where it
+    /// was: deletions and transfers are confirmed apart (#38).
     async fn read_issue(
         &mut self,
         source: &Connected,
         swept: &Swept,
         queued: &Queued,
-    ) -> Result<Option<Issue>, Error> {
+    ) -> Result<Fetched<Issue>, Error> {
         let read = source
             .connector
             .read(Read {
@@ -324,19 +381,23 @@ impl Run<'_> {
             })
             .await;
         match self.settle(source, read)? {
-            Ok(Snapshot::Issue(issue)) => Ok(Some(issue)),
+            Ok(Snapshot::Issue(issue)) => Ok(Fetched::Found(issue)),
             Ok(Snapshot::Comment(_)) => Err(outcome_error(
                 ConnectorOperation::Read,
                 Outcome::ProtocolError {
                     detail: "an issue's read answered a comment".into(),
                 },
             )),
-            Err(outcome @ (Outcome::NotFound | Outcome::Incomplete { .. })) => {
+            Err(Outcome::NotFound) => {
+                tracing::warn!(issue = %queued.origin.key, "the source reports the issue not found");
+                Ok(Fetched::Gone)
+            }
+            Err(outcome @ Outcome::Incomplete { .. }) => {
                 tracing::warn!(
                     issue = %queued.origin.key,
                     "the issue wasn't read, and its copy stays where it was: {outcome}"
                 );
-                Ok(None)
+                Ok(Fetched::Unread)
             }
             Err(outcome) => Err(outcome_error(ConnectorOperation::Read, outcome)),
         }

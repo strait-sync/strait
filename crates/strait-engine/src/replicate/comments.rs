@@ -14,7 +14,7 @@ use strait_sdk::protocol::{
     Compose, ObjectPath, Outcome, Parse, Read, ReplicaComment, ReplicaObject, Swept,
 };
 
-use super::copies::{CopyWrite, Wrote};
+use super::copies::{CopyWrite, Fetched, Wrote};
 use super::issues::IssuesRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, RENDERING_VERSION};
@@ -113,18 +113,25 @@ impl Run<'_> {
                 complete = false;
                 continue;
             };
-            let comment = match read.comments.get(&queued.origin.key) {
-                Some(comment) => comment.clone(),
-                None => match self.read_comment(source, swept, &queued, &issue).await? {
-                    Some(comment) => comment,
-                    None => {
-                        if copy.is_none() {
-                            stopped.insert(issue_key);
-                        }
-                        complete = false;
-                        continue;
+            let fetched = match read.comments.get(&queued.origin.key) {
+                Some(comment) => Fetched::Found(comment.clone()),
+                None => self.read_comment(source, swept, &queued, &issue).await?,
+            };
+            let comment = match fetched {
+                Fetched::Found(comment) => comment,
+                Fetched::Gone if copy.is_none() => {
+                    // Gone before any copy: nothing to write or remove, and the creates
+                    // after it go on (ENG-92).
+                    self.store.forget(&queued.origin)?;
+                    continue;
+                }
+                Fetched::Gone | Fetched::Unread => {
+                    if copy.is_none() {
+                        stopped.insert(issue_key);
                     }
-                },
+                    complete = false;
+                    continue;
+                }
             };
             let source_fingerprint = self.record_comment(&comment, queued.number)?;
             let (object, degraded) =
@@ -166,14 +173,15 @@ impl Run<'_> {
     }
 
     /// Reads one queued comment that this pass's listing didn't cover, on the issue the state
-    /// records it on. One that isn't there is skipped: deletions are confirmed apart (#38).
+    /// records it on. One the source can't read whole, or reports not found while a copy of
+    /// it exists, keeps its copy where it was: deletions are confirmed apart (#38).
     async fn read_comment(
         &mut self,
         source: &Connected,
         swept: &Swept,
         queued: &Queued,
         issue: &Origin,
-    ) -> Result<Option<Comment>, Error> {
+    ) -> Result<Fetched<Comment>, Error> {
         let read = source
             .connector
             .read(Read {
@@ -185,19 +193,26 @@ impl Run<'_> {
             })
             .await;
         match self.settle(source, read)? {
-            Ok(Snapshot::Comment(comment)) => Ok(Some(comment)),
+            Ok(Snapshot::Comment(comment)) => Ok(Fetched::Found(comment)),
             Ok(Snapshot::Issue(_)) => Err(outcome_error(
                 ConnectorOperation::Read,
                 Outcome::ProtocolError {
                     detail: "a comment's read answered an issue".into(),
                 },
             )),
-            Err(outcome @ (Outcome::NotFound | Outcome::Incomplete { .. })) => {
+            Err(Outcome::NotFound) => {
+                tracing::warn!(
+                    comment = %queued.origin.key,
+                    "the source reports the comment not found"
+                );
+                Ok(Fetched::Gone)
+            }
+            Err(outcome @ Outcome::Incomplete { .. }) => {
                 tracing::warn!(
                     comment = %queued.origin.key,
                     "the comment wasn't read, and its copy stays where it was: {outcome}"
                 );
-                Ok(None)
+                Ok(Fetched::Unread)
             }
             Err(outcome) => Err(outcome_error(ConnectorOperation::Read, outcome)),
         }

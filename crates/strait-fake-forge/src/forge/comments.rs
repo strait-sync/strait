@@ -78,6 +78,17 @@ impl Forge {
             .reactions = reactions;
     }
 
+    /// Deletes the comment `id` of `owner/name`, which moves no date, as on GitHub.
+    pub fn delete_comment(&self, owner: &str, name: &str, id: u64) {
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        let removed = state
+            .comments
+            .get_mut(&repository)
+            .and_then(|comments| comments.remove(&id));
+        assert!(removed.is_some(), "no comment {id} on {owner}/{name}");
+    }
+
     /// The comments on the issue `number` of `owner/name`, oldest first.
     pub fn comments(&self, owner: &str, name: &str, number: u64) -> Vec<api::Comment> {
         let state = self.state();

@@ -99,7 +99,8 @@ impl Forge {
         *state.refused_creates.entry(repository).or_default() += count;
     }
 
-    /// Deletes the issue `number` of `owner/name`; its number is never given again.
+    /// Deletes the issue `number` of `owner/name` with its comments; its number is never
+    /// given again.
     pub fn delete_issue(&self, owner: &str, name: &str, number: u64) {
         let mut state = self.state();
         let repository = state.repository_id(owner, name);
@@ -108,6 +109,9 @@ impl Forge {
             .get_mut(&repository)
             .and_then(|issues| issues.remove(&number));
         assert!(removed.is_some(), "no issue {owner}/{name}#{number}");
+        if let Some(comments) = state.comments.get_mut(&repository) {
+            comments.retain(|_, comment| comment.issue != number);
+        }
         let next = state.next_numbers.entry(repository).or_default();
         *next = (*next).max(number + 1);
     }

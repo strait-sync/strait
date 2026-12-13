@@ -89,6 +89,15 @@ impl ObjectStore for Sqlite {
             .flatten())
     }
 
+    fn forget(&mut self, origin: &Origin) -> Result<()> {
+        self.connection.execute(
+            "UPDATE objects SET fingerprint = NULL
+             WHERE instance = ?1 AND kind = ?2 AND key = ?3",
+            params![origin.instance, origin.kind.as_str(), origin.key],
+        )?;
+        Ok(())
+    }
+
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()> {
         let origin = record.origin;
         let transaction = self.connection.transaction()?;

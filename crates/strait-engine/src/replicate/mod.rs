@@ -65,6 +65,9 @@ pub struct Report {
     /// Issue copies created and updated on destinations.
     pub issues_created: usize,
     pub issues_updated: usize,
+    /// Stubs created in place of issues the source reports not found before any copy of
+    /// them was written, so that numbers keep the source's (ENG-92).
+    pub stubs_created: usize,
     /// Comments read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub comments_read: usize,

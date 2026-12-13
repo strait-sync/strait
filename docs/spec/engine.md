@@ -76,7 +76,7 @@ The engine schedules every read and write, holds every budget, renders every rep
 - **ENG-45.** A replica body carries Strait's blocks, each between `<!-- strait:<name> -->` and `<!-- /strait -->`, found by position against the expected rendering, never by searching the text:
   - the header block first, four lines, each only when not empty: attribution; assignees, `closed_by` and `closed_at`; fields; relations;
   - the source text;
-  - for a minimized comment, the collapse around the source text: `<details><summary>Hidden on the source as <reason></summary>`, a blank line, the text;
+  - for a minimized comment, the collapse around the source text: `<details><summary>Hidden on the source as <reason></summary>`, or `<details><summary>Hidden on the source</summary>` when the source gives no reason, a blank line, the text;
   - the reactions footer last: counts per emoji key in the source's order, only when there is at least one.
 
   [ADR 0014](../adr/0014-destination-rules.md#straits-blocks) [ADR 0005](../adr/0005-attribution-as-text.md#attribution)
@@ -121,6 +121,7 @@ The engine schedules every read and write, holds every budget, renders every rep
 - **ENG-74.** A label or milestone deleted at the source: the destination is listed for native issues or merge or pull requests using it. With none, the copy is deleted. With some, it is kept, unset from each of Strait's copies, its description says it was deleted at the source, and the native users are logged; the daily reconciliation re-checks it. A source object created later with the same name takes it over [ADR 0013](../adr/0013-source-deletions.md#labels-and-milestones-deleted-unless-a-native-object-uses-them).
 - **ENG-75.** A copy being deleted is `pending-delete` until the destination confirms (success, or `404` after the access check) [ADR 0013](../adr/0013-source-deletions.md#pending-delete-amends-adr-0006).
 - **ENG-76.** A copy that a fail-closed field no longer allows is removed by the same rule per kind: an issue's becomes a stub titled "Not available on this replica", other kinds are deleted. In the milestone only a release going back to draft does this. When the field loosens, the stub is rewritten from the source and keeps its number, and other kinds get a new copy under the same origin [ADR 0013](../adr/0013-source-deletions.md#copies-a-fail-closed-field-no-longer-allows-adr-0004) [ADR 0004](../adr/0004-canonical-model.md#release).
+- **ENG-92.** An object the source reports not found before any copy of it is written on a destination holds no queue there. An issue gets a "Deleted at the source" stub (ENG-71) in its place on a destination that numbers issues in creation order, Forgejo and GitLab without Owner, created at its turn in number order, so that later issues keep their numbers; on GitLab with Owner the gap stays, as for a rejected create (ENG-81). A comment leaves the queue on every destination, with nothing to write or remove, and a read that finds it again records it anew. Either way, the creates after it go on [ADR 0013](../adr/0013-source-deletions.md#issues-a-stub) [ADR 0015](../adr/0015-rejected-objects.md#issues).
 
 ## Rejections
 
@@ -177,7 +178,7 @@ Engine tests run against the fake-forge example connector, with a fake clock and
   - a repository over the size limit is not provisioned, and is re-checked each cycle;
   - leaving the selection narrows first, then stops;
   - resuming from `halted` reconciles the repository and returns it to `replicating`.
-- **ENG-A17** (ENG-71 to ENG-76). Each deletion rule: an issue stub with its number kept, a deleted comment, a label kept for a native issue then deleted once unused, a release back to draft deleted and recreated on publication, `pending-delete` held while the destination refuses.
+- **ENG-A17** (ENG-71 to ENG-76, ENG-92). Each deletion rule: an issue stub with its number kept; an issue deleted before its copy leaves a stub at its number and the issues after it keep theirs, and a comment deleted before its copy leaves the queue and holds none of the comments after it; a deleted comment, a label kept for a native issue then deleted once unused, a release back to draft deleted and recreated on publication, `pending-delete` held while the destination refuses.
 - **ENG-A18** (ENG-77 to ENG-82). Each outcome lands in its class; a rejected copy is skipped until exactly one of its triggers changes; a rejected label leaves its issues written without it; Forgejo numbering keeps later numbers with a rejection stub.
 - **ENG-A19** (ENG-83 to ENG-86). Killing the process before and after each write, for creates, updates, uploads and ref pushes, never yields a duplicate on the destination, and every drift it logs is marked "after a crash".
 - **ENG-A20** (ENG-87). The origin (`github`, repository, `4242`) encodes to exactly `strait origin m5uxi2dvmi repository gqzdimq`; markers round-trip for instance ids and keys holding `-`, `_`, `/`, `:`, `#`, spaces and non-ASCII, and hold letters, digits and spaces only; a marker with a word missing or added, a double space, an uppercase letter, padding or a key that isn't UTF-8 decodes to no origin.

@@ -346,3 +346,55 @@ async fn reactions_alone_change_no_copy_and_refresh_with_the_next_other_change()
         copy.body
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_gone_before_its_copy_leaves_the_queue_and_the_creates_after_it_go_on() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.clock.advance(SignedDuration::from_mins(1));
+    let issue = world
+        .source
+        .open_issue("acme", "widgets", "ada", "Widgets", None);
+    let mut ids = Vec::new();
+    for text in ["one", "posted by mistake", "three"] {
+        world.clock.advance(SignedDuration::from_secs(1));
+        ids.push(world.source.comment("acme", "widgets", issue, "ada", text));
+    }
+    world.clock.advance(SignedDuration::from_mins(1));
+    world
+        .destination
+        .refuse_comment_creates("replicas", "widgets", 1);
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.comments_created, report.failures),
+        (0, 1),
+        "{report:?}"
+    );
+
+    world.source.delete_comment("acme", "widgets", ids[1]);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.comments_created, report.failures),
+        (2, 0),
+        "{report:?}"
+    );
+    let copies = world.destination.comments("replicas", "widgets", 1);
+    let texts: Vec<_> = bodies(&copies)
+        .iter()
+        .map(|body| body.rsplit_once("\n\n").unwrap().1)
+        .collect();
+    assert_eq!(texts, ["one", "three"]);
+
+    // Off the queue: never read again.
+    let mut seen = world.source.requests().len();
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(report.comments_created, 0, "{report:?}");
+    let reads = world.source.requests()[seen..]
+        .iter()
+        .filter(|request| request.path.contains("/comments/"))
+        .count();
+    seen += reads;
+    assert_eq!(reads, 0, "{seen}");
+}

@@ -33,6 +33,16 @@ pub(super) struct CopyWrite<'a, T> {
     pub(super) degraded: Vec<String>,
 }
 
+/// What a source `read` of one queued object answered.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Fetched<T> {
+    Found(T),
+    /// The source reports it not found: deleted, or moved, which #38 tells apart.
+    Gone,
+    /// The source couldn't read it whole: it is read again next pass.
+    Unread,
+}
+
 /// What became of a copy write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wrote {

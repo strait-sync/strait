@@ -20,10 +20,12 @@ mod layout;
 pub(crate) mod marker;
 
 use jiff::Timestamp;
-use strait_sdk::model::{Actor, ActorKind, CloseReason, Comment, Issue, IssueState, LockReason};
+use strait_sdk::model::{
+    Actor, ActorKind, CloseReason, Comment, Issue, IssueState, LockReason, Origin,
+};
 use strait_sdk::protocol::{
-    ComposeText, Composed, ObjectPath, Parsed, Rendering, RepositoryPath, ResolvedSpan, SourceText,
-    Target, TextKind,
+    ComposeText, Composed, ObjectPath, Parsed, Rendering, ReplicaIssue, RepositoryPath,
+    ResolvedSpan, SourceText, Target, TextKind,
 };
 use url::Url;
 
@@ -135,6 +137,32 @@ pub(crate) fn comment(
 }
 
 /// The source texts `parse` reads for a comment: its body, if it has one.
+/// The title of a stub in place of an issue deleted at the source (ENG-71).
+pub(crate) const DELETED_TITLE: &str = "Deleted at the source";
+
+/// The stub written in place of an issue deleted at the source: its title, one line of stub
+/// text after a header block holding the origin marker alone, with no attribution and no
+/// source link, closed and locked (ENG-71, ADR 0013). Nothing in it comes from the source,
+/// so it needs no `compose`.
+pub(crate) fn deleted_issue_stub(origin: &Origin) -> ReplicaIssue {
+    let laid_out = Layout::open(&marker::comment(origin)).finish(
+        After {
+            text: "This issue was deleted at the source.",
+            parsed: None,
+            minimized: None,
+            reactions: &[],
+        },
+        |_, _| Vec::new(),
+    );
+    ReplicaIssue {
+        title: DELETED_TITLE.to_string(),
+        body: laid_out.body.text,
+        state: IssueState::Closed,
+        locked: true,
+        lock_reason: None,
+    }
+}
+
 pub(crate) fn comment_parse_texts(comment: &Comment) -> Vec<SourceText> {
     comment
         .body

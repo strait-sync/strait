@@ -97,6 +97,9 @@ pub(crate) trait ObjectStore {
     ) -> Result<Vec<Queued>>;
     /// An object's copy on a destination, if the state records one.
     fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>>;
+    /// Takes an object off every destination's queue: the source reports it not found and
+    /// no copy of it is to be written. A later read that finds it records it again.
+    fn forget(&mut self, origin: &Origin) -> Result<()>;
     /// Records an object's copy on a destination, replacing what was recorded.
     fn record_copy(
         &mut self,
