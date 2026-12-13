@@ -4,6 +4,8 @@
 //! The example connector against the fake forge, in process: every request goes through a
 //! stand-in for the engine's transport, which presents the token, and no socket is opened.
 
+use std::sync::{Arc, Mutex};
+
 use jiff::Timestamp;
 use strait_fake_forge::{FakeForge, Forge, KIND, manifest};
 use strait_sdk::model::{ObjectFormat, ObjectKind, Origin, Visibility};
@@ -33,6 +35,8 @@ fn user(login: &str) -> Namespace {
 struct World {
     _dir: tempfile::TempDir,
     forge: Forge,
+    /// The forge's clock, which moves only when a test sets it.
+    time: Arc<Mutex<Timestamp>>,
 }
 
 impl World {
@@ -40,12 +44,22 @@ impl World {
     /// `widgets`.
     fn new() -> World {
         let dir = tempfile::tempdir().unwrap();
-        let forge = Forge::new(dir.path());
+        let time = Arc::new(Mutex::new(Timestamp::UNIX_EPOCH));
+        let clock = time.clone();
+        let forge = Forge::new(dir.path(), move || *clock.lock().unwrap());
         forge.organization("acme");
         forge.user("ada", ADA_TOKEN);
         forge.user("strait-bot", BOT_TOKEN);
         forge.repository("acme", "widgets");
-        World { _dir: dir, forge }
+        World {
+            _dir: dir,
+            forge,
+            time,
+        }
+    }
+
+    fn set_time(&self, to: Timestamp) {
+        *self.time.lock().unwrap() = to;
     }
 
     /// The connector for the instance `fake`, with `token`'s credential.
@@ -106,7 +120,7 @@ async fn detect_reads_the_repositories_a_namespace_owns_and_which_refs_moved() {
     let world = World::new();
     world.forge.repository("ada", "dotfiles");
     let created = Timestamp::from_second(1_700_000_000).unwrap();
-    world.forge.set_now(created);
+    world.set_time(created);
     world.forge.repository("acme", "gadgets");
     let connector = world.connector(ADA_TOKEN);
     let acme = organization("acme");

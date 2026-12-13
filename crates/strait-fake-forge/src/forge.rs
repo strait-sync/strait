@@ -6,7 +6,8 @@
 //!
 //! A test builds the forge, reaches it in process through [`Forge::transport`] or on the
 //! loopback interface through [`Forge::serve`], and inspects what it holds and the requests
-//! it received. Time on the forge moves only through [`Forge::set_now`].
+//! it received. The forge reads the time from the clock it is given, which a test shares
+//! with the engine, so the forge's dates and the engine's intervals are on one clock.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,8 +38,8 @@ use crate::api;
 /// The forge's URL when it is reached in process: nothing ever resolves it.
 const IN_PROCESS: &str = "http://fake-forge.invalid/";
 
-/// The forge's time until a test sets it.
-const EPOCH: Timestamp = Timestamp::constant(1_767_225_600, 0); // 2026-01-01T00:00:00Z
+/// Where the forge reads the time: a test passes one that reads the engine's clock.
+type Clock = Box<dyn Fn() -> Timestamp + Send + Sync>;
 
 /// One request the forge received.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,11 +61,11 @@ pub struct Forge {
 struct Shared {
     root: PathBuf,
     url: Url,
+    clock: Clock,
     state: Mutex<ForgeState>,
 }
 
 struct ForgeState {
-    now: Timestamp,
     next_id: u64,
     namespaces: BTreeMap<String, api::Namespace>,
     /// Each token, and the login of the user it is.
@@ -74,14 +75,25 @@ struct ForgeState {
 }
 
 impl Forge {
-    /// A forge reached in process only, its repositories under `root`.
-    pub fn new(root: impl Into<PathBuf>) -> Forge {
-        Forge::at(root.into(), Url::parse(IN_PROCESS).unwrap())
+    /// A forge reached in process only, its repositories under `root`, its time read from
+    /// `clock`.
+    pub fn new(
+        root: impl Into<PathBuf>,
+        clock: impl Fn() -> Timestamp + Send + Sync + 'static,
+    ) -> Forge {
+        Forge::at(
+            root.into(),
+            Url::parse(IN_PROCESS).unwrap(),
+            Box::new(clock),
+        )
     }
 
-    /// A forge served on the loopback interface, its repositories under `root`. Needs a
-    /// Tokio runtime, which serves it until the runtime stops.
-    pub async fn serve(root: impl Into<PathBuf>) -> Forge {
+    /// A forge served on the loopback interface, its repositories under `root`, its time
+    /// read from `clock`. Needs a Tokio runtime, which serves it until the runtime stops.
+    pub async fn serve(
+        root: impl Into<PathBuf>,
+        clock: impl Fn() -> Timestamp + Send + Sync + 'static,
+    ) -> Forge {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback port is free");
@@ -89,19 +101,20 @@ impl Forge {
         let forge = Forge::at(
             root.into(),
             Url::parse(&format!("http://{address}/")).unwrap(),
+            Box::new(clock),
         );
         let router = forge.router();
         tokio::spawn(async move { axum::serve(listener, router).await });
         forge
     }
 
-    fn at(root: PathBuf, url: Url) -> Forge {
+    fn at(root: PathBuf, url: Url, clock: Clock) -> Forge {
         Forge {
             shared: Arc::new(Shared {
                 root,
                 url,
+                clock,
                 state: Mutex::new(ForgeState {
-                    now: EPOCH,
                     next_id: 1,
                     namespaces: BTreeMap::new(),
                     tokens: BTreeMap::new(),
@@ -209,11 +222,11 @@ impl Forge {
         self.path(owner, name)
     }
 
-    /// Records a push to `owner/name` at the forge's time, as a test that changed the bare
+    /// Records a push to `owner/name` at the clock's time, as a test that changed the bare
     /// repository's refs directly tells the forge.
     pub fn pushed(&self, owner: &str, name: &str) {
+        let now = self.now();
         let mut state = self.state();
-        let now = state.now;
         let repository = state
             .repositories
             .get_mut(&(owner.to_string(), name.to_string()))
@@ -221,10 +234,10 @@ impl Forge {
         repository.pushed_at = Some(now);
     }
 
-    /// Sets the forge's time, which dates the repositories it creates and the pushes it
-    /// receives.
-    pub fn set_now(&self, now: Timestamp) {
-        self.state().now = now;
+    /// The time on the forge's clock, which dates the repositories it creates and the
+    /// pushes it receives.
+    fn now(&self) -> Timestamp {
+        (self.shared.clock)()
     }
 
     /// The repository `owner/name`, as the forge holds it.
@@ -269,6 +282,7 @@ impl Forge {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
         let key = (owner.to_string(), create.name.clone());
+        let now = self.now();
         let mut state = self.state();
         if !state.namespaces.contains_key(owner) {
             return Err(StatusCode::NOT_FOUND);
@@ -303,7 +317,7 @@ impl Forge {
             object_format: create.object_format,
             default_branch: Some(branch.to_string()),
             description: None,
-            created_at: state.now,
+            created_at: now,
             pushed_at: None,
             features_off: false,
             website: None,

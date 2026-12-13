@@ -10,6 +10,7 @@ mod support;
 
 use std::process::Output;
 
+use strait_engine::clock::{Clock, SystemClock};
 use strait_fake_forge::Forge;
 use support::{refs, sh};
 
@@ -24,12 +25,14 @@ const NOWHERE: &str = "http://192.0.2.1:9";
 async fn run_once_replicates_a_fake_forge_organization_with_no_network() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let source = Forge::serve(root.join("source")).await;
+    // The binary reads the system's clock, and so do the forges.
+    let clock = || move || SystemClock.now();
+    let source = Forge::serve(root.join("source"), clock()).await;
     source.organization("acme");
     source.user("ada", SOURCE_TOKEN);
     let widgets = source.repository("acme", "widgets");
     let gadgets = source.repository("acme", "gadgets");
-    let destination = Forge::serve(root.join("destination")).await;
+    let destination = Forge::serve(root.join("destination"), clock()).await;
     destination.organization("replicas");
     destination.user("strait-bot", DESTINATION_TOKEN);
     sh(

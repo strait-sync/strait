@@ -37,12 +37,18 @@ impl World {
     async fn new() -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
-        let source = Forge::serve(root.join("source")).await;
+        // One clock: the engine's, which both forges read.
+        let clock = FakeClock::at(T0);
+        let forge_clock = || {
+            let clock = clock.clone();
+            move || clock.now()
+        };
+        let source = Forge::serve(root.join("source"), forge_clock()).await;
         source.organization("acme");
         source.user("ada", SOURCE_TOKEN);
         let widgets = source.repository("acme", "widgets");
         source.repository("ada", "dotfiles");
-        let destination = Forge::serve(root.join("destination")).await;
+        let destination = Forge::serve(root.join("destination"), forge_clock()).await;
         destination.organization("replicas");
         destination.user("strait-bot", DESTINATION_TOKEN);
 
@@ -103,7 +109,7 @@ impl World {
             dir: root,
             source,
             destination,
-            clock: FakeClock::at(T0),
+            clock,
             config,
         }
     }
@@ -122,10 +128,9 @@ impl World {
         sh(&self.dir.join("work"), script);
     }
 
-    /// A push to acme's widgets a minute later, which the source forge dates.
+    /// A push to acme's widgets a minute later, which the source forge dates on the clock.
     fn push(&self, script: &str) {
         self.clock.advance(SignedDuration::from_mins(1));
-        self.source.set_now(self.clock.now());
         self.work(script);
         self.source.pushed("acme", "widgets");
     }
