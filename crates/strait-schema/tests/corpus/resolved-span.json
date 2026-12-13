@@ -1,0 +1,14 @@
+{
+  "type": "ResolvedSpan",
+  "about": "a span resolved to a native reference",
+  "value": {
+    "start": 4,
+    "end": 6,
+    "rendering": {
+      "kind": "reference",
+      "number": 3
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

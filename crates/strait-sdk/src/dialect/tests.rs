@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+/// Each run's text, as the forge renders it.
+fn texts(scan: &Scan) -> Vec<&str> {
+    scan.runs.iter().map(Run::text).collect()
+}
+
+#[test]
+fn a_body_s_runs_leave_out_code_links_and_raw_code() {
+    let body = "Fix #1 in `#2`\n\n```\n#3\n```\n\n    #4\n\n[see #5](https://x.org) ![#6](i.png) \
+                <code>#7</code> <pre>#8</pre> <a href=\"x\">#9</a> <span>#10</span> <!-- #11 -->";
+    let scan = scan(body, TextKind::Body);
+    let joined = texts(&scan).concat();
+    for kept in ["#1", "#10"] {
+        assert!(joined.contains(kept), "{kept} is linkable text: {joined:?}");
+    }
+    for skipped in ["#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9", "#11"] {
+        assert!(!joined.contains(skipped), "{skipped} isn't: {joined:?}");
+    }
+}
+
+#[test]
+fn text_between_raw_html_tags_is_a_run_in_html_context() {
+    let body = "<details>\n<summary>Fix #1</summary>\n\nBody #2\n\n</details>\n";
+    let scan = scan(body, TextKind::Body);
+    let summary = scan.runs.iter().find(|run| run.text() == "Fix #1").unwrap();
+    assert_eq!(summary.context(), Context::Html);
+    let paragraph = scan
+        .runs
+        .iter()
+        .find(|run| run.text() == "Body #2")
+        .unwrap();
+    assert_eq!(paragraph.context(), Context::Markdown);
+}
+
+#[test]
+fn a_run_maps_rendered_offsets_back_to_the_source_escapes_and_entities_whole() {
+    let body = "a \\#1 b &#35;2 c #3";
+    let scan = scan(body, TextKind::Body);
+    let run = &scan.runs[0];
+    assert_eq!(run.text(), "a #1 b #2 c #3");
+    let source = |needle: &str| {
+        let at = run.text().find(needle).unwrap();
+        &body[run.source(at..at + needle.len())]
+    };
+    assert_eq!(
+        source("#1"),
+        "\\#1",
+        "the escape goes with the character it escapes"
+    );
+    assert_eq!(source("#2"), "&#35;2", "an entity maps whole");
+    assert_eq!(source("#3"), "#3");
+    assert_eq!(source("b"), "b");
+}
+
+#[test]
+fn soft_breaks_stay_in_one_run_and_a_title_is_one_run() {
+    let scan = scan("one #1\ntwo #2", TextKind::Body);
+    assert_eq!(texts(&scan), ["one #1\ntwo #2"]);
+
+    let title = scan_title("Fix `#1` and <b>#2</b>");
+    assert_eq!(texts(&title), ["Fix `#1` and <b>#2</b>"]);
+    assert_eq!(title.runs[0].context(), Context::Title);
+}
+
+fn scan_title(text: &str) -> Scan {
+    scan(text, TextKind::Title)
+}
+
+#[test]
+fn an_autolink_s_url_is_reported_inside_its_brackets() {
+    let body = "see <https://github.com/o/r/issues/1> and <me@example.com>";
+    let scan = scan(body, TextKind::Body);
+    let urls: Vec<_> = scan
+        .autolinks
+        .iter()
+        .map(|range| &body[range.clone()])
+        .collect();
+    assert_eq!(urls, ["https://github.com/o/r/issues/1"]);
+}
+
+#[test]
+fn a_text_is_closed_unless_something_is_left_open_at_its_end() {
+    for closed in [
+        "",
+        "plain #1",
+        "```\ncode\n```\n",
+        "~~~~\ncode\n~~~~",
+        "<!-- a comment -->\n",
+        "<details><summary>x</summary>\n\nbody\n\n</details>\n",
+        "<pre>\nx\n</pre>",
+        "text `<details>` in code",
+        "```\n</details>\n```",
+        "<div>\nan HTML block ends at a blank line",
+    ] {
+        assert!(is_closed(closed), "{closed:?} is closed");
+    }
+    for open in [
+        "```\nan unclosed fence",
+        "~~~\ncode\n```",
+        "````\ncode\n```\n",
+        "<!-- an unclosed comment",
+        "text\n\n<!--\nan unclosed comment\n",
+        "<details>\n<summary>open</summary>\n\nbody",
+        "<details><summary>x</summary>\n\n<details>\n\n</details>",
+        "body\n\n</details>\n\nspam",
+        "<pre>\nunclosed",
+        "<script>\nunclosed",
+    ] {
+        assert!(!is_closed(open), "{open:?} isn't closed");
+    }
+}
+
+#[test]
+fn inline_code_takes_a_fence_longer_than_any_backtick_run_and_pads_a_backtick_at_an_end() {
+    assert_eq!(inline_code("!3"), "`!3`");
+    assert_eq!(inline_code("a`b"), "``a`b``");
+    assert_eq!(inline_code("a``b`c"), "```a``b`c```");
+    assert_eq!(inline_code("`x"), "`` `x ``");
+    assert_eq!(inline_code("x`"), "`` x` ``");
+    assert_eq!(
+        inline_code(" x "),
+        "`  x  `",
+        "a space at both ends would be stripped"
+    );
+}
+
+#[test]
+fn html_code_escapes_its_content() {
+    assert_eq!(html_code("[[a<b&c]]"), "<code>[[a&lt;b&amp;c]]</code>");
+    assert_eq!(html_code("[[x|y]]"), "<code>[[x&#124;y]]</code>");
+}

@@ -31,5 +31,7 @@ url.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+# The marker tests read a body the Forgejo connector composed.
+strait-forgejo.workspace = true
 strait-fake-forge = { workspace = true, features = ["forge"] }
 tempfile.workspace = true

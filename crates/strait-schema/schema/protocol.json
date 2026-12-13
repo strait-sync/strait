@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Strait's connector protocol",
-  "description": "The arguments and results of the operations connectors serve (ADR 0011). Only those the first tracer uses so far.",
+  "description": "The arguments and results of the operations connectors serve (ADR 0011). Only those the connectors use so far.",
   "$defs": {
     "Role": {
       "description": "A connector's role.",
@@ -475,6 +475,291 @@
           }
         }
       ]
+    },
+    "TextKind": {
+      "description": "Where a text sits on its object: a body, which is Markdown, or a title, which isn't.",
+      "type": "string",
+      "enum": ["body", "title"]
+    },
+    "SourceText": {
+      "description": "One text of a source object, as the source wrote it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": { "$ref": "protocol.json#/$defs/TextKind" },
+        "text": { "type": "string" }
+      }
+    },
+    "Parse": {
+      "description": "The arguments of `parse`: every text of one source object, batched (PROTO-26, ENG-42).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "texts"],
+      "properties": {
+        "repository": {
+          "description": "The source repository the object belongs to, which a reference without a repository points into.",
+          "$ref": "protocol.json#/$defs/RepositoryPath"
+        },
+        "texts": {
+          "type": "array",
+          "items": { "$ref": "protocol.json#/$defs/SourceText" }
+        }
+      }
+    },
+    "Parsed": {
+      "description": "What `parse` found in one text, in the order of the arguments (NEU-1).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["closed"],
+      "properties": {
+        "spans": {
+          "description": "Every span the source forge autolinks, in text order, none overlapping another.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Span" } },
+            { "type": "null" }
+          ]
+        },
+        "closed": {
+          "description": "Whether the text is closed: nothing open at its end, such as a fence, an HTML comment, an HTML block or a `<details>`, and no unmatched `</details>` (ENG-46). A title is always closed.",
+          "type": "boolean"
+        }
+      }
+    },
+    "Span": {
+      "description": "A part of a source text its forge autolinks: byte offsets into the text's UTF-8, from `start` included to `end` excluded, and what it points at.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end", "target"],
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 0 },
+        "target": { "$ref": "protocol.json#/$defs/Target" }
+      }
+    },
+    "Target": {
+      "description": "What a span points at on the source (ADR 0007).",
+      "oneOf": [
+        {
+          "description": "An issue or a pull request, by number: `#N`, `GH-N`, `owner/repo#N`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository", "number"],
+          "properties": {
+            "kind": { "const": "number" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "number": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "A commit: a bare SHA, `user@SHA` or `owner/repo@SHA`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository", "sha"],
+          "properties": {
+            "kind": { "const": "commit" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "sha": { "type": "string" }
+          }
+        },
+        {
+          "description": "A URL the forge links.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": { "const": "url" },
+            "url": { "type": "string", "format": "uri" }
+          }
+        },
+        {
+          "description": "A mention of an account: `@login`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "login"],
+          "properties": {
+            "kind": { "const": "mention" },
+            "login": { "type": "string" }
+          }
+        },
+        {
+          "description": "A mention of a team: `@org/team`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "organization", "team"],
+          "properties": {
+            "kind": { "const": "team" },
+            "organization": { "type": "string" },
+            "team": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "ByteRange": {
+      "description": "Byte offsets into a text's UTF-8, from `start` included to `end` excluded.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "Compose": {
+      "description": "The arguments of `compose`: every text of one replica object, batched (PROTO-26, ENG-42).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["texts"],
+      "properties": {
+        "texts": {
+          "type": "array",
+          "items": { "$ref": "protocol.json#/$defs/ComposeText" }
+        },
+        "external_tracker": {
+          "description": "Whether the destination repository links an external tracker's `ABC-N` references (NEU-5, NEU-6). Absent means it doesn't.",
+          "type": "boolean"
+        }
+      }
+    },
+    "ComposeText": {
+      "description": "One text to compose: the source text with Strait's blocks around it, its resolved spans, and where its blocks' own lines are.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": { "$ref": "protocol.json#/$defs/TextKind" },
+        "text": { "type": "string" },
+        "spans": {
+          "description": "The resolved spans, in text order, none overlapping another or a block line.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/ResolvedSpan" } },
+            { "type": "null" }
+          ]
+        },
+        "blocks": {
+          "description": "The lines of Strait's blocks in the text, found by position: copied as they are, nothing neutralised inside them (ENG-51).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/ByteRange" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "ResolvedSpan": {
+      "description": "A span of the text, as the engine resolved it for this destination (ENG-43, ENG-44).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end", "rendering"],
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "type": "integer", "minimum": 0 },
+        "rendering": { "$ref": "protocol.json#/$defs/Rendering" }
+      }
+    },
+    "Rendering": {
+      "description": "What a resolved span becomes on the destination, which the destination connector formats in its dialect.",
+      "oneOf": [
+        {
+          "description": "A native reference to an issue's copy: in the text's own repository when no repository is given.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "number"],
+          "properties": {
+            "kind": { "const": "reference" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "number": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "A native reference to a commit: the bare SHA when no repository is given.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "sha"],
+          "properties": {
+            "kind": { "const": "commit" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "sha": { "type": "string" }
+          }
+        },
+        {
+          "description": "A link with this text: in a title, which takes no link, the text alone, neutralised.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text", "url"],
+          "properties": {
+            "kind": { "const": "link" },
+            "text": { "type": "string" },
+            "url": { "type": "string", "format": "uri" }
+          }
+        },
+        {
+          "description": "Plain text, neutralised, such as a deleted issue's `owner/repo#N`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "text" },
+            "text": { "type": "string" }
+          }
+        },
+        {
+          "description": "A URL, written as it is.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": { "const": "url" },
+            "url": { "type": "string", "format": "uri" }
+          }
+        }
+      ]
+    },
+    "Composed": {
+      "description": "What `compose` made of one text, in the order of the arguments (NEU-2).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "degraded": {
+          "description": "Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Fallback" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "Fallback": {
+      "description": "One occurrence of a syntax neutralised with a fallback that works by construction (NEU-18).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["syntax", "technique"],
+      "properties": {
+        "syntax": { "$ref": "protocol.json#/$defs/Syntax" },
+        "technique": { "$ref": "protocol.json#/$defs/Technique" }
+      }
+    },
+    "Syntax": {
+      "description": "A syntax a destination autolinks that the source didn't link there (NEU-5, NEU-6), or a reference or mention a title can't keep.",
+      "type": "string",
+      "enum": [
+        "number",
+        "pull",
+        "cross_number",
+        "cross_pull",
+        "cross_commit",
+        "wiki_link",
+        "mention",
+        "federated_mention",
+        "federated_pull",
+        "external_reference"
+      ]
+    },
+    "Technique": {
+      "description": "How a syntax is neutralised (NEU-8 to NEU-14).",
+      "type": "string",
+      "enum": ["inline_code", "fullwidth_sigil"]
     }
   }
 }

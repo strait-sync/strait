@@ -1,0 +1,12 @@
+{
+  "type": "Rendering",
+  "about": "a link whose target isn't a URI",
+  "value": {
+    "kind": "link",
+    "text": "o/r#1",
+    "url": "not a url"
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "a URI is a string to the types; only the validator asserts format: uri (PROTO-1)"
+}

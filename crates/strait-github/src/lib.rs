@@ -13,14 +13,15 @@ mod cursor;
 mod endpoints;
 mod graphql;
 mod outcome;
+mod parse;
 mod probe;
 mod sweep;
 
 use async_trait::async_trait;
 use strait_sdk::model::Repository;
 use strait_sdk::protocol::{
-    CredentialKind, Cursor, Detection, GitRemote, Known, Manifest, Namespace, Outcome,
-    Presentation, Probe, RepositoryPath, Role, Side,
+    CredentialKind, Cursor, Detection, GitRemote, Known, Manifest, Namespace, Outcome, Parse,
+    Parsed, Presentation, Probe, RepositoryPath, Role, Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -99,6 +100,14 @@ impl Connector for GitHub {
             url: self.endpoints.git_remote(repository).to_string(),
             presentation: Presentation::Basic("x-access-token".into()),
         })
+    }
+
+    fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
+        Ok(arguments
+            .texts
+            .iter()
+            .map(|text| parse::parse(text, &arguments.repository))
+            .collect())
     }
 
     fn url_of(&self, repository: &Repository) -> Result<Url, Outcome> {

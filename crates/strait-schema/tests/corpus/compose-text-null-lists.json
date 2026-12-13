@@ -1,0 +1,12 @@
+{
+  "type": "ComposeText",
+  "about": "null for the spans and the blocks, which read as none",
+  "value": {
+    "kind": "body",
+    "text": "hello",
+    "spans": null,
+    "blocks": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

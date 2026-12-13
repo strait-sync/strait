@@ -1,0 +1,7 @@
+{
+  "type": "TextKind",
+  "about": "a title",
+  "value": "title",
+  "validator": "accept",
+  "serde": "accept"
+}

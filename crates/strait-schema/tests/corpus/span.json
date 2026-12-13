@@ -1,0 +1,14 @@
+{
+  "type": "Span",
+  "about": "a mention",
+  "value": {
+    "start": 4,
+    "end": 10,
+    "target": {
+      "kind": "mention",
+      "login": "alice"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

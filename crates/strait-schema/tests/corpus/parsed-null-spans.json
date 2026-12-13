@@ -1,0 +1,10 @@
+{
+  "type": "Parsed",
+  "about": "null for the spans, which reads as none",
+  "value": {
+    "closed": false,
+    "spans": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
