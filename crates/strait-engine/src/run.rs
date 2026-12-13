@@ -7,15 +7,17 @@
 //! The first tracer's scope: no selection yet, so every repository a source namespace owns
 //! is provisioned; repositories and their branches and tags only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
-use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::fingerprint;
+use strait_sdk::model::{Issue, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Action, Known, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace, ReplicaObject,
-    ReplicaRepository, ReplicaSettings, RepositoryPath, Side, Swept, WriteItem, Written,
+    Action, Compose, CopyKey, Known, List, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
+    Probe, ProbedNamespace, Read, ReplicaIssue, ReplicaObject, ReplicaRepository, ReplicaSettings,
+    RepositoryPath, Side, Swept, WriteItem, Written,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -27,8 +29,10 @@ use crate::config::{Config, Protections};
 use crate::git::{Git, GitAuth, MARKER_REF, Pushed, RefUpdate};
 use crate::pacing::{Paced, Pacing};
 use crate::registry::Registry;
+use crate::render::{self, ISSUE_FIELD_MASK, RENDERING_VERSION};
 use crate::store::{
-    Authority, ConfigKeys, DestinationId, NamespaceOf, Refs, Replica, Sqlite, Store,
+    Authority, ConfigKeys, CopyRecord, DestinationId, NamespaceOf, ObjectRecord, Queued, Refs,
+    Replica, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::transport::{self, Credential, Transport};
@@ -54,6 +58,12 @@ pub struct Report {
     /// Kept tips pruned so that a replica stays within its destination's size limit
     /// (GIT-18).
     pub tips_pruned: usize,
+    /// Issues read from a source whose source fingerprint changed, new ones included
+    /// (ENG-17).
+    pub issues_read: usize,
+    /// Issue copies created and updated on destinations.
+    pub issues_created: usize,
+    pub issues_updated: usize,
     /// Repositories or syncs that failed, each logged.
     pub failures: usize,
 }
@@ -187,6 +197,8 @@ pub(crate) struct Destination {
     pub(crate) keep_rewritten: Option<SignedDuration>,
     /// The largest repository it takes, as its probe read it (GIT-18).
     pub(crate) size_limit: Option<u64>,
+    /// The longest title it takes, in characters, as its probe read it (FJ-21).
+    pub(crate) title_limit: Option<u64>,
     pub(crate) connected: Connected,
 }
 
@@ -249,6 +261,7 @@ impl<'a> Run<'a> {
             keep_overwritten: destination.keep_overwritten_tips.0,
             keep_rewritten: destination.keep_rewritten_tips.0,
             size_limit: None,
+            title_limit: None,
             connected: self.connect(&destination.credential)?,
         })
     }
@@ -348,7 +361,7 @@ impl Run<'_> {
         connected: &Connected,
         named: &Named<'_>,
         of: NamespaceOf,
-    ) -> Result<(ProbedNamespace, Option<u64>), Error> {
+    ) -> Result<(ProbedNamespace, Limits), Error> {
         let probed = connected.connector.probe(named.namespace).await;
         let probe = self
             .settle(connected, probed)?
@@ -360,10 +373,13 @@ impl Run<'_> {
             &connected.credential_key,
             Account::User(probe.account.id),
         );
-        let size_limit = probe.repository_size_limit;
+        let limits = Limits {
+            size: probe.repository_size_limit,
+            title: probe.title_limit.map(|limit| limit.get()),
+        };
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store.record_namespace(&of, named.namespace, &probed)?;
-        Ok((probed, size_limit))
+        Ok((probed, limits))
     }
 
     async fn sync(&mut self, key: &str) -> Result<(), Error> {
@@ -391,14 +407,15 @@ impl Run<'_> {
                 path: &path,
                 namespace: &destination.namespace,
             };
-            let (_, size_limit) = self
+            let (_, limits) = self
                 .probe(
                     &destination.connected,
                     &destination_named,
                     NamespaceOf::Destination(destination.id.clone()),
                 )
                 .await?;
-            destination.size_limit = size_limit;
+            destination.size_limit = limits.size;
+            destination.title_limit = limits.title;
             destinations.push(destination);
         }
 
@@ -407,9 +424,12 @@ impl Run<'_> {
         let cursor = self
             .store
             .cursor(&source.instance, scope, ObjectKind::Repository)?;
+        let known = Known {
+            counts: self.store.known(&source.instance)?,
+        };
         let detected = source
             .connector
-            .detect(&namespace, cursor.as_ref(), &Known::default())
+            .detect(&namespace, cursor.as_ref(), &known)
             .await;
         let detection = self
             .settle(&source, detected)?
@@ -446,6 +466,46 @@ impl Run<'_> {
                 all_recorded = false;
             }
         }
+        // Read the objects detection reported changed, for exactly the pairs it reported
+        // (ENG-16). The detection cursor advances only once every one is recorded (ENG-19).
+        let mut read = BTreeMap::new();
+        // Repositories with an issue that may be missing from the state: their creates wait,
+        // so that copies keep the source's order (FJ-20).
+        let mut held = BTreeSet::new();
+        for changed in &detection.changed {
+            let Some(swept) = detection
+                .repositories
+                .iter()
+                .find(|swept| swept.repository.origin.key == changed.repository)
+            else {
+                tracing::warn!(
+                    repository = %changed.repository,
+                    "a change reported for a repository the sweep didn't report is ignored"
+                );
+                continue;
+            };
+            if changed.kind != ObjectKind::Issue {
+                continue;
+            }
+            match self.list_issues(&source, swept).await {
+                Ok((issues, complete)) => {
+                    all_recorded &= complete;
+                    if !complete {
+                        held.insert(changed.repository.clone());
+                    }
+                    read.extend(issues);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        repository = %changed.repository,
+                        "the repository's issues weren't read: {error}"
+                    );
+                    self.report.failures += 1;
+                    all_recorded = false;
+                    held.insert(changed.repository.clone());
+                }
+            }
+        }
         if all_recorded {
             self.store.set_cursor(
                 &source.instance,
@@ -467,6 +527,19 @@ impl Run<'_> {
                     );
                     self.report.failures += 1;
                 }
+                let hold_creates = held.contains(&swept.repository.origin.key);
+                if let Err(error) = self
+                    .drain_issues(&source, destination, swept, &read, hold_creates)
+                    .await
+                {
+                    tracing::warn!(
+                        repository = %swept.repository.origin.key,
+                        sync = %destination.id.sync,
+                        destination = %destination.id.destination,
+                        "the replica's issues weren't brought up to date: {error}"
+                    );
+                    self.report.failures += 1;
+                }
             }
         }
         tracing::info!(
@@ -475,6 +548,314 @@ impl Run<'_> {
             "sweep done"
         );
         Ok(())
+    }
+
+    /// Reads a repository's issues changed since its cursor, and records each one whose
+    /// source fingerprint changed; an unchanged one writes nothing (ENG-17). Returns them by
+    /// key, and whether the listing was complete: the repository's cursor advances only
+    /// then, and an issue the source couldn't read whole keeps its copy where it was
+    /// (GH-36, ENG-19).
+    async fn list_issues(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+    ) -> Result<(BTreeMap<String, Issue>, bool), Error> {
+        let repository = &swept.repository.origin;
+        let cursor = self
+            .store
+            .cursor(&source.instance, &repository.key, ObjectKind::Issue)?;
+        let listed = source
+            .connector
+            .list(List {
+                kind: ObjectKind::Issue,
+                repository: repository.clone(),
+                path: path_of(&swept.repository),
+                cursor,
+            })
+            .await;
+        let listed = self
+            .settle(source, listed)?
+            .map_err(|outcome| outcome_error("list", &outcome))?;
+        let mut issues = BTreeMap::new();
+        for Snapshot::Issue(issue) in listed.snapshots {
+            if issue.repository != *repository {
+                return Err(outcome_error(
+                    "list",
+                    &Outcome::ProtocolError {
+                        detail: "an issue listed under another repository".into(),
+                    },
+                ));
+            }
+            self.record_issue(&issue)?;
+            issues.insert(issue.origin.key.clone(), issue);
+        }
+        for incomplete in &listed.incomplete {
+            tracing::warn!(
+                issue = %incomplete.origin.key,
+                fields = %incomplete.fields.join(", "),
+                "an issue the source couldn't read whole isn't synced: {}",
+                incomplete.reason
+            );
+        }
+        let complete = listed.incomplete.is_empty();
+        if complete {
+            self.store.set_cursor(
+                &source.instance,
+                &repository.key,
+                ObjectKind::Issue,
+                &listed.cursor,
+            )?;
+        }
+        Ok((issues, complete))
+    }
+
+    /// Records an issue as read, if its source fingerprint changed (ENG-17, ST-6).
+    fn record_issue(&mut self, issue: &Issue) -> Result<String, Error> {
+        let fingerprint = source_fingerprint(issue);
+        if self.store.fingerprint(&issue.origin)?.as_deref() == Some(fingerprint.as_str()) {
+            return Ok(fingerprint);
+        }
+        let mut actors = vec![(&issue.author, "author")];
+        actors.extend(issue.assignees.iter().map(|actor| (actor, "assignee")));
+        actors.extend(issue.closed_by.iter().map(|actor| (actor, "closed_by")));
+        let record = ObjectRecord {
+            origin: &issue.origin,
+            repository: &issue.repository,
+            number: issue.number,
+            fingerprint: &fingerprint,
+            actors,
+        };
+        self.store.record_object(&record, self.clock.now())?;
+        self.report.issues_read += 1;
+        Ok(fingerprint)
+    }
+
+    /// Brings a replica's issues on one destination up to date: each issue whose copy is
+    /// missing or behind, in source-number order, rendered and written, its copy recorded
+    /// from the write's re-read (ENG-22, FJ-20, FJ-35). Only once the replica exists.
+    ///
+    /// Copies keep the source's order (FJ-20): with `hold_creates`, when this pass's listing
+    /// left an issue unrecorded, nothing is created; and an issue that can't be read or
+    /// created stops the creates after it. Updates go on either way.
+    async fn drain_issues(
+        &mut self,
+        source: &Connected,
+        destination: &Destination,
+        swept: &Swept,
+        read: &BTreeMap<String, Issue>,
+        hold_creates: bool,
+    ) -> Result<(), Error> {
+        let repository = &swept.repository.origin;
+        let Some(replica) = self.store.replica(repository, &destination.id)? else {
+            return Ok(());
+        };
+        let queue = self.store.queue(
+            repository,
+            ObjectKind::Issue,
+            &destination.id,
+            RENDERING_VERSION,
+        )?;
+        let mut creating = !hold_creates;
+        for queued in queue {
+            let copy = queued.copy.as_ref();
+            if copy.is_none() && !creating {
+                continue;
+            }
+            let issue = match read.get(&queued.origin.key) {
+                Some(issue) => issue.clone(),
+                None => match self.read_issue(source, swept, &queued).await? {
+                    Some(issue) => issue,
+                    None => {
+                        creating &= copy.is_some();
+                        continue;
+                    }
+                },
+            };
+            let source_fingerprint = self.record_issue(&issue)?;
+            let (object, fallbacks) = self.render_issue(source, destination, swept, &issue)?;
+            let expected = fingerprint::of(&object);
+            if let Some(copy) = copy
+                && copy.written_fingerprint.as_deref() == Some(expected.as_str())
+            {
+                // The rendering is what Strait last wrote, and nothing else wrote since as far
+                // as the state knows: no write. Read before write is #23 (ENG-29).
+                self.store.record_copy(
+                    &issue.origin,
+                    &destination.id,
+                    &issue_copy(
+                        destination,
+                        &replica,
+                        &copy.key,
+                        &expected,
+                        &source_fingerprint,
+                    ),
+                )?;
+                continue;
+            }
+            let item = WriteItem {
+                action: if copy.is_some() {
+                    Action::Update
+                } else {
+                    Action::Create
+                },
+                replica: Some(replica.key.clone()),
+                copy: copy.map(|copy| copy.key.clone()),
+                object: ReplicaObject::Issue(object),
+            };
+            let written = write_one(&destination.connected, item).await;
+            let written = match self.settle(&destination.connected, written)? {
+                Ok(written) => written,
+                Err(outcome) => {
+                    tracing::warn!(
+                        issue = %issue.origin.key,
+                        destination = %destination.id.destination,
+                        "the issue's copy wasn't written: {outcome}"
+                    );
+                    self.report.failures += 1;
+                    creating &= copy.is_some();
+                    continue;
+                }
+            };
+            let (Some(written_copy), Some(written_fingerprint)) =
+                (&written.copy, &written.fingerprint)
+            else {
+                return Err(outcome_error(
+                    "write",
+                    &Outcome::ProtocolError {
+                        detail: "an issue's write answered no copy or fingerprint".into(),
+                    },
+                ));
+            };
+            self.store.record_copy(
+                &issue.origin,
+                &destination.id,
+                &issue_copy(
+                    destination,
+                    &replica,
+                    written_copy,
+                    written_fingerprint,
+                    &source_fingerprint,
+                ),
+            )?;
+            if copy.is_some() {
+                self.report.issues_updated += 1;
+            } else {
+                self.report.issues_created += 1;
+            }
+            let mut degraded = written.degraded.clone();
+            degraded.extend(fallbacks);
+            let copy = CopyOf {
+                sync: destination.id.sync.clone(),
+                destination: destination.id.destination.clone(),
+                key: written_copy.key.clone(),
+            };
+            self.log_degraded(&issue.origin, destination, copy, &degraded)?;
+        }
+        Ok(())
+    }
+
+    /// Reads one queued issue that this pass's listing didn't cover. One that isn't where
+    /// the state records it is skipped: deletions and transfers are confirmed apart (#38).
+    async fn read_issue(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+        queued: &Queued,
+    ) -> Result<Option<Issue>, Error> {
+        let read = source
+            .connector
+            .read(Read {
+                origin: queued.origin.clone(),
+                repository: Some(swept.repository.origin.clone()),
+                path: path_of(&swept.repository),
+                number: Some(queued.number),
+            })
+            .await;
+        match self.settle(source, read)? {
+            Ok(Snapshot::Issue(issue)) => Ok(Some(issue)),
+            Err(outcome @ (Outcome::NotFound | Outcome::Incomplete { .. })) => {
+                tracing::warn!(
+                    issue = %queued.origin.key,
+                    "the issue wasn't read, and its copy stays where it was: {outcome}"
+                );
+                Ok(None)
+            }
+            Err(outcome) => Err(outcome_error("read", &outcome)),
+        }
+    }
+
+    /// An issue's copy as the destination gets it: one `parse` on the source, one `compose`
+    /// on the destination, and the title cut to the destination's limit (ENG-42, FJ-21).
+    /// Returns it with the fallbacks `compose` used, each a degraded field.
+    fn render_issue(
+        &self,
+        source: &Connected,
+        destination: &Destination,
+        swept: &Swept,
+        issue: &Issue,
+    ) -> Result<(ReplicaIssue, Vec<String>), Error> {
+        let path = path_of(&swept.repository);
+        let parsed = source
+            .connector
+            .parse(Parse {
+                repository: path.clone(),
+                texts: render::parse_texts(issue),
+            })
+            .map_err(|outcome| outcome_error("parse", &outcome))?;
+        let url = source
+            .connector
+            .url_of(&ObjectPath::Issue {
+                repository: path.clone(),
+                number: issue.number,
+            })
+            .map_err(|outcome| outcome_error("url_of", &outcome))?;
+        let manifest = source.connector.manifest();
+        let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
+        let url_of = |object: &ObjectPath| source.connector.url_of(object).ok();
+        let [title, body] = render::compose_issue(
+            issue,
+            &render::Source {
+                forge,
+                url: &url,
+                repository: &path,
+            },
+            &parsed,
+            destination.title_limit,
+            &url_of,
+            |texts| {
+                let composed = destination
+                    .connected
+                    .connector
+                    .compose(Compose {
+                        texts: vec![texts.title, texts.body],
+                        external_tracker: None,
+                    })
+                    .map_err(|outcome| outcome_error("compose", &outcome))?;
+                <[_; 2]>::try_from(composed).map_err(|_| {
+                    outcome_error(
+                        "compose",
+                        &Outcome::ProtocolError {
+                            detail: "compose answered another number of texts".into(),
+                        },
+                    )
+                })
+            },
+        )?;
+        let mut fallbacks = Vec::new();
+        if !title.degraded.is_empty() {
+            fallbacks.push("title".to_string());
+        }
+        if !body.degraded.is_empty() {
+            fallbacks.push("body".to_string());
+        }
+        Ok((
+            ReplicaIssue {
+                title: title.text,
+                body: body.text,
+                state: issue.state,
+            },
+            fallbacks,
+        ))
     }
 
     pub(crate) fn cache(&self, repository: &Origin) -> PathBuf {
@@ -594,6 +975,7 @@ impl Run<'_> {
         let item = WriteItem {
             action: Action::Create,
             replica: None,
+            copy: None,
             object: ReplicaObject::Repository(ReplicaRepository {
                 namespace: destination.namespace.clone(),
                 name: repository.name.clone(),
@@ -693,7 +1075,7 @@ impl Run<'_> {
         let Some(settings) = replica_settings(&destination.protections, || {
             source
                 .connector
-                .url_of(&swept.repository)
+                .url_of(&repository_path(&swept.repository))
                 .map_err(|outcome| outcome_error("url_of", &outcome))
         })?
         else {
@@ -702,13 +1084,20 @@ impl Run<'_> {
         let item = WriteItem {
             action: Action::Update,
             replica: Some(replica.key.clone()),
+            copy: None,
             object: ReplicaObject::ReplicaSettings(settings),
         };
         let written = write_one(&destination.connected, item).await;
         let written = self
             .settle(&destination.connected, written)?
             .map_err(|outcome| outcome_error("write", &outcome))?;
-        self.log_degraded(&swept.repository.origin, destination, replica, &written)
+        let copy = copy_of(destination, replica);
+        self.log_degraded(
+            &swept.repository.origin,
+            destination,
+            copy,
+            &written.degraded,
+        )
     }
 
     /// One `degraded` entry for an object whose own values the destination couldn't hold
@@ -717,23 +1106,24 @@ impl Run<'_> {
         &mut self,
         origin: &Origin,
         destination: &Destination,
-        replica: &Replica,
-        written: &Written,
+        copy: CopyOf,
+        degraded: &[String],
     ) -> Result<(), Error> {
-        if written.degraded.is_empty() {
+        if degraded.is_empty() {
             return Ok(());
         }
         // One entry per object, naming each of its fields the destination lost (ENG-39).
-        let fields = written.degraded.join(", ");
+        let fields = degraded.join(", ");
         let entry = Entry {
             origin: Some(origin.clone()),
-            copy: Some(copy_of(destination, replica)),
+            copy: Some(copy),
             field: Some(fields.clone()),
             ..Entry::new(Kind::Degraded, self.clock.now())
         };
         self.log.append(&entry).map_err(Error::Log)?;
         tracing::warn!(
-            repository = %origin.key,
+            object = %origin.key,
+            kind = %origin.kind,
             destination = %destination.id.destination,
             fields,
             "degraded: the destination couldn't hold these values exactly"
@@ -1127,6 +1517,51 @@ fn summary(why: &str) -> &str {
     why.split(" (").next().unwrap_or(why)
 }
 
+/// What a destination's probe reports it takes.
+pub(crate) struct Limits {
+    size: Option<u64>,
+    title: Option<u64>,
+}
+
+/// An issue's source fingerprint: its canonical snapshot with times truncated to seconds
+/// (ENG-17, ST-6).
+fn source_fingerprint(issue: &Issue) -> String {
+    let second = |at: Timestamp| Timestamp::from_second(at.as_second()).unwrap_or(at);
+    let mut issue = issue.clone();
+    issue.created_at = second(issue.created_at);
+    issue.updated_at = second(issue.updated_at);
+    issue.closed_at = issue.closed_at.map(second);
+    fingerprint::of(&Snapshot::Issue(issue))
+}
+
+/// An issue's copy as the state records it, written from `source_fingerprint` by this
+/// rendering version.
+fn issue_copy<'a>(
+    destination: &'a Destination,
+    replica: &'a Replica,
+    copy: &'a CopyKey,
+    written_fingerprint: &'a str,
+    source_fingerprint: &'a str,
+) -> CopyRecord<'a> {
+    CopyRecord {
+        instance: &destination.connected.instance,
+        replica: &replica.key,
+        copy,
+        written_fingerprint,
+        field_mask: ISSUE_FIELD_MASK,
+        source_fingerprint,
+        rendering_version: RENDERING_VERSION,
+    }
+}
+
+/// A repository's path as `url_of` takes it.
+fn repository_path(repository: &strait_sdk::model::Repository) -> ObjectPath {
+    ObjectPath::Repository {
+        owner: repository.owner.clone(),
+        name: repository.name.clone(),
+    }
+}
+
 fn path_of(repository: &strait_sdk::model::Repository) -> RepositoryPath {
     RepositoryPath {
         owner: repository.owner.clone(),
@@ -1294,6 +1729,7 @@ mod tests {
                 node_id: None,
             }),
             repository_size_limit: None,
+            title_limit: None,
         }
     }
 

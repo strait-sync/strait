@@ -70,12 +70,150 @@ pub mod types {
             value.parse()
         }
     }
+    ///One account on one forge instance, by the most stable id the instance offers. Its login is a display attribute that can change or be reused. No email, display name or avatar (ADR 0004, GH-29).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Actor {
+        pub id: u64,
+        ///The Strait-assigned instance id.
+        pub instance: ::std::string::String,
+        pub kind: ActorKind,
+        pub login: ::std::string::String,
+        ///The account's page on its forge.
+        pub url: ::std::string::String,
+    }
+    ///What an account is: a person's, an app's, or the shared account a forge credits a deleted account's objects to (GitHub's `ghost`).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum ActorKind {
+        #[serde(rename = "user")]
+        User,
+        #[serde(rename = "bot")]
+        Bot,
+        #[serde(rename = "ghost")]
+        Ghost,
+    }
+    impl ::std::fmt::Display for ActorKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::User => f.write_str("user"),
+                Self::Bot => f.write_str("bot"),
+                Self::Ghost => f.write_str("ghost"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for ActorKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "user" => Ok(Self::User),
+                "bot" => Ok(Self::Bot),
+                "ghost" => Ok(Self::Ghost),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for ActorKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for ActorKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
     ///Byte offsets into a text's UTF-8, from `start` included to `end` excluded.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ByteRange {
         pub end: u64,
         pub start: u64,
+    }
+    ///One repository whose objects of one kind changed since the cursor.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Changed {
+        pub kind: ObjectKind,
+        ///The repository's native key.
+        pub repository: ::std::string::String,
+    }
+    ///Why a closed issue was closed.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum CloseReason {
+        #[serde(rename = "completed")]
+        Completed,
+        #[serde(rename = "not_planned")]
+        NotPlanned,
+        #[serde(rename = "duplicate")]
+        Duplicate,
+    }
+    impl ::std::fmt::Display for CloseReason {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Completed => f.write_str("completed"),
+                Self::NotPlanned => f.write_str("not_planned"),
+                Self::Duplicate => f.write_str("duplicate"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for CloseReason {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "completed" => Ok(Self::Completed),
+                "not_planned" => Ok(Self::NotPlanned),
+                "duplicate" => Ok(Self::Duplicate),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for CloseReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for CloseReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///The arguments of `compose`: every text of one replica object, batched (PROTO-26, ENG-42).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -119,6 +257,14 @@ pub mod types {
         )]
         pub degraded: ::std::vec::Vec<Fallback>,
         pub text: ::std::string::String,
+    }
+    ///An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct CopyKey {
+        pub key: ::std::string::String,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub number: ::std::option::Option<u64>,
     }
     ///One credential kind a connector accepts, and how its API requests present it.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -173,6 +319,13 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Detection {
+        ///The (repository, kind) pairs whose objects changed since the cursor, for each of which the engine schedules a read (ENG-16, GH-13).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub changed: ::std::vec::Vec<Changed>,
         ///The cursor to pass to the next `detect`, once the engine has recorded what this one reported.
         pub cursor: Cursor,
         ///The namespace's numeric id, as the sweep read it (GH-10).
@@ -184,6 +337,65 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub repositories: ::std::vec::Vec<Swept>,
+    }
+    ///The Markdown dialect a text is written in (ADR 0004).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum Dialect {
+        #[serde(rename = "gfm")]
+        Gfm,
+        #[serde(rename = "glfm")]
+        Glfm,
+        #[serde(rename = "forgejo")]
+        Forgejo,
+    }
+    impl ::std::fmt::Display for Dialect {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Gfm => f.write_str("gfm"),
+                Self::Glfm => f.write_str("glfm"),
+                Self::Forgejo => f.write_str("forgejo"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for Dialect {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "gfm" => Ok(Self::Gfm),
+                "glfm" => Ok(Self::Glfm),
+                "forgejo" => Ok(Self::Forgejo),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for Dialect {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for Dialect {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///One occurrence of a syntax neutralised with a fallback that works by construction (NEU-18).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -207,6 +419,108 @@ pub mod types {
     pub struct GitRemote {
         pub presentation: Presentation,
         pub url: ::std::string::String,
+    }
+    ///An object a connector couldn't read in full: the fields it couldn't read and why, never an empty value (PROTO-9).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct IncompleteObject {
+        pub fields: ::std::vec::Vec<::std::string::String>,
+        pub origin: Origin,
+        pub reason: ::std::string::String,
+    }
+    ///A source issue as a canonical snapshot (ADR 0004, GH-30). Labels, reactions, due and start dates and `confidential` come with later model versions.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Issue {
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub assignees: ::std::vec::Vec<Actor>,
+        pub author: Actor,
+        ///Absent when the issue has no body.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub body: ::std::option::Option<Markdown>,
+        ///Why it was closed; absent while it is open.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub close_reason: ::std::option::Option<CloseReason>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub closed_at: ::std::option::Option<::jiff::Timestamp>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub closed_by: ::std::option::Option<Actor>,
+        pub created_at: ::jiff::Timestamp,
+        ///The issue's type, by name: types are defined per organization (ADR 0004).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub issue_type: ::std::option::Option<::std::string::String>,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub lock_reason: ::std::option::Option<LockReason>,
+        pub locked: bool,
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub milestone: ::std::option::Option<MilestoneReference>,
+        ///The issue's number in its repository, an ordinary field (ADR 0004).
+        pub number: u64,
+        pub origin: Origin,
+        ///The origin of the repository the issue belongs to: its scope, never part of its key.
+        pub repository: Origin,
+        pub state: IssueState,
+        pub title: ::std::string::String,
+        pub updated_at: ::jiff::Timestamp,
+    }
+    ///Whether an issue is open.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum IssueState {
+        #[serde(rename = "open")]
+        Open,
+        #[serde(rename = "closed")]
+        Closed,
+    }
+    impl ::std::fmt::Display for IssueState {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Open => f.write_str("open"),
+                Self::Closed => f.write_str("closed"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for IssueState {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "open" => Ok(Self::Open),
+                "closed" => Ok(Self::Closed),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for IssueState {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for IssueState {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///What the engine knows of a source namespace, passed into `detect`, since a connector never reads the sync state (ENG-16).
     #[derive(
@@ -237,6 +551,101 @@ pub mod types {
         ///The repository's native key.
         pub repository: ::std::string::String,
     }
+    ///The arguments of `list`: a repository's objects of one kind that changed since the cursor, or all of them without one (ADR 0011).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct List {
+        ///The cursor the last `list` of this repository and kind returned; absent for a full read.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub cursor: ::std::option::Option<Cursor>,
+        pub kind: ObjectKind,
+        ///The repository's path on the source, as the last sweep read it.
+        pub path: RepositoryPath,
+        ///The repository's origin.
+        pub repository: Origin,
+    }
+    ///What `list` read: every object it read whole, those it couldn't, and the cursor to pass to the next `list` once the engine has recorded them (ENG-18, ENG-19).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Listed {
+        pub cursor: Cursor,
+        ///The objects it couldn't read whole: never propagated, and no cursor moves past them (GH-36, ENG-18).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub incomplete: ::std::vec::Vec<IncompleteObject>,
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub snapshots: ::std::vec::Vec<Snapshot>,
+    }
+    ///Why an issue's conversation is locked.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum LockReason {
+        #[serde(rename = "off_topic")]
+        OffTopic,
+        #[serde(rename = "too_heated")]
+        TooHeated,
+        #[serde(rename = "resolved")]
+        Resolved,
+        #[serde(rename = "spam")]
+        Spam,
+    }
+    impl ::std::fmt::Display for LockReason {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::OffTopic => f.write_str("off_topic"),
+                Self::TooHeated => f.write_str("too_heated"),
+                Self::Resolved => f.write_str("resolved"),
+                Self::Spam => f.write_str("spam"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for LockReason {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "off_topic" => Ok(Self::OffTopic),
+                "too_heated" => Ok(Self::TooHeated),
+                "resolved" => Ok(Self::Resolved),
+                "spam" => Ok(Self::Spam),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for LockReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for LockReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
     ///What a connector declares it can ever do (PROTO-30). Static.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -256,7 +665,24 @@ pub mod types {
         pub credential_kinds: ::std::vec::Vec<CredentialKind>,
         ///The `kind` of the instances it serves.
         pub id: ::std::string::String,
+        ///The forge's name as people know it, which an attribution line names (ENG-47). Absent, the id stands for it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub name: ::std::option::Option<::std::string::String>,
         pub roles: ::std::vec::Vec<Role>,
+    }
+    ///A text as its source wrote it, raw, with its dialect: references and mentions are resolved at render time (ADR 0004, ADR 0007).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Markdown {
+        pub dialect: Dialect,
+        pub text: ::std::string::String,
+    }
+    ///The milestone an issue belongs to: its origin, and its title, which a destination with no copy of it renders (ENG-48).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct MilestoneReference {
+        pub origin: Origin,
+        pub title: ::std::string::String,
     }
     ///A namespace as the configuration names it, with `org` or `user` (CLI-8, CLI-9).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -391,11 +817,17 @@ pub mod types {
     pub enum ObjectKind {
         #[serde(rename = "repository")]
         Repository,
+        #[serde(rename = "issue")]
+        Issue,
+        #[serde(rename = "milestone")]
+        Milestone,
     }
     impl ::std::fmt::Display for ObjectKind {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
             match *self {
                 Self::Repository => f.write_str("repository"),
+                Self::Issue => f.write_str("issue"),
+                Self::Milestone => f.write_str("milestone"),
             }
         }
     }
@@ -406,6 +838,8 @@ pub mod types {
         ) -> ::std::result::Result<Self, self::error::ConversionError> {
             match value {
                 "repository" => Ok(Self::Repository),
+                "issue" => Ok(Self::Issue),
+                "milestone" => Ok(Self::Milestone),
                 _ => Err("invalid value".into()),
             }
         }
@@ -425,6 +859,17 @@ pub mod types {
         ) -> ::std::result::Result<Self, self::error::ConversionError> {
             value.parse()
         }
+    }
+    ///An object by where it is on its forge, for `url_of`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum ObjectPath {
+        ///A repository.
+        #[serde(rename = "repository")]
+        Repository { name: ::std::string::String, owner: ::std::string::String },
+        ///An issue, by its repository and number.
+        #[serde(rename = "issue")]
+        Issue { number: u64, repository: RepositoryPath },
     }
     ///The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -448,7 +893,16 @@ pub mod types {
         #[serde(rename = "deleted")]
         Deleted,
         #[serde(rename = "incomplete")]
-        Incomplete { reason: ::std::string::String },
+        Incomplete {
+            ///The fields the connector couldn't read, when it knows them (PROTO-9).
+            #[serde(
+                default,
+                skip_serializing_if = "::std::vec::Vec::is_empty",
+                deserialize_with = "crate::values::null_as_empty"
+            )]
+            fields: ::std::vec::Vec<::std::string::String>,
+            reason: ::std::string::String,
+        },
         #[serde(rename = "validation")]
         Validation {
             #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -521,6 +975,9 @@ pub mod types {
         ///On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the probe read no limit (GIT-18, GIT-26).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository_size_limit: ::std::option::Option<u64>,
+        ///On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub title_limit: ::std::option::Option<::std::num::NonZeroU64>,
     }
     ///A namespace as its forge answers for it: its kind, current login, numeric id and, on GitHub, node id (ST-20, GH-9, FJ-6).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -532,6 +989,19 @@ pub mod types {
         ///GitHub's node id, which still resolves after a rename.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub node_id: ::std::option::Option<::std::string::String>,
+    }
+    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Read {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub number: ::std::option::Option<u64>,
+        pub origin: Origin,
+        ///The repository's path on the source.
+        pub path: RepositoryPath,
+        ///The origin of the repository the object belongs to.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub repository: ::std::option::Option<Origin>,
     }
     ///What a resolved span becomes on the destination, which the destination connector formats in its dialect.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -561,6 +1031,14 @@ pub mod types {
         #[serde(rename = "url")]
         Url { url: ::std::string::String },
     }
+    ///An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReplicaIssue {
+        pub body: ::std::string::String,
+        pub state: IssueState,
+        pub title: ::std::string::String,
+    }
     ///A replica already on the destination, by its native key and its path.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -576,6 +1054,8 @@ pub mod types {
         Repository(ReplicaRepository),
         #[serde(rename = "replica_settings")]
         ReplicaSettings(ReplicaSettings),
+        #[serde(rename = "issue")]
+        Issue(ReplicaIssue),
     }
     impl ::std::convert::From<ReplicaRepository> for ReplicaObject {
         fn from(value: ReplicaRepository) -> Self {
@@ -585,6 +1065,11 @@ pub mod types {
     impl ::std::convert::From<ReplicaSettings> for ReplicaObject {
         fn from(value: ReplicaSettings) -> Self {
             Self::ReplicaSettings(value)
+        }
+    }
+    impl ::std::convert::From<ReplicaIssue> for ReplicaObject {
+        fn from(value: ReplicaIssue) -> Self {
+            Self::Issue(value)
         }
     }
     ///A replica repository, as Strait creates it (FJ-14, GIT-25).
@@ -761,6 +1246,18 @@ pub mod types {
             value: ::std::string::String,
         ) -> ::std::result::Result<Self, self::error::ConversionError> {
             value.parse()
+        }
+    }
+    ///One source object as a canonical snapshot, tagged by its kind.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "tag", content = "data")]
+    pub enum Snapshot {
+        #[serde(rename = "issue")]
+        Issue(Issue),
+    }
+    impl ::std::convert::From<Issue> for Snapshot {
+        fn from(value: Issue) -> Self {
+            Self::Issue(value)
         }
     }
     ///One text of a source object, as the source wrote it.
@@ -1086,6 +1583,9 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct WriteItem {
         pub action: Action,
+        ///The copy an update of an object inside the replica writes to.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub copy: ::std::option::Option<CopyKey>,
         pub object: ReplicaObject,
         ///The replica the item writes to; absent only for a repository create.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -1095,6 +1595,9 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Written {
+        ///For an object inside the replica, its copy as the destination now holds it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub copy: ::std::option::Option<CopyKey>,
         ///The item's fields that its own value kept the destination from holding exactly, such as a value over a length the destination takes: the engine logs one `degraded` entry for the object, naming each (ENG-39). A loss every value would meet is a capability's, never listed here (ADR 0014).
         #[serde(
             default,
@@ -1102,6 +1605,9 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub degraded: ::std::vec::Vec<::std::string::String>,
+        ///For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub fingerprint: ::std::option::Option<::std::string::String>,
         pub key: ReplicaKey,
     }
     /// Error types.
@@ -1139,16 +1645,18 @@ pub mod types {
 }
 /// Strait's canonical model
 ///
-/// The forge-independent objects every connector translates to and from (ADR 0004). Only repositories so far.
+/// The forge-independent objects every connector translates to and from (ADR 0004). Repositories and issues so far.
 pub mod model {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 1,
-        patch: 1,
+        minor: 2,
+        patch: 0,
     };
     pub use super::types::{
-        Features, ObjectFormat, ObjectKind, Origin, Repository, Visibility,
+        Actor, ActorKind, CloseReason, Dialect, Features, Issue, IssueState, LockReason,
+        Markdown, MilestoneReference, ObjectFormat, ObjectKind, Origin, Repository,
+        Snapshot, Visibility,
     };
 }
 /// Strait's connector protocol
@@ -1158,14 +1666,15 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 2,
-        patch: 2,
+        minor: 3,
+        patch: 0,
     };
     pub use super::types::{
-        Account, Action, ByteRange, Compose, ComposeText, Composed, CredentialKind,
-        Cursor, Detection, Fallback, GitRemote, Known, KnownCount, Manifest, Namespace,
-        NamespaceKind, Outcome, Parse, Parsed, Presentation, Probe, ProbedNamespace,
-        Rendering, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
+        Account, Action, ByteRange, Changed, Compose, ComposeText, Composed, CopyKey,
+        CredentialKind, Cursor, Detection, Fallback, GitRemote, IncompleteObject, Known,
+        KnownCount, List, Listed, Manifest, Namespace, NamespaceKind, ObjectPath,
+        Outcome, Parse, Parsed, Presentation, Probe, ProbedNamespace, Read, Rendering,
+        ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
         RepositoryPath, ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax,
         Target, Technique, TextKind, Unreadable, WriteItem, Written,
     };
@@ -1199,24 +1708,39 @@ pub fn round_trip(
         match name {
             "Account" => through::<types::Account>(value),
             "Action" => through::<types::Action>(value),
+            "Actor" => through::<types::Actor>(value),
+            "ActorKind" => through::<types::ActorKind>(value),
             "ByteRange" => through::<types::ByteRange>(value),
+            "Changed" => through::<types::Changed>(value),
             "CivilDate" => through::<::jiff::civil::Date>(value),
+            "CloseReason" => through::<types::CloseReason>(value),
             "Compose" => through::<types::Compose>(value),
             "ComposeText" => through::<types::ComposeText>(value),
             "Composed" => through::<types::Composed>(value),
+            "CopyKey" => through::<types::CopyKey>(value),
             "CredentialKind" => through::<types::CredentialKind>(value),
             "Cursor" => through::<types::Cursor>(value),
             "Detection" => through::<types::Detection>(value),
+            "Dialect" => through::<types::Dialect>(value),
             "Fallback" => through::<types::Fallback>(value),
             "Features" => through::<types::Features>(value),
             "GitRemote" => through::<types::GitRemote>(value),
+            "IncompleteObject" => through::<types::IncompleteObject>(value),
+            "Issue" => through::<types::Issue>(value),
+            "IssueState" => through::<types::IssueState>(value),
             "Known" => through::<types::Known>(value),
             "KnownCount" => through::<types::KnownCount>(value),
+            "List" => through::<types::List>(value),
+            "Listed" => through::<types::Listed>(value),
+            "LockReason" => through::<types::LockReason>(value),
             "Manifest" => through::<types::Manifest>(value),
+            "Markdown" => through::<types::Markdown>(value),
+            "MilestoneReference" => through::<types::MilestoneReference>(value),
             "Namespace" => through::<types::Namespace>(value),
             "NamespaceKind" => through::<types::NamespaceKind>(value),
             "ObjectFormat" => through::<types::ObjectFormat>(value),
             "ObjectKind" => through::<types::ObjectKind>(value),
+            "ObjectPath" => through::<types::ObjectPath>(value),
             "Origin" => through::<types::Origin>(value),
             "Outcome" => through::<types::Outcome>(value),
             "Parse" => through::<types::Parse>(value),
@@ -1224,7 +1748,9 @@ pub fn round_trip(
             "Presentation" => through::<types::Presentation>(value),
             "Probe" => through::<types::Probe>(value),
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),
+            "Read" => through::<types::Read>(value),
             "Rendering" => through::<types::Rendering>(value),
+            "ReplicaIssue" => through::<types::ReplicaIssue>(value),
             "ReplicaKey" => through::<types::ReplicaKey>(value),
             "ReplicaObject" => through::<types::ReplicaObject>(value),
             "ReplicaRepository" => through::<types::ReplicaRepository>(value),
@@ -1234,6 +1760,7 @@ pub fn round_trip(
             "ResolvedSpan" => through::<types::ResolvedSpan>(value),
             "Role" => through::<types::Role>(value),
             "Side" => through::<types::Side>(value),
+            "Snapshot" => through::<types::Snapshot>(value),
             "SourceText" => through::<types::SourceText>(value),
             "Span" => through::<types::Span>(value),
             "Swept" => through::<types::Swept>(value),

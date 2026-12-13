@@ -1,0 +1,7 @@
+{
+  "type": "LockReason",
+  "about": "locked as too heated",
+  "value": "too_heated",
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,11 @@
+{
+  "type": "ReplicaIssue",
+  "about": "an issue copy's title, rendered body and state",
+  "value": {
+    "title": "Widgets break",
+    "body": "<!-- strait:attribution -->\n",
+    "state": "closed"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -51,4 +51,17 @@ impl Endpoints {
     pub(crate) fn repository_page(&self, repository: &RepositoryPath) -> Url {
         url_with_segments(&self.web, [repository.owner.as_str(), &repository.name])
     }
+
+    /// An issue's page on the forge.
+    pub(crate) fn issue_page(&self, repository: &RepositoryPath, number: u64) -> Url {
+        url_with_segments(
+            &self.web,
+            [
+                repository.owner.as_str(),
+                &repository.name,
+                "issues",
+                &number.to_string(),
+            ],
+        )
+    }
 }

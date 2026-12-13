@@ -16,12 +16,16 @@
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
 //! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] is dropped |
+//! | `GET /api/repositories/{owner}/{name}/issues?since=…` | every [`Issue`] updated at or after `since`, oldest update first |
+//! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |
+//! | `GET /api/repositories/{owner}/{name}/issues/{number}` | the [`Issue`], or `404` |
+//! | `PATCH /api/repositories/{owner}/{name}/issues/{number}` | [`EditIssue`] → `200` [`Issue`] |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP |
 //! | `/{owner}/{name}` | a repository's page, never served |
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use strait_sdk::model::{ObjectFormat, Visibility};
+use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
 use strait_sdk::protocol::NamespaceKind;
 
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
@@ -33,6 +37,10 @@ pub const WEBSITE_LIMIT: usize = 64;
 pub struct Limits {
     /// The largest repository it takes, in bytes, if it has a limit.
     pub repository_size: Option<u64>,
+    /// The longest issue title it takes, in characters, if it has a limit. A longer one is
+    /// refused with `422`.
+    #[serde(default)]
+    pub title: Option<u64>,
 }
 
 /// The account a token is.
@@ -67,6 +75,12 @@ pub struct Repository {
     /// Every feature but the code switched off.
     pub features_off: bool,
     pub website: Option<String>,
+    /// How many issues it holds, and when the newest update to one was: what a source's
+    /// detection compares.
+    #[serde(default)]
+    pub issue_count: u64,
+    #[serde(default)]
+    pub issues_updated_at: Option<Timestamp>,
 }
 
 /// The repositories a namespace owns, with the namespace they were listed for.
@@ -92,4 +106,44 @@ pub struct EditRepository {
     pub features_off: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
+}
+
+/// An account, as an issue credits it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub id: u64,
+    pub login: String,
+}
+
+/// One issue, as the forge holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub id: u64,
+    pub number: u64,
+    pub title: String,
+    pub body: Option<String>,
+    pub author: User,
+    pub state: IssueState,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub closed_at: Option<Timestamp>,
+}
+
+/// An issue to create, by the token's account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateIssue {
+    pub title: String,
+    pub body: Option<String>,
+    pub state: IssueState,
+}
+
+/// The fields of an issue to change; a field left out is left alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditIssue {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<IssueState>,
 }

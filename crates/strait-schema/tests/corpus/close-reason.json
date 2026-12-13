@@ -1,0 +1,7 @@
+{
+  "type": "CloseReason",
+  "about": "closed as not planned",
+  "value": "not_planned",
+  "validator": "accept",
+  "serde": "accept"
+}

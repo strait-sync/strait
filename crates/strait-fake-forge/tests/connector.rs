@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use strait_fake_forge::{FakeForge, Forge, KIND, manifest};
 use strait_sdk::model::{ObjectFormat, ObjectKind, Origin, Visibility};
 use strait_sdk::protocol::{
-    Action, Cursor, Known, Namespace, NamespaceKind, Outcome, Presentation, ReplicaKey,
+    Action, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome, Presentation, ReplicaKey,
     ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
@@ -220,6 +220,7 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
     WriteItem {
         action: Action::Create,
         replica: None,
+        copy: None,
         object: ReplicaObject::Repository(ReplicaRepository {
             namespace,
             name: name.into(),
@@ -306,6 +307,7 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
     let settings = |features_off, signpost: Option<&str>| WriteItem {
         action: Action::Update,
         replica: Some(replica.clone()),
+        copy: None,
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off,
             signpost: signpost.map(str::to_string),
@@ -365,8 +367,12 @@ async fn git_remotes_and_pages_are_under_the_forges_url() {
         .detect(&organization("acme"), None, &Known::default())
         .await
         .unwrap();
+    let repository = &detection.repositories[0].repository;
     let page = connector
-        .url_of(&detection.repositories[0].repository)
+        .url_of(&ObjectPath::Repository {
+            owner: repository.owner.clone(),
+            name: repository.name.clone(),
+        })
         .unwrap();
     assert_eq!(page.as_str(), format!("{}acme/widgets", world.forge.url()));
 }
@@ -393,4 +399,195 @@ async fn every_request_names_the_api_bucket_and_carries_the_token_the_transport_
             .iter()
             .all(|r| r.token.as_deref() == Some(ADA_TOKEN))
     );
+}
+
+fn widgets_origin(world: &World) -> Origin {
+    Origin {
+        instance: "fake".into(),
+        kind: ObjectKind::Repository,
+        key: world.forge.get("acme", "widgets").unwrap().id.to_string(),
+    }
+}
+
+fn widgets_path() -> RepositoryPath {
+    RepositoryPath {
+        owner: "acme".into(),
+        name: "widgets".into(),
+    }
+}
+
+fn known_issues(world: &World, count: u64) -> Known {
+    Known {
+        counts: vec![strait_sdk::protocol::KnownCount {
+            repository: widgets_origin(world).key,
+            kind: ObjectKind::Issue,
+            count,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn issues_are_flagged_by_their_newest_update_and_their_count() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let acme = organization("acme");
+
+    let first = connector
+        .detect(&acme, None, &Known::default())
+        .await
+        .unwrap();
+    assert!(first.changed.is_empty(), "no issues yet");
+
+    world.set_time("2026-12-01T10:00:00Z".parse().unwrap());
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Widgets break", Some("Steps"));
+    let second = connector
+        .detect(&acme, Some(&first.cursor), &Known::default())
+        .await
+        .unwrap();
+    assert_eq!(second.changed.len(), 1);
+    assert_eq!(second.changed[0].repository, widgets_origin(&world).key);
+    assert_eq!(second.changed[0].kind, ObjectKind::Issue);
+
+    // Once the engine knows the one issue, nothing changed.
+    let third = connector
+        .detect(&acme, Some(&second.cursor), &known_issues(&world, 1))
+        .await
+        .unwrap();
+    assert!(third.changed.is_empty());
+
+    // An edit moves the newest update.
+    world.set_time("2026-12-01T11:00:00Z".parse().unwrap());
+    world.forge.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "Widgets break badly".into();
+    });
+    let fourth = connector
+        .detect(&acme, Some(&third.cursor), &known_issues(&world, 1))
+        .await
+        .unwrap();
+    assert_eq!(fourth.changed.len(), 1);
+}
+
+#[tokio::test]
+async fn issues_are_listed_since_the_window_and_read_by_number() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    world.set_time("2026-12-01T10:00:00Z".parse().unwrap());
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "One", Some("first"));
+    world.set_time("2026-12-01T11:00:00Z".parse().unwrap());
+    world
+        .forge
+        .open_issue("acme", "widgets", "ada", "Two", None);
+
+    let list = |cursor| strait_sdk::protocol::List {
+        kind: ObjectKind::Issue,
+        repository: widgets_origin(&world),
+        path: widgets_path(),
+        cursor,
+    };
+    let listed = connector.list(list(None)).await.unwrap();
+    let titles: Vec<_> = listed
+        .snapshots
+        .iter()
+        .map(|strait_sdk::model::Snapshot::Issue(issue)| issue.title.as_str())
+        .collect();
+    assert_eq!(titles, ["One", "Two"]);
+    let strait_sdk::model::Snapshot::Issue(one) = &listed.snapshots[0];
+    assert_eq!(one.author.login, "ada");
+    assert_eq!(one.repository, widgets_origin(&world));
+    assert!(!listed.cursor.0.contains("One") && !listed.cursor.0.contains("ada"));
+
+    // The next window starts at the newest update read, inclusive.
+    let again = connector
+        .list(list(Some(listed.cursor.clone())))
+        .await
+        .unwrap();
+    assert_eq!(again.snapshots.len(), 1);
+
+    let read = connector
+        .read(strait_sdk::protocol::Read {
+            origin: one.origin.clone(),
+            repository: Some(widgets_origin(&world)),
+            path: widgets_path(),
+            number: Some(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(read, listed.snapshots[0]);
+    let another = connector
+        .read(strait_sdk::protocol::Read {
+            origin: one.origin.clone(),
+            repository: Some(widgets_origin(&world)),
+            path: widgets_path(),
+            number: Some(2),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(another, Outcome::NotFound);
+}
+
+#[tokio::test]
+async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let replica = ReplicaKey {
+        key: widgets_origin(&world).key,
+        path: widgets_path(),
+    };
+    let issue = |title: &str, state| strait_sdk::protocol::ReplicaIssue {
+        title: title.into(),
+        body: "body".into(),
+        state,
+    };
+    let created = connector
+        .write(vec![WriteItem {
+            action: Action::Create,
+            replica: Some(replica.clone()),
+            copy: None,
+            object: ReplicaObject::Issue(issue("One", strait_sdk::model::IssueState::Closed)),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    let copy = created.copy.clone().unwrap();
+    assert_eq!(copy.number, Some(1));
+    let stored = &world.forge.issues("acme", "widgets")[0];
+    assert_eq!(copy.key, stored.id.to_string());
+    assert_eq!(stored.state, strait_sdk::model::IssueState::Closed);
+    assert_eq!(stored.author.login, "strait-bot");
+    assert_eq!(
+        created.fingerprint,
+        Some(strait_sdk::fingerprint::of(&issue(
+            "One",
+            strait_sdk::model::IssueState::Closed
+        )))
+    );
+
+    let updated = connector
+        .write(vec![WriteItem {
+            action: Action::Update,
+            replica: Some(replica),
+            copy: Some(copy),
+            object: ReplicaObject::Issue(issue("Uno", strait_sdk::model::IssueState::Open)),
+        }])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(world.forge.issues("acme", "widgets")[0].title, "Uno");
+    assert_ne!(updated.fingerprint, created.fingerprint);
+}
+
+#[tokio::test]
+async fn the_probe_reports_the_forges_title_limit() {
+    let world = World::new();
+    world.forge.set_title_limit(Some(40));
+    let probe = world
+        .connector(ADA_TOKEN)
+        .probe(&organization("acme"))
+        .await
+        .unwrap();
+    assert_eq!(probe.title_limit.map(|limit| limit.get()), Some(40));
 }

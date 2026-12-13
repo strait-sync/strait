@@ -1,0 +1,21 @@
+{
+  "type": "Written",
+  "about": "an issue's write: the replica, the copy's key and number, and the written fingerprint",
+  "value": {
+    "key": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "degraded": [],
+    "copy": {
+      "key": "301",
+      "number": 4
+    },
+    "fingerprint": "ab12"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -12,16 +12,18 @@ mod cost;
 mod cursor;
 mod endpoints;
 mod graphql;
+mod issues;
 mod outcome;
 mod parse;
 mod probe;
+mod rest;
 mod sweep;
 
 use async_trait::async_trait;
-use strait_sdk::model::Repository;
+use strait_sdk::model::Snapshot;
 use strait_sdk::protocol::{
-    CredentialKind, Cursor, Detection, GitRemote, Known, Manifest, Namespace, Outcome, Parse,
-    Parsed, Presentation, Probe, RepositoryPath, Role, Side,
+    CredentialKind, Cursor, Detection, GitRemote, Known, List, Listed, Manifest, Namespace,
+    ObjectPath, Outcome, Parse, Parsed, Presentation, Probe, Read, RepositoryPath, Role, Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -37,6 +39,7 @@ pub const KIND: &str = "github";
 pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
+        name: Some("GitHub".to_string()),
         roles: vec![Role::Source],
         credential_kinds: vec![CredentialKind {
             name: "github-pat".to_string(),
@@ -83,11 +86,19 @@ impl Connector for GitHub {
         &self,
         namespace: &Namespace,
         cursor: Option<&Cursor>,
-        _known: &Known,
+        known: &Known,
     ) -> Result<Detection, Outcome> {
         let previous = cursor::GitHubCursor::decode(cursor)?;
         let swept = sweep::sweep(&self.client, &self.endpoints, &self.instance, namespace).await?;
-        Ok(previous.detection(swept))
+        Ok(previous.detection(swept, known))
+    }
+
+    async fn list(&self, arguments: List) -> Result<Listed, Outcome> {
+        issues::list(&self.client, &self.endpoints, &self.instance, arguments).await
+    }
+
+    async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
+        issues::read(&self.client, &self.endpoints, &self.instance, arguments).await
     }
 
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
@@ -110,11 +121,18 @@ impl Connector for GitHub {
             .collect())
     }
 
-    fn url_of(&self, repository: &Repository) -> Result<Url, Outcome> {
-        Ok(self.endpoints.repository_page(&RepositoryPath {
-            owner: repository.owner.clone(),
-            name: repository.name.clone(),
-        }))
+    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+        Ok(match object {
+            ObjectPath::Repository { owner, name } => {
+                self.endpoints.repository_page(&RepositoryPath {
+                    owner: owner.clone(),
+                    name: name.clone(),
+                })
+            }
+            ObjectPath::Issue { repository, number } => {
+                self.endpoints.issue_page(repository, *number)
+            }
+        })
     }
 }
 

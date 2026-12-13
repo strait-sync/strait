@@ -1,0 +1,14 @@
+{
+  "type": "Actor",
+  "about": "an Actor carrying an email, which the model never holds",
+  "value": {
+    "instance": "github",
+    "id": 1,
+    "login": "octocat",
+    "url": "https://github.com/octocat",
+    "kind": "user",
+    "email": "o@example.com"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

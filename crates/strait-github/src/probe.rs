@@ -69,6 +69,7 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
         account,
         namespace,
         repository_size_limit: None,
+        title_limit: None,
     })
 }
 

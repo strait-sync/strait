@@ -1,0 +1,7 @@
+{
+  "type": "Dialect",
+  "about": "GitHub Flavored Markdown",
+  "value": "gfm",
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -4,14 +4,18 @@
 //! Writing replica objects: the calls each item takes.
 
 use bytes::Bytes;
-use forgejo_api::structs::{CreateRepoOption, EditRepoOption, ObjectFormatName, Repository};
+use forgejo_api::structs::{
+    CreateIssueOption, CreateRepoOption, EditIssueOption, EditRepoOption, Issue, ObjectFormatName,
+    Repository, StateType,
+};
 use http::Request;
 use serde::Serialize;
 use serde_json::json;
-use strait_sdk::model::ObjectFormat;
+use strait_sdk::fingerprint;
+use strait_sdk::model::{IssueState, ObjectFormat};
 use strait_sdk::protocol::{
-    Action, NamespaceKind, Outcome, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
-    RepositoryPath, WriteItem, Written,
+    Action, CopyKey, NamespaceKind, Outcome, ReplicaIssue, ReplicaKey, ReplicaObject,
+    ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem, Written,
 };
 use strait_sdk::transport::HttpService;
 
@@ -32,7 +36,25 @@ pub(crate) async fn item(
             Ok(Written {
                 key: replica,
                 degraded: Vec::new(),
+                copy: None,
+                fingerprint: None,
             })
+        }
+        (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
+            let request = create_issue_request(endpoints, &replica.path, &issue);
+            let created: Issue = decode(call(transport, request).await?)?;
+            let number = index(created.number, "number")?;
+            reread_issue(transport, endpoints, replica, number, &issue).await
+        }
+        (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
+            let Some(number) = item.copy.and_then(|copy| copy.number) else {
+                return Err(Outcome::ProtocolError {
+                    detail: "an issue update names no copy number".into(),
+                });
+            };
+            let request = edit_issue_request(endpoints, &replica.path, number, &issue);
+            let _: Issue = decode(call(transport, request).await?)?;
+            reread_issue(transport, endpoints, replica, number, &issue).await
         }
         _ => Err(Outcome::ProtocolError {
             detail: "a write item the Forgejo connector doesn't take".into(),
@@ -120,7 +142,103 @@ async fn create_repository(
             path: RepositoryPath { owner, name },
         },
         degraded: Vec::new(),
+        copy: None,
+        fingerprint: None,
     })
+}
+
+/// Creates an issue: its title, body and state; a closed issue is created closed, with no
+/// reason, which Forgejo doesn't hold (FJ-20, FJ-23).
+pub(crate) fn create_issue_request(
+    endpoints: &Endpoints,
+    replica: &RepositoryPath,
+    issue: &ReplicaIssue,
+) -> Request<Bytes> {
+    #[allow(deprecated)]
+    let option = CreateIssueOption {
+        assignee: None,
+        assignees: None,
+        body: Some(issue.body.clone()),
+        closed: Some(issue.state == IssueState::Closed),
+        due_date: None,
+        labels: None,
+        milestone: None,
+        r#ref: None,
+        title: issue.title.clone(),
+    };
+    json_request(endpoints, &Route::CreateIssue(replica), &option)
+}
+
+/// Updates an issue's title, body and state, the fields in the mask, and nothing else.
+pub(crate) fn edit_issue_request(
+    endpoints: &Endpoints,
+    replica: &RepositoryPath,
+    number: u64,
+    issue: &ReplicaIssue,
+) -> Request<Bytes> {
+    let option = json!({
+        "title": issue.title,
+        "body": issue.body,
+        "state": issue.state.to_string(),
+    });
+    let option: EditIssueOption =
+        serde_json::from_value(option).expect("every field of EditIssueOption is optional");
+    json_request(endpoints, &Route::EditIssue(replica, number), &option)
+}
+
+/// The written result from a re-read, never the write's response: a create response
+/// carried the Unix epoch for its dates (FJ-35). The fingerprint covers the fields Strait
+/// writes, as Forgejo stored them, and the result names each field in the mask Forgejo
+/// didn't store as sent (FJ-35, PROTO-29).
+async fn reread_issue(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: ReplicaKey,
+    number: u64,
+    sent: &ReplicaIssue,
+) -> Result<Written, Outcome> {
+    let request = endpoints.request(&Route::Issue(&replica.path, number), None);
+    let stored: Issue = decode(call(transport, request).await?)?;
+    let key = index(stored.id, "id")?;
+    let stored_number = index(stored.number, "number")?;
+    let state = match stored.state.ok_or_else(|| missing("state"))? {
+        StateType::Open => IssueState::Open,
+        StateType::Closed => IssueState::Closed,
+    };
+    let written = ReplicaIssue {
+        title: stored.title.ok_or_else(|| missing("title"))?,
+        body: stored.body.unwrap_or_default(),
+        state,
+    };
+    Ok(Written {
+        key: replica,
+        degraded: changed_fields(sent, &written),
+        copy: Some(CopyKey {
+            key: key.to_string(),
+            number: Some(stored_number),
+        }),
+        fingerprint: Some(fingerprint::of(&written)),
+    })
+}
+
+/// The fields of the mask a destination didn't store as they were sent.
+fn changed_fields(sent: &ReplicaIssue, stored: &ReplicaIssue) -> Vec<String> {
+    [
+        ("title", sent.title == stored.title),
+        ("body", sent.body == stored.body),
+        ("state", sent.state == stored.state),
+    ]
+    .into_iter()
+    .filter(|(_, kept)| !kept)
+    .map(|(field, _)| field.to_string())
+    .collect()
+}
+
+/// A Forgejo id or number, which is never negative.
+fn index(value: Option<i64>, field: &'static str) -> Result<u64, Outcome> {
+    value
+        .and_then(|value| u64::try_from(value).ok())
+        .ok_or_else(|| missing(field))
 }
 
 async fn write_settings(

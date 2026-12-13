@@ -1,0 +1,17 @@
+{
+  "type": "Detection",
+  "about": "a sweep reporting one repository whose issues changed",
+  "value": {
+    "repositories": [],
+    "changed": [
+      {
+        "repository": "4242",
+        "kind": "issue"
+      }
+    ],
+    "namespace_id": 7,
+    "cursor": "opaque"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

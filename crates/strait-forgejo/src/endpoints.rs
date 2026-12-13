@@ -36,15 +36,21 @@ const USER: Template = template("GET", "/users/{username}");
 const ORGANIZATION: Template = template("GET", "/orgs/{org}");
 const CREATE_ORGANIZATION_REPOSITORY: Template = template("POST", "/orgs/{org}/repos");
 const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
+const CREATE_ISSUE: Template = template("POST", "/repos/{owner}/{repo}/issues");
+const ISSUE: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}");
+const EDIT_ISSUE: Template = template("PATCH", "/repos/{owner}/{repo}/issues/{index}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 6] = [
+pub const ROUTES: [Template; 9] = [
     CURRENT_USER,
     CREATE_USER_REPOSITORY,
     USER,
     ORGANIZATION,
     CREATE_ORGANIZATION_REPOSITORY,
     EDIT_REPOSITORY,
+    CREATE_ISSUE,
+    ISSUE,
+    EDIT_ISSUE,
 ];
 
 /// The template on the list a request's method and path, under the API root, match.
@@ -79,6 +85,12 @@ pub(crate) enum Route<'a> {
     CreateOrganizationRepository(&'a str),
     /// `PATCH /repos/{owner}/{repo}`.
     EditRepository(&'a RepositoryPath),
+    /// `POST /repos/{owner}/{repo}/issues`.
+    CreateIssue(&'a RepositoryPath),
+    /// `GET /repos/{owner}/{repo}/issues/{index}`: the re-read after a write (FJ-35).
+    Issue(&'a RepositoryPath, u64),
+    /// `PATCH /repos/{owner}/{repo}/issues/{index}`.
+    EditIssue(&'a RepositoryPath, u64),
 }
 
 impl Route<'_> {
@@ -90,19 +102,38 @@ impl Route<'_> {
             Route::Organization(_) => ORGANIZATION,
             Route::CreateOrganizationRepository(_) => CREATE_ORGANIZATION_REPOSITORY,
             Route::EditRepository(_) => EDIT_REPOSITORY,
+            Route::CreateIssue(_) => CREATE_ISSUE,
+            Route::Issue(..) => ISSUE,
+            Route::EditIssue(..) => EDIT_ISSUE,
         }
     }
 
     /// The path's segments under the API root.
-    fn segments(&self) -> Vec<&str> {
+    fn segments(&self) -> Vec<String> {
+        let repository = |repository: &RepositoryPath| {
+            vec![
+                "repos".to_string(),
+                repository.owner.clone(),
+                repository.name.clone(),
+            ]
+        };
+        let strings = |segments: &[&str]| segments.iter().map(|s| s.to_string()).collect();
         match self {
-            Route::CurrentUser => vec!["user"],
-            Route::CreateUserRepository => vec!["user", "repos"],
-            Route::User(username) => vec!["users", username],
-            Route::Organization(org) => vec!["orgs", org],
-            Route::CreateOrganizationRepository(org) => vec!["orgs", org, "repos"],
-            Route::EditRepository(repository) => {
-                vec!["repos", repository.owner.as_str(), &repository.name]
+            Route::CurrentUser => strings(&["user"]),
+            Route::CreateUserRepository => strings(&["user", "repos"]),
+            Route::User(username) => strings(&["users", username]),
+            Route::Organization(org) => strings(&["orgs", org]),
+            Route::CreateOrganizationRepository(org) => strings(&["orgs", org, "repos"]),
+            Route::EditRepository(path) => repository(path),
+            Route::CreateIssue(path) => {
+                let mut segments = repository(path);
+                segments.push("issues".into());
+                segments
+            }
+            Route::Issue(path, index) | Route::EditIssue(path, index) => {
+                let mut segments = repository(path);
+                segments.extend(["issues".to_string(), index.to_string()]);
+                segments
             }
         }
     }
@@ -124,7 +155,7 @@ impl Endpoints {
 
     /// A route's URL.
     pub(crate) fn url(&self, route: &Route<'_>) -> Url {
-        url_with_segments(&self.api, route.segments())
+        url_with_segments(&self.api, route.segments().iter().map(String::as_str))
     }
 
     /// The API request for a route, in the API bucket, with a JSON body if it has one.

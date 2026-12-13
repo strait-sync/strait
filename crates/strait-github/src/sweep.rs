@@ -76,6 +76,16 @@ pub(crate) const USER_QUERY: &str = sweep_query!("user");
 pub(crate) struct SweptRepository {
     pub(crate) repository: Repository,
     pub(crate) pushed_at: Option<Timestamp>,
+    /// The issues' `totalCount`, pull requests excluded, and the newest issue's `updatedAt`
+    /// (GH-13).
+    pub(crate) issues: Newest,
+}
+
+/// A collection's `totalCount` and its newest member's stamp.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Newest {
+    pub(crate) count: u64,
+    pub(crate) stamp: Option<Timestamp>,
 }
 
 /// What a sweep read: the namespace's `databaseId`, and the repositories it owns.
@@ -102,6 +112,7 @@ pub(crate) async fn sweep(
         if *namespace_id.get_or_insert(page.database_id) != page.database_id {
             return Err(Outcome::Incomplete {
                 reason: "the namespace changed between two sweep pages".into(),
+                fields: Vec::new(),
             });
         }
         let connection = page.repositories;
@@ -125,6 +136,7 @@ pub(crate) async fn sweep(
             (true, None) => {
                 return Err(Outcome::Incomplete {
                     reason: "a sweep page has a next page and no cursor".into(),
+                    fields: Vec::new(),
                 });
             }
             (false, _) => {
@@ -201,6 +213,21 @@ struct Node {
     has_projects_enabled: bool,
     has_discussions_enabled: bool,
     repository_topics: Topics,
+    issues: Stamped,
+}
+
+/// A connection's `totalCount` and its first node's `updatedAt`, ordered newest first.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stamped {
+    total_count: u64,
+    nodes: Vec<Option<UpdatedAt>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdatedAt {
+    updated_at: Timestamp,
 }
 
 #[derive(Deserialize)]
@@ -281,9 +308,20 @@ impl Node {
             object_format: ObjectFormat::Sha1,
             created_at: self.created_at,
         };
+        let issues = Newest {
+            count: self.issues.total_count,
+            stamp: self
+                .issues
+                .nodes
+                .into_iter()
+                .flatten()
+                .next()
+                .map(|node| node.updated_at),
+        };
         Some(SweptRepository {
             repository,
             pushed_at: self.pushed_at,
+            issues,
         })
     }
 }

@@ -1,0 +1,7 @@
+{
+  "type": "CloseReason",
+  "about": "GitHub's `reopened` is no close reason",
+  "value": "reopened",
+  "validator": "reject",
+  "serde": "reject"
+}

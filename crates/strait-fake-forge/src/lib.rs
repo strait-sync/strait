@@ -25,11 +25,17 @@ use bytes::Bytes;
 use http::{Method, Request, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use strait_sdk::model::{Features, ObjectKind, Origin, Repository};
+use strait_sdk::fingerprint;
+use strait_sdk::model::{
+    Actor, ActorKind, Dialect, Features, Issue, IssueState, Markdown, ObjectKind, Origin,
+    Repository, Snapshot,
+};
 use strait_sdk::protocol::{
-    Account, Action, CredentialKind, Cursor, Detection, GitRemote, Known, Manifest, Namespace,
-    Outcome, Presentation, Probe, ProbedNamespace, ReplicaKey, ReplicaObject, ReplicaRepository,
-    ReplicaSettings, RepositoryPath, Role, Side, Swept, Unreadable, WriteItem, Written,
+    Account, Action, Changed, Compose, Composed, CopyKey, CredentialKind, Cursor, Detection,
+    GitRemote, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed,
+    Presentation, Probe, ProbedNamespace, Read, Rendering, ReplicaIssue, ReplicaKey, ReplicaObject,
+    ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept, Unreadable, WriteItem,
+    Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -53,6 +59,7 @@ pub const GIT: Bucket = Bucket("git");
 pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
+        name: Some("Fake Forge".to_string()),
         roles: vec![Role::Source, Role::Destination],
         credential_kinds: vec![CredentialKind {
             name: "token".to_string(),
@@ -131,7 +138,34 @@ impl FakeForge {
                 Ok(Written {
                     key: replica,
                     degraded,
+                    copy: None,
+                    fingerprint: None,
                 })
+            }
+            (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
+                let create = api::CreateIssue {
+                    title: issue.title.clone(),
+                    body: Some(issue.body.clone()),
+                    state: issue.state,
+                };
+                let url = self.issues_url(&replica.path, None);
+                let created: api::Issue = self.call(Method::POST, url, Some(&create)).await?;
+                self.reread_issue(replica, created.number, &issue).await
+            }
+            (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
+                let Some(number) = item.copy.and_then(|copy| copy.number) else {
+                    return Err(Outcome::ProtocolError {
+                        detail: "an issue update names no copy number".into(),
+                    });
+                };
+                let edit = api::EditIssue {
+                    title: Some(issue.title.clone()),
+                    body: Some(issue.body.clone()),
+                    state: Some(issue.state),
+                };
+                let url = self.issues_url(&replica.path, Some(number));
+                let _: api::Issue = self.call(Method::PATCH, url, Some(&edit)).await?;
+                self.reread_issue(replica, number, &issue).await
             }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the example connector doesn't take".into(),
@@ -159,7 +193,100 @@ impl FakeForge {
                 },
             },
             degraded: Vec::new(),
+            copy: None,
+            fingerprint: None,
         })
+    }
+
+    /// `/api/repositories/{owner}/{name}/issues`, or one issue's under it.
+    fn issues_url(&self, repository: &RepositoryPath, number: Option<u64>) -> Url {
+        let number = number.map(|number| number.to_string());
+        self.api(
+            [
+                "repositories",
+                &repository.owner,
+                &repository.name,
+                "issues",
+            ]
+            .into_iter()
+            .chain(number.as_deref()),
+        )
+    }
+
+    /// A written issue's result, from a re-read: its key and number, the fingerprint of the
+    /// fields Strait writes as the forge stored them, and each of those it didn't store as
+    /// sent.
+    async fn reread_issue(
+        &self,
+        replica: ReplicaKey,
+        number: u64,
+        sent: &ReplicaIssue,
+    ) -> Result<Written, Outcome> {
+        let stored: api::Issue = self
+            .get(self.issues_url(&replica.path, Some(number)))
+            .await?;
+        let written = ReplicaIssue {
+            title: stored.title,
+            body: stored.body.unwrap_or_default(),
+            state: stored.state,
+        };
+        let degraded = [
+            ("title", sent.title == written.title),
+            ("body", sent.body == written.body),
+            ("state", sent.state == written.state),
+        ]
+        .into_iter()
+        .filter(|(_, kept)| !kept)
+        .map(|(field, _)| field.to_string())
+        .collect();
+        Ok(Written {
+            key: replica,
+            degraded,
+            copy: Some(CopyKey {
+                key: stored.id.to_string(),
+                number: Some(stored.number),
+            }),
+            fingerprint: Some(fingerprint::of(&written)),
+        })
+    }
+
+    /// A forge issue as a canonical one, its origin on this instance.
+    fn issue(&self, repository: &Origin, issue: api::Issue) -> Issue {
+        let instance = self.instance.clone();
+        Issue {
+            origin: Origin {
+                instance: instance.clone(),
+                kind: ObjectKind::Issue,
+                key: issue.id.to_string(),
+            },
+            repository: repository.clone(),
+            number: issue.number,
+            title: issue.title,
+            body: issue.body.map(|text| Markdown {
+                dialect: Dialect::Gfm,
+                text,
+            }),
+            author: Actor {
+                instance,
+                id: issue.author.id,
+                url: url_with_segments(&self.url, [issue.author.login.as_str()]).to_string(),
+                login: issue.author.login,
+                kind: ActorKind::User,
+            },
+            state: issue.state,
+            close_reason: None,
+            closed_by: None,
+            created_at: issue.created_at,
+            updated_at: issue.updated_at,
+            closed_at: (issue.state == IssueState::Closed)
+                .then_some(issue.closed_at)
+                .flatten(),
+            locked: false,
+            lock_reason: None,
+            assignees: Vec::new(),
+            milestone: None,
+            issue_type: None,
+        }
     }
 
     /// Every feature off, and the source's URL as the website. Setting the same values
@@ -245,16 +372,19 @@ impl Connector for FakeForge {
             },
             namespace: found,
             repository_size_limit: limits.repository_size,
+            title_limit: limits.title.and_then(std::num::NonZeroU64::new),
         })
     }
 
     /// Lists the repositories the namespace owns. A repository whose last push differs from
-    /// the cursor's, or that the cursor doesn't know, has its refs reported moved.
+    /// the cursor's, or that the cursor doesn't know, has its refs reported moved; one whose
+    /// newest issue update passed the cursor's, or whose issue count isn't the engine's, has
+    /// its issues reported changed.
     async fn detect(
         &self,
         namespace: &Namespace,
         cursor: Option<&Cursor>,
-        _known: &Known,
+        known: &Known,
     ) -> Result<Detection, Outcome> {
         let previous = cursor::Marks::decode(cursor)?;
         let url = self.api(["namespaces", &namespace.login, "repositories"]);
@@ -264,13 +394,29 @@ impl Connector for FakeForge {
             return Err(Outcome::NotFound);
         }
         let mut next = cursor::Marks::default();
+        let mut changed = Vec::new();
         let repositories = listed
             .repositories
             .into_iter()
             .map(|repository| {
                 let pushed_at = repository.pushed_at;
                 let refs_moved = previous.moved(repository.id, pushed_at);
-                next.record(repository.id, pushed_at);
+                let key = repository.id.to_string();
+                let count: u64 = known
+                    .counts
+                    .iter()
+                    .filter(|count| count.repository == key && count.kind == ObjectKind::Issue)
+                    .map(|count| count.count)
+                    .sum();
+                if previous.issues_moved(repository.id, repository.issues_updated_at)
+                    || repository.issue_count != count
+                {
+                    changed.push(Changed {
+                        repository: key,
+                        kind: ObjectKind::Issue,
+                    });
+                }
+                next.record(repository.id, pushed_at, repository.issues_updated_at);
                 Swept {
                     repository: self.canonical(repository),
                     pushed_at,
@@ -281,8 +427,52 @@ impl Connector for FakeForge {
         Ok(Detection {
             namespace_id: listed.namespace.id,
             repositories,
+            changed,
             cursor: next.encode(),
         })
+    }
+
+    /// A repository's issues updated since the cursor's window, oldest update first.
+    async fn list(&self, arguments: List) -> Result<Listed, Outcome> {
+        if arguments.kind != ObjectKind::Issue {
+            return Err(Outcome::Refused {
+                lacking: format!("a listing of {}", arguments.kind),
+            });
+        }
+        let mut window = cursor::Window::decode(arguments.cursor.as_ref())?;
+        let mut url = self.issues_url(&arguments.path, None);
+        if let Some(since) = window.since {
+            url.query_pairs_mut()
+                .append_pair("since", &since.to_string());
+        }
+        let issues: Vec<api::Issue> = self.get(url).await?;
+        window.since = window
+            .since
+            .max(issues.iter().map(|issue| issue.updated_at).max());
+        Ok(Listed {
+            snapshots: issues
+                .into_iter()
+                .map(|issue| Snapshot::Issue(self.issue(&arguments.repository, issue)))
+                .collect(),
+            incomplete: Vec::new(),
+            cursor: window.encode(),
+        })
+    }
+
+    /// One issue, by its number; another issue at that number is `not_found`.
+    async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
+        let (Some(repository), Some(number)) = (&arguments.repository, arguments.number) else {
+            return Err(Outcome::Refused {
+                lacking: "a read by key".into(),
+            });
+        };
+        let issue: api::Issue = self
+            .get(self.issues_url(&arguments.path, Some(number)))
+            .await?;
+        if issue.id.to_string() != arguments.origin.key {
+            return Err(Outcome::NotFound);
+        }
+        Ok(Snapshot::Issue(self.issue(repository, issue)))
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
@@ -303,11 +493,68 @@ impl Connector for FakeForge {
         })
     }
 
-    fn url_of(&self, repository: &Repository) -> Result<Url, Outcome> {
-        Ok(url_with_segments(
-            &self.url,
-            [repository.owner.as_str(), repository.name.as_str()],
-        ))
+    /// The fake forge autolinks nothing: every text is closed and has no span.
+    fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
+        Ok(arguments
+            .texts
+            .iter()
+            .map(|_| Parsed {
+                closed: true,
+                spans: Vec::new(),
+            })
+            .collect())
+    }
+
+    /// The fake forge links nothing either: each span takes its rendering as plain Markdown,
+    /// and the rest of the text is kept byte for byte.
+    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+        arguments
+            .texts
+            .into_iter()
+            .map(|text| {
+                let mut composed = String::with_capacity(text.text.len());
+                let mut at = 0;
+                for span in &text.spans {
+                    let (start, end) = (span.start as usize, span.end as usize);
+                    let Some(before) = text.text.get(at..start) else {
+                        return Err(Outcome::Refused {
+                            lacking: "spans in order, on character boundaries".into(),
+                        });
+                    };
+                    composed.push_str(before);
+                    composed.push_str(&match &span.rendering {
+                        Rendering::Reference { number, .. } => format!("#{number}"),
+                        Rendering::Commit { sha, .. } => sha.clone(),
+                        Rendering::Link { text, url } => format!("[{text}]({url})"),
+                        Rendering::Text { text } => text.clone(),
+                        Rendering::Url { url } => url.clone(),
+                    });
+                    at = end;
+                }
+                composed.push_str(text.text.get(at..).unwrap_or_default());
+                Ok(Composed {
+                    text: composed,
+                    degraded: Vec::new(),
+                })
+            })
+            .collect()
+    }
+
+    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+        Ok(match object {
+            ObjectPath::Repository { owner, name } => {
+                url_with_segments(&self.url, [owner.as_str(), name.as_str()])
+            }
+            ObjectPath::Issue { repository, number } => url_with_segments(
+                &self.url,
+                [
+                    repository.owner.as_str(),
+                    repository.name.as_str(),
+                    "issues",
+                    &number.to_string(),
+                ],
+            ),
+        })
     }
 }
 

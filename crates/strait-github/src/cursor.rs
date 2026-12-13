@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use strait_sdk::protocol::{Cursor, Detection, Outcome, Swept};
+use strait_sdk::model::ObjectKind;
+use strait_sdk::protocol::{Changed, Cursor, Detection, Known, Outcome, Swept};
 
 use crate::sweep::Swept as SweptNamespace;
 
@@ -23,6 +24,10 @@ pub(crate) struct GitHubCursor {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Marks {
     pushed_at: Option<Timestamp>,
+    /// The newest issue's `updatedAt` as the last recorded sweep read it (GH-13). A cursor
+    /// from before issues were read has none, so every repository holding issues is read.
+    #[serde(default)]
+    issues: Option<Timestamp>,
 }
 
 impl GitHubCursor {
@@ -45,26 +50,38 @@ impl GitHubCursor {
         Cursor(serde_json::to_string(self).expect("a cursor always serializes"))
     }
 
-    /// What a sweep found against this cursor, and the cursor after it: a repository whose
-    /// `pushedAt` moved, or that the cursor doesn't know, has its refs reported moved (GH-17).
-    pub(crate) fn detection(&self, swept: SweptNamespace) -> Detection {
+    /// What a sweep found against this cursor and what the engine knows, and the cursor
+    /// after it: a repository whose `pushedAt` moved, or that the cursor doesn't know, has
+    /// its refs reported moved (GH-17); a repository whose newest issue passed the cursor's
+    /// mark, or whose issue count isn't the count the engine knows, has its issues reported
+    /// changed (GH-13). Pull requests count on neither side.
+    pub(crate) fn detection(&self, swept: SweptNamespace, known: &Known) -> Detection {
         let mut next = GitHubCursor {
             version: VERSION,
             repositories: BTreeMap::new(),
         };
+        let mut changed = Vec::new();
         let repositories = swept
             .repositories
             .into_iter()
             .map(|swept| {
                 let key = swept.repository.origin.key.clone();
-                let refs_moved = self
-                    .repositories
-                    .get(&key)
-                    .is_none_or(|marks| marks.pushed_at != swept.pushed_at);
+                let previous = self.repositories.get(&key);
+                let refs_moved = previous.is_none_or(|marks| marks.pushed_at != swept.pushed_at);
+                let mark = previous.and_then(|marks| marks.issues);
+                let passed = swept.issues.stamp.is_some_and(|newest| Some(newest) > mark);
+                let count = known_count(known, &key, ObjectKind::Issue);
+                if passed || swept.issues.count != count {
+                    changed.push(Changed {
+                        repository: key.clone(),
+                        kind: ObjectKind::Issue,
+                    });
+                }
                 next.repositories.insert(
                     key,
                     Marks {
                         pushed_at: swept.pushed_at,
+                        issues: swept.issues.stamp.max(mark),
                     },
                 );
                 Swept {
@@ -77,7 +94,18 @@ impl GitHubCursor {
         Detection {
             namespace_id: swept.namespace_id,
             repositories,
+            changed,
             cursor: next.encode(),
         }
     }
+}
+
+/// How many objects of `kind` the engine knows in a repository; none when it names none.
+fn known_count(known: &Known, repository: &str, kind: ObjectKind) -> u64 {
+    known
+        .counts
+        .iter()
+        .filter(|count| count.repository == repository && count.kind == kind)
+        .map(|count| count.count)
+        .sum()
 }

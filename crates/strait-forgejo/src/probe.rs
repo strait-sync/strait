@@ -55,8 +55,13 @@ pub(crate) async fn probe(
         account,
         namespace: found,
         repository_size_limit: None,
+        title_limit: Some(TITLE_LIMIT),
     })
 }
+
+/// The longest issue title Forgejo stores, in characters (`binding:"Required;MaxSize(255)"`).
+/// Forgejo publishes no limit, so the kit pins it on each release (FJ-21).
+pub(crate) const TITLE_LIMIT: std::num::NonZeroU64 = std::num::NonZeroU64::new(255).unwrap();
 
 /// A Forgejo id, which is never negative.
 fn id(id: Option<i64>, field: &'static str) -> Result<u64, Outcome> {

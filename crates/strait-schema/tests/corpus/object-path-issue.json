@@ -1,0 +1,14 @@
+{
+  "type": "ObjectPath",
+  "about": "an issue by its repository and number",
+  "value": {
+    "kind": "issue",
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "number": 12
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

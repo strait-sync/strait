@@ -1,0 +1,23 @@
+{
+  "type": "Read",
+  "about": "one issue by its origin and recorded number",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900003"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "number": 3
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

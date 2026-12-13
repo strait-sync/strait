@@ -1,0 +1,10 @@
+{
+  "type": "CopyKey",
+  "about": "an issue copy's key and number on the destination",
+  "value": {
+    "key": "301",
+    "number": 4
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
