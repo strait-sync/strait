@@ -94,13 +94,13 @@ pub enum GitError {
 #[derive(Debug, thiserror::Error)]
 #[error("{operation}: {outcome}")]
 pub struct ConnectorError {
-    pub operation: Operation,
+    pub operation: ConnectorOperation,
     pub outcome: Outcome,
 }
 
 /// A connector operation, as the protocol names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Operation {
+pub enum ConnectorOperation {
     Detect,
     List,
     Read,
@@ -111,17 +111,17 @@ pub enum Operation {
     GitRemote,
 }
 
-impl fmt::Display for Operation {
+impl fmt::Display for ConnectorOperation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Operation::Detect => "detect",
-            Operation::List => "list",
-            Operation::Read => "read",
-            Operation::Write => "write",
-            Operation::Parse => "parse",
-            Operation::Compose => "compose",
-            Operation::UrlOf => "url_of",
-            Operation::GitRemote => "git_remote",
+            ConnectorOperation::Detect => "detect",
+            ConnectorOperation::List => "list",
+            ConnectorOperation::Read => "read",
+            ConnectorOperation::Write => "write",
+            ConnectorOperation::Parse => "parse",
+            ConnectorOperation::Compose => "compose",
+            ConnectorOperation::UrlOf => "url_of",
+            ConnectorOperation::GitRemote => "git_remote",
         })
     }
 }
@@ -249,11 +249,11 @@ pub enum ConfigError {
     /// A key that breaks a rule, by its dotted path (`instances.home.budgets.core`), which
     /// scopes it to an instance, a credential or a sync.
     #[error("{key}: {rule}")]
-    Key { key: String, rule: Rule },
+    Key { key: String, rule: ConfigRule },
 }
 
 impl ConfigError {
-    pub(crate) fn key(key: impl Into<String>, rule: Rule) -> Self {
+    pub(crate) fn key(key: impl Into<String>, rule: ConfigRule) -> Self {
         ConfigError::Key {
             key: key.into(),
             rule,
@@ -263,7 +263,7 @@ impl ConfigError {
 
 /// A rule a configuration key breaks.
 #[derive(Debug, thiserror::Error)]
-pub enum Rule {
+pub enum ConfigRule {
     #[error("no instance {0:?}")]
     NoInstance(String),
     #[error("set exactly one of token_file and token_env")]

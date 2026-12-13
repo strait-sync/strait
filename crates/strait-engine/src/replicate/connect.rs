@@ -19,7 +19,7 @@ use crate::pacing::backoff::Failure;
 use crate::pacing::budget::Ticket;
 use crate::pacing::transport::{Credential, Transport};
 use crate::store::DestinationId;
-use crate::{ConfigError, Error, Operation, Rule};
+use crate::{ConfigError, ConfigRule, ConnectorOperation, Error};
 
 /// A connector started for one credential, with the credential the engine keeps.
 pub(crate) struct Connected {
@@ -59,10 +59,13 @@ impl Connected {
         let remote = self
             .connector
             .git_remote(repository, side)
-            .map_err(|outcome| outcome_error(Operation::GitRemote, outcome))?;
+            .map_err(|outcome| outcome_error(ConnectorOperation::GitRemote, outcome))?;
         let url = Url::parse(&remote.url).map_err(|_| {
             let detail = "the remote isn't a URL".to_string();
-            outcome_error(Operation::GitRemote, Outcome::ProtocolError { detail })
+            outcome_error(
+                ConnectorOperation::GitRemote,
+                Outcome::ProtocolError { detail },
+            )
         })?;
         let auth = self
             .credential
@@ -132,14 +135,14 @@ impl Run<'_> {
         let entry = self.registry.get(&instance.kind).ok_or_else(|| {
             Error::Config(ConfigError::key(
                 format!("instances.{instance_id}"),
-                Rule::NoConnector(instance.kind.clone()),
+                ConfigRule::NoConnector(instance.kind.clone()),
             ))
         })?;
         let manifest = (entry.manifest)();
         let kind = manifest.credential_kind(&credential.kind).ok_or_else(|| {
             Error::Config(ConfigError::key(
                 format!("credentials.{credential_key}"),
-                Rule::CredentialKind {
+                ConfigRule::CredentialKind {
                     connector: manifest.id.clone(),
                     kind: credential.kind.clone(),
                 },
@@ -152,7 +155,7 @@ impl Run<'_> {
         {
             return Err(Error::Config(ConfigError::key(
                 format!("instances.{instance_id}.budgets.{bucket}"),
-                Rule::NoBucket {
+                ConfigRule::NoBucket {
                     connector: manifest.id.clone(),
                     bucket: bucket.clone(),
                 },

@@ -18,7 +18,7 @@ use url::Url;
 use crate::pacing::backoff::Schedule;
 use crate::pacing::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
 use crate::secret::Secret;
-use crate::{ConfigError, Error, Rule};
+use crate::{ConfigError, ConfigRule, Error};
 
 /// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).
 const GITLAB: &str = "gitlab";
@@ -300,13 +300,13 @@ impl Config {
             if !self.instances.contains_key(&credential.instance) {
                 return Err(Error::Config(ConfigError::key(
                     format!("credentials.{key}"),
-                    Rule::NoInstance(credential.instance.clone()),
+                    ConfigRule::NoInstance(credential.instance.clone()),
                 )));
             }
             if credential.token_file.is_some() == credential.token_env.is_some() {
                 return Err(Error::Config(ConfigError::key(
                     format!("credentials.{key}"),
-                    Rule::OneTokenSource,
+                    ConfigRule::OneTokenSource,
                 )));
             }
         }
@@ -319,7 +319,7 @@ impl Config {
                     if window.limit == 0 || window.period <= SignedDuration::ZERO {
                         return Err(Error::Config(ConfigError::key(
                             format!("instances.{key}.budgets.{bucket}"),
-                            Rule::BudgetWindow,
+                            ConfigRule::BudgetWindow,
                         )));
                     }
                 }
@@ -328,7 +328,7 @@ impl Config {
             if schedule.initial <= SignedDuration::ZERO || schedule.max < schedule.initial {
                 return Err(Error::Config(ConfigError::key(
                     format!("instances.{key}.backoff"),
-                    Rule::BackoffSchedule,
+                    ConfigRule::BackoffSchedule,
                 )));
             }
         }
@@ -346,7 +346,7 @@ impl Config {
                 if !self.credentials.contains_key(credential) {
                     return Err(Error::Config(ConfigError::key(
                         path,
-                        Rule::NoCredential(credential.clone()),
+                        ConfigRule::NoCredential(credential.clone()),
                     )));
                 }
             }
@@ -364,7 +364,10 @@ impl Config {
             }));
             for (path, org, user) in namespaces {
                 if namespace(org, user).is_none() {
-                    return Err(Error::Config(ConfigError::key(path, Rule::OneNamespace)));
+                    return Err(Error::Config(ConfigError::key(
+                        path,
+                        ConfigRule::OneNamespace,
+                    )));
                 }
             }
             for (name, destination) in &sync.destinations {
@@ -372,7 +375,7 @@ impl Config {
                 if instance.kind == GITLAB && destination.user.is_some() {
                     return Err(Error::Config(ConfigError::key(
                         format!("syncs.{key}.destinations.{name}"),
-                        Rule::GitLabUser,
+                        ConfigRule::GitLabUser,
                     )));
                 }
             }
@@ -411,7 +414,7 @@ fn parse_error(text: &str, error: &toml::de::Error) -> Error {
 pub(crate) fn origins_error(instance: &str, error: String) -> Error {
     Error::Config(ConfigError::key(
         format!("instances.{instance}.origins"),
-        Rule::Origins(error),
+        ConfigRule::Origins(error),
     ))
 }
 
@@ -526,7 +529,7 @@ impl Credential {
             (None, Some(name)) => std::env::var(name).map_err(|_| {
                 Error::Config(ConfigError::key(
                     format!("credentials.{key}"),
-                    Rule::TokenEnvUnset(name.clone()),
+                    ConfigRule::TokenEnvUnset(name.clone()),
                 ))
             })?,
             _ => unreachable!("validated: exactly one of token_file and token_env"),
@@ -535,7 +538,7 @@ impl Credential {
         if value.is_empty() {
             return Err(Error::Config(ConfigError::key(
                 format!("credentials.{key}"),
-                Rule::EmptyToken,
+                ConfigRule::EmptyToken,
             )));
         }
         Ok(Secret::new(value))

@@ -24,8 +24,8 @@ pub mod sync_log;
 
 pub use data_dir::DataDir;
 pub use error::{
-    ConfigError, ConfiguredNamespace, ConnectorError, Error, GitError, NamespaceError, Operation,
-    Rule,
+    ConfigError, ConfigRule, ConfiguredNamespace, ConnectorError, ConnectorOperation, Error,
+    GitError, NamespaceError,
 };
 pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};

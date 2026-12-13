@@ -18,7 +18,7 @@ use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::render::{self, ISSUE_FIELD_MASK, RENDERING_VERSION};
 use crate::store::{CopyRecord, ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
-use crate::{Error, Operation};
+use crate::{ConnectorOperation, Error};
 
 /// The issues a pass read from its source, by key, and the repositories with an issue that
 /// may be missing from the state: their creates wait, so that copies keep the source's
@@ -84,12 +84,12 @@ impl Run<'_> {
             .await;
         let listed = self
             .settle(source, listed)?
-            .map_err(|outcome| outcome_error(Operation::List, outcome))?;
+            .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
         let mut issues = BTreeMap::new();
         for Snapshot::Issue(issue) in listed.snapshots {
             if issue.repository != *repository {
                 return Err(outcome_error(
-                    Operation::List,
+                    ConnectorOperation::List,
                     Outcome::ProtocolError {
                         detail: "an issue listed under another repository".into(),
                     },
@@ -228,7 +228,7 @@ impl Run<'_> {
                 (&written.copy, &written.fingerprint)
             else {
                 return Err(outcome_error(
-                    Operation::Write,
+                    ConnectorOperation::Write,
                     Outcome::ProtocolError {
                         detail: "an issue's write answered no copy or fingerprint".into(),
                     },
@@ -288,7 +288,7 @@ impl Run<'_> {
                 );
                 Ok(None)
             }
-            Err(outcome) => Err(outcome_error(Operation::Read, outcome)),
+            Err(outcome) => Err(outcome_error(ConnectorOperation::Read, outcome)),
         }
     }
 
@@ -309,14 +309,14 @@ impl Run<'_> {
                 repository: path.clone(),
                 texts: render::parse_texts(issue),
             })
-            .map_err(|outcome| outcome_error(Operation::Parse, outcome))?;
+            .map_err(|outcome| outcome_error(ConnectorOperation::Parse, outcome))?;
         let url = source
             .connector
             .url_of(&ObjectPath::Issue {
                 repository: path.clone(),
                 number: issue.number,
             })
-            .map_err(|outcome| outcome_error(Operation::UrlOf, outcome))?;
+            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
         let manifest = source.connector.manifest();
         let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
         let url_of = |object: &ObjectPath| source.connector.url_of(object).ok();
@@ -338,10 +338,10 @@ impl Run<'_> {
                         texts: vec![texts.title, texts.body],
                         external_tracker: None,
                     })
-                    .map_err(|outcome| outcome_error(Operation::Compose, outcome))?;
+                    .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
                 <[_; 2]>::try_from(composed).map_err(|_| {
                     outcome_error(
-                        Operation::Compose,
+                        ConnectorOperation::Compose,
                         Outcome::ProtocolError {
                             detail: "compose answered another number of texts".into(),
                         },

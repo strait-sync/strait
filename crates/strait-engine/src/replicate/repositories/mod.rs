@@ -17,7 +17,7 @@ use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::config::Protections;
 use crate::store::{Authority, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
-use crate::{Error, Operation};
+use crate::{ConnectorOperation, Error};
 
 pub(crate) use refs::tracked;
 
@@ -184,7 +184,7 @@ impl Run<'_> {
                 self.report.not_provisioned += 1;
                 return Ok(None);
             }
-            Err(outcome) => return Err(outcome_error(Operation::Write, outcome)),
+            Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
         };
         self.store.record_replica(
             &repository.origin,
@@ -219,7 +219,7 @@ impl Run<'_> {
             source
                 .connector
                 .url_of(&repository_path(&swept.repository))
-                .map_err(|outcome| outcome_error(Operation::UrlOf, outcome))
+                .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
         })?
         else {
             return Ok(());
@@ -233,7 +233,7 @@ impl Run<'_> {
         let written = write_one(&destination.connected, item).await;
         let written = self
             .settle(&destination.connected, written)?
-            .map_err(|outcome| outcome_error(Operation::Write, outcome))?;
+            .map_err(|outcome| outcome_error(ConnectorOperation::Write, outcome))?;
         let copy = copy_of(destination, replica);
         self.log_degraded(
             &swept.repository.origin,

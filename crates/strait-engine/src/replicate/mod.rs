@@ -35,7 +35,9 @@ use crate::store::{
     ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
-use crate::{ConfiguredNamespace, ConnectorError, DataDir, Error, NamespaceError, Operation};
+use crate::{
+    ConfiguredNamespace, ConnectorError, ConnectorOperation, DataDir, Error, NamespaceError,
+};
 
 /// What one run did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -238,7 +240,7 @@ impl Run<'_> {
             .map_err(|outcome| match outcome {
                 // Never read as every repository vanished (ENG-91).
                 Outcome::NotFound => Error::Namespace(NamespaceError::Vanished(named.clone())),
-                outcome => outcome_error(Operation::Detect, outcome),
+                outcome => outcome_error(ConnectorOperation::Detect, outcome),
             })?;
         if detection.namespace_id != probed.id {
             return Err(Error::Namespace(NamespaceError::SweptAnother(named)));
@@ -398,7 +400,7 @@ fn settle<T>(
     }
 }
 
-fn outcome_error(operation: Operation, outcome: Outcome) -> Error {
+fn outcome_error(operation: ConnectorOperation, outcome: Outcome) -> Error {
     Error::Connector(ConnectorError { operation, outcome })
 }
 
