@@ -7,3 +7,6 @@ __pycache__/
 
 # Local secrets for manual runs: never committed.
 .env
+
+# The user guide, built by `mdbook build docs/guide`.
+/docs/guide/book

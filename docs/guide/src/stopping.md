@@ -1,0 +1,21 @@
+# Stopping a sync
+
+To stop a sync, remove it from the configuration file, or remove one destination from it. From the next run on, Strait no longer reads that source or writes those replicas. The replicas stay as they are: Strait deletes nothing, and their issues stay locked and their website field keeps pointing at GitHub.
+
+Strait keeps what it knew about a removed sync in its data directory, and doesn't act on it.
+
+Then:
+
+1. **Revoke the tokens** the sync used, on GitHub and on Forgejo, unless another sync still uses them.
+2. **If you keep the replicas as your own repositories,** turn their features back on, clear their website field, and unlock their issues, by hand on Forgejo. Strait's `refs/strait/` refs can go too: `git push <replica> --delete refs/strait/replica`, and the same for each kept tip.
+
+## Leaving GitHub
+
+When you move to Forgejo for good and plan to delete your GitHub account, or an organization:
+
+1. **Remove the sync from the file first,** and let a run go by. A sync still running when the source disappears fails each run, since it can no longer read the source.
+2. Revoke Strait's tokens.
+3. Unlock the issues and clear the signposting by hand, as above.
+4. Then delete the GitHub account or organization.
+
+A command that does steps 1 and 3 for you, `strait cut over`, comes after the first milestone.

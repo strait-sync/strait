@@ -32,7 +32,7 @@ WORKDIR /var/lib/strait
 VOLUME ["/var/lib/strait"]
 
 ENTRYPOINT ["/sbin/tini", "--", "strait"]
-# One sweep, rerun on a schedule (docs/running.md), until the daemon lands (#13): then
+# One sweep, rerun on a schedule (docs/guide/src/running.md), until the daemon lands (#13): then
 # `run`, which keeps the container up.
 CMD ["run", "--once"]
 

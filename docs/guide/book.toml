@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: CC-BY-4.0
+
+# The user guide (ADR 0001: the documentation is CC-BY-4.0). Build it with
+# `mdbook build docs/guide`; CI builds it on every pull request.
+
+[book]
+title = "Strait user guide"
+description = "Installing, configuring and running Strait, continuous synchronization between Git forges."
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/strait-sync/strait"
+edit-url-template = "https://github.com/strait-sync/strait/edit/main/docs/guide/{path}"

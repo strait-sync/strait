@@ -1,0 +1,51 @@
+# What a replica holds
+
+A replica is a Forgejo repository Strait created from a GitHub repository and keeps in step with it. In the preview, it is created **private**, under the source repository's name, and holds:
+
+- **Branches and tags**, as on GitHub, through Git. Strait also pushes refs of its own under `refs/strait/`: `refs/strait/replica`, the marker that tells it this repository is its replica, and the kept tips below.
+- **Issues and their comments.** Strait creates issues in the order of their GitHub numbers. Forgejo numbers them itself, so a number differs from GitHub's where a pull request took a number there.
+- **Labels and milestones**, set on each issue natively.
+
+It doesn't hold pull requests, releases, attachments, Git LFS objects or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
+
+## The settings Strait sets
+
+Unless a destination's [`protections`](configuration.md#destinations) switch one off:
+
+- **Signposting:** the replica's website field holds the GitHub repository's URL.
+- **Features off:** the replica's Actions, packages, wiki and pull requests are off, so it doesn't run the source's workflows or take contributions.
+- **Locked issues:** every copied issue is locked, with the reason "Replica: comment on the source". Discussion happens on GitHub.
+
+Strait sets these when it creates the replica and doesn't check them again in the preview. Someone with Admin on a replica can turn Actions back on, and the replica then runs the source's workflows on Strait's next push. Keep Admin on replicas to Strait's account.
+
+## How a copy reads
+
+Forgejo can't post as someone else, so every issue and comment on a replica is created by Strait's account, or by you in a [personal namespace](quick-start/personal.md). Each starts with a **header block** that says who wrote it and where:
+
+- the author's GitHub login, as text, never a link to a Forgejo profile, "on GitHub", a link to the original, and its date;
+- when set, who it is assigned to and who closed it;
+- a line of fields Forgejo has no place for: the full title when Forgejo's 255-character limit cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy.
+
+These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. Mentions and references are written so that they don't notify anyone or link to the wrong object on Forgejo: an `#123` links to the issue on GitHub. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
+
+**Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes.
+
+## Edits on a replica
+
+A replica is a copy, not a place to work. When a branch or tag on a replica differs from GitHub's, Strait puts the source's back on its next run and keeps the commit it overwrote reachable for 90 days under `refs/strait/overwritten/` (see [`keep_overwritten_tips`](configuration.md#destinations)). When an issue or comment on a replica was edited by hand, Strait puts the source's version back the next time it updates that copy, which in the preview is when its source changes.
+
+An issue or comment that someone else wrote on a replica, without Strait's marker, is theirs: Strait leaves it alone. Don't copy Strait's header or its marker lines into an object of your own: a marker tells Strait the object is its copy.
+
+## Who may do what
+
+Strait's account needs Owner (or Admin) to keep a replica as the source has it. Everyone else gets **read-only** access, or none: a person with Write can push, edit and comment there, and Strait undoes it. In an organization set up as [the quick start](quick-start/organization.md) says, with no human members, nobody has more than what you grant per repository.
+
+In a personal namespace, the owner can do everything, and no role is above them. The protections still stop everyone else, and Strait treats the owner's edits like anyone's.
+
+## What attribution can't cover
+
+The header credits each object's author. Some things it can't change:
+
+- **Quotes and mentions by others.** Text other people wrote stays as they wrote it.
+- **Git commits.** Author names and emails are part of the history; changing them would rewrite every commit after them.
+- **Edit history on the replica.** Forgejo keeps the original text and every edit of an issue or comment as its content history, which anyone who can read it can see, and keeps an old title in the timeline. Strait can't delete that through the API. When text must go from a replica, its poster or a repository writer clears the history entries by hand in Forgejo's web interface.
