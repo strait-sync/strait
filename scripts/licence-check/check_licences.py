@@ -3,7 +3,10 @@
 
 """Check that every workspace crate carries the licence of its role (ADR 0001, PROTO-33, PROTO-A11).
 
-The crate's licence field, and the SPDX header of each of its Rust and TOML files.
+The crate's licence field, and the SPDX header of each of its Rust and TOML files. The
+`strait` binary and every workspace crate it depends on can also be published, since
+`cargo install strait` builds them from crates.io, each ships its licence's text as its
+`LICENSE`, and each requires the others at exactly their version, the workspace's (CLI-35).
 """
 
 import json
@@ -75,7 +78,70 @@ def check(metadata, crate_roles):
     names = {p["name"] for p in crates}
     for name in sorted(crate_roles.keys() - names):
         problems.append(f"{name}: has a role in CRATE_ROLES but is not a workspace crate")
+    problems += publishing(metadata, crates, crate_roles)
     return problems
+
+
+# The binary `cargo install strait` installs.
+BINARY = "strait"
+
+
+def publishing(metadata, crates, crate_roles):
+    """The problems with publishing the binary's crate and the workspace crates it needs."""
+    by_name = {p["name"]: p for p in crates}
+    licences = Path(metadata["workspace_root"]) / "LICENSES"
+    problems = []
+    for name in sorted(published_with_binary(by_name)):
+        package = by_name[name]
+        if package.get("publish") == []:
+            problems.append(
+                f"{name}: `cargo install {BINARY}` needs it on crates.io, "
+                "but its manifest says `publish = false`"
+            )
+        for dependency in package["dependencies"]:
+            needed = by_name.get(dependency["name"])
+            if dependency["kind"] == "dev" or needed is None:
+                continue
+            exact = f"={needed['version']}"
+            if dependency["req"] != exact:
+                problems.append(
+                    f"{name}: requires {dependency['name']} {dependency['req']}, "
+                    f"not {exact}, its version; set it in [workspace.dependencies]"
+                )
+        role = crate_roles.get(name)
+        if role is None:
+            continue
+        expected = ROLE_LICENCES[role]
+        licence_file = Path(package["manifest_path"]).parent / "LICENSE"
+        if not licence_file.is_file():
+            problems.append(
+                f"{licence_file}: missing; {name} is published, "
+                f"with the text of {expected} (LICENSES/{expected}.txt)"
+            )
+        elif licence_file.read_bytes() != (licences / f"{expected}.txt").read_bytes():
+            problems.append(
+                f"{licence_file}: not the text of {expected}, "
+                f"the licence of {name} (LICENSES/{expected}.txt)"
+            )
+    return problems
+
+
+def published_with_binary(by_name):
+    """The binary's crate and every workspace crate it needs to build, an optional one too."""
+    if BINARY not in by_name:
+        return set()
+    needed = set()
+    pending = [BINARY]
+    while pending:
+        name = pending.pop()
+        if name in needed:
+            continue
+        needed.add(name)
+        for dependency in by_name[name]["dependencies"]:
+            # Cargo strips dev-dependencies from a published manifest; it keeps the rest.
+            if dependency["kind"] != "dev" and dependency["name"] in by_name:
+                pending.append(dependency["name"])
+    return needed
 
 
 # REUSE-IgnoreStart
