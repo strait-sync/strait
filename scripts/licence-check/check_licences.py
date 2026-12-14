@@ -91,7 +91,7 @@ def publishing(metadata, crates, crate_roles):
     by_name = {p["name"]: p for p in crates}
     licences = Path(metadata["workspace_root"]) / "LICENSES"
     problems = []
-    for name in sorted(published_with(BINARY, by_name)):
+    for name in sorted(published_with_binary(by_name)):
         package = by_name[name]
         if package.get("publish") == []:
             problems.append(
@@ -116,12 +116,12 @@ def publishing(metadata, crates, crate_roles):
     return problems
 
 
-def published_with(binary, by_name):
+def published_with_binary(by_name):
     """The binary's crate and every workspace crate it needs to build, an optional one too."""
-    if binary not in by_name:
+    if BINARY not in by_name:
         return set()
     needed = set()
-    pending = [binary]
+    pending = [BINARY]
     while pending:
         name = pending.pop()
         if name in needed:

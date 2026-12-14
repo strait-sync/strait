@@ -201,7 +201,6 @@ class CheckLicences(unittest.TestCase):
         self.assertEqual(check(metadata, {}), [])
 
 
-
 # `cargo install strait` builds the binary from crates.io, so every workspace crate it
 # depends on is published there, with its licence's text (CLI-35).
 ROLES = {
