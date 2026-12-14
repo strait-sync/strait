@@ -5,7 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_licences import BUILDING_CONNECTORS, PERFORMING_SYNC, check
+from check_licences import BUILDING_CONNECTORS, PERFORMING_SYNC, REPOSITORY_TOOLING, check
+
+
+LICENCE_TEXTS = {
+    "AGPL-3.0-or-later": "GNU AFFERO GENERAL PUBLIC LICENSE\n",
+    "Apache-2.0": "Apache License\n",
+}
 
 
 class Workspace:
@@ -14,9 +20,26 @@ class Workspace:
     def __init__(self, root):
         self.root = Path(root)
         self.packages = []
+        (self.root / "LICENSES").mkdir()
+        for licence, text in LICENCE_TEXTS.items():
+            (self.root / "LICENSES" / f"{licence}.txt").write_text(text)
 
-    def crate(self, name, licence, sources=None, header=None):
-        """A crate whose licence field is `licence` and whose files' headers are `header`."""
+    def crate(
+        self,
+        name,
+        licence,
+        sources=None,
+        header=None,
+        dependencies=(),
+        publish=None,
+        licence_text=None,
+    ):
+        """A crate whose licence field is `licence` and whose files' headers are `header`.
+
+        `dependencies` are (name, kind) pairs on other workspace crates, kind being None for
+        a normal one, `publish` is `[]` for `publish = false`, and `licence_text` is the
+        text of the crate's own `LICENSE` file, which it has none of when None.
+        """
         header = header or licence
         crate_dir = self.root / "crates" / name
         (crate_dir / "src").mkdir(parents=True)
@@ -27,19 +50,37 @@ class Workspace:
         for path, text in sources.items():
             (crate_dir / path).parent.mkdir(parents=True, exist_ok=True)
             (crate_dir / path).write_text(text)
+        if licence_text is not None:
+            (crate_dir / "LICENSE").write_text(licence_text)
         self.packages.append(
             {
                 "name": name,
                 "id": f"path+file://{crate_dir}#{name}@0.0.0",
                 "license": licence,
                 "manifest_path": str(manifest),
+                "publish": publish,
+                "dependencies": [
+                    {
+                        "name": dependency,
+                        "kind": kind,
+                        "path": str(self.root / "crates" / dependency),
+                    }
+                    for dependency, kind in dependencies
+                ],
             }
+        )
+
+    def published(self, name, licence, dependencies=()):
+        """A crate that can be published, and ships its licence's text."""
+        self.crate(
+            name, licence, dependencies=dependencies, licence_text=LICENCE_TEXTS[licence]
         )
 
     def metadata(self):
         return {
             "packages": self.packages,
             "workspace_members": [p["id"] for p in self.packages],
+            "workspace_root": str(self.root),
         }
 
 
@@ -158,6 +199,103 @@ class CheckLicences(unittest.TestCase):
         )
 
         self.assertEqual(check(metadata, {}), [])
+
+
+
+# `cargo install strait` builds the binary from crates.io, so every workspace crate it
+# depends on is published there, with its licence's text (CLI-35).
+ROLES = {
+    "strait": PERFORMING_SYNC,
+    "strait-engine": PERFORMING_SYNC,
+    "strait-sdk": BUILDING_CONNECTORS,
+    "strait-fake-forge": BUILDING_CONNECTORS,
+    "xtask": REPOSITORY_TOOLING,
+}
+
+
+class CheckPublishing(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = Workspace(tmp.name)
+
+    def check(self):
+        """The problems found, each crate on disk taking its role from `ROLES`."""
+        metadata = self.ws.metadata()
+        names = {p["name"] for p in metadata["packages"]}
+        return check(metadata, {n: r for n, r in ROLES.items() if n in names})
+
+    def test_the_binary_and_its_dependencies_published_with_their_licences_pass(self):
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-engine", None)])
+        self.ws.published("strait-engine", "AGPL-3.0-or-later", [("strait-sdk", None)])
+        self.ws.published("strait-sdk", "Apache-2.0")
+
+        self.assertEqual(self.check(), [])
+
+    def test_a_dependency_of_the_binary_that_cannot_be_published_fails(self):
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-engine", None)])
+        self.ws.crate(
+            "strait-engine",
+            "AGPL-3.0-or-later",
+            publish=[],
+            licence_text=LICENCE_TEXTS["AGPL-3.0-or-later"],
+        )
+
+        problems = self.check()
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn("strait-engine", problems[0])
+        self.assertIn("publish", problems[0])
+
+    def test_a_dependency_of_a_dependency_is_one_of_the_binary_too(self):
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-engine", None)])
+        self.ws.published("strait-engine", "AGPL-3.0-or-later", [("strait-sdk", None)])
+        self.ws.crate("strait-sdk", "Apache-2.0", publish=[])
+
+        problems = self.check()
+
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(all("strait-sdk" in p for p in problems))
+
+    def test_an_optional_dependency_of_the_binary_is_published_too(self):
+        # Cargo publishes every normal dependency, a feature's included (PROTO-34's
+        # `fake-forge`).
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-fake-forge", None)])
+        self.ws.crate("strait-fake-forge", "Apache-2.0", publish=[])
+
+        problems = self.check()
+
+        self.assertTrue(any("strait-fake-forge" in p for p in problems))
+
+    def test_a_dev_dependency_of_the_binary_need_not_be_published(self):
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-fake-forge", "dev")])
+        self.ws.crate("strait-fake-forge", "Apache-2.0", publish=[])
+
+        self.assertEqual(self.check(), [])
+
+    def test_a_published_crate_without_its_licence_text_fails(self):
+        self.ws.crate("strait", "AGPL-3.0-or-later")
+
+        problems = self.check()
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn("LICENSE", problems[0])
+
+    def test_a_published_crate_with_another_licence_text_fails(self):
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-sdk", None)])
+        self.ws.crate("strait-sdk", "Apache-2.0", licence_text=LICENCE_TEXTS["AGPL-3.0-or-later"])
+
+        problems = self.check()
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn("strait-sdk", problems[0])
+        self.assertIn("Apache-2.0", problems[0])
+
+    def test_a_crate_the_binary_does_not_depend_on_need_not_be_published(self):
+        self.ws.published("strait", "AGPL-3.0-or-later")
+        self.ws.crate("xtask", "AGPL-3.0-or-later", publish=[])
+
+        self.assertEqual(self.check(), [])
 
 
 if __name__ == "__main__":

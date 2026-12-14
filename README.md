@@ -35,7 +35,7 @@ Adding support for a new forge means writing one connector, not a translation fo
 cargo install strait
 ```
 
-The published crate is a placeholder for now.
+The published crate is a placeholder until the first milestone's release. Strait also ships as an OCI image, `ghcr.io/strait-sync/strait`, the recommended way to run it, and as static Linux and macOS binaries on GitHub Releases. [`docs/running.md`](docs/running.md) covers each, and an example systemd unit.
 
 ## Contributing
 
