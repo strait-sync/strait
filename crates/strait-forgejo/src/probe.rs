@@ -7,6 +7,11 @@
 //! Owner of, from `GET /users/{username}/orgs/{org}/permissions`. The connector reports;
 //! the engine refuses a personal namespace the token's account isn't, a site
 //! administrator's included.
+//!
+//! A `user` destination whose login is the token's own account is that account, by
+//! definition: `GET /user` already says so, and the organization lookup is skipped. That
+//! lookup needs `read:organization`, which a personal namespace's whole-account token then
+//! doesn't (ADR 0017).
 
 use forgejo_api::structs::{Organization, OrganizationPermissions, User};
 use strait_sdk::model::ObjectKind;
@@ -30,36 +35,19 @@ pub(crate) async fn probe(
         login: account.login.ok_or_else(|| missing("login"))?,
     };
     let login = namespace.login.as_str();
-    let mut owner = None;
-    // An organization is a user to `/users/{username}`, so `/orgs/{org}` is asked first.
-    let found = match get(Route::Organization(login)).await {
-        Ok(body) => {
-            let organization: Organization = decode(body)?;
-            owner = Some(is_owner(transport, endpoints, &account.login, login).await?);
-            Some(ProbedNamespace {
-                kind: NamespaceKind::Organization,
-                login: organization.name.ok_or_else(|| missing("name"))?,
-                id: id(organization.id, "id")?,
+    // Forgejo logins are unique without regard to case; the account's is the namespace's own.
+    let (found, owner) =
+        if namespace.kind == NamespaceKind::User && account.login.eq_ignore_ascii_case(login) {
+            let own = ProbedNamespace {
+                kind: NamespaceKind::User,
+                login: account.login.clone(),
+                id: account.id,
                 node_id: None,
-            })
-        }
-        Err(Outcome::NotFound) => match get(Route::User(login)).await {
-            Ok(body) => {
-                let user: User = decode(body)?;
-                let user = ProbedNamespace {
-                    kind: NamespaceKind::User,
-                    login: user.login.ok_or_else(|| missing("login"))?,
-                    id: id(user.id, "id")?,
-                    node_id: None,
-                };
-                owner = Some(user.id == account.id);
-                Some(user)
-            }
-            Err(Outcome::NotFound) => None,
-            Err(outcome) => return Err(outcome),
-        },
-        Err(outcome) => return Err(outcome),
-    };
+            };
+            (Some(own), Some(true))
+        } else {
+            lookup(transport, endpoints, &account, login).await?
+        };
     Ok(Probe {
         account,
         namespace: found,
@@ -74,6 +62,47 @@ pub(crate) async fn probe(
             fields: vec!["closed_at".to_string()],
         }],
     })
+}
+
+/// The namespace answering to `login`, with its kind, and whether `account` owns it; none
+/// when no namespace answers.
+async fn lookup(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    account: &Account,
+    login: &str,
+) -> Result<(Option<ProbedNamespace>, Option<bool>), Outcome> {
+    let get = |route| call(transport, endpoints.request(&route, None));
+    // An organization is a user to `/users/{username}`, so `/orgs/{org}` is asked first.
+    match get(Route::Organization(login)).await {
+        Ok(body) => {
+            let organization: Organization = decode(body)?;
+            let owner = is_owner(transport, endpoints, &account.login, login).await?;
+            let found = ProbedNamespace {
+                kind: NamespaceKind::Organization,
+                login: organization.name.ok_or_else(|| missing("name"))?,
+                id: id(organization.id, "id")?,
+                node_id: None,
+            };
+            Ok((Some(found), Some(owner)))
+        }
+        Err(Outcome::NotFound) => match get(Route::User(login)).await {
+            Ok(body) => {
+                let user: User = decode(body)?;
+                let found = ProbedNamespace {
+                    kind: NamespaceKind::User,
+                    login: user.login.ok_or_else(|| missing("login"))?,
+                    id: id(user.id, "id")?,
+                    node_id: None,
+                };
+                let owner = found.id == account.id;
+                Ok((Some(found), Some(owner)))
+            }
+            Err(Outcome::NotFound) => Ok((None, None)),
+            Err(outcome) => Err(outcome),
+        },
+        Err(outcome) => Err(outcome),
+    }
 }
 
 /// Whether `username` is an Owner of the organization `org`. One who isn't a member at all
