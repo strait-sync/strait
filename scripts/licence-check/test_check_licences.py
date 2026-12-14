@@ -8,6 +8,8 @@ from pathlib import Path
 from check_licences import BUILDING_CONNECTORS, PERFORMING_SYNC, REPOSITORY_TOOLING, check
 
 
+WORKSPACE_VERSION = "0.1.0"
+
 LICENCE_TEXTS = {
     "AGPL-3.0-or-later": "GNU AFFERO GENERAL PUBLIC LICENSE\n",
     "Apache-2.0": "Apache License\n",
@@ -37,7 +39,8 @@ class Workspace:
         """A crate whose licence field is `licence` and whose files' headers are `header`.
 
         `dependencies` are (name, kind) pairs on other workspace crates, kind being None for
-        a normal one, `publish` is `[]` for `publish = false`, and `licence_text` is the
+        a normal one, or (name, kind, requirement) triples, the requirement being
+        `=<workspace version>` when left out, `publish` is `[]` for `publish = false`, and `licence_text` is the
         text of the crate's own `LICENSE` file, which it has none of when None.
         """
         header = header or licence
@@ -55,17 +58,19 @@ class Workspace:
         self.packages.append(
             {
                 "name": name,
-                "id": f"path+file://{crate_dir}#{name}@0.0.0",
+                "id": f"path+file://{crate_dir}#{name}@{WORKSPACE_VERSION}",
+                "version": WORKSPACE_VERSION,
                 "license": licence,
                 "manifest_path": str(manifest),
                 "publish": publish,
                 "dependencies": [
                     {
-                        "name": dependency,
-                        "kind": kind,
-                        "path": str(self.root / "crates" / dependency),
+                        "name": dependency[0],
+                        "kind": dependency[1],
+                        "req": dependency[2] if len(dependency) > 2 else f"={WORKSPACE_VERSION}",
+                        "path": str(self.root / "crates" / dependency[0]),
                     }
-                    for dependency, kind in dependencies
+                    for dependency in dependencies
                 ],
             }
         )
@@ -289,6 +294,34 @@ class CheckPublishing(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("strait-sdk", problems[0])
         self.assertIn("Apache-2.0", problems[0])
+
+    def test_a_dependency_on_another_version_than_the_workspaces_fails(self):
+        # A release bumps the workspace version; Cargo can't inherit it in a requirement.
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-engine", None, "=0.0.9")])
+        self.ws.published("strait-engine", "AGPL-3.0-or-later")
+
+        problems = self.check()
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn("strait-engine", problems[0])
+        self.assertIn("=0.1.0", problems[0])
+
+    def test_a_dependency_on_a_range_of_versions_fails(self):
+        # `cargo install strait` without `--locked` would take the newest crate in range,
+        # not the one released with the binary.
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-engine", None, "^0.1.0")])
+        self.ws.published("strait-engine", "AGPL-3.0-or-later")
+
+        problems = self.check()
+
+        self.assertEqual(len(problems), 1)
+        self.assertIn("^0.1.0", problems[0])
+
+    def test_a_dev_dependencys_requirement_is_not_published_with_the_binary(self):
+        self.ws.published("strait", "AGPL-3.0-or-later", [("strait-engine", "dev", "^0.1.0")])
+        self.ws.published("strait-engine", "AGPL-3.0-or-later")
+
+        self.assertEqual(self.check(), [])
 
     def test_a_crate_the_binary_does_not_depend_on_need_not_be_published(self):
         self.ws.published("strait", "AGPL-3.0-or-later")

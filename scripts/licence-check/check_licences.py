@@ -5,8 +5,8 @@
 
 The crate's licence field, and the SPDX header of each of its Rust and TOML files. The
 `strait` binary and every workspace crate it depends on can also be published, since
-`cargo install strait` builds them from crates.io, and each ships its licence's text as
-its `LICENSE` (CLI-35).
+`cargo install strait` builds them from crates.io, each ships its licence's text as its
+`LICENSE`, and each requires the others at exactly their version, the workspace's (CLI-35).
 """
 
 import json
@@ -98,6 +98,16 @@ def publishing(metadata, crates, crate_roles):
                 f"{name}: `cargo install {BINARY}` needs it on crates.io, "
                 "but its manifest says `publish = false`"
             )
+        for dependency in package["dependencies"]:
+            needed = by_name.get(dependency["name"])
+            if dependency["kind"] == "dev" or needed is None:
+                continue
+            exact = f"={needed['version']}"
+            if dependency["req"] != exact:
+                problems.append(
+                    f"{name}: requires {dependency['name']} {dependency['req']}, "
+                    f"not {exact}, its version; set it in [workspace.dependencies]"
+                )
         role = crate_roles.get(name)
         if role is None:
             continue

@@ -12,14 +12,16 @@ rust-version = "1.88"
 repository = "https://github.com/strait-sync/strait"
 
 [workspace.dependencies]
-# Published with the binary, so `cargo install strait` builds (CLI-35): each carries the
-# workspace version, which a release bumps here too.
-strait-engine = { path = "crates/strait-engine", version = "0.0.2" }
-strait-fake-forge = { path = "crates/strait-fake-forge", version = "0.0.2" }
-strait-forgejo = { path = "crates/strait-forgejo", version = "0.0.2" }
-strait-github = { path = "crates/strait-github", version = "0.0.2" }
-strait-schema = { path = "crates/strait-schema", version = "0.0.2" }
-strait-sdk = { path = "crates/strait-sdk", version = "0.0.2" }
+# Published with the binary, so `cargo install strait` builds (CLI-35). Cargo needs a
+# version requirement on each to publish, and can't inherit `workspace.package.version`
+# in one: each is exactly that version, which a release bumps here too. The licence check
+# (scripts/licence-check) fails on one that isn't.
+strait-engine = { path = "crates/strait-engine", version = "=0.0.2" }
+strait-fake-forge = { path = "crates/strait-fake-forge", version = "=0.0.2" }
+strait-forgejo = { path = "crates/strait-forgejo", version = "=0.0.2" }
+strait-github = { path = "crates/strait-github", version = "=0.0.2" }
+strait-schema = { path = "crates/strait-schema", version = "=0.0.2" }
+strait-sdk = { path = "crates/strait-sdk", version = "=0.0.2" }
 
 async-trait = "0.1"
 axum = "0.8"
