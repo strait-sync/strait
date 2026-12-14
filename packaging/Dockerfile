@@ -32,7 +32,9 @@ WORKDIR /var/lib/strait
 VOLUME ["/var/lib/strait"]
 
 ENTRYPOINT ["/sbin/tini", "--", "strait"]
-CMD ["run"]
+# One sweep, rerun on a schedule (docs/running.md), until the daemon lands (#13): then
+# `run`, which keeps the container up.
+CMD ["run", "--once"]
 
 LABEL org.opencontainers.image.title="strait" \
       org.opencontainers.image.description="Continuous synchronization between Git forges" \
