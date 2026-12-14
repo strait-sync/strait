@@ -6,6 +6,9 @@
 //! The keys so far: instances with every key of CLI-6, credentials, and syncs with one source
 //! and their destinations, each a namespace named with `org` or `user` (ADR 0017). Secrets
 //! are referenced, never inline: an unknown key, an inline `token` among them, is refused.
+//!
+//! The user guide lists every key, and only those, in `docs/guide/src/configuration.md`: a
+//! key added or removed here changes its tables, or the `guide` test fails.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

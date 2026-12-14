@@ -1,0 +1,123 @@
+# Configuration
+
+Strait reads one TOML file: `--config <path>`, else `$STRAIT_CONFIG`, else `$XDG_CONFIG_HOME/strait/strait.toml`. Each run reads it afresh, so an edit takes effect on the next run.
+
+The file is checked before anything runs. A key Strait doesn't know is refused, with the line it is on, and so is an inline `token`: secrets stay in files or environment variables. A key left out takes its default.
+
+Durations are a whole number and a unit, `s`, `m`, `h` or `d`, such as `"30s"`, `"5m"`, `"1h"` or `"90d"`; `"0"` alone means none.
+
+This page lists **every key the preview reads, and only those**. A test in Strait's CI compares the tables below with the keys the binary parses, and fails when they differ. Some keys are parsed but not acted on yet: their row says so.
+
+## A complete file
+
+```toml
+# strait.toml
+[instances.github]
+kind = "github"
+url = "https://github.com"
+
+[instances.forgejo]
+kind = "forgejo"
+url = "https://forgejo.example"
+
+[credentials.github-acme]
+instance = "github"
+kind = "github-pat"
+token_file = "/etc/strait/secrets/github-acme"
+
+[credentials.forgejo]
+instance = "forgejo"
+kind = "token"
+token_env = "STRAIT_FORGEJO_TOKEN"
+
+[syncs.acme]
+source = { credential = "github-acme", org = "acme" }
+
+[syncs.acme.destinations.forgejo]
+credential = "forgejo"
+org = "acme-replicas"
+keep_rewritten_tips = "30d"
+
+[syncs.acme.destinations.forgejo.protections]
+lock_issues = false
+```
+
+The names in brackets are yours to choose: an instance id (`github`), a credential name (`github-acme`), a sync name (`acme`) and a destination name (`forgejo`). Strait records them in its data directory, so keep them once a sync has run.
+
+## Top level
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `git_cache_dir` | `<data dir>/git` | Where Strait keeps a bare Git cache of each source repository. |
+| `collection_listing_interval` | `"1h"` | How often Strait lists a repository's labels and milestones in full. A change to one beyond the first 100 is seen only then. |
+
+## Instances
+
+`[instances.<id>]`: a forge Strait talks to. `kind` and `url` are required.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `instances.<id>.kind` | required | `"github"` or `"forgejo"`. |
+| `instances.<id>.url` | required | The instance's root URL, such as `"https://github.com"` or `"https://forgejo.example"`. |
+| `instances.<id>.origins` | see meaning | The origins Strait presents this instance's credentials to, such as `["git.example", "api.example"]`. By default `github.com`, `api.github.com` and `uploads.github.com` for `https://github.com`, and the origin of `url` otherwise. A token never goes anywhere else. |
+| `instances.<id>.reserve` | `0.2` | The share of each rate-limit window Strait never spends, left for you and your other tools. From `0` up to, not including, `1`. |
+| `instances.<id>.budgets.<bucket>.windows[].limit` | per bucket | A budget window's number of requests. |
+| `instances.<id>.budgets.<bucket>.windows[].period` | per bucket | A budget window's length, a duration. |
+| `instances.<id>.budgets.<bucket>.serial` | per bucket | `true` to send one request of this bucket at a time. |
+| `instances.<id>.backoff.initial` | `"30s"` | How long Strait waits before retrying an origin that failed or asked it to slow down. The wait doubles on each failure… |
+| `instances.<id>.backoff.max` | `"30m"` | …up to this. |
+| `instances.<id>.repeated_listings` | see meaning | Parsed; the preview doesn't act on it yet. |
+| `instances.<id>.scratch_namespace` | none | Parsed; the preview doesn't act on it yet. |
+| `instances.<id>.settings.<key>` | none | A connector's own setting. Neither the GitHub nor the Forgejo connector reads one. |
+
+**Budgets.** Strait paces itself under each forge's rate limits. GitHub states them in its responses, for the buckets `rest`, `graphql` and `search`; its `git` bucket, Git over HTTPS, gets 15 requests a second. Forgejo states none: its `api` bucket gets 5,000 requests an hour, one at a time, and its `git` bucket no limit. A bucket's `budgets` key replaces its windows, its `serial` flag, or both, for an instance whose limits are known to differ:
+
+```toml
+[instances.forgejo]
+kind = "forgejo"
+url = "https://forgejo.example"
+budgets.api = { windows = [{ limit = 2000, period = "1h" }, { limit = 5, period = "1s" }], serial = true }
+```
+
+## Credentials
+
+`[credentials.<name>]`: a token, by reference. Each sets exactly one of `token_file` and `token_env`. [Credentials](credentials.md) says how to create each.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `credentials.<name>.instance` | required | The instance id it belongs to. |
+| `credentials.<name>.kind` | required | `"github-pat"` on a GitHub instance, a fine-grained personal access token; `"token"` on a Forgejo instance, an access token. |
+| `credentials.<name>.token_file` | none | A file holding the token. Its trailing newline isn't part of it. A relative path is read from the directory Strait runs in. |
+| `credentials.<name>.token_env` | none | An environment variable holding the token. |
+
+## Syncs
+
+`[syncs.<name>]`: one source namespace and the destinations it is copied to. A sync's source and each of its destinations name **exactly one** of `org` and `user`:
+
+- `org` is an organization. Its repositories are those it owns.
+- `user` is a personal namespace, which Strait reaches only with that user's own credential. As a source, Strait copies the repositories the user owns, not those they collaborate on or their organizations'. As a destination, every copy is posted as that user, who can still edit the replicas ([A GitHub user to a personal Forgejo namespace](quick-start/personal.md)).
+
+Strait checks each namespace's kind: a `user` that is an organization, or the reverse, is refused.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `syncs.<name>.source.credential` | required | The credential that reads the source. |
+| `syncs.<name>.source.org` | none | The source organization's login. |
+| `syncs.<name>.source.user` | none | The source user's login. |
+
+### Destinations
+
+`[syncs.<name>.destinations.<name>]`: a namespace on another instance that receives a replica of each source repository.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `syncs.<name>.destinations.<name>.credential` | required | The credential that writes the destination. |
+| `syncs.<name>.destinations.<name>.org` | none | The destination organization's login. |
+| `syncs.<name>.destinations.<name>.user` | none | The destination user's login. |
+| `syncs.<name>.destinations.<name>.keep_overwritten_tips` | `"90d"` | How long a commit that Strait overwrote on a replica, when it put a branch or tag back to the source's, stays reachable there, under `refs/strait/overwritten/`. A duration, `true` for 90 days, or `0` or `false` for none. |
+| `syncs.<name>.destinations.<name>.keep_rewritten_tips` | none | The same for a commit the source itself dropped, by a force push or a deleted branch, under `refs/strait/rewritten/`. |
+| `syncs.<name>.destinations.<name>.protections.signposting` | `true` | Set the replica's website field to the source repository's URL. |
+| `syncs.<name>.destinations.<name>.protections.features_off` | `true` | Turn the replica's Actions, packages, wiki and pull requests off. |
+| `syncs.<name>.destinations.<name>.protections.lock_issues` | `true` | Lock every copied issue, so that discussion happens on the source. Off, a copy is locked only when its source is. |
+
+`strait refs purge` deletes kept tips before they expire: see [Running on a schedule](running.md#removing-a-commit-from-the-replicas).

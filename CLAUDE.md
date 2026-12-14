@@ -13,6 +13,14 @@
   a ticket that adds a kind adds its module rather than growing a
   shared file. When a file crosses the limit, split it in a refactor
   commit before the ticket's feature commits.
+- The user guide in `docs/guide/` (an mdBook, CC-BY-4.0) describes what the
+  released binary does, and nothing else. A change to something a user sees
+  (a command or flag, a configuration key, a credential's kind or scopes, an
+  exit code, a limit, what a replica holds) updates the guide in the same PR.
+  Its configuration tables must match the keys the binary parses: the
+  `guide` test of `strait-engine` fails otherwise. An ADR or spec text that
+  promises "the docs" will say something adds a line to
+  `docs/guide/src/docs-promises.md`, and a feature that keeps one ticks it.
 
 ## Agent skills
 

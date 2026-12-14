@@ -507,51 +507,99 @@ fn namespace(kind: NamespaceKind, login: &str) -> Namespace {
 }
 
 #[tokio::test]
-async fn the_probe_reads_the_tokens_account_then_the_namespace_by_its_kind() {
-    // The owner's own token, on their personal namespace.
-    let replay = Replay::new([
-        respond(StatusCode::OK, user_json(5, "ada")),
-        not_found(),
-        respond(StatusCode::OK, user_json(5, "ada")),
-    ]);
-    let probe = forgejo(&replay)
+async fn the_owners_own_token_is_its_personal_namespace_from_get_user_alone() {
+    // `GET /user` names the configured login, in any case: the namespace is that account.
+    for configured in ["ada", "Ada"] {
+        let replay = Replay::new([respond(StatusCode::OK, user_json(5, "ada"))]);
+        let probe = forgejo(&replay)
+            .probe(&namespace(NamespaceKind::User, configured))
+            .await
+            .unwrap();
+        assert_eq!(probe.namespace_owner, Some(true));
+        assert_eq!(
+            probe.account,
+            Account {
+                id: 5,
+                login: "ada".into()
+            }
+        );
+        assert_eq!(
+            probe.namespace,
+            Some(ProbedNamespace {
+                kind: NamespaceKind::User,
+                login: "ada".into(),
+                id: 5,
+                node_id: None,
+            })
+        );
+        let request = replay.request(0);
+        assert_eq!(request.method(), "GET");
+        assert_eq!(request.extensions().get::<Bucket>(), Some(&API));
+        assert_eq!(request.uri(), "https://forgejo.example/api/v1/user");
+        assert_eq!(replay.requests.lock().unwrap().len(), 1, "{configured}");
+    }
+}
+
+/// A Forgejo that answers as v17.0.3 does a token without `read:organization`: it checks
+/// the scope of every `/orgs/` route before looking the name up, so even a login that is no
+/// organization gets a `403`, never a `404` (`routers/api/v1/api.go`).
+fn forgejo_without_read_organization(account: serde_json::Value) -> (Forgejo, Replay) {
+    let replay = Replay::default();
+    let requests = replay.requests.clone();
+    let service = BoxCloneSyncService::new(service_fn(move |request: Request<Bytes>| {
+        let requests = requests.clone();
+        let account = account.clone();
+        async move {
+            let path = request.uri().path().to_string();
+            requests.lock().unwrap().push(request);
+            let response = if path == "/api/v1/user" {
+                respond(StatusCode::OK, account)
+            } else if path.contains("/orgs/") {
+                respond(
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({
+                        "message": "token does not have at least one of required scope(s): [read:organization]"
+                    }),
+                )
+            } else {
+                not_found()
+            };
+            Ok::<_, TransportError>(response)
+        }
+    }));
+    let forgejo = Forgejo::new(ConnectorContext {
+        instance: "home".into(),
+        url: Url::parse("https://forgejo.example/").unwrap(),
+        transport: service,
+    });
+    (forgejo, replay)
+}
+
+#[tokio::test]
+async fn a_personal_destination_needs_no_organization_scope() {
+    let (forgejo, replay) = forgejo_without_read_organization(user_json(5, "ada"));
+    let probe = forgejo
         .probe(&namespace(NamespaceKind::User, "ada"))
         .await
         .unwrap();
-    // The account is the namespace: it owns it.
     assert_eq!(probe.namespace_owner, Some(true));
-    assert_eq!(
-        probe.account,
-        Account {
-            id: 5,
-            login: "ada".into()
-        }
-    );
-    assert_eq!(
-        probe.namespace,
-        Some(ProbedNamespace {
-            kind: NamespaceKind::User,
-            login: "ada".into(),
-            id: 5,
-            node_id: None,
-        })
-    );
-    let uris: Vec<_> = (0..3)
-        .map(|index| {
-            let request = replay.request(index);
-            assert_eq!(request.method(), "GET");
-            assert_eq!(request.extensions().get::<Bucket>(), Some(&API));
-            request.uri().to_string()
-        })
+    assert_eq!(probe.namespace.unwrap().kind, NamespaceKind::User);
+    let paths: Vec<_> = replay
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.uri().path().to_string())
         .collect();
-    assert_eq!(
-        uris,
-        [
-            "https://forgejo.example/api/v1/user",
-            "https://forgejo.example/api/v1/orgs/ada",
-            "https://forgejo.example/api/v1/users/ada",
-        ]
-    );
+    assert_eq!(paths, ["/api/v1/user"]);
+
+    // An organization destination still asks: such a token can't probe one.
+    let (forgejo, _) = forgejo_without_read_organization(user_json(5, "ada"));
+    let outcome = forgejo
+        .probe(&namespace(NamespaceKind::Organization, "replicas"))
+        .await
+        .unwrap_err();
+    assert!(matches!(outcome, Outcome::Refused { .. }), "{outcome:?}");
 }
 
 #[tokio::test]
