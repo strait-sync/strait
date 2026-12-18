@@ -6,8 +6,10 @@
 # crates on crates.io, so `cargo install strait` works. Windows is not supported in the
 # milestone (ADR 0010).
 #
-# A `v*` tag equal to the workspace version publishes. A pull request that touches the
-# pipeline, and a manual run, build and check everything and publish nothing.
+# A `v*` tag equal to the workspace version publishes, once `docs/release-notes/<tag>.md`
+# exists: those notes open the release's, before GitHub's generated ones. A pull request
+# that touches the pipeline, and a manual run, build and check everything and publish
+# nothing.
 #
 # The builds restore no cache: a release is built from the tagged sources alone.
 name: Release
@@ -53,6 +55,11 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             if [ "$GITHUB_REF_NAME" != "v$version" ]; then
               echo "::error::tag $GITHUB_REF_NAME, but the workspace version is $version"
+              exit 1
+            fi
+            # A release states its limits in notes of its own, checked before any build.
+            if [ ! -s "docs/release-notes/$GITHUB_REF_NAME.md" ]; then
+              echo "::error::no release notes: docs/release-notes/$GITHUB_REF_NAME.md"
               exit 1
             fi
             echo "publish=true" >> "$GITHUB_OUTPUT"
@@ -208,19 +215,25 @@ jobs:
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      # For the release's own notes, which go before the generated ones.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: strait-*
           path: dist
           merge-multiple: true
       - run: |
+          notes=$(cat "docs/release-notes/$GITHUB_REF_NAME.md")
           cd dist
           sha256sum -- *.tar.gz > SHA256SUMS
           cat SHA256SUMS
           prerelease=()
           if [ "$PRERELEASE" = true ]; then prerelease=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --generate-notes "${prerelease[@]}" -- *.tar.gz SHA256SUMS
+            --title "$GITHUB_REF_NAME" --notes "$notes" --generate-notes "${prerelease[@]}" \
+            -- *.tar.gz SHA256SUMS
 
   # `cargo publish --workspace` publishes the crates in dependency order and waits for each
   # to be on the index before its dependents (cargo 1.90). The token is a crates.io API
