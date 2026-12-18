@@ -2504,7 +2504,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "strait"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "strait-engine"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "strait-fake-forge"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "strait-forgejo"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2592,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "strait-github"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "strait-schema"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "jiff 0.2.46",
  "jsonschema 0.65.0",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "strait-sdk"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3507,7 +3507,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "prettyplease",
  "proc-macro2",

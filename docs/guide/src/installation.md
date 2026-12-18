@@ -40,7 +40,7 @@ In the image, the configuration file is `/etc/strait/strait.toml` and the data d
 Each release has one archive per platform, `strait-<version>-<target>.tar.gz`, and `SHA256SUMS`. Set `version` to the release you want, from the [releases page](https://github.com/strait-sync/strait/releases):
 
 ```sh
-version=0.0.2
+version=0.0.3
 target=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin
 curl --fail --location --remote-name-all \
   "https://github.com/strait-sync/strait/releases/download/v$version/strait-$version-$target.tar.gz" \
