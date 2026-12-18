@@ -4,7 +4,7 @@
 
 Strait keeps your repositories, issues, pull requests and releases in sync across GitHub, GitLab, Forgejo, Gitea and other forges. Not a one-time migration: once two forges are linked, they stay in sync. A repository created on one appears on the others, an issue opened on one is mirrored to the others.
 
-> **Status: coding the first milestone.** Nothing is usable yet. The milestone's design decisions are in [`docs/adr/`](docs/adr/), its spec in [`docs/spec/`](docs/spec/), and the project's vocabulary in [`CONTEXT.md`](CONTEXT.md).
+> **Status: preview, ahead of the first milestone.** Strait 0.0.x copies GitHub to Forgejo and is experimental: read [its limits](#the-preview) before trying it. The milestone's design decisions are in [`docs/adr/`](docs/adr/), its spec in [`docs/spec/`](docs/spec/), and the project's vocabulary in [`CONTEXT.md`](CONTEXT.md).
 
 ## Why
 
@@ -29,13 +29,29 @@ Adding support for a new forge means writing one connector, not a translation fo
 - **Next:** pull requests to merge requests; Gitea, Bitbucket and other forges, and GitLab and Forgejo as sources; then N-to-N and two-way sync, and a web interface.
 - **Later:** interconnecting multiple forges with topologies and policies, bridging with federated forges (ForgeFed), point-in-time backups.
 
+## The preview
+
+Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, issues, comments, labels and milestones, to a Forgejo organization or user, and brings them up to date on each run. Its limits:
+
+- **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
+- **Forgejo destinations only.**
+- **`strait run --once` only:** run it from cron for continuous sync.
+- **No GitLab,** neither as a destination nor as a source.
+- **A rejected object may fail the run,** rather than be set aside and reported.
+- **The destination must be reachable without an access proxy,** such as Cloudflare Access ([#60](https://github.com/strait-sync/strait/issues/60)).
+- **A personal Forgejo destination needs its owner's token with `write:user`,** which Strait uses only on its closed route list.
+- **Renaming the GitHub or Forgejo account isn't handled yet** ([#65](https://github.com/strait-sync/strait/issues/65)): update the login in the file.
+- **Two syncs into one Forgejo namespace must not share repository names yet** ([#66](https://github.com/strait-sync/strait/issues/66)).
+
+[The preview's limits](docs/guide/src/limits.md) in the user guide says more, including what isn't copied yet.
+
 ## Installation
 
 ```sh
-cargo install strait
+cargo install strait --locked
 ```
 
-The published crate is a placeholder until the first milestone's release. Strait also ships as an OCI image, `ghcr.io/strait-sync/strait`, the recommended way to run it, and as static Linux and macOS binaries on GitHub Releases. The [user guide](docs/guide/src/introduction.md) covers each, a quick start, the configuration, the credentials Strait needs and their exact permissions, and an example systemd unit; `mdbook build docs/guide` builds it as a book.
+Strait also ships as an OCI image, `ghcr.io/strait-sync/strait`, the recommended way to run it, and as static Linux and macOS binaries on GitHub Releases. The [user guide](docs/guide/src/introduction.md) covers each, a quick start, the configuration, the credentials Strait needs and their exact permissions, and an example systemd unit; `mdbook build docs/guide` builds it as a book.
 
 ## Contributing
 
