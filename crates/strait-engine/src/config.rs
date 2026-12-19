@@ -422,8 +422,8 @@ impl Config {
 }
 
 /// A parse error by its message and line only: TOML's own rendering quotes the line, which
-/// may hold an inline secret. An inline `token`, refused as an unknown field, says where
-/// the secret goes instead (CLI-11).
+/// may hold an inline secret. An inline `token`, refused as an unknown field in whichever
+/// table it sits, says where the secret goes instead: a credential's reference (CLI-11).
 fn parse_error(text: &str, error: &toml::de::Error) -> Error {
     let line = error.span().map(|span| {
         text.as_bytes()[..span.start.min(text.len())]
@@ -433,8 +433,8 @@ fn parse_error(text: &str, error: &toml::de::Error) -> Error {
             + 1
     });
     let message = if error.message().starts_with("unknown field `token`,") {
-        "an inline `token` is refused: name a file holding it with `token_file`, \
-         or an environment variable with `token_env`"
+        "an inline `token` is refused: a credential names a file holding it with \
+         `token_file`, or an environment variable with `token_env`"
             .to_string()
     } else {
         error.message().to_string()
@@ -817,6 +817,18 @@ mod tests {
             error.contains("`token_file`") && error.contains("`token_env`"),
             "{error}"
         );
+        assert!(!error.contains("ghp_inline"), "{error}");
+    }
+
+    #[test]
+    fn an_inline_token_outside_a_credential_is_sent_to_one() {
+        let text = VALID.replace(
+            "credential = \"fj\"\n",
+            "credential = \"fj\"\ntoken = \"ghp_inline\"\n",
+        );
+        let error = Config::parse(&text).unwrap_err().to_string();
+        assert!(error.contains("an inline `token` is refused"), "{error}");
+        assert!(error.contains("a credential names"), "{error}");
         assert!(!error.contains("ghp_inline"), "{error}");
     }
 
