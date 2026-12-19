@@ -33,7 +33,7 @@ docker pull ghcr.io/strait-sync/strait:latest
 docker run --rm ghcr.io/strait-sync/strait:latest --version
 ```
 
-In the image, the configuration file is `/etc/strait/strait.toml` and the data directory `/var/lib/strait`. Strait runs as user `strait` (uid 10001), which must be able to read the file and the secrets. The image's default command is `strait run --once`. [Running on a schedule](running.md#the-oci-image) shows how to create the container and rerun it.
+In the image, the configuration file is `/etc/strait/strait.toml` and the data directory `/var/lib/strait`. Strait runs as user `strait` (uid 10001), which must be able to read the file and the secrets. The image's default command is `strait run`, the daemon. [Running Strait](running.md#the-oci-image) shows how to run the container.
 
 ## Binaries from GitHub Releases
 

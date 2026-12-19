@@ -239,8 +239,6 @@ pub enum ConfigError {
     NoFile,
     #[error("no data directory: pass --data-dir")]
     NoDataDir,
-    #[error("the daemon isn't built in this release; use `strait run --once`")]
-    NoDaemon,
     /// The file isn't TOML, or doesn't match the configuration's shape: the message and the
     /// line only, since TOML's own rendering quotes the line, which may hold an inline secret.
     #[error("{}{message}", .line.map(|line| format!("line {line}: ")).unwrap_or_default())]

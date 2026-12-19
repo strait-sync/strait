@@ -8,7 +8,7 @@
   - [A GitHub user to a personal Forgejo namespace](quick-start/personal.md)
 - [Credentials](credentials.md)
 - [Configuration](configuration.md)
-- [Running on a schedule](running.md)
+- [Running Strait](running.md)
 - [What a replica holds](replicas.md)
 - [Stopping a sync](stopping.md)
 - [The preview's limits](limits.md)

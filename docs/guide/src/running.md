@@ -1,24 +1,34 @@
-# Running on a schedule
+# Running Strait
 
-In the preview, `strait run --once` sweeps every source once, brings every replica up to date, and exits: a timer or cron runs it again. `strait run` without `--once` is the daemon, which isn't built yet: it says so and exits.
+`strait run` is the daemon: it keeps running, and every cycle, 5 minutes by default, it sweeps every source, reads what changed and brings every replica up to date. A SIGINT or a SIGTERM stops it. `strait run --once` does one cycle and exits, for a timer or cron to run again.
 
-A run started while another still holds the data directory exits at once and writes nothing, so a run that overruns its interval can't overlap the next. Each run reads the configuration file afresh.
+Only one Strait at a time uses a data directory: a second one exits at once and writes nothing, so a `--once` run that overruns its interval can't overlap the next. The configuration file is read when Strait starts: restart the daemon after editing it.
 
-**`--once` carries no latency guarantee.** A change on GitHub reaches the replicas on the first run after it, so how late it lands depends on your schedule and on how long a run takes. A first run on a large namespace can take hours, paced under the forges' rate limits. Don't run Strait from GitHub Actions: a whole-namespace sync on GitHub-hosted runners is doubtful under GitHub's terms for Actions.
+## The cycle
+
+Each cycle starts with a sweep: a few requests that list every repository of each source and say which changed since the last one. Strait then reads what changed and writes it to the replicas.
+
+**A cycle never stretches.** The forges' rate limits bound how much Strait may read in a cycle, past what it keeps for the sweeps to come. When more changes than that, what doesn't fit waits for the next cycle, oldest change first, and the next sweep still starts on time: a change made meanwhile to an issue that waits is read with it, once. A first sync of a large namespace takes many cycles this way. One read larger than a cycle's share, such as the first read of a repository with thousands of issues, runs once the rate limit is as free as it gets, and holds its cycle until it ends: the next cycle then starts at once. Each cycle's `sweep done` line says how much waits (`backlog`) and for how long (`backlog_age`).
+
+`cycle` in the [configuration](configuration.md#top-level) sets the length, never below `"1m"`. Some work runs at a cadence of its own rather than every cycle: labels and milestones past a repository's first 100 are listed every `collection_listing_interval`, an hour by default, and each repository's branches and tags are listed once a day even when GitHub says nothing was pushed. Strait keeps when each is next due in its data directory, so `--once` runs honour them too.
+
+**`--once` carries no latency guarantee.** Each run works through everything its sweep found, waiting on the rate limits as long as that takes, then exits. A change on GitHub reaches the replicas on the first run after it, so how late it lands depends on your schedule and on how long a run takes. A first run on a large namespace can take hours.
+
+Don't run Strait from GitHub Actions: a whole-namespace sync on GitHub-hosted runners is doubtful under GitHub's terms for Actions.
 
 ## The OCI image
 
-In the image, the configuration file is `/etc/strait/strait.toml` and the data directory `/var/lib/strait`. Strait runs as user `strait` (uid 10001), which must be able to read the file and the secrets. The image's default command is `strait run --once`.
+In the image, the configuration file is `/etc/strait/strait.toml` and the data directory `/var/lib/strait`. Strait runs as user `strait` (uid 10001), which must be able to read the file and the secrets. The image's default command is `strait run`, the daemon.
 
-Create the container once, and run it a first time:
+Run it with a restart policy:
 
 ```sh
-docker create --name strait \
+docker run --detach --name strait --restart unless-stopped \
   --volume /srv/strait/strait.toml:/etc/strait/strait.toml:ro \
   --volume /srv/strait/secrets:/run/secrets:ro \
   --volume strait-data:/var/lib/strait \
   ghcr.io/strait-sync/strait:latest
-docker start --attach strait
+docker logs --follow strait
 ```
 
 with credentials such as:
@@ -30,17 +40,17 @@ kind = "github-pat"
 token_file = "/run/secrets/github-acme"
 ```
 
-Then rerun it on a schedule from the host, with cron every 15 minutes:
+`docker stop strait` stops it, and `docker restart strait` makes it read an edited configuration. Other commands run in a container of their own on the same volumes, with the daemon stopped: `docker run --rm --volumes-from strait ghcr.io/strait-sync/strait:latest <command>`.
+
+To run it on a schedule instead, create the container with the command `run --once` after the image name, and start it from cron on the host, every 15 minutes here:
 
 ```cron
 */15 * * * * docker start --attach strait >> /var/log/strait.log 2>&1
 ```
 
-or with a systemd timer as below, its service running `docker start --attach strait`. Other commands run in a container of their own on the same volumes: `docker run --rm --volumes-from strait ghcr.io/strait-sync/strait:latest <command>`.
+## A systemd unit
 
-## A systemd unit and its timer
-
-An example service for a binary installed as `/usr/local/bin/strait`, running as a system user of its own, and a timer that starts it 15 minutes after its last run ended:
+An example service for a binary installed as `/usr/local/bin/strait`, running the daemon as a system user of its own:
 
 ```sh
 sudo useradd --system --home-dir /var/lib/strait --shell /usr/sbin/nologin strait
@@ -56,11 +66,11 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=oneshot
 User=strait
 Group=strait
-# A oneshot has no start timeout, so a long first sweep isn't cut short.
-ExecStart=/usr/local/bin/strait run --once --config /etc/strait/strait.toml --data-dir /var/lib/strait
+ExecStart=/usr/local/bin/strait run --config /etc/strait/strait.toml --data-dir /var/lib/strait
+Restart=on-failure
+RestartSec=1min
 
 # The data directory, created and owned by the service's user.
 StateDirectory=strait
@@ -83,20 +93,9 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-```
-
-`/etc/systemd/system/strait.timer`:
-
-```ini
-[Unit]
-Description=Run Strait every 15 minutes
-
-[Timer]
-OnBootSec=2min
-OnUnitInactiveSec=15min
 
 [Install]
-WantedBy=timers.target
+WantedBy=multi-user.target
 ```
 
 with credentials such as:
@@ -112,24 +111,41 @@ Then:
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now strait.timer
-sudo systemctl start --no-block strait   # a run now, rather than at the next tick
+sudo systemctl enable --now strait
 journalctl --unit strait --follow
 ```
 
-Commands other than `run` take the same paths: `sudo -u strait strait --config /etc/strait/strait.toml --data-dir /var/lib/strait <command>`.
+`sudo systemctl restart strait` makes it read an edited configuration. Commands other than `run` take the same paths, with the daemon stopped: `sudo -u strait strait --config /etc/strait/strait.toml --data-dir /var/lib/strait <command>`.
+
+### On a timer instead
+
+To run `--once` on a timer, give the service `Type=oneshot`, which has no start timeout, so a long first run isn't cut short, run `strait run --once`, and drop `Restart=`, `RestartSec=` and the `[Install]` section. Then add `/etc/systemd/system/strait.timer`, which starts it 15 minutes after its last run ended:
+
+```ini
+[Unit]
+Description=Run Strait every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target
+```
+
+and enable the timer rather than the service: `sudo systemctl enable --now strait.timer`.
 
 ## Logs and exit codes
 
-Strait logs to standard error: one line per event, and a `run done` line at the end with what the run did. `RUST_LOG=debug` shows more, `RUST_LOG=warn` less. A log never holds a token.
+Strait logs to standard error: one line per event, a `cycle done` line at the end of each of the daemon's cycles and a `run done` line at the end of a `--once` run, each with what it did. `RUST_LOG=debug` shows more, each pass's estimated and actual cost among it; `RUST_LOG=warn` less. A log never holds a token.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | The run went through. |
-| `1` | Something failed: the configuration, a credential, a forge, or some objects (`N failures during the run`). The log says what. |
+| `0` | The run went through, or the daemon was stopped by a SIGINT or a SIGTERM. |
+| `1` | Something failed: the configuration, a credential, a forge, or some objects (`N failures during the run`). The log says what. The daemon goes on through a sync's failures, counting them in its `cycle done` line, and exits `1` only when it can't go on, such as when its data directory fails. |
 | `3` | A usage error: an unknown flag or command, or a malformed argument. |
 
-For monitoring, alert on a run that exits non-zero, and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run.
+For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run.
 
 ## Removing a commit from the replicas
 

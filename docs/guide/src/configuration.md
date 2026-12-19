@@ -1,6 +1,6 @@
 # Configuration
 
-Strait reads one TOML file: `--config <path>`, else `$STRAIT_CONFIG`, else `$XDG_CONFIG_HOME/strait/strait.toml`. Each run reads it afresh, so an edit takes effect on the next run.
+Strait reads one TOML file: `--config <path>`, else `$STRAIT_CONFIG`, else `$XDG_CONFIG_HOME/strait/strait.toml`. Strait reads it when it starts: a `--once` run takes an edit on its next run, and the daemon once restarted.
 
 The file is checked before anything runs. A key Strait doesn't know is refused, with the line it is on, and so is an inline `token`: secrets stay in files or environment variables. A key left out takes its default.
 
@@ -131,4 +131,4 @@ Strait checks each namespace's kind: a `user` that is an organization, or the re
 | `syncs.<name>.destinations.<name>.protections.features_off` | `true` | Turn the replica's Actions, packages, wiki and pull requests off. |
 | `syncs.<name>.destinations.<name>.protections.lock_issues` | `true` | Lock every copied issue, so that discussion happens on the source. Off, a copy is locked only when its source is. |
 
-`strait refs purge` deletes kept tips before they expire: see [Running on a schedule](running.md#removing-a-commit-from-the-replicas).
+`strait refs purge` deletes kept tips before they expire: see [Running Strait](running.md#removing-a-commit-from-the-replicas).

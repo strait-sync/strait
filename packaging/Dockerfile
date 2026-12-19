@@ -32,9 +32,9 @@ WORKDIR /var/lib/strait
 VOLUME ["/var/lib/strait"]
 
 ENTRYPOINT ["/sbin/tini", "--", "strait"]
-# One sweep, rerun on a schedule (docs/guide/src/running.md), until the daemon lands (#13): then
-# `run`, which keeps the container up.
-CMD ["run", "--once"]
+# The daemon, which keeps the container up; tini passes it the SIGTERM of `docker stop`.
+# `run --once` instead runs one cycle, for a schedule on the host (docs/guide/src/running.md).
+CMD ["run"]
 
 LABEL org.opencontainers.image.title="strait" \
       org.opencontainers.image.description="Continuous synchronization between Git forges" \

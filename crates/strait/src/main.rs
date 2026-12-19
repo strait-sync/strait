@@ -35,7 +35,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run the sync.
+    /// Run the sync: sweep every source each cycle until stopped.
     Run {
         /// Sweep every source once, drain the write queues and exit.
         #[arg(long)]
@@ -153,7 +153,10 @@ fn open(
 
 async fn run(cli: Cli) -> Result<(), Error> {
     match cli.command {
-        Command::Run { once: false } => Err(Error::Config(ConfigError::NoDaemon)),
+        Command::Run { once: false } => {
+            let (config, data) = open(cli.config, cli.data_dir)?;
+            daemon(&config, &data).await
+        }
         Command::Refs {
             command:
                 RefsCommand::Purge {
@@ -174,23 +177,56 @@ async fn run(cli: Cli) -> Result<(), Error> {
         Command::Run { once: true } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
             let report = strait_engine::run_once(&config, &data, &registry(), &pacing()).await?;
-            tracing::info!(
-                repositories = report.repositories,
-                provisioned = report.provisioned,
-                not_provisioned = report.not_provisioned,
-                refs_pushed = report.refs_pushed,
-                refs_deleted = report.refs_deleted,
-                refs_refused = report.refs_refused,
-                corrections = report.corrections,
-                tips_pruned = report.tips_pruned,
-                failures = report.failures,
-                "run done"
-            );
+            strait_engine::log(&report, "run done");
             if report.failures > 0 {
                 return Err(Error::Failures(report.failures));
             }
             Ok(())
         }
+    }
+}
+
+/// `strait run`: cycles until a SIGINT or a SIGTERM, which stops the daemon at once. What
+/// it was writing is resumed by the next start, as after a crash: the state never records
+/// a step before it landed (ENG-9, CLI-15).
+async fn daemon(config: &Config, data: &DataDir) -> Result<(), Error> {
+    let registry = registry();
+    let pacing = pacing();
+    let mut daemon = strait_engine::Daemon::open(config, data, &registry, &pacing).await?;
+    tracing::info!(cycle = %format!("{:#}", config.cycle()), "daemon started");
+    tokio::select! {
+        result = daemon.run() => match result {
+            Ok(never) => match never {},
+            Err(error) => Err(error),
+        },
+        signal = stopped() => {
+            tracing::info!(signal, "daemon stopped");
+            Ok(())
+        }
+    }
+}
+
+/// Waits for the signal that stops the daemon, and names it.
+async fn stopped() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => tokio::select! {
+                _ = tokio::signal::ctrl_c() => "SIGINT",
+                _ = terminate.recv() => "SIGTERM",
+            },
+            Err(error) => {
+                tracing::warn!("SIGTERM can't be handled, only SIGINT: {error}");
+                let _ = tokio::signal::ctrl_c().await;
+                "SIGINT"
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "interrupt"
     }
 }
 

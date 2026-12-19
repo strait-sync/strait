@@ -2,11 +2,10 @@
 
 The preview is a checkpoint before Strait's first milestone, published so people can try it. Read this page before pointing it at anything you care about.
 
-## The nine limits
+## The eight limits
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
 - **Forgejo destinations only.** GitLab comes with the milestone.
-- **`strait run --once` only: run it from cron for continuous sync.** There is no daemon yet; [Running on a schedule](running.md) shows a timer and a cron line.
 - **No GitLab.** Neither as a destination nor as a source.
 - **A rejected object may fail the run.** An issue, comment, label or milestone Forgejo refuses can make the run end with failures, and exit `1`, rather than be set aside and reported.
 - **The destination must be reachable without an access proxy,** such as Cloudflare Access ([#60](https://github.com/strait-sync/strait/issues/60)). Strait sends no extra headers.
@@ -29,8 +28,7 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 ## What doesn't exist yet
 
-- **The daemon,** `strait run`, and with it any latency guarantee.
-- **`strait status`,** and the stale-sync check that comes with it. For now, watch the exit code and the time of the last run ([Logs and exit codes](running.md#logs-and-exit-codes)).
+- **`strait status`,** and the stale-sync check that comes with it. For now, watch the daemon's `cycle done` lines, or a `--once` run's exit code and time ([Logs and exit codes](running.md#logs-and-exit-codes)).
 - **`strait plan`,** which will show what a run would do before it does it, and **`strait config check`**: a run checks the configuration first, and stops at the first problem.
 - **A GitHub App as a credential,** and a warning before a token expires: note your tokens' expiry dates.
 

@@ -31,11 +31,10 @@ Adding support for a new forge means writing one connector, not a translation fo
 
 ## The preview
 
-Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, issues, comments, labels and milestones, to a Forgejo organization or user, and brings them up to date on each run. Its limits:
+Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, issues, comments, labels and milestones, to a Forgejo organization or user, and keeps them up to date. Its limits:
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
 - **Forgejo destinations only.**
-- **`strait run --once` only:** run it from cron for continuous sync.
 - **No GitLab,** neither as a destination nor as a source.
 - **A rejected object may fail the run,** rather than be set aside and reported.
 - **The destination must be reachable without an access proxy,** such as Cloudflare Access ([#60](https://github.com/strait-sync/strait/issues/60)).

@@ -6,7 +6,7 @@ This guide covers the **preview**, a 0.0.x release published so people can try S
 
 ## How a deployment looks
 
-A deployment is one configuration file, one data directory and the `strait` binary. In the preview, `strait run --once` does one pass and exits: it reads every source, brings every replica up to date, then stops. A timer or cron runs it again. The daemon, `strait run`, which keeps running, comes later.
+A deployment is one configuration file, one data directory and the `strait` binary. `strait run` keeps running: every cycle, 5 minutes by default, it reads every source and brings every replica up to date. `strait run --once` does one pass and exits, for a timer or cron to run again.
 
 The configuration declares:
 
@@ -18,7 +18,7 @@ The configuration declares:
 
 1. [Install Strait](installation.md).
 2. Follow a [quick start](quick-start/README.md): a GitHub organization to a Forgejo organization, or your own GitHub account to your own Forgejo account.
-3. [Run it on a schedule](running.md).
+3. [Keep it running](running.md).
 
 ## About this guide
 

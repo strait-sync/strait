@@ -110,7 +110,13 @@ impl Deployment {
 
     /// Runs `strait <args>` on the deployment, with no network and no terminal.
     async fn strait(&self, args: &[&str]) -> Output {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_strait"))
+        self.command(args).output().await.unwrap()
+    }
+
+    /// `strait <args>` on the deployment, with no network and no terminal, to run.
+    fn command(&self, args: &[&str]) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_strait"));
+        command
             .args(args)
             .arg("--config")
             .arg(self.root.join("strait.toml"))
@@ -125,10 +131,8 @@ impl Deployment {
             )
             .env("no_proxy", "127.0.0.1")
             .env("NO_PROXY", "127.0.0.1")
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .unwrap()
+            .stdin(Stdio::null());
+        command
     }
 
     /// `strait run --once`, which must succeed.
@@ -169,6 +173,55 @@ async fn run_once_replicates_a_fake_forge_organization_with_no_network() {
         for request in forge.requests() {
             assert_eq!(request.token.as_deref(), Some(token), "{}", request.path);
         }
+    }
+}
+
+/// `strait run` is the daemon: its first cycle replicates the organization, it keeps
+/// running after, and a SIGTERM stops it, exiting 0 (CLI-15, ENG-9).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daemon_runs_until_a_sigterm_stops_it() {
+    let deployment = Deployment::new().await;
+    let daemon = deployment
+        .command(&["run"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let replicated = || {
+        ["widgets", "gadgets"].iter().all(|name| {
+            let replica = deployment.destination.path("replicas", name);
+            replica.exists() && refs(&replica).contains_key("refs/strait/replica")
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !replicated() {
+        assert!(std::time::Instant::now() < deadline, "nothing replicated");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // Its first cycle done, the daemon waits for the next.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let pid = daemon.id().expect("still running").to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        daemon.wait_with_output(),
+    )
+    .await
+    .expect("the daemon stops on SIGTERM")
+    .unwrap();
+    let logs = logs(&output);
+    assert!(output.status.success(), "strait failed:\n{logs}");
+    assert!(logs.contains("daemon started"), "{logs}");
+    assert!(logs.contains("cycle done"), "{logs}");
+    assert!(logs.contains("daemon stopped"), "{logs}");
+    for token in [SOURCE_TOKEN, DESTINATION_TOKEN] {
+        assert!(!logs.contains(token), "a log line holds a token");
     }
 }
 
