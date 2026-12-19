@@ -17,7 +17,26 @@ use support::{DESTINATION_TOKEN, SOURCE_TOKEN, T0, World, refs};
 async fn an_organizations_repositories_and_refs_are_replicated_to_another_fake_forge() {
     let world = World::new().await;
 
-    let report = world.run_once().await;
+    let mut report = world.run_once().await;
+    // The sweep, then the one repository's refs, each estimated before it ran and its
+    // cost recorded (ENG-6).
+    let widgets = world.source.get("acme", "widgets").unwrap().id.to_string();
+    let passes: Vec<_> = report
+        .passes
+        .iter()
+        .map(|pass| (pass.kind.as_str(), pass.scope.as_str()))
+        .collect();
+    assert_eq!(passes, [("sweep", "acme"), ("refs", widgets.as_str())]);
+    assert!(
+        report
+            .passes
+            .iter()
+            .all(|pass| !pass.estimated.is_empty() && !pass.actual.is_empty()),
+        "{:?}",
+        report.passes
+    );
+    report.passes.clear();
+    report.slots.clear();
     assert_eq!(
         report,
         Report {

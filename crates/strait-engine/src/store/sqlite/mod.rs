@@ -9,6 +9,7 @@ mod migrations;
 mod objects;
 mod pacing;
 mod repositories;
+mod schedule;
 
 use std::path::Path;
 

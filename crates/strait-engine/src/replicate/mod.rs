@@ -1,18 +1,19 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `strait run --once`: probe every sync's namespaces, sweep each source namespace once,
-//! drain each destination's write queue, and return (CLI-15).
+//! Replication: what a sync does each cycle, for the daemon and `strait run --once` alike
+//! (CLI-15).
 //!
 //! No selection yet, so every repository a source namespace owns is provisioned.
 //!
-//! A sync runs in phases, in `pass`: probe its namespaces, detect what changed, read, then
-//! drain. Each object kind has its own module with a read phase, which records what the source changed,
-//! and a drain phase, which brings one repository's replica on one destination up to date:
-//! `repositories` (the replica itself, its settings and its refs), `labels`, `milestones`,
-//! `issues` and `comments`, whose read is their issues' and whose copies are written
-//! through `copies`.
+//! A sync's cycle runs in phases, in `pass`: probe its namespaces, sweep the source, work
+//! the source backlog of `backlog` in priority order, then drain. Each object kind has its
+//! own module with a read phase, which records what the source changed, and a drain phase,
+//! which brings one repository's replica on one destination up to date: `repositories`
+//! (the replica itself, its settings and its refs), `labels`, `milestones`, `issues` and
+//! `comments`, whose read is their issues' and whose copies are written through `copies`.
 
+mod backlog;
 mod comments;
 mod connect;
 mod copies;
@@ -24,8 +25,10 @@ mod namespaces;
 mod pass;
 pub(crate) mod repositories;
 
+pub(crate) use backlog::{Pending, Until};
 pub(crate) use connect::{Connected, Destination};
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -38,6 +41,7 @@ use crate::pacing::Pacing;
 use crate::pacing::clock::Clock;
 use crate::pacing::transport;
 use crate::registry::Registry;
+use crate::schedule::{Ledger, PassCost};
 use crate::store::{ConfigKeys, ConfigStore, DestinationId, PacingStore, Sqlite, Store};
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::{ConnectorError, ConnectorOperation, DataDir, Error};
@@ -92,6 +96,15 @@ pub struct Report {
     pub milestones_updated: usize,
     /// Repositories or syncs that failed, each logged.
     pub failures: usize,
+    /// Each pass, with what it was estimated to cost and what it cost (ENG-6).
+    pub passes: Vec<PassCost>,
+    /// Scheduled work that fell due and ran, by its cadence: `relation_probe`,
+    /// `collection_listing`, `actor_check`, `reconciliation.issue` and `ls_remote`
+    /// (ENG-10).
+    pub slots: BTreeMap<String, usize>,
+    /// Source work still waiting once the run's time was up, every sync's together: the
+    /// backlog (ENG-9).
+    pub backlog: usize,
 }
 
 impl Report {
@@ -110,25 +123,6 @@ impl Report {
             updated_count
         } += 1;
     }
-}
-
-/// Sweeps every sync once and drains its write queues, every request paced by `pacing`
-/// and the time read from its clock.
-pub async fn run_once(
-    config: &Config,
-    data: &DataDir,
-    registry: &Registry,
-    pacing: &Pacing,
-) -> Result<Report, Error> {
-    let mut run = Run::open(config, data, registry, pacing).await?;
-    for key in config.syncs.keys() {
-        if let Err(error) = run.sync(key).await {
-            tracing::error!(sync = %key, "the sync failed: {error}");
-            run.report.failures += 1;
-        }
-        run.record_pacing()?;
-    }
-    Ok(run.report)
 }
 
 fn config_keys(config: &Config) -> ConfigKeys {
@@ -172,6 +166,8 @@ pub(crate) struct Run<'a> {
     cache_root: PathBuf,
     http: reqwest::Client,
     pub(crate) report: Report,
+    /// What passes cost against their estimates, for as long as the process runs.
+    pub(crate) ledger: Ledger,
 }
 
 impl<'a> Run<'a> {
@@ -202,6 +198,7 @@ impl<'a> Run<'a> {
             cache_root: data.git_cache(config.git_cache_dir.as_deref()),
             http: transport::client(),
             report: Report::default(),
+            ledger: Ledger::default(),
         })
     }
 }
@@ -283,9 +280,6 @@ fn mask(fields: &[(&str, &str)], readable: &std::collections::BTreeSet<String>) 
         .map(|(field, _)| field.to_string())
         .collect()
 }
-
-/// The cadence of collection listings past their first 100 items (ENG-10).
-const COLLECTION_LISTING: &str = "collection_listing";
 
 /// A time truncated to seconds, as fingerprints take it: a different precision is never a
 /// change (ADR 0004).

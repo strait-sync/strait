@@ -5,7 +5,7 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 9] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
+pub(super) const MIGRATIONS: [&str; 10] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
 
 pub(super) const V1: &str = "
 CREATE TABLE config_instances (
@@ -235,6 +235,24 @@ CREATE TABLE cadences (
     cadence TEXT NOT NULL,
     at TEXT NOT NULL,
     PRIMARY KEY (instance, scope, cadence)
+);
+";
+
+/// Version 10: scheduled work by when it is next due, per (instance, scope, slot), in place
+/// of when a cadence last ran; and when each sync last completed a sweep (ST-18). A
+/// collection listing's last run isn't carried over: it falls due once after the upgrade.
+pub(super) const V10: &str = "
+DROP TABLE cadences;
+CREATE TABLE schedule (
+    instance TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    due TEXT NOT NULL,
+    PRIMARY KEY (instance, scope, slot)
+);
+CREATE TABLE sweeps (
+    sync TEXT PRIMARY KEY,
+    completed TEXT NOT NULL
 );
 ";
 

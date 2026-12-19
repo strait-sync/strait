@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Scheduled work: the slots that fall due at their cadence (ENG-10). Each slot's next-due
+//! time per scope is kept in the sync state, so that `run --once` from cron honours the
+//! cadences too (ST-18).
+//!
+//! A slot that falls due is bounded work: it must be done before the next one is due. The
+//! daily `ls-remote` of each repository keeps its own time in the repository's record of
+//! its refs, when they were last checked (GIT-6).
+
+use jiff::{SignedDuration, Timestamp};
+use strait_sdk::model::ObjectKind;
+
+use crate::config::Config;
+
+/// The reconciliation pass's cadence: within the 24-hour deletion bound (ENG-10).
+pub(crate) const RECONCILIATION_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
+
+/// How often each repository's refs are listed with `ls-remote`, whether or not its
+/// `pushedAt` moved (ENG-10, GIT-6).
+pub(crate) const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
+
+/// A cadence and the scope it runs over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Slot {
+    /// The relation probe, per source namespace.
+    RelationProbe,
+    /// Collection listings past their first 100 items, per source namespace, which the
+    /// sweep carries out when told they are due.
+    CollectionListing,
+    /// Actor checks, per source instance, at a quarter of the attribution bound.
+    ActorCheck,
+    /// The reconciliation pass per (repository, kind), spread across the day.
+    Reconciliation(ObjectKind),
+}
+
+impl Slot {
+    /// The slot's name in the sync state.
+    pub(crate) fn name(self) -> String {
+        match self {
+            Slot::RelationProbe => "relation_probe".into(),
+            Slot::CollectionListing => "collection_listing".into(),
+            Slot::ActorCheck => "actor_check".into(),
+            Slot::Reconciliation(kind) => format!("reconciliation.{}", kind.as_str()),
+        }
+    }
+
+    pub(crate) fn interval(self, config: &Config) -> SignedDuration {
+        match self {
+            Slot::RelationProbe => config.relation_probe_interval(),
+            Slot::CollectionListing => config.collection_listing_interval(),
+            Slot::ActorCheck => config.actor_check_interval(),
+            Slot::Reconciliation(_) => RECONCILIATION_INTERVAL,
+        }
+    }
+
+    /// When a scope's slot first falls due: at once, or, for the reconciliation pass, at an
+    /// offset within its interval that the scope hashes to, so that passes spread across
+    /// the day rather than run in one burst (ENG-10).
+    pub(crate) fn first_due(
+        self,
+        instance: &str,
+        scope: &str,
+        now: Timestamp,
+        interval: SignedDuration,
+    ) -> Timestamp {
+        match self {
+            Slot::Reconciliation(_) => {
+                let seconds = interval.as_secs().max(1) as u64;
+                let key = format!("{instance}\n{scope}\n{}", self.name());
+                let offset = fnv1a(key.as_bytes()) % seconds;
+                now + SignedDuration::from_secs(offset as i64)
+            }
+            _ => now,
+        }
+    }
+}
+
+/// When a slot that was due at `due` and ran at `now` is next due: one interval on, so that
+/// the cadence doesn't drift with the cycle; or one interval from now when that has passed
+/// already, so that a slot missed for a while runs once, not once per interval missed.
+pub(crate) fn next_due(due: Timestamp, now: Timestamp, interval: SignedDuration) -> Timestamp {
+    let next = due + interval;
+    if next > now { next } else { now + interval }
+}
+
+/// A hash that stays the same across builds, unlike the standard library's.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(minutes: i64) -> Timestamp {
+        Timestamp::from_second(1_780_000_000 + minutes * 60).unwrap()
+    }
+
+    #[test]
+    fn every_cadence_takes_its_interval_from_the_configuration() {
+        let config = Config::parse("").unwrap();
+        let hours = SignedDuration::from_hours;
+        assert_eq!(Slot::RelationProbe.interval(&config), hours(1));
+        assert_eq!(Slot::CollectionListing.interval(&config), hours(1));
+        assert_eq!(
+            Slot::ActorCheck.interval(&config),
+            SignedDuration::from_mins(15)
+        );
+        assert_eq!(
+            Slot::Reconciliation(ObjectKind::Issue).interval(&config),
+            hours(24)
+        );
+        let config = Config::parse(
+            r#"
+            attribution_bound = "2h"
+            relation_probe_interval = "3h"
+            collection_listing_interval = "6h"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            Slot::ActorCheck.interval(&config),
+            SignedDuration::from_mins(30)
+        );
+        assert_eq!(Slot::RelationProbe.interval(&config), hours(3));
+        assert_eq!(Slot::CollectionListing.interval(&config), hours(6));
+    }
+
+    #[test]
+    fn a_slot_is_next_due_one_interval_on_or_from_now_when_that_passed() {
+        let hour = SignedDuration::from_hours(1);
+        // Ran two minutes late: the cadence keeps its time.
+        assert_eq!(next_due(at(60), at(62), hour), at(120));
+        // Missed for three hours: due once, an hour from now.
+        assert_eq!(next_due(at(60), at(240), hour), at(300));
+    }
+
+    #[test]
+    fn reconciliation_passes_spread_across_the_day_and_keep_their_place() {
+        let day = RECONCILIATION_INTERVAL;
+        let slot = Slot::Reconciliation(ObjectKind::Issue);
+        let firsts: Vec<_> = (0..50)
+            .map(|repository| slot.first_due("github", &repository.to_string(), at(0), day))
+            .collect();
+        assert!(firsts.iter().all(|due| *due >= at(0) && *due < at(24 * 60)));
+        let hours: std::collections::BTreeSet<_> = firsts
+            .iter()
+            .map(|due| due.duration_since(at(0)).as_hours())
+            .collect();
+        assert!(hours.len() > 12, "the passes bunch up: {hours:?}");
+        // The same scope falls due at the same offset in every process.
+        assert_eq!(slot.first_due("github", "7", at(0), day), firsts[7]);
+        // The other cadences fall due at once.
+        assert_eq!(
+            Slot::RelationProbe.first_due("github", "acme", at(0), day),
+            at(0)
+        );
+    }
+}

@@ -37,6 +37,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::pacing::clock::Clock;
 
+mod headroom;
+
 /// One window of a bucket: at most `limit` in any `period`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
@@ -226,6 +228,9 @@ struct State {
     blocked_until: Option<Timestamp>,
     /// Requests sent, for as long as the process runs.
     sent: u64,
+    /// What was spent, requests and the costs reported beyond them, for as long as the
+    /// process runs: what a pass actually cost (ENG-6).
+    spent: u64,
 }
 
 impl State {
@@ -296,6 +301,7 @@ impl State {
         };
         self.blocked_until = self.blocked_until.max(other.blocked_until);
         self.sent += other.sent;
+        self.spent += other.spent;
     }
 }
 
@@ -467,6 +473,7 @@ impl Budgets {
                             cost: 1,
                         });
                         state.sent += 1;
+                        state.spent += 1;
                         return Ticket {
                             budget: budget.clone(),
                             request,
@@ -594,6 +601,7 @@ impl Budgets {
                 }),
                 blocked_until: budget.blocked_until,
                 sent: 0,
+                spent: 0,
             };
             let restored = Budget::new();
             *restored.state.lock().unwrap() = state;
@@ -644,6 +652,7 @@ impl Charge {
         if let Some(extra) = cost.spent.and_then(|spent| spent.checked_sub(1))
             && extra > 0
         {
+            state.spent += extra;
             state.spends.push_back(Spend {
                 at: now,
                 request: self.request,

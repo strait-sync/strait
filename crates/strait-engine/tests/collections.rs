@@ -77,15 +77,18 @@ async fn an_issue_carrying_a_label_and_a_milestone_shows_both_natively_on_its_co
     assert!(!body.contains("Milestone:"), "{body}");
 
     // The collection-listing cadence ran with the pass, and waits its interval (ENG-10).
-    let ran: String = Connection::open(world.dir.join("data/state.sqlite"))
+    let due: String = Connection::open(world.dir.join("data/state.sqlite"))
         .unwrap()
         .query_row(
-            "SELECT at FROM cadences WHERE cadence = 'collection_listing'",
+            "SELECT due FROM schedule WHERE slot = 'collection_listing'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(ran.parse::<jiff::Timestamp>().unwrap(), world.now());
+    assert_eq!(
+        due.parse::<jiff::Timestamp>().unwrap(),
+        world.now() + SignedDuration::from_hours(1)
+    );
 
     // A quiet pass writes nothing.
     world.clock.advance(SignedDuration::from_mins(5));
