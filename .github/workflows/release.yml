@@ -236,9 +236,11 @@ jobs:
             -- *.tar.gz SHA256SUMS
 
   # `cargo publish --workspace` publishes the crates in dependency order and waits for each
-  # to be on the index before its dependents (cargo 1.90). The token is a crates.io API
-  # token scoped to publish-update (and publish-new for a crate's first release) of the
-  # workspace's crates.
+  # to be on the index before its dependents (cargo 1.90). The script leaves out a crate
+  # crates.io already holds at this version, so a failed run of this job can be re-run, and
+  # waits out crates.io's limit on new crates, which the first release's six cross. The
+  # token is a crates.io API token scoped to publish-update (and publish-new for a crate's
+  # first release) of the workspace's crates.
   crates:
     needs: [version, github-release]
     if: needs.version.outputs.publish == 'true'
@@ -249,6 +251,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - run: cargo publish --workspace --locked
+      - run: scripts/release/publish-crates.sh
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
