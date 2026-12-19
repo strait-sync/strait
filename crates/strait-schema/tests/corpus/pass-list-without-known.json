@@ -1,0 +1,15 @@
+{
+  "type": "Pass",
+  "about": "a read of a repository's issues that says nothing of what the engine knows",
+  "value": {
+    "kind": "list",
+    "object_kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

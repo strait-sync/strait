@@ -1,0 +1,17 @@
+{
+  "type": "Pass",
+  "about": "a full read of a repository's issues, 120 of them known",
+  "value": {
+    "kind": "list",
+    "object_kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "known": 120,
+    "full": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

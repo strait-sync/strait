@@ -68,6 +68,24 @@
       ],
       "type": "string"
     },
+    "BucketCost": {
+      "additionalProperties": false,
+      "description": "A cost on one bucket of the manifest: requests, or the points a forge counts in their place.",
+      "properties": {
+        "bucket": {
+          "type": "string"
+        },
+        "cost": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bucket",
+        "cost"
+      ],
+      "type": "object"
+    },
     "ByteRange": {
       "additionalProperties": false,
       "description": "Byte offsets into a text's UTF-8, from `start` included to `end` excluded.",
@@ -386,6 +404,26 @@
         "forgejo"
       ],
       "type": "string"
+    },
+    "Estimate": {
+      "additionalProperties": false,
+      "description": "What `estimate` answers: what a pass will cost on each bucket of the manifest, in the units its budget counts, before it runs. The engine plans on it and corrects on what the pass actually cost (ENG-6, ADR 0011). A bucket left out is estimated at nothing.",
+      "properties": {
+        "costs": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/BucketCost"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
     },
     "Fallback": {
       "additionalProperties": false,
@@ -1314,6 +1352,70 @@
         "closed"
       ],
       "type": "object"
+    },
+    "Pass": {
+      "description": "The arguments of `estimate`: a pass the engine is about to run on a source, described by what the engine knows of it, since a connector never reads the sync state (ENG-6, ADR 0008).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A `detect` over a namespace: the sweep, with the collection listing it carries.",
+          "properties": {
+            "collections_due": {
+              "description": "Whether the collection-listing cadence is due, as `detect` will be told (ENG-10). Absent is false.",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "sweep"
+            },
+            "namespace": {
+              "$ref": "#/$defs/Namespace"
+            },
+            "repositories": {
+              "description": "How many repositories the namespace owned at the last sweep the engine knows of: 0 before the first.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "namespace",
+            "repositories"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A `list` of one repository's objects of one kind, with the `cursor_now` before it when it is a full read.",
+          "properties": {
+            "full": {
+              "description": "A read with no cursor: the provisioning read of every object. Absent is false.",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "list"
+            },
+            "known": {
+              "description": "How many objects of the kind the engine holds in the repository.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_kind": {
+              "$ref": "#/$defs/ObjectKind"
+            },
+            "repository": {
+              "$ref": "#/$defs/Origin",
+              "description": "The repository's origin."
+            }
+          },
+          "required": [
+            "kind",
+            "object_kind",
+            "repository",
+            "known"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Presentation": {
       "description": "How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.",

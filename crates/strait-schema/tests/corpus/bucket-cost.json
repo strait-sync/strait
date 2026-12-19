@@ -1,0 +1,7 @@
+{
+  "type": "BucketCost",
+  "about": "one request on the REST bucket",
+  "value": { "bucket": "rest", "cost": 1 },
+  "validator": "accept",
+  "serde": "accept"
+}

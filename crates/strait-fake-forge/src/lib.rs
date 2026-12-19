@@ -33,11 +33,11 @@ use serde::de::DeserializeOwned;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Snapshot};
 use strait_sdk::protocol::{
-    Account, Action, Changed, Compose, Composed, CredentialKind, Cursor, CursorNow, Detection,
-    GitRemote, KindFields, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse,
-    Parsed, Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaKey,
-    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, Swept,
-    Unreadable, WriteItem, Written,
+    Account, Action, BucketCost, Changed, Compose, Composed, CredentialKind, Cursor, CursorNow,
+    Detection, Estimate, GitRemote, KindFields, Known, List, Listed, Manifest, Namespace,
+    ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbedNamespace, Read, ReadCopy,
+    Readable, Rendering, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
+    RepositoryPath, Role, Side, Swept, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -423,6 +423,32 @@ impl Connector for FakeForge {
             repositories,
             changed,
             cursor: next.encode(),
+        })
+    }
+
+    /// A sweep is one request; a listing of labels or milestones is one; issues read since a
+    /// cursor take a page and a changed issue's comments, and read in full the request that
+    /// dates the cursor, a page and a request per issue for its comments (ENG-6).
+    async fn estimate(&self, pass: Pass) -> Result<Estimate, Outcome> {
+        let requests = match pass {
+            Pass::Sweep { .. } => 1,
+            Pass::List {
+                object_kind: ObjectKind::Issue,
+                known,
+                full: Some(true),
+                ..
+            } => 2 + known,
+            Pass::List {
+                object_kind: ObjectKind::Issue,
+                ..
+            } => 2,
+            Pass::List { .. } => 1,
+        };
+        Ok(Estimate {
+            costs: vec![BucketCost {
+                bucket: API.0.to_string(),
+                cost: requests,
+            }],
         })
     }
 

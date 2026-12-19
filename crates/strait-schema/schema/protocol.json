@@ -320,6 +320,76 @@
         }
       }
     },
+    "Pass": {
+      "description": "The arguments of `estimate`: a pass the engine is about to run on a source, described by what the engine knows of it, since a connector never reads the sync state (ENG-6, ADR 0008).",
+      "oneOf": [
+        {
+          "description": "A `detect` over a namespace: the sweep, with the collection listing it carries.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "namespace", "repositories"],
+          "properties": {
+            "kind": { "const": "sweep" },
+            "namespace": { "$ref": "protocol.json#/$defs/Namespace" },
+            "repositories": {
+              "description": "How many repositories the namespace owned at the last sweep the engine knows of: 0 before the first.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "collections_due": {
+              "description": "Whether the collection-listing cadence is due, as `detect` will be told (ENG-10). Absent is false.",
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "description": "A `list` of one repository's objects of one kind, with the `cursor_now` before it when it is a full read.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "object_kind", "repository", "known"],
+          "properties": {
+            "kind": { "const": "list" },
+            "object_kind": { "$ref": "model.json#/$defs/ObjectKind" },
+            "repository": {
+              "description": "The repository's origin.",
+              "$ref": "model.json#/$defs/Origin"
+            },
+            "known": {
+              "description": "How many objects of the kind the engine holds in the repository.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "full": {
+              "description": "A read with no cursor: the provisioning read of every object. Absent is false.",
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "Estimate": {
+      "description": "What `estimate` answers: what a pass will cost on each bucket of the manifest, in the units its budget counts, before it runs. The engine plans on it and corrects on what the pass actually cost (ENG-6, ADR 0011). A bucket left out is estimated at nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "costs": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/BucketCost" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "BucketCost": {
+      "description": "A cost on one bucket of the manifest: requests, or the points a forge counts in their place.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bucket", "cost"],
+      "properties": {
+        "bucket": { "type": "string" },
+        "cost": { "type": "integer", "minimum": 0 }
+      }
+    },
     "Listed": {
       "description": "What `list` read: every object it read whole, those it couldn't, and the cursor to pass to the next `list` once the engine has recorded them (ENG-18, ENG-19).",
       "type": "object",

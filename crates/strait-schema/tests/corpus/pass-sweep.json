@@ -1,0 +1,12 @@
+{
+  "type": "Pass",
+  "about": "the sweep of an organization the engine last saw own 500 repositories, its collection listing due",
+  "value": {
+    "kind": "sweep",
+    "namespace": { "kind": "organization", "login": "acme" },
+    "repositories": 500,
+    "collections_due": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
