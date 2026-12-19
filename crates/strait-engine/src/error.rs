@@ -278,6 +278,12 @@ pub enum ConfigRule {
     BackoffSchedule,
     #[error("no credential {0:?}")]
     NoCredential(String),
+    #[error("a cycle is never shorter than 1m")]
+    Cycle,
+    #[error("an interval is never shorter than the cycle")]
+    BelowCycle,
+    #[error("a duration longer than 0")]
+    Positive,
     #[error("set exactly one of org and user")]
     OneNamespace,
     #[error("a user namespace on a GitLab destination isn't supported yet; use a group with org")]

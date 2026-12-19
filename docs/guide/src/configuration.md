@@ -48,8 +48,19 @@ The names in brackets are yours to choose: an instance id (`github`), a credenti
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `git_cache_dir` | `<data dir>/git` | Where Strait keeps a bare Git cache of each source repository. |
+| `cycle` | `"5m"` | How often `strait run` sweeps every source. Never below `"1m"`: `"30s"` is refused. A cycle never stretches: work that doesn't fit in one waits for the next. |
+| `attribution_bound` | `"1h"` | Parsed; the preview doesn't act on it yet. |
+| `relation_probe_interval` | `"1h"`, or `cycle` when longer | Parsed, and refused below `cycle`; the preview doesn't act on it yet. |
 | `collection_listing_interval` | `"1h"` | How often Strait lists a repository's labels and milestones in full. A change to one beyond the first 100 is seen only then. |
+| `rejected_retry_interval` | `"24h"` | Parsed; the preview doesn't act on it yet. |
+| `stale_after` | 3 × `cycle` | Parsed; the preview doesn't act on it yet. |
+| `escalate_after` | `"24h"` | Parsed; the preview doesn't act on it yet. |
+| `expiry_warning` | `"30d"` | Parsed; the preview doesn't act on it yet. |
+| `log_retention` | `"90d"` | Parsed; the preview doesn't act on it yet. |
+| `log_content_retention` | `"30d"` | Parsed; the preview doesn't act on it yet. |
+| `log_format` | `"text"` | `"text"` or `"json"`. Parsed; the preview doesn't act on it yet. |
+| `git_cache_dir` | `<data dir>/git` | Where Strait keeps a bare Git cache of each source repository. |
+| `control_socket` | `<data dir>/control.sock` | Parsed; the preview doesn't act on it yet. |
 
 ## Instances
 
