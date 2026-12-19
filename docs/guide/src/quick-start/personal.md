@@ -13,7 +13,7 @@ If you don't want such a token on a server, sync into a **Forgejo organization y
 Two more things change in a personal namespace:
 
 - **Every copy is posted as you.** Each issue and comment Strait copies, other people's included, is created by your account, credited to its GitHub author by its header. In the preview, every replica is private, so that activity shows only to you and to people you give access. Once public replicas land, turn on *Hide activity from profile page* in your Forgejo settings, under *Profile*, to keep it out of your public activity. Strait never changes account settings itself.
-- **Replicas aren't yours to edit either.** You own them, so Forgejo lets you push, comment on locked issues or turn Actions back on, and nothing stops you. But Strait treats your edits like anyone's: it puts the source's version back. Work on GitHub, the source.
+- **Replicas aren't yours to edit either.** You own them, so Forgejo lets you push, comment on locked issues or turn Actions back on, and nothing stops you. But Strait treats your edits like anyone's: it puts the source's version back the next time that branch, tag, issue or comment changes on GitHub. Work on GitHub, the source.
 
 ## 1. Create the two tokens
 
@@ -75,7 +75,7 @@ strait run --once --config strait.toml --data-dir data
 
 Strait first checks that each token is the namespace's own: the GitHub token must belong to `ada`, and the Forgejo token to the Forgejo user `ada`. Any other account is refused, a Forgejo site administrator's included. A login that names an organization where the file says `user`, or the reverse, is refused too.
 
-If the run stops on a `403` that names `read:organization`, the Forgejo `user` in the file isn't the token's own account, so Strait went looking for it elsewhere: check the login, and that you created the token signed in as that user.
+If the run stops on the Forgejo destination with `wasn't probed: refused: a permission lacking`, the Forgejo `user` in the file isn't the token's own account: Strait then looks the login up as an organization, which a token without the *organization* scope may not do. Check the login, and that you created the token signed in as that user.
 
 It then copies **the repositories `ada` owns**: not those `ada` only collaborates on, and not those of `ada`'s organizations. Each organization is a sync of its own, and several syncs may point at the same Forgejo namespace, as long as no two of their repositories share a name (see [the limits](../limits.md)).
 

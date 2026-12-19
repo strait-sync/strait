@@ -311,6 +311,11 @@ impl Run<'_> {
             return Err(Error::Namespace(NamespaceError::SweptAnother(named)));
         }
         self.report.repositories += detection.repositories.len();
+        tracing::info!(
+            sync = %key,
+            repositories = detection.repositories.len(),
+            "sweep started"
+        );
 
         // Read the source's refs. The cursor advances only once every repository it covers
         // has its refs recorded (ENG-19).

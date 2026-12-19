@@ -66,7 +66,7 @@ An **access token of the dedicated Forgejo user** that is Owner of the destinati
    Everything else: *No access*.
 5. Generate the token and copy it: Forgejo shows it once. Forgejo tokens don't expire, so revoke it when the sync ends.
 
-Strait doesn't check a token's scopes up front. A missing one shows on the first write that needs it, as a `403` whose message names the scope.
+Strait doesn't check a token's scopes up front. A missing one shows on the first request that needs it: the run fails with `refused: a permission lacking`. The log doesn't name the scope: check the token against the table above, and if one is missing, create a new token with the right permissions and delete the old one.
 
 In the configuration, its kind is `token`:
 

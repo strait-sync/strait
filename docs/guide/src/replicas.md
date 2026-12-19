@@ -32,13 +32,16 @@ These renderings stand for fields the replica can't hold natively. The source's 
 
 ## Edits on a replica
 
-A replica is a copy, not a place to work. When a branch or tag on a replica differs from GitHub's, Strait puts the source's back on its next run and keeps the commit it overwrote reachable for 90 days under `refs/strait/overwritten/` (see [`keep_overwritten_tips`](configuration.md#destinations)). When an issue or comment on a replica was edited by hand, Strait puts the source's version back the next time it updates that copy, which in the preview is when its source changes.
+A replica is a copy, not a place to work. In the preview, Strait doesn't scan replicas for edits: it finds one when it next writes what was edited, which is when that thing changes on GitHub.
 
-An issue or comment that someone else wrote on a replica, without Strait's marker, is theirs: Strait leaves it alone. Don't copy Strait's header or its marker lines into an object of your own: a marker tells Strait the object is its copy.
+- **A branch or tag moved on a replica** is put back to the source's the next time that branch or tag changes on GitHub. Strait keeps the commit it overwrote reachable for 90 days under `refs/strait/overwritten/` (see [`keep_overwritten_tips`](configuration.md#destinations)). Until then, the replica's branch or tag differs from GitHub's.
+- **An issue or comment edited by hand on a replica** is put back the next time its source changes.
+
+A branch or tag that exists only on the replica, and an issue or comment that someone else wrote there without Strait's marker, are theirs: Strait leaves them alone. Don't copy Strait's header or its marker lines into an object of your own: a marker tells Strait the object is its copy.
 
 ## Who may do what
 
-Strait's account needs Owner (or Admin) to keep a replica as the source has it. Everyone else gets **read-only** access, or none: a person with Write can push, edit and comment there, and Strait undoes it. In an organization set up as [the quick start](quick-start/organization.md) says, with no human members, nobody has more than what you grant per repository.
+Strait's account needs Owner (or Admin) to keep a replica as the source has it. Everyone else gets **read-only** access, or none: a person with Write can push, edit and comment there. Strait undoes their pushes and edits once the source changes, as above, and leaves their own branches and comments in place. In an organization set up as [the quick start](quick-start/organization.md) says, with no human members, nobody has more than what you grant per repository.
 
 In a personal namespace, the owner can do everything, and no role is above them. The protections still stop everyone else, and Strait treats the owner's edits like anyone's.
 

@@ -70,13 +70,13 @@ cd ~/strait
 strait run --once --config strait.toml --data-dir data
 ```
 
-Strait checks each namespace and credential, lists `acme`'s repositories, creates a private replica of each in `acme-replicas`, pushes its branches and tags, then copies its labels, milestones, issues and comments. It logs as it goes, and ends with a line such as:
+Strait checks each namespace and credential, lists `acme`'s repositories (`sweep started`), fetches each into its Git cache, creates a private replica of each in `acme-replicas`, pushes its branches and tags, then copies its labels, milestones, issues and comments. It logs as it goes, and ends with a line such as:
 
 ```text
 INFO run done repositories=12 provisioned=12 not_provisioned=0 refs_pushed=87 refs_deleted=0 refs_refused=0 corrections=0 tips_pruned=0 failures=0
 ```
 
-A first run on a large organization takes a while: Strait paces itself under GitHub's and Forgejo's rate limits. It exits `0` when everything went through, and `1` when something failed: the log above the last line says what. A second `strait` started while one runs exits at once and writes nothing.
+A first run on a large organization takes a while. Fetching the repositories into the cache comes first, with a `fetching the source repository into the cache` line for each, and can take minutes before the first replica appears; later runs fetch only what changed, without that line. Strait also paces itself under GitHub's and Forgejo's rate limits. It exits `0` when everything went through, and `1` when something failed: the log above the last line says what. A second `strait` started while one runs exits at once and writes nothing.
 
 ## 6. Look at the replicas
 

@@ -422,7 +422,8 @@ impl Config {
 }
 
 /// A parse error by its message and line only: TOML's own rendering quotes the line, which
-/// may hold an inline secret.
+/// may hold an inline secret. An inline `token`, refused as an unknown field in whichever
+/// table it sits, says where the secret goes instead: a credential's reference (CLI-11).
 fn parse_error(text: &str, error: &toml::de::Error) -> Error {
     let line = error.span().map(|span| {
         text.as_bytes()[..span.start.min(text.len())]
@@ -431,10 +432,14 @@ fn parse_error(text: &str, error: &toml::de::Error) -> Error {
             .count()
             + 1
     });
-    Error::Config(ConfigError::Parse {
-        line,
-        message: error.message().to_string(),
-    })
+    let message = if error.message().starts_with("unknown field `token`,") {
+        "an inline `token` is refused: a credential names a file holding it with \
+         `token_file`, or an environment variable with `token_env`"
+            .to_string()
+    } else {
+        error.message().to_string()
+    };
+    Error::Config(ConfigError::Parse { line, message })
 }
 
 /// An instance's `origins` that don't parse, by the key that names them.
@@ -804,8 +809,34 @@ mod tests {
     fn an_inline_token_is_refused() {
         let text = VALID.replace("token_env = \"FORGEJO_TOKEN\"", "token = \"ghp_inline\"");
         let error = Config::parse(&text).unwrap_err().to_string();
-        assert!(error.contains("line 18: unknown field `token`"), "{error}");
+        assert!(
+            error.contains("line 18: an inline `token` is refused"),
+            "{error}"
+        );
+        assert!(
+            error.contains("`token_file`") && error.contains("`token_env`"),
+            "{error}"
+        );
         assert!(!error.contains("ghp_inline"), "{error}");
+    }
+
+    #[test]
+    fn an_inline_token_outside_a_credential_is_sent_to_one() {
+        let text = VALID.replace(
+            "credential = \"fj\"\n",
+            "credential = \"fj\"\ntoken = \"ghp_inline\"\n",
+        );
+        let error = Config::parse(&text).unwrap_err().to_string();
+        assert!(error.contains("an inline `token` is refused"), "{error}");
+        assert!(error.contains("a credential names"), "{error}");
+        assert!(!error.contains("ghp_inline"), "{error}");
+    }
+
+    #[test]
+    fn a_misspelt_token_reference_is_an_unknown_field() {
+        let text = VALID.replace("token_env = ", "token_envv = ");
+        let error = Config::parse(&text).unwrap_err().to_string();
+        assert!(error.contains("unknown field `token_envv`"), "{error}");
     }
 
     #[test]

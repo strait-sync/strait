@@ -93,6 +93,11 @@ impl Run<'_> {
             return Ok(());
         }
         if !cache_exists {
+            // A first fetch can take minutes on a large repository; later ones are quiet.
+            tracing::info!(
+                repository = %repository.origin.key,
+                "fetching the source repository into the cache"
+            );
             if let Some(parent) = cache.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(Error::io(format!("creating {}", parent.display())))?;

@@ -381,6 +381,20 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     assert_success(&output);
     assert_no_token_logged(&output);
     assert_requests_clean(&world);
+    // It says what it sweeps, and each fetch into the cache, which can take minutes on a
+    // large repository: the guide's quick start quotes both lines (CLI-31).
+    let logged = logs(&output);
+    assert!(
+        logged.contains("sweep started sync=main repositories=1"),
+        "{logged}"
+    );
+    assert_eq!(
+        logged
+            .matches("fetching the source repository into the cache")
+            .count(),
+        1,
+        "{logged}"
+    );
 
     // The replica was created private, empty, in the source's object format...
     let creates: Vec<_> = world
@@ -546,6 +560,10 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     assert_no_token_logged(&output);
     assert_requests_clean(&world);
     let logged = logs(&output);
+    assert!(
+        !logged.contains("fetching the source repository into the cache"),
+        "a fetch into the cache that's there says nothing: {logged}"
+    );
     assert!(
         logged.contains("a ref push was refused by the destination"),
         "{logged}"
