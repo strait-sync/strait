@@ -1,35 +1,114 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! One sync's cycle: probe its namespaces, sweep the source, work the source backlog, then
-//! drain each destination's write queue.
+//! A cycle of the syncs, in three phases: each sync's namespaces probed and its source
+//! swept, then each one's source backlog worked, then each one's destinations drained.
+//! Every sync's reads come before any write, so that one sync's writes never hold another
+//! sync's reads (ENG-7).
 
 use std::collections::BTreeMap;
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{Known, Outcome, Pass, Side, Swept};
+use strait_sdk::protocol::{Detection, Known, Outcome, Pass, Side, Swept};
 
-use super::backlog::{Pending, Reads, Until, Work};
+use super::backlog::{Pending, Reads, Until, Work, spent_since};
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
-use super::{Destination, Run, outcome_error};
+use super::{Connected, Destination, Run, outcome_error};
 use crate::schedule::{Costs, PassKind, Slot};
 use crate::store::{Authority, NamespaceOf, ObjectStore, RepositoryStore, ScheduleStore};
 use crate::{ConfiguredNamespace, ConnectorOperation, Error, NamespaceError};
 
+/// What a sync's sweep leaves for its reads and its drain.
+pub(crate) struct Sweep {
+    key: String,
+    source: Connected,
+    /// The source namespace's login.
+    scope: String,
+    destinations: Vec<Destination>,
+    detection: Detection,
+    /// When the sweep started, which the collection-listing cadence counts from.
+    started: Timestamp,
+    collections_due: bool,
+    /// What the sweep costs, as the ledger corrects its estimate: what each budget holds
+    /// back for the sweeps to come (ENG-9).
+    keep: Costs,
+    reads: Reads,
+}
+
 impl Run<'_> {
-    /// Runs one cycle of a sync: its namespaces probed, its source swept, the work the
-    /// sweep found and the work that fell due queued in its backlog and worked in priority
-    /// order, then its destinations drained, as far as `until` lets each go (ENG-7, ENG-9).
-    pub(crate) async fn sync(
+    /// Runs one cycle of the syncs, in `order`, as far as `until` lets each go: every one
+    /// swept, then every one's backlog worked in priority order, then every one's
+    /// destinations drained (ENG-7, ENG-9). A sync that fails fails this cycle only.
+    pub(crate) async fn cycle(
         &mut self,
-        key: &str,
-        pending: &mut Pending,
+        order: &[&str],
+        pending: &mut BTreeMap<String, Pending>,
         until: Until,
     ) -> Result<(), Error> {
+        let mut sweeps = Vec::new();
+        for &key in order {
+            let pending = pending.entry(key.to_string()).or_default();
+            match self.sweep(key, pending).await {
+                Ok(sweep) => sweeps.push(sweep),
+                Err(error) => self.failed(key, &error),
+            }
+            self.record_pacing()?;
+        }
+
+        // A budget holds back what every sweep drawing on it costs, and an instance's pace
+        // is what all its syncs' work spent (ENG-8, ENG-9).
+        let mut keep: BTreeMap<(String, String), Costs> = BTreeMap::new();
+        for sweep in &sweeps {
+            let budget = (
+                sweep.source.instance.clone(),
+                sweep.source.credential_key.clone(),
+            );
+            add(keep.entry(budget).or_default(), &sweep.keep);
+        }
+        let mut spent: BTreeMap<String, Costs> = BTreeMap::new();
+        let mut read = Vec::new();
+        for mut sweep in sweeps {
+            let pending = pending.entry(sweep.key.clone()).or_default();
+            let budget = (
+                sweep.source.instance.clone(),
+                sweep.source.credential_key.clone(),
+            );
+            match self.read(&mut sweep, pending, &keep[&budget], until).await {
+                Ok(costs) => {
+                    add(spent.entry(budget.0).or_default(), &costs);
+                    read.push(sweep);
+                }
+                Err(error) => self.failed(&sweep.key, &error),
+            }
+            self.record_pacing()?;
+        }
+        for (instance, costs) in &spent {
+            self.ledger.record_cycle(instance, costs);
+        }
+
+        for sweep in read {
+            let key = sweep.key.clone();
+            let pending = pending.entry(key.clone()).or_default();
+            if let Err(error) = self.drain(sweep, pending, until).await {
+                self.failed(&key, &error);
+            }
+            self.record_pacing()?;
+        }
+        Ok(())
+    }
+
+    fn failed(&mut self, key: &str, error: &Error) {
+        tracing::error!(sync = %key, "the sync failed: {error}");
+        self.report.failures += 1;
+    }
+
+    /// Probes a sync's namespaces, sweeps its source, and queues in its backlog what the
+    /// sweep found and the scheduled work that fell due.
+    async fn sweep(&mut self, key: &str, pending: &mut Pending) -> Result<Sweep, Error> {
         let sync = &self.config.syncs[key];
 
         // Every namespace of the sync is probed before anything is read or written: one
@@ -70,10 +149,14 @@ impl Run<'_> {
         }
 
         // Detect: the engine passes what it knows and keeps the cursor (ENG-16, ST-14).
-        let scope = &namespace.login;
-        let cursor = self
-            .store
-            .cursor(&source.instance, scope, ObjectKind::Repository)?;
+        let scope = namespace.login.clone();
+        let scope = &scope;
+        let cursor = match pending.cursor() {
+            Some(cursor) => Some(cursor.clone()),
+            None => self
+                .store
+                .cursor(&source.instance, scope, ObjectKind::Repository)?,
+        };
         // Collections past their first 100 items are listed at their own cadence (ENG-10).
         let started = self.clock.now();
         let collections_due = self
@@ -122,13 +205,15 @@ impl Run<'_> {
             "sweep started"
         );
         self.record_repositories(&detection.repositories)?;
-        self.store.record_sweep(key, self.clock.now())?;
+        let swept_at = self.clock.now();
+        self.store.record_sweep(key, swept_at)?;
 
         // Queue what the sweep found and what fell due, then work the backlog: the
         // source's refs, the objects detection reported changed, for exactly the pairs it
         // reported (ENG-16), and the cadences' work.
-        self.queue(&source, scope, pending, &detection)?;
-        let mut reads = Reads {
+        self.queue(&source, scope, pending, &detection, swept_at)?;
+        pending.detected(swept_at, detection.cursor.clone());
+        let reads = Reads {
             issues: IssuesRead::new(
                 declared.readable(ObjectKind::Issue),
                 declared.readable(ObjectKind::Comment),
@@ -137,37 +222,54 @@ impl Run<'_> {
             milestones: MilestonesRead::new(declared.readable(ObjectKind::Milestone)),
             failed: false,
         };
+        Ok(Sweep {
+            key: key.to_string(),
+            source,
+            scope: scope.clone(),
+            destinations,
+            detection,
+            started,
+            collections_due,
+            keep,
+            reads,
+        })
+    }
+
+    /// Works a sync's backlog as far as `until` lets it go, past what `keep` holds back on
+    /// each budget, and returns what the work spent.
+    async fn read(
+        &mut self,
+        sweep: &mut Sweep,
+        pending: &mut Pending,
+        keep: &Costs,
+        until: Until,
+    ) -> Result<Costs, Error> {
+        let Sweep {
+            source,
+            scope,
+            detection,
+            reads,
+            ..
+        } = sweep;
         let repositories: BTreeMap<&str, &Swept> = detection
             .repositories
             .iter()
             .map(|swept| (swept.repository.origin.key.as_str(), swept))
             .collect();
-        self.work(&source, &repositories, pending, &mut reads, &keep, until)
+        let spent = self
+            .work(source, &repositories, pending, reads, keep, until)
             .await?;
 
-        // The detection cursor advances once every change it reported is recorded, none
-        // failed and none waits (ENG-19). The collection listing it carried falls due an
-        // interval on unless a read failed: a listing whose changes wait in the backlog
-        // isn't run again (ENG-10).
-        if !reads.failed && !pending.changes_wait() {
-            self.store.set_cursor(
-                &source.instance,
-                scope,
-                ObjectKind::Repository,
-                &detection.cursor,
-            )?;
-        }
-        if collections_due && !reads.failed {
-            let slot = Slot::CollectionListing;
-            let due = self.store.due(&source.instance, scope, &slot.name())?;
-            let next = crate::schedule::cadence::next_due(
-                due.unwrap_or(started),
-                started,
-                slot.interval(self.config),
-            );
+        // The state's detection cursor advances to the newest one whose changes were all
+        // read (ENG-19). The collection listing the sweep carried falls due an interval on
+        // unless a read failed: a listing whose changes wait in the backlog isn't run
+        // again (ENG-10).
+        if let Some(cursor) = pending.settled() {
             self.store
-                .set_due(&source.instance, scope, &slot.name(), next)?;
-            *self.report.slots.entry(slot.name()).or_default() += 1;
+                .set_cursor(&source.instance, scope, ObjectKind::Repository, &cursor)?;
+        }
+        if sweep.collections_due && !reads.failed {
+            self.ran(source, Slot::CollectionListing, scope, sweep.started)?;
         }
         // A repository whose issues still wait to be read gets no new copies before
         // them, so that copies keep the source's order (FJ-20).
@@ -177,7 +279,19 @@ impl Run<'_> {
             }
         }
         self.report.backlog += pending.backlog.len();
+        Ok(spent)
+    }
 
+    /// Drains a sync's destinations, as far as `until` lets them go.
+    async fn drain(&mut self, sweep: Sweep, pending: &Pending, until: Until) -> Result<(), Error> {
+        let Sweep {
+            key,
+            source,
+            destinations,
+            detection,
+            reads,
+            ..
+        } = sweep;
         // Drain each destination's write queue, derived from the state (ENG-22), in the
         // order a new replica is provisioned in (GIT-28): the repository, its settings and
         // its refs, then its labels and milestones, then its issues, then their comments;
@@ -288,14 +402,9 @@ impl Run<'_> {
     }
 }
 
-/// What was spent on each bucket between two readings.
-fn spent_since(before: &Costs, after: &Costs) -> Costs {
-    after
-        .iter()
-        .map(|(bucket, cost)| {
-            let before = before.get(bucket).copied().unwrap_or(0);
-            (bucket.clone(), cost.saturating_sub(before))
-        })
-        .filter(|(_, cost)| *cost > 0)
-        .collect()
+/// Adds what `costs` spends to `into`.
+fn add(into: &mut Costs, costs: &Costs) {
+    for (bucket, cost) in costs {
+        *into.entry(bucket.clone()).or_default() += cost;
+    }
 }

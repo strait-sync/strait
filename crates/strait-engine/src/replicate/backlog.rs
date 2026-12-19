@@ -4,15 +4,16 @@
 //! A sync's source backlog: the reads its sweeps found and the scheduled work that fell
 //! due, one task per object, worked in priority order within the budgets (ENG-7 to ENG-9).
 //!
-//! The backlog is held in memory, for as long as the daemon runs (ADR 0016). A sync's
-//! detection cursor advances only once no read it reported waits, so a change whose read a
-//! restart lost is detected again (ENG-19).
+//! The backlog is held in memory, for as long as the daemon runs (ADR 0016). Each sweep
+//! detects from the previous sweep's cursor, so that a change already queued or read isn't
+//! reported again; the state holds the newest cursor none of whose changes waits, so a
+//! change whose read a restart lost is detected again (ENG-19).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{Detection, Pass, Swept};
+use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::protocol::{Cursor, Detection, Pass, Swept};
 
 use super::connect::GIT_BUCKET;
 use super::issues::IssuesRead;
@@ -57,16 +58,35 @@ pub(crate) struct Pending {
     /// How many repositories the namespace owned at the last sweep: what the sweep's
     /// estimate is told.
     pub(crate) repositories: u64,
+    /// The cursors of the sweeps the state doesn't hold yet, oldest first, each with when
+    /// its changes were queued.
+    detections: Vec<(Timestamp, Cursor)>,
 }
 
 impl Pending {
-    /// Whether a source change still waits: the detection cursor holds until none does.
-    pub(super) fn changes_wait(&self) -> bool {
-        self.backlog.keys().any(|work| {
-            self.backlog
-                .get(work)
-                .is_some_and(|task| task.class <= Class::SourceChange)
-        })
+    /// Where the next sweep detects from, when the state doesn't hold it yet: the previous
+    /// sweep's cursor.
+    pub(super) fn cursor(&self) -> Option<&Cursor> {
+        self.detections.last().map(|(_, cursor)| cursor)
+    }
+
+    /// Records a sweep's cursor, its changes queued at `queued`.
+    pub(super) fn detected(&mut self, queued: Timestamp, cursor: Cursor) {
+        self.detections.push((queued, cursor));
+    }
+
+    /// The newest cursor the state can hold: every change a sweep up to it reported was
+    /// read (ENG-19). It and the cursors before it are forgotten.
+    pub(super) fn settled(&mut self) -> Option<Cursor> {
+        let waiting = self.backlog.oldest_change();
+        let newest = self
+            .detections
+            .iter()
+            .rposition(|(queued, _)| waiting.is_none_or(|waiting| *queued < waiting))?;
+        self.detections
+            .drain(..=newest)
+            .next_back()
+            .map(|(_, cursor)| cursor)
     }
 }
 
@@ -166,8 +186,8 @@ impl Run<'_> {
         scope: &str,
         pending: &mut Pending,
         detection: &Detection,
+        now: Timestamp,
     ) -> Result<(), Error> {
-        let now = self.clock.now();
         let swept: BTreeSet<&str> = detection
             .repositories
             .iter()
@@ -185,10 +205,9 @@ impl Run<'_> {
         }
         for swept in &detection.repositories {
             let origin = &swept.repository.origin;
-            let cache = self.cache(origin).join("HEAD").exists();
             let work = Work::Refs(origin.key.clone());
             match self.store.source_refs(origin)? {
-                Some(recorded) if !swept.refs_moved && cache => {
+                Some(recorded) if !swept.refs_moved && self.cached(origin) => {
                     let due = recorded.checked_at + LS_REMOTE_INTERVAL;
                     if due <= now {
                         let deadline = due + LS_REMOTE_INTERVAL;
@@ -249,7 +268,7 @@ impl Run<'_> {
     /// if its corrected estimate fits each budget it spends, past what `keep`, the sweep's
     /// cost, holds back for the sweeps to come; once a pass doesn't fit a bucket, no pass
     /// after it spends that bucket this cycle, so that priority holds within a budget, and
-    /// what waits runs in a later cycle (ENG-9).
+    /// what waits runs in a later cycle (ENG-9). Returns what the work spent.
     pub(super) async fn work(
         &mut self,
         source: &Connected,
@@ -258,7 +277,7 @@ impl Run<'_> {
         reads: &mut Reads,
         keep: &Costs,
         until: Until,
-    ) -> Result<(), Error> {
+    ) -> Result<Costs, Error> {
         let cycle = self.config.cycle();
         let now = self.clock.now();
         let order = {
@@ -349,49 +368,54 @@ impl Run<'_> {
             let task = pending.backlog.remove(&work);
             pending.estimates.remove(&work);
             let before = self.spent(source);
-            match &work {
+            let done = match &work {
                 Work::Read(_, ObjectKind::Issue) => {
                     let (issues, labels) = (&mut reads.issues, &mut reads.labels);
-                    reads.failed |= !self.read_issues(source, swept, issues, labels).await;
+                    self.read_issues(source, swept, issues, labels).await
                 }
                 Work::Read(_, ObjectKind::Label) => {
-                    reads.failed |= !self.read_labels(source, swept, &mut reads.labels).await;
+                    self.read_labels(source, swept, &mut reads.labels).await
                 }
                 Work::Read(_, ObjectKind::Milestone) => {
                     let milestones = &mut reads.milestones;
-                    reads.failed |= !self.read_milestones(source, swept, milestones).await;
+                    self.read_milestones(source, swept, milestones).await
                 }
-                Work::Read(..) | Work::Slot(..) => {}
+                Work::Read(..) | Work::Slot(..) => true,
                 Work::Refs(_) => {
-                    let daily = task.is_some_and(|task| task.class == Class::Bounded);
-                    if let Err(error) = self.refresh_source(source, swept, self.clock.now()).await {
+                    let refreshed = self.refresh_source(source, swept, self.clock.now()).await;
+                    if let Err(error) = &refreshed {
                         tracing::warn!(
                             repository = %swept.repository.origin.key,
                             "the source's refs weren't read: {error}"
                         );
                         self.report.failures += 1;
-                        reads.failed = true;
-                    } else if daily {
-                        *self.report.slots.entry("ls_remote".into()).or_default() += 1;
+                    } else if task
+                        .as_ref()
+                        .is_some_and(|task| task.class == Class::Bounded)
+                    {
+                        *self.report.slots.entry(LS_REMOTE.into()).or_default() += 1;
                     }
+                    refreshed.is_ok()
+                }
+            };
+            // A read that failed waits for the next cycle, and the cursor with it (ENG-19).
+            if !done {
+                reads.failed = true;
+                if let Some(task) = task {
+                    let (class, detected, deadline) = (task.class, task.detected, task.deadline);
+                    pending
+                        .backlog
+                        .push(work.clone(), class, detected, deadline);
                 }
             }
-            let after = self.spent(source);
-            let actual: Costs = after
-                .iter()
-                .map(|(bucket, cost)| {
-                    let before = before.get(bucket).copied().unwrap_or(0);
-                    (bucket.clone(), cost.saturating_sub(before))
-                })
-                .collect();
+            let actual = spent_since(&before, &self.spent(source));
             for (bucket, cost) in &actual {
                 *spent_on_work.entry(bucket.clone()).or_default() += cost;
             }
             let scope = swept.repository.origin.key.clone();
             self.record_pass(source, kind, &scope, estimated, actual);
         }
-        self.ledger.record_cycle(&source.instance, &spent_on_work);
-        Ok(())
+        Ok(spent_on_work)
     }
 
     /// A cadence's work, which falls due again an interval on (ENG-10). The relation
@@ -400,12 +424,25 @@ impl Run<'_> {
     /// on the instance ran meanwhile isn't due any more.
     fn fire(&mut self, source: &Connected, slot: Slot, scope: &str) -> Result<(), Error> {
         let now = self.clock.now();
-        let name = slot.name();
-        let due = self.store.due(&source.instance, scope, &name)?;
+        let due = self.store.due(&source.instance, scope, &slot.name())?;
         if due.is_some_and(|due| due > now) {
             return Ok(());
         }
-        let next = cadence::next_due(due.unwrap_or(now), now, slot.interval(self.config));
+        self.ran(source, slot, scope, now)
+    }
+
+    /// Records that a cadence's work ran at `at`: it falls due an interval after the time
+    /// it was due, or after `at` if it fell behind by more (ENG-10).
+    pub(super) fn ran(
+        &mut self,
+        source: &Connected,
+        slot: Slot,
+        scope: &str,
+        at: Timestamp,
+    ) -> Result<(), Error> {
+        let name = slot.name();
+        let due = self.store.due(&source.instance, scope, &name)?;
+        let next = cadence::next_due(due.unwrap_or(at), at, slot.interval(self.config));
         self.store.set_due(&source.instance, scope, &name, next)?;
         tracing::debug!(instance = %source.instance, slot = %name, %next, "slot ran");
         *self.report.slots.entry(name).or_default() += 1;
@@ -419,12 +456,16 @@ impl Run<'_> {
             return Ok(Costs::new());
         }
         let origin = &swept.repository.origin;
-        let fresh =
-            self.store.source_refs(origin)?.is_none() || !self.cache(origin).join("HEAD").exists();
+        let fresh = self.store.source_refs(origin)?.is_none() || !self.cached(origin);
         Ok(Costs::from([(
             GIT_BUCKET.to_string(),
             1 + u64::from(fresh),
         )]))
+    }
+
+    /// Whether the Git cache holds a repository's clone.
+    fn cached(&self, origin: &Origin) -> bool {
+        self.cache(origin).join("HEAD").exists()
     }
 
     /// How many objects of each kind the state holds per repository of the source.
@@ -439,6 +480,21 @@ impl Run<'_> {
             .map(|known| ((known.repository, known.kind), known.count))
             .collect())
     }
+}
+
+/// What a report counts each repository's daily `ls-remote` as (GIT-6).
+const LS_REMOTE: &str = "ls_remote";
+
+/// What was spent on each bucket between two readings.
+pub(super) fn spent_since(before: &Costs, after: &Costs) -> Costs {
+    after
+        .iter()
+        .map(|(bucket, cost)| {
+            let before = before.get(bucket).copied().unwrap_or(0);
+            (bucket.clone(), cost.saturating_sub(before))
+        })
+        .filter(|(_, cost)| *cost > 0)
+        .collect()
 }
 
 /// The kind of pass a task runs, if it runs one.

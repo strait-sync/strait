@@ -11,7 +11,8 @@ mod support;
 use std::collections::BTreeMap;
 
 use jiff::{SignedDuration, Timestamp};
-use strait_engine::Daemon;
+use rusqlite::Connection;
+use strait_engine::{Daemon, Report};
 use support::{T0, World, registry, sh};
 
 const CYCLE: SignedDuration = SignedDuration::from_mins(5);
@@ -39,6 +40,58 @@ fn issue_listings(world: &World, name: &str) -> usize {
                 .starts_with(&format!("/api/repositories/acme/{name}/issues?"))
         })
         .count()
+}
+
+/// The source's detection cursor as the state holds it.
+fn detection_cursor(world: &World) -> Option<Vec<u8>> {
+    Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT blob FROM cursors WHERE scope = 'acme' AND kind = 'repository'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+/// A world whose source budget holds 20 requests per 5 minutes, with `busy-01` to
+/// `busy-14` beside `widgets`, each with a commit and an issue.
+async fn overloaded() -> (World, Vec<String>) {
+    let world = World::configured(
+        "",
+        r#"budgets.api = { windows = [{ limit = 20, period = "5m" }] }"#,
+        "",
+    )
+    .await;
+    let names: Vec<String> = (1..=14).map(|n| format!("busy-{n:02}")).collect();
+    for name in &names {
+        let path = world.source.repository("acme", name);
+        sh(
+            &world.dir,
+            &format!("cd work && git push -q {} main", path.display()),
+        );
+        world.source.pushed("acme", name);
+        world
+            .source
+            .open_issue("acme", name, "ada", &format!("work on {name}"), None);
+    }
+    (world, names)
+}
+
+/// Runs cycles until the backlog is empty, at most `cycles` of them, and returns what they
+/// did.
+async fn drain(daemon: &mut Daemon<'_>, cycles: usize) -> Vec<Report> {
+    let mut reports = Vec::new();
+    loop {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!(report.failures, 0, "{report:?}");
+        let empty = report.backlog == 0;
+        reports.push(report);
+        if empty {
+            return reports;
+        }
+        assert!(reports.len() < cycles, "the backlog never emptied");
+    }
 }
 
 /// Over 24 fake hours, each cadence fires at its default: the relation probe and the
@@ -124,6 +177,33 @@ async fn run_once_runs_a_slot_only_when_it_is_due() {
     let report = world.run_once().await;
     assert_eq!(report.slots.get("relation_probe"), Some(&1), "{report:?}");
     assert_eq!(report.slots.get("collection_listing"), Some(&1));
+    assert_eq!(report.slots.get("reconciliation.issue"), None);
+
+    // The reconciliation pass runs once its next-due time, spread across the day, passed.
+    let due: String = Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT due FROM schedule WHERE slot = 'reconciliation.issue'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let due: Timestamp = due.parse().unwrap();
+    assert!(due > world.now() && due <= T0 + SignedDuration::from_hours(24));
+    world
+        .clock
+        .advance(due.duration_since(world.now()) - SignedDuration::from_secs(1));
+    let report = world.run_once().await;
+    assert_eq!(report.slots.get("reconciliation.issue"), None, "{report:?}");
+    world.clock.advance(SignedDuration::from_secs(1));
+    let report = world.run_once().await;
+    assert_eq!(
+        report.slots.get("reconciliation.issue"),
+        Some(&1),
+        "{report:?}"
+    );
+    let report = world.run_once().await;
+    assert_eq!(report.slots.get("reconciliation.issue"), None, "{report:?}");
 }
 
 /// Under more change than the budget holds, the cycle stays at its length and a backlog
@@ -131,25 +211,7 @@ async fn run_once_runs_a_slot_only_when_it_is_due() {
 /// an issue whose read waits in the backlog cause one read of it (ENG-A2).
 #[tokio::test(flavor = "multi_thread")]
 async fn under_more_change_than_the_budget_holds_the_cycle_keeps_its_length() {
-    // 20 requests per 5 minutes on the source, 16 of them spendable.
-    let world = World::configured(
-        "",
-        r#"budgets.api = { windows = [{ limit = 20, period = "5m" }] }"#,
-        "",
-    )
-    .await;
-    let names: Vec<String> = (1..=14).map(|n| format!("busy-{n:02}")).collect();
-    for name in &names {
-        let path = world.source.repository("acme", name);
-        sh(
-            &world.dir,
-            &format!("cd work && git push -q {} main", path.display()),
-        );
-        world.source.pushed("acme", name);
-        world
-            .source
-            .open_issue("acme", name, "ada", &format!("work on {name}"), None);
-    }
+    let (world, names) = overloaded().await;
     let last = names.last().unwrap();
     let registry = registry();
     let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing)
@@ -191,4 +253,91 @@ async fn under_more_change_than_the_budget_holds_the_cycle_keeps_its_length() {
     let expected: Vec<_> = (0..cycles).map(|n| T0 + CYCLE * n).collect();
     assert_eq!(sweeps(&world), expected);
     assert_eq!(world.now(), T0 + CYCLE * (cycles - 1));
+}
+
+/// A backlog larger than a cycle's budget drains, and the detection cursor then advances:
+/// what was read while it held isn't read again. A burst of changes, one push and one
+/// issue edit in every repository, causes one `ls-remote` and one issue listing each
+/// (ENG-9, ENG-19, GIT-A3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backlog_larger_than_a_cycle_drains_and_reads_each_change_once() {
+    let (world, names) = overloaded().await;
+    let registry = registry();
+    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing)
+        .await
+        .unwrap();
+
+    let import = drain(&mut daemon, 12).await;
+    assert!(import.len() > 1, "the import fit one cycle");
+    let imported = detection_cursor(&world).expect("the cursor never advanced");
+
+    let listed: Vec<usize> = names
+        .iter()
+        .map(|name| issue_listings(&world, name))
+        .collect();
+    for name in &names {
+        world.source.pushed("acme", name);
+        world.source.edit_issue("acme", name, 1, |issue| {
+            issue.title = format!("edited {name}");
+        });
+    }
+    let burst = drain(&mut daemon, 12).await;
+    assert!(burst.len() > 1, "the burst fit one cycle");
+    let refs: usize = burst
+        .iter()
+        .flat_map(|report| &report.passes)
+        .filter(|pass| pass.kind == "refs")
+        .count();
+    assert_eq!(refs, names.len(), "one ls-remote per moved pushedAt");
+    for (name, before) in names.iter().zip(listed) {
+        assert_eq!(issue_listings(&world, name), before + 1, "{name}");
+        let copy = &world.destination.issues("replicas", name)[0];
+        assert_eq!(copy.title, format!("edited {name}"));
+    }
+    assert_ne!(detection_cursor(&world), Some(imported));
+}
+
+/// One sync's writes don't hold another's reads: every sync is swept and its changes read
+/// before any destination is drained, even when the first sync's drain waits on its
+/// destination's budget past the cycle's end (ENG-7).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_s_drain_never_holds_another_sync_s_reads() {
+    let world = World::configured(
+        r#"[instances.beta.budgets]
+        api = { windows = [{ limit = 14, period = "5m" }] }"#,
+        "",
+        r#"
+        [syncs.second]
+        source = { credential = "ada", org = "globex" }
+
+        [syncs.second.destinations.home]
+        credential = "bot"
+        org = "replicas""#,
+    )
+    .await;
+    world.source.organization("globex");
+    world.source.repository("globex", "gadgets");
+    world
+        .source
+        .open_issue("globex", "gadgets", "ada", "a gadget", None);
+    let registry = registry();
+    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing)
+        .await
+        .unwrap();
+
+    let report = daemon.next_cycle().await.unwrap();
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert!(world.now() >= T0 + CYCLE, "the drain fit the cycle");
+    let read: Vec<Timestamp> = world
+        .source
+        .requests()
+        .iter()
+        .filter(|request| {
+            request
+                .path
+                .starts_with("/api/repositories/globex/gadgets/issues?")
+        })
+        .map(|request| request.at)
+        .collect();
+    assert_eq!(read, [T0]);
 }

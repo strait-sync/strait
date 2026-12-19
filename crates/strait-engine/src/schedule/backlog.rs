@@ -92,6 +92,7 @@ impl<K: Ord + Clone> Backlog<K> {
         self.tasks.remove(key)
     }
 
+    #[cfg(test)]
     pub(crate) fn get(&self, key: &K) -> Option<&Task> {
         self.tasks.get(key)
     }
@@ -107,6 +108,16 @@ impl<K: Ord + Clone> Backlog<K> {
     /// When the oldest waiting work was detected: the backlog's age (ADR 0016).
     pub(crate) fn oldest(&self) -> Option<Timestamp> {
         self.tasks.values().map(|task| task.detected).min()
+    }
+
+    /// When the oldest waiting narrowing or source change was detected: what the detection
+    /// cursor waits for (ENG-19).
+    pub(crate) fn oldest_change(&self) -> Option<Timestamp> {
+        self.tasks
+            .values()
+            .filter(|task| task.class <= Class::SourceChange)
+            .map(|task| task.detected)
+            .min()
     }
 
     /// The order to run the waiting work in at `now`, highest priority first (ENG-7):
@@ -295,5 +306,19 @@ mod tests {
         // Starved until its slack ran out, then done before its deadline.
         assert!(started > at(20 * 60), "started at {started}");
         assert!(finished < deadline, "finished at {finished}");
+    }
+
+    #[test]
+    fn the_cursor_waits_for_the_oldest_change_and_not_for_bounded_work() {
+        let mut backlog = Backlog::default();
+        assert_eq!(backlog.oldest_change(), None);
+        backlog.push("reconciliation", Class::Bounded, at(0), Some(at(60)));
+        assert_eq!(backlog.oldest_change(), None);
+        backlog.push("issues", Class::SourceChange, at(10), None);
+        backlog.push("labels", Class::SourceChange, at(5), None);
+        backlog.push("issues", Class::SourceChange, at(15), None);
+        assert_eq!(backlog.oldest_change(), Some(at(5)));
+        backlog.remove(&"labels");
+        assert_eq!(backlog.oldest_change(), Some(at(10)));
     }
 }

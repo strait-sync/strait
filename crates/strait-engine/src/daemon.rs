@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `strait run`, the daemon: every cycle it sweeps each sync's source and works the
-//! backlog the sweeps built, in priority order, until the cycle's end (ENG-7 to ENG-9).
+//! `strait run`, the daemon: every cycle it sweeps each sync's source, works the backlog
+//! the sweeps built in priority order, then drains the destinations, until the cycle's end
+//! (ENG-7 to ENG-9).
 //! `strait run --once` is one cycle with no end: it sweeps, works everything the sweep
 //! found and the scheduled work that is due, drains, and returns (CLI-15).
 //!
@@ -25,6 +26,8 @@ pub struct Daemon<'a> {
     pending: BTreeMap<String, Pending>,
     /// When the next cycle starts; the first starts at once.
     next: Option<Timestamp>,
+    /// How many cycles ran, which turns the order of the syncs.
+    cycles: usize,
 }
 
 impl<'a> Daemon<'a> {
@@ -39,14 +42,16 @@ impl<'a> Daemon<'a> {
             run: Run::open(config, data, registry, pacing).await?,
             pending: BTreeMap::new(),
             next: None,
+            cycles: 0,
         })
     }
 
     /// Waits for the next cycle's start, then runs it until its end, `cycle` after its
-    /// start. A cycle never stretches: work that doesn't fit waits in the backlog for the
-    /// next, which starts on time (ENG-9). Only a pass larger than a cycle's budget, which
-    /// runs once its budget is as free as it gets, can hold a cycle past its end: the
-    /// next then starts at once.
+    /// start. Reading never stretches a cycle: a read that doesn't fit waits in the backlog
+    /// for the next, which starts on time (ENG-9). Two things can hold a cycle past its end,
+    /// and the next then starts at once: a pass larger than a cycle's budget, which runs
+    /// once its budget is as free as it gets, and the drain of the repository being written
+    /// to at the cycle's end, which runs to its end.
     pub async fn next_cycle(&mut self) -> Result<Report, Error> {
         let clock = self.run.clock;
         let cycle = self.run.config.cycle();
@@ -78,18 +83,18 @@ impl<'a> Daemon<'a> {
         }
     }
 
-    /// One cycle: each sync swept, its backlog worked and its destinations drained as far
-    /// as `until` lets them go, and the budgets recorded after each.
+    /// One cycle: every sync swept, its backlog worked and its destinations drained as far
+    /// as `until` lets them go. Each cycle starts with the next sync, so that no sync's
+    /// work always waits for the others' within a budget they share.
     async fn cycle(&mut self, until: Until) -> Result<Report, Error> {
         let config: &Config = self.run.config;
-        for key in config.syncs.keys() {
-            let pending = self.pending.entry(key.clone()).or_default();
-            if let Err(error) = self.run.sync(key, pending, until).await {
-                tracing::error!(sync = %key, "the sync failed: {error}");
-                self.run.report.failures += 1;
-            }
-            self.run.record_pacing()?;
+        let mut order: Vec<&str> = config.syncs.keys().map(String::as_str).collect();
+        if !order.is_empty() {
+            let turn = self.cycles % order.len();
+            order.rotate_left(turn);
         }
+        self.cycles += 1;
+        self.run.cycle(&order, &mut self.pending, until).await?;
         Ok(std::mem::take(&mut self.run.report))
     }
 }
