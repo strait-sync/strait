@@ -139,6 +139,12 @@ struct ForgeState {
     push_faults: BTreeMap<(String, String), std::collections::VecDeque<PushFault>>,
     /// What the next API requests meet, in order.
     answers: std::collections::VecDeque<Answer>,
+    /// Whether every repository is kept private, as an instance with Forgejo's
+    /// `FORCE_PRIVATE` keeps them: a public one is created private, and a widening is
+    /// answered and not applied.
+    force_private: bool,
+    /// Whether a visibility change is refused, as for an account without the role it needs.
+    refuse_visibility: bool,
     on_api_request: Option<Hook>,
     /// Every request answers `503`, API and Git alike.
     down: bool,
@@ -208,6 +214,8 @@ impl Forge {
                     fields: api::Fields::default(),
                     push_faults: BTreeMap::new(),
                     answers: Default::default(),
+                    force_private: false,
+                    refuse_visibility: false,
                     on_api_request: None,
                     down: false,
                     revoked: Default::default(),

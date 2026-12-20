@@ -153,6 +153,10 @@ impl FakeForge {
             (Action::Create, ReplicaObject::Repository(repository), None) => {
                 self.create_repository(repository).await
             }
+            (Action::Update, ReplicaObject::Repository(repository), Some(replica)) => {
+                self.update_repository(replica, repository, FieldMask::new(&item.mask))
+                    .await
+            }
             (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
                 let degraded = self.write_settings(&replica.path, settings).await?;
                 Ok(Written {
@@ -242,6 +246,43 @@ impl FakeForge {
         })
     }
 
+    /// Sets the replica's visibility, or whether it is archived, as the mask names them,
+    /// and reads back what the forge kept: a forge forcing private repositories keeps a
+    /// widened one private, and its visibility is reported dropped.
+    async fn update_repository(
+        &self,
+        replica: ReplicaKey,
+        repository: ReplicaRepository,
+        mask: FieldMask<'_>,
+    ) -> Result<Written, Outcome> {
+        let url = self.api(["repositories", &replica.path.owner, &replica.path.name]);
+        let edit = api::EditRepository {
+            private: mask
+                .has("visibility")
+                .then_some(repository.visibility != Visibility::Public),
+            archived: if mask.has("archived") {
+                repository.archived
+            } else {
+                None
+            },
+            ..api::EditRepository::default()
+        };
+        let edited: api::Repository = self.call(Method::PATCH, url, Some(&edit)).await?;
+        let dropped = if mask.has("visibility") && edited.visibility != repository.visibility {
+            vec!["visibility".to_string()]
+        } else {
+            Vec::new()
+        };
+        Ok(Written {
+            dropped,
+            unfinished: None,
+            key: replica,
+            degraded: Vec::new(),
+            copy: None,
+            fingerprint: None,
+        })
+    }
+
     /// Every feature off, and the source's URL as the website. Setting the same values
     /// again changes nothing, so a replayed write converges. Returns the fields the forge
     /// didn't keep as sent: a website over [`api::WEBSITE_LIMIT`] is dropped, a loss that
@@ -255,6 +296,7 @@ impl FakeForge {
         let edit = api::EditRepository {
             features_off: settings.features_off.then_some(true),
             website: settings.signpost.clone(),
+            ..api::EditRepository::default()
         };
         let edited: api::Repository = self.call(Method::PATCH, url, Some(&edit)).await?;
         let mut degraded = Vec::new();
@@ -281,9 +323,13 @@ impl FakeForge {
             description: repository.description,
             homepage: None,
             object_format: repository.object_format,
-            fork_of: None,
-            template: false,
-            topics: Vec::new(),
+            fork_of: repository.fork_of.map(|id| Origin {
+                instance: self.instance.clone(),
+                key: id.to_string(),
+                kind: ObjectKind::Repository,
+            }),
+            template: repository.template,
+            topics: repository.topics,
             features: Features {
                 discussions: false,
                 issues: !repository.features_off,
