@@ -59,22 +59,24 @@ impl Run<'_> {
         let written = write_one(&destination.connected, item).await;
         let copy = copy_of(destination, replica);
         match self.settle(&destination.connected, written)? {
+            // What was degraded is logged before the fields are recorded written: a log that
+            // fails leaves them to be written, and degraded, again.
             Ok(written) => {
+                self.log_degraded(origin, destination, copy, &written.degraded)?;
                 self.store
                     .set_fields(origin, &destination.id, &fingerprint)?;
-                self.log_degraded(origin, destination, copy, &written.degraded)?;
                 Ok(true)
             }
             // The field the destination refused, when it names one of the mask: the others
             // landed. Otherwise none did.
             Err(Outcome::Validation { field }) => {
-                self.store
-                    .set_fields(origin, &destination.id, &fingerprint)?;
                 let refused = match field {
                     Some(field) if mask.contains(&field) => vec![field],
                     _ => mask,
                 };
                 self.log_degraded(origin, destination, copy, &refused)?;
+                self.store
+                    .set_fields(origin, &destination.id, &fingerprint)?;
                 Ok(true)
             }
             Err(outcome) => {

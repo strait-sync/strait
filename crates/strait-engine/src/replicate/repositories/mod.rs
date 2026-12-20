@@ -124,7 +124,7 @@ impl Run<'_> {
                 None => return Ok(false),
             },
         };
-        let (replica, source_renamed) = self
+        let replica = self
             .follow_path(destination, (swept, sweep), replica)
             .await?;
         let interrupted = self.settle_intents(destination, origin, &replica).await?;
@@ -132,12 +132,14 @@ impl Run<'_> {
             self.push_marker(destination, swept, &replica).await?;
         }
         // Signposting names the source's path, which a rename moved.
-        if replica.authority == Authority::Provisioning || source_renamed {
+        let signposted = replica.signposted_for.as_deref() == Some(&swept.repository.name);
+        if replica.authority == Authority::Provisioning || !signposted {
             let written = self
                 .write_settings(source, destination, swept, &replica)
                 .await?;
-            if source_renamed && written {
-                self.followed(destination, swept, &replica)?;
+            if written && !signposted {
+                self.store
+                    .set_signposted(origin, &destination.id, &swept.repository.name)?;
             }
         }
         if refs_current {
@@ -273,6 +275,7 @@ impl Run<'_> {
             rearchive: false,
             archived: false,
             named_for: Some(repository.name.clone()),
+            signposted_for: None,
             fields: Some(fields),
         };
         // Once, as it is created: no forge takes a fork relation through its API, and a

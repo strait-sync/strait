@@ -295,11 +295,13 @@ CREATE TABLE capabilities (
 /// Version 12: whether each replica is archived, as Strait last left it or a read found it,
 /// unarchived for every replica before it since Strait archived none (ENG-62); the source
 /// name its path was chosen for, which a source rename moves away from, its path for every
-/// replica before it since each was created under its source's name (ENG-66); and the
-/// fingerprint of the repository fields last written to it, none yet (FJ-19).
+/// replica before it since each was created under its source's name (ENG-66); the source
+/// name its signposting names, that same name (ENG-62); and the fingerprint of the
+/// repository fields last written to it, none yet (FJ-19).
 pub(super) const V12: &str = "
 ALTER TABLE authority ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE authority ADD COLUMN named_for TEXT;
+ALTER TABLE authority ADD COLUMN signposted_for TEXT;
 ALTER TABLE authority ADD COLUMN fields TEXT;
 UPDATE authority SET named_for = (
     SELECT c.copy_name FROM copies c
@@ -307,6 +309,7 @@ UPDATE authority SET named_for = (
        AND c.key = authority.repository AND c.sync = authority.sync
        AND c.destination = authority.destination
 );
+UPDATE authority SET signposted_for = named_for;
 ";
 
 #[cfg(test)]

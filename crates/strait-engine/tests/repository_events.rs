@@ -159,6 +159,100 @@ async fn a_rename_onto_a_taken_path_keeps_the_old_one_degraded() {
     assert!(edits(&seen, "widgets").is_empty(), "{seen:#?}");
 }
 
+/// The destination goes down at the `n`th edit of `replicas/<name>`, before serving it.
+fn down_at_edit(world: &World, name: &'static str, n: usize) {
+    let count = Arc::new(Mutex::new(0));
+    let forge = world.destination.clone();
+    world.destination.on_api_request(move |method, path| {
+        if method == "PATCH" && path == format!("/api/repositories/replicas/{name}") {
+            let mut count = count.lock().unwrap();
+            *count += 1;
+            if *count == n {
+                forge.set_down(true);
+            }
+        }
+    });
+}
+
+/// The destination back up, and watched no more.
+fn back_up(world: &World) {
+    world.destination.on_api_request(|_, _| {});
+    world.destination.set_down(false);
+}
+
+/// ENG-62: a rename whose signposting wasn't written, then the source renamed back: the
+/// replica follows it back, and its signposting names the source's name all along.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_back_before_the_signposting_landed_is_followed() {
+    let world = World::new().await;
+    world.run_once().await;
+    let id = world.destination.get("replicas", "widgets").unwrap().id;
+    world.source.rename("acme", "widgets", "sprockets");
+    // The rename is the first edit; the signposting, the next, fails.
+    down_at_edit(&world, "sprockets", 1);
+    let report = next_cycle(&world).await;
+    assert_eq!(report.renamed, 1, "{report:?}");
+    assert!(report.failures > 0, "{report:?}");
+    back_up(&world);
+
+    world.source.rename("acme", "sprockets", "widgets");
+    let report = next_cycle(&world).await;
+    assert_eq!((report.renamed, report.failures), (1, 0), "{report:?}");
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(replica.id, id);
+    assert!(
+        replica
+            .website
+            .as_deref()
+            .is_some_and(|website| website.ends_with("/acme/widgets")),
+        "{:?}",
+        replica.website
+    );
+}
+
+/// ENG-A16 (part): a rename onto a taken path is degraded once, even when the
+/// signposting after it fails and is written the next cycle.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_path_is_degraded_once_across_a_signposting_retry() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.destination.repository("replicas", "sprockets");
+    world.source.rename("acme", "widgets", "sprockets");
+    // The refused rename is the first edit; the signposting, the second, fails.
+    down_at_edit(&world, "widgets", 2);
+    let report = next_cycle(&world).await;
+    assert!(report.failures > 0, "{report:?}");
+    assert_eq!(degraded(&world).len(), 1);
+    back_up(&world);
+
+    let report = next_cycle(&world).await;
+    assert_eq!((report.renamed, report.failures), (0, 0), "{report:?}");
+    assert_eq!(degraded(&world).len(), 1, "{:?}", degraded(&world));
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert!(
+        replica
+            .website
+            .as_deref()
+            .is_some_and(|website| website.ends_with("/acme/sprockets")),
+        "{:?}",
+        replica.website
+    );
+}
+
+/// ENG-66: an override whose path is taken is only warned of, a source rename with it
+/// included: no `path` degraded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_override_is_never_degraded() {
+    let world = World::with(r#"paths = { "acme/sprockets" = "gizmos" }"#).await;
+    world.run_once().await;
+    world.destination.repository("replicas", "gizmos");
+    world.source.rename("acme", "widgets", "sprockets");
+    let report = next_cycle(&world).await;
+    assert_eq!(report.renamed, 0, "{report:?}");
+    assert!(world.destination.get("replicas", "widgets").is_some());
+    assert!(degraded(&world).is_empty(), "{:?}", degraded(&world));
+}
+
 /// FJ-A3, ENG-66 (part): a name the destination refuses is provisioned at the path its
 /// connector derives, degraded; a derived path never takes another source repository's
 /// name, and that repository is then not provisioned.

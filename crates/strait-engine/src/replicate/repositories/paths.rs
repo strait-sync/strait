@@ -18,11 +18,12 @@ use crate::store::{Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
 /// The path a replica takes, and whether it was derived from a source name the destination
-/// refuses, which is degraded.
+/// refuses, which is degraded, or named by an override, which never is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Chosen {
     pub(super) name: String,
     pub(super) derived: bool,
+    pub(super) overridden: bool,
 }
 
 impl Run<'_> {
@@ -41,6 +42,7 @@ impl Run<'_> {
             return Ok(Ok(Chosen {
                 name: name.to_string(),
                 derived: false,
+                overridden: true,
             }));
         }
         let derived = destination.connected.connector.derive_path(DerivePath {
@@ -50,6 +52,7 @@ impl Run<'_> {
             Ok(derived) if derived.name == repository.name => Ok(Ok(Chosen {
                 name: derived.name,
                 derived: false,
+                overridden: false,
             })),
             Ok(derived) => {
                 let taken = sweep.iter().any(|other| {
@@ -62,6 +65,7 @@ impl Run<'_> {
                 Ok(Ok(Chosen {
                     name: derived.name,
                     derived: true,
+                    overridden: false,
                 }))
             }
             Err(outcome @ (Outcome::PathTaken | Outcome::Validation { .. })) => Ok(Err(outcome)),
@@ -71,16 +75,17 @@ impl Run<'_> {
 
     /// Follows the path the replica should have: an override that names another path, or a
     /// source rename, derives the path again and renames the replica by its id. A new path
-    /// that is taken, or that the destination refuses, keeps the old one, degraded once.
-    /// Returns the replica as it is afterwards, and whether its source was renamed: its
-    /// signposting is then written again, and only then is the new source name recorded,
-    /// so that a cycle that fails before it does all this again.
+    /// that is taken, or that the destination refuses, keeps the old one, degraded once for
+    /// a source rename, and only warned of for an override, which is tried again each
+    /// cycle. The source name the path was decided for is recorded with the decision, so
+    /// that a later rename, back to the old name included, is followed in turn. Returns the
+    /// replica as it is afterwards.
     pub(super) async fn follow_path(
         &mut self,
         destination: &Destination,
         (swept, sweep): (&Swept, &[Swept]),
         mut replica: Replica,
-    ) -> Result<(Replica, bool), Error> {
+    ) -> Result<Replica, Error> {
         let repository = &swept.repository;
         let origin = &repository.origin;
         let named_for = replica
@@ -92,21 +97,24 @@ impl Run<'_> {
             .path_for(repository)
             .is_some_and(|name| name != replica.key.path.name);
         if !source_renamed && !overridden {
-            return Ok((replica, false));
+            return Ok(replica);
         }
         let chosen = match self.choose_path(destination, (swept, sweep))? {
             Ok(chosen) if chosen.name == replica.key.path.name => None,
             Ok(chosen) => Some(chosen),
             Err(outcome) => {
-                self.keep_path(destination, swept, &replica, &outcome)?;
+                self.keep_path(destination, swept, &replica, &outcome, source_renamed)?;
                 None
             }
         };
         let Some(chosen) = chosen else {
-            return Ok((replica, source_renamed));
+            if source_renamed {
+                self.decided(destination, swept, &replica)?;
+            }
+            return Ok(replica);
         };
         if !self.ready(destination).await? {
-            return Ok((replica, false));
+            return Ok(replica);
         }
         let item = WriteItem {
             action: Action::Update,
@@ -128,8 +136,12 @@ impl Run<'_> {
         let written = write_one(&destination.connected, item).await;
         match self.settle(&destination.connected, written)? {
             Ok(written) => {
-                self.store
-                    .set_path(origin, &destination.id, &written.key.path, &named_for)?;
+                self.store.set_path(
+                    origin,
+                    &destination.id,
+                    &written.key.path,
+                    &repository.name,
+                )?;
                 self.report.renamed += 1;
                 tracing::info!(
                     repository = %origin.key,
@@ -144,15 +156,17 @@ impl Run<'_> {
                 }
             }
             Err(outcome @ (Outcome::PathTaken | Outcome::Validation { .. })) => {
-                self.keep_path(destination, swept, &replica, &outcome)?;
+                let renamed = source_renamed && !chosen.overridden;
+                self.keep_path(destination, swept, &replica, &outcome, renamed)?;
             }
             Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
         }
-        Ok((replica, source_renamed))
+        Ok(replica)
     }
 
-    /// Records that the replica's path now follows its source's current name.
-    pub(super) fn followed(
+    /// Records that the replica's path was decided for its source's current name, the path
+    /// it has kept.
+    fn decided(
         &mut self,
         destination: &Destination,
         swept: &Swept,
@@ -167,14 +181,17 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Keeps the replica's path, which no new one replaces: degraded, once, for a source
-    /// rename, and only warned of for an override, which stays to be followed.
+    /// Keeps the replica's path, which no new one replaces. For a source rename, the
+    /// derived path that couldn't be taken, it is degraded and the decision recorded, so
+    /// that it is degraded once; an override that couldn't be taken is only warned of, and
+    /// stays to be followed.
     fn keep_path(
         &mut self,
         destination: &Destination,
         swept: &Swept,
         replica: &Replica,
         outcome: &Outcome,
+        source_renamed: bool,
     ) -> Result<(), Error> {
         let origin = &swept.repository.origin;
         tracing::warn!(
@@ -183,13 +200,10 @@ impl Run<'_> {
             path = %replica.key.path.name,
             "the replica keeps its path, since the new one can't be taken: {outcome}"
         );
-        let named_for = replica
-            .named_for
-            .as_deref()
-            .unwrap_or(&replica.key.path.name);
-        if named_for != swept.repository.name {
+        if source_renamed {
             let copy = copy_of(destination, replica);
             self.log_degraded(origin, destination, copy, &["path".into()])?;
+            self.decided(destination, swept, replica)?;
         }
         Ok(())
     }

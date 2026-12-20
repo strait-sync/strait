@@ -102,9 +102,13 @@ pub(crate) struct Replica {
     pub(crate) rearchive: bool,
     /// Whether the replica is archived, as Strait last left it or a read found it (ENG-62).
     pub(crate) archived: bool,
-    /// The source name the replica's path was chosen for: a source rename moves away from
-    /// it, and derivation runs again (ENG-66).
+    /// The source name the replica's path was chosen for, or kept for when the new one
+    /// couldn't be taken: a source rename moves away from it, and derivation runs again
+    /// (ENG-66).
     pub(crate) named_for: Option<String>,
+    /// The source name the replica's signposting names, once written: a source rename
+    /// moves away from it, and the settings are written again (ENG-62).
+    pub(crate) signposted_for: Option<String>,
     /// The fingerprint of the repository fields last written to the replica (FJ-19).
     pub(crate) fields: Option<String>,
 }
@@ -194,6 +198,13 @@ pub(crate) trait RepositoryStore {
         repository: &Origin,
         destination: &DestinationId,
         archived: bool,
+    ) -> Result<()>;
+    /// Records that a replica's signposting names the source name `name`.
+    fn set_signposted(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
     ) -> Result<()>;
     /// Records the fingerprint of the repository fields written to a replica.
     fn set_fields(
