@@ -42,8 +42,8 @@ impl Forge {
 }
 
 /// Git's smart HTTP under `/git/`, through `git http-backend`. A push into a user's
-/// personal namespace takes only that user's own token, and moves the repository's last
-/// push to the forge's time.
+/// personal namespace takes only that user's own token, an archived repository takes none,
+/// and one that lands moves the repository's last push to the forge's time.
 pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Response {
     let Some(path) = request.uri().path().strip_prefix("/git/") else {
         return StatusCode::NOT_FOUND.into_response();
@@ -59,15 +59,18 @@ pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Respons
     let Some(namespace) = forge.state().namespace(&owner) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if forge.get(&owner, &name).is_none() {
+    let Some(repository) = forge.get(&owner, &name) else {
         return StatusCode::NOT_FOUND.into_response();
-    }
+    };
     let push = path.ends_with("/git-receive-pack")
         || request.uri().query() == Some("service=git-receive-pack");
     if push && namespace.kind == NamespaceKind::User && namespace.id != account.id {
         return StatusCode::FORBIDDEN.into_response();
     }
-
+    // An archived repository takes no push, as on Forgejo and GitLab.
+    if push && repository.archived {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let query = request.uri().query().unwrap_or_default().to_string();
     let receive = push && path.ends_with("/git-receive-pack");
     let fault = if receive {

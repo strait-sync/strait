@@ -12,8 +12,8 @@ use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{
     Action, DerivePath, DerivedPath, Known, Namespace, NamespaceKind, Outcome, ReadCopy,
-    ReplicaKey, ReplicaObject, ReplicaRepository, RepositoryEvent, RepositoryEventKind,
-    RepositoryPath, WriteItem,
+    ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, RepositoryEvent,
+    RepositoryEventKind, RepositoryPath, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -308,6 +308,61 @@ async fn a_replicas_description_topics_and_default_branch_follow_the_mask() {
     let stored = world.forge.get("acme", "widgets").unwrap();
     assert_eq!(stored.description, None);
     assert_eq!(stored.topics, ["rust", "sync"]);
+}
+
+#[tokio::test]
+async fn an_archived_repository_takes_nothing_but_its_unarchiving() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let widgets = world.replica("widgets");
+    world
+        .forge
+        .update_repository("acme", "widgets", |widgets| widgets.archived = true);
+
+    let issue = WriteItem {
+        action: Action::Create,
+        replica: Some(widgets.clone()),
+        copy: None,
+        parent: None,
+        object: ReplicaObject::Issue(ReplicaIssue {
+            title: "One".into(),
+            body: "text".into(),
+            state: strait_sdk::model::IssueState::Open,
+            locked: false,
+            lock_reason: None,
+            labels: Vec::new(),
+            milestone: None,
+        }),
+        mask: vec!["title".into(), "body".into(), "state".into()],
+    };
+    // An issue write is refused as Forgejo refuses it, `423`; a repository edit as GitLab
+    // refuses one, `422`.
+    let results = connector
+        .write(vec![
+            issue.clone(),
+            update(&widgets, fields("sprockets"), &["name"]),
+        ])
+        .await;
+    assert!(
+        matches!(results[0], Err(Outcome::Refused { .. })),
+        "{results:?}"
+    );
+    assert!(
+        matches!(results[1], Err(Outcome::Validation { .. })),
+        "{results:?}"
+    );
+    assert!(world.forge.issues("acme", "widgets").is_empty());
+    assert!(world.forge.get("acme", "widgets").is_some());
+
+    let unarchive = ReplicaRepository {
+        archived: Some(false),
+        ..fields("widgets")
+    };
+    let results = connector
+        .write(vec![update(&widgets, unarchive, &["archived"]), issue])
+        .await;
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(world.forge.issues("acme", "widgets").len(), 1);
 }
 
 #[test]

@@ -8,15 +8,15 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use strait_sdk::model::Origin;
-use strait_sdk::protocol::{Side, Swept};
+use strait_sdk::protocol::{Outcome, Side, Swept};
 
 use super::copy_of;
 use crate::git::{MARKER_REF, Pushed, RefUpdate};
 use crate::render::marker;
-use crate::replicate::{Destination, Run};
+use crate::replicate::{Destination, Run, outcome_error};
 use crate::store::{Refs, Replica, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
-use crate::{Error, GitError};
+use crate::{ConnectorOperation, Error, GitError};
 
 impl Run<'_> {
     /// Pushes `refs/strait/replica` before the settings and any other ref (GIT-20).
@@ -301,13 +301,23 @@ impl Run<'_> {
             .await
     }
 
+    /// Pushes `updates` to the replica, unarchived first if its batch calls for it (ENG-25):
+    /// an archived repository takes no push.
     pub(crate) async fn push(
-        &self,
+        &mut self,
         destination: &Destination,
         cache: &Path,
         replica: &Replica,
         updates: &[RefUpdate],
     ) -> Result<std::collections::BTreeMap<String, Pushed>, Error> {
+        if !self.ready(destination).await? {
+            return Err(outcome_error(
+                ConnectorOperation::Write,
+                Outcome::Refused {
+                    lacking: "an unarchived replica".into(),
+                },
+            ));
+        }
         let remote = destination
             .connected
             .git_remote(&replica.key.path, Side::Destination)

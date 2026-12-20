@@ -174,8 +174,8 @@ async fn without_create_private_a_replica_is_created_at_its_final_visibility_sig
     assert_eq!((report.failures, report.widened), (0, 0));
     assert_eq!(replica_visibility(&world), Visibility::Public);
 
-    // Created public: the settings found it so.
-    assert_eq!(edits(&seen), [(false, Some(Visibility::Public))]);
+    // Created public: the settings found it so, and its description and topics after.
+    assert_eq!(edits(&seen), [(false, Some(Visibility::Public)); 2]);
     // The marker is pushed first, as ever (GIT-20), and carries none of the source's
     // content; the settings, the website among them, land before the refs.
     let requests: Vec<_> = world
@@ -199,13 +199,29 @@ async fn without_create_private_a_replica_is_created_at_its_final_visibility_sig
             _ => "other",
         })
         .collect();
-    assert_eq!(order, ["create", "push", "settings", "push"]);
+    assert_eq!(order, ["create", "push", "settings", "push", "settings"]);
     let website = world
         .destination
         .get("replicas", "widgets")
         .unwrap()
         .website;
     assert!(website.is_some_and(|website| website.ends_with("/acme/widgets")));
+}
+
+/// The source archives acme's widgets, and the next cycle archives its replica (ENG-62).
+async fn archive(world: &World) {
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| widgets.archived = true);
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    assert!(
+        world
+            .destination
+            .get("replicas", "widgets")
+            .unwrap()
+            .archived
+    );
 }
 
 /// ENG-A16 (part): the source goes private; the archived public replica is unarchived,
@@ -216,9 +232,7 @@ async fn an_archived_replica_is_unarchived_narrowed_and_archived_again_first() {
     world.run_once().await;
     assert_eq!(replica_visibility(&world), Visibility::Public);
 
-    world
-        .destination
-        .update_repository("replicas", "widgets", |replica| replica.archived = true);
+    archive(&world).await;
     narrow_source(&world);
     world
         .source
@@ -458,9 +472,9 @@ async fn a_private_create_made_public_gets_nothing_before_it_is_narrowed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_widening_whose_answer_was_lost_is_narrowed_when_the_source_goes_private() {
     let world = World::with("ceiling = \"public\"").await;
-    // The settings are the first edit, the widening the second: it lands, and its answer
-    // is lost.
-    fail_edit(&world, 2, |forge| {
+    // The settings are the first edit, the description and topics the second, the widening
+    // the third: it lands, and its answer is lost.
+    fail_edit(&world, 3, |forge| {
         forge.update_repository("replicas", "widgets", |replica| {
             replica.visibility = Visibility::Public;
         });
@@ -501,9 +515,7 @@ async fn a_widening_whose_answer_was_lost_is_narrowed_when_the_source_goes_priva
 async fn an_archive_the_narrowing_couldnt_restore_is_restored_next_cycle() {
     let world = World::with("ceiling = \"public\"").await;
     world.run_once().await;
-    world
-        .destination
-        .update_repository("replicas", "widgets", |replica| replica.archived = true);
+    archive(&world).await;
     narrow_source(&world);
     world
         .source

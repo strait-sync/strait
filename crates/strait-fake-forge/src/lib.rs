@@ -501,6 +501,10 @@ fn outcome_of(status: StatusCode, headers: &http::HeaderMap) -> Outcome {
         },
         StatusCode::NOT_FOUND => Outcome::NotFound,
         StatusCode::CONFLICT => Outcome::PathTaken,
+        // Forgejo's answer to a write inside an archived repository.
+        StatusCode::LOCKED => Outcome::Refused {
+            lacking: "an unarchived repository".into(),
+        },
         StatusCode::UNPROCESSABLE_ENTITY => Outcome::Validation { field: None },
         StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited {
             retry_after: headers

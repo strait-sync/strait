@@ -42,7 +42,11 @@
 //! | `POST /api/repositories/{owner}/{name}/milestones` | [`CreateMilestone`] → `201` [`Milestone`] |
 //! | `GET /api/repositories/{owner}/{name}/milestones/{id}` | the [`Milestone`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/milestones/{id}` | [`EditMilestone`] → `200` [`Milestone`]; a milestone closed takes the forge's time as its `closed_at`, as on Forgejo |
-//! | `/git/{owner}/{name}.git/…` | Git's smart HTTP |
+//! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository |
+//!
+//! Every other write under `/api/repositories/{owner}/{name}/…`, to an issue, a comment, a
+//! label or a milestone, answers `423 Locked` while the repository is archived, as Forgejo
+//! answers it.
 //! | `/{owner}/{name}` | a repository's page, never served |
 
 use jiff::Timestamp;

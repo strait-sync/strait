@@ -10,10 +10,12 @@
 //! the source backlog of `backlog` in priority order, then drain. Each object kind has its
 //! own module with a read phase, which records what the source changed, and a drain phase,
 //! which brings one repository's replica on one destination up to date: `repositories`
-//! (the replica itself, its settings and its refs), `labels`, `milestones`, `issues` and
-//! `comments`, whose read is their issues' and whose copies are written through `copies`.
+//! (the replica itself, its path, its fields, its settings and its refs), `labels`,
+//! `milestones`, `issues` and `comments`, whose read is their issues' and whose copies are
+//! written through `copies`. What a drain writes to one replica goes as a batch, `batch`.
 
 mod backlog;
+mod batch;
 mod comments;
 mod connect;
 mod copies;
@@ -112,6 +114,11 @@ pub struct Report {
     /// matched again (ENG-59).
     pub stopped: usize,
     pub resumed: usize,
+    /// Replicas renamed after their source repository, or onto the path an override
+    /// names, and replicas archived and unarchived after their source (ENG-62).
+    pub renamed: usize,
+    pub archived: usize,
+    pub unarchived: usize,
     /// Repositories halted because a narrowing failed, each logged: an action-needed
     /// condition for a person to resolve (ENG-61, ADR 0016).
     pub halted: usize,
@@ -191,6 +198,8 @@ pub(crate) struct Run<'a> {
     pub(crate) ledger: Ledger,
     /// Asked to stop: the work ends at the next point between two writes.
     pub(crate) stop: Stop,
+    /// The batch of the replica a drain is writing to (ENG-25).
+    batch: Option<batch::Batch>,
 }
 
 impl<'a> Run<'a> {
@@ -238,6 +247,7 @@ impl<'a> Run<'a> {
             report: Report::default(),
             ledger: Ledger::default(),
             stop: Stop::default(),
+            batch: None,
         })
     }
 }

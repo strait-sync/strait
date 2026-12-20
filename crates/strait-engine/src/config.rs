@@ -211,6 +211,35 @@ pub struct Destination {
     /// default, `true` for 90 days, or a duration (GIT-17).
     #[serde(default)]
     pub keep_rewritten_tips: KeepTips,
+    /// A replica's path on the destination, by its repository's full name on the source or
+    /// `id:<n>`: it wins over the one Strait would choose (ENG-66). See
+    /// [`Destination::path_for`].
+    #[serde(default)]
+    pub paths: BTreeMap<String, String>,
+}
+
+impl Destination {
+    /// The path an override names for a source repository (see [`path_for`]).
+    pub fn path_for(&self, id: &str, full_name: &str) -> Option<&str> {
+        path_for(&self.paths, id, full_name)
+    }
+}
+
+/// The path `paths` names for a source repository, by its id or, compared without case as
+/// the forges compare names, its full name; an id wins over a name.
+pub(crate) fn path_for<'a>(
+    paths: &'a BTreeMap<String, String>,
+    id: &str,
+    full_name: &str,
+) -> Option<&'a str> {
+    let by_id = paths.get(&format!("id:{id}"));
+    let by_name = || {
+        paths
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(full_name))
+            .map(|(_, path)| path)
+    };
+    by_id.or_else(by_name).map(String::as_str)
 }
 
 /// A switch on unless set off.
@@ -441,6 +470,27 @@ impl Config {
                         format!("syncs.{key}.destinations.{name}"),
                         ConfigRule::GitLabUser,
                     )));
+                }
+                for (repository, path) in &destination.paths {
+                    let at = || format!("syncs.{key}.destinations.{name}.paths");
+                    let named = match repository.strip_prefix("id:") {
+                        Some(id) => !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()),
+                        None => repository.split_once('/').is_some_and(|(owner, name)| {
+                            !owner.is_empty() && !name.is_empty() && !name.contains('/')
+                        }),
+                    };
+                    if !named {
+                        return Err(Error::Config(ConfigError::key(
+                            at(),
+                            ConfigRule::PathRepository(repository.clone()),
+                        )));
+                    }
+                    if path.is_empty() || path.contains('/') {
+                        return Err(Error::Config(ConfigError::key(
+                            at(),
+                            ConfigRule::PathName(path.clone()),
+                        )));
+                    }
                 }
                 // Publishing on Codeberg is a person's explicit act, never a default
                 // (ENG-60, SCOPE-2).
@@ -675,6 +725,35 @@ mod tests {
         let text = format!("{VALID}\n[syncs.main.destinations.home.protections]\nlocks = false\n");
         let error = Config::parse(&text).unwrap_err().to_string();
         assert!(error.contains("unknown field `locks`"), "{error}");
+    }
+
+    #[test]
+    fn a_path_override_names_a_repository_by_its_full_name_or_its_id() {
+        let text = format!(
+            "{VALID}paths = {{ \"Acme/Widgets\" = \"gizmos\", \"id:42\" = \"sprockets\" }}\n"
+        );
+        let config = Config::parse(&text).unwrap();
+        let destination = &config.syncs["main"].destinations["home"];
+        assert_eq!(destination.path_for("7", "acme/widgets"), Some("gizmos"));
+        assert_eq!(
+            destination.path_for("42", "acme/widgets"),
+            Some("sprockets")
+        );
+        assert_eq!(destination.path_for("7", "acme/gadgets"), None);
+
+        for (refused, rule) in [
+            ("{ widgets = \"gizmos\" }", "names no repository"),
+            ("{ \"id:x\" = \"gizmos\" }", "names no repository"),
+            ("{ \"acme/widgets\" = \"replicas/gizmos\" }", "isn't a path"),
+            ("{ \"acme/widgets\" = \"\" }", "isn't a path"),
+        ] {
+            let text = format!("{VALID}paths = {refused}\n");
+            let error = Config::parse(&text).unwrap_err().to_string();
+            assert!(
+                error.contains("syncs.main.destinations.home.paths") && error.contains(rule),
+                "{refused}: {error}"
+            );
+        }
     }
 
     #[test]

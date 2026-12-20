@@ -141,6 +141,7 @@ Strait checks each namespace's kind: a `user` that is an organization, or the re
 | `syncs.<name>.destinations.<name>.exclude[].archived` | none | |
 | `syncs.<name>.destinations.<name>.exclude[].template` | none | |
 | `syncs.<name>.destinations.<name>.exclude[].topics` | none | |
+| `syncs.<name>.destinations.<name>.paths.<repository>` | none | The name a repository's replica takes, in place of the one Strait would choose. The repository is named by its full name on the source, case ignored, such as `"acme/widgets"`, or by `"id:"` and its id there. An override always wins: a replica already elsewhere is renamed to it ([Replicas](replicas.md#paths)). |
 | `syncs.<name>.destinations.<name>.keep_overwritten_tips` | `"90d"` | How long a commit that Strait overwrote on a replica, when it put a branch or tag back to the source's, stays reachable there, under `refs/strait/overwritten/`. A duration, `true` for 90 days, or `0` or `false` for none. |
 | `syncs.<name>.destinations.<name>.keep_rewritten_tips` | none | The same for a commit the source itself dropped, by a force push or a deleted branch, under `refs/strait/rewritten/`. |
 | `syncs.<name>.destinations.<name>.protections.signposting` | `true` | Set the replica's website field to the source repository's URL. |

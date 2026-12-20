@@ -131,10 +131,18 @@ pub(crate) struct Destination {
     pub(crate) visibilities: Vec<Visibility>,
     /// Where each repository of this cycle's sweep stands with it, by its key.
     pub(crate) standings: BTreeMap<String, Standing>,
+    /// The paths its configuration names, by repository (ENG-66).
+    pub(crate) paths: BTreeMap<String, String>,
     pub(crate) connected: Connected,
 }
 
 impl Destination {
+    /// The path the configuration names for a source repository, which wins (ENG-66).
+    pub(crate) fn path_for(&self, repository: &strait_sdk::model::Repository) -> Option<&str> {
+        let full_name = format!("{}/{}", repository.owner, repository.name);
+        crate::config::path_for(&self.paths, &repository.origin.key, &full_name)
+    }
+
     /// The copy with destination key `key` on this destination, as a sync-log entry names it.
     pub(crate) fn copy_of(&self, key: &str) -> CopyOf {
         CopyOf {
@@ -173,6 +181,7 @@ impl Run<'_> {
             create_private: destination.create_private(codeberg),
             visibilities: Vec::new(),
             standings: BTreeMap::new(),
+            paths: destination.paths.clone(),
             connected: self.connect(&destination.credential)?,
         })
     }

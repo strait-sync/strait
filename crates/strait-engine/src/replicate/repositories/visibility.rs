@@ -399,6 +399,7 @@ impl Run<'_> {
             return Ok(Change::Unchanged);
         }
         let archived = current.archived == Some(true);
+        self.store.set_archived(origin, &destination.id, archived)?;
         if archived {
             self.store.set_rearchive(origin, &destination.id, true)?;
             let unarchived = self
@@ -409,6 +410,7 @@ impl Run<'_> {
                     .failed_change(destination, swept, replica, outcome)
                     .await;
             }
+            self.store.set_archived(origin, &destination.id, false)?;
         }
         if !narrowing {
             self.store
@@ -479,7 +481,10 @@ impl Run<'_> {
             .update_replica(destination, replica, visibility, Some(true))
             .await?;
         match rearchived {
-            Ok(_) => self.store.set_rearchive(origin, &destination.id, false)?,
+            Ok(_) => {
+                self.store.set_rearchive(origin, &destination.id, false)?;
+                self.store.set_archived(origin, &destination.id, true)?;
+            }
             Err(outcome) => {
                 tracing::warn!(
                     replica = %replica.key.key,
@@ -503,6 +508,7 @@ impl Run<'_> {
         match self.read_replica(destination, replica).await? {
             Ok(current) if current.archived == Some(true) => {
                 self.store.set_rearchive(origin, &destination.id, false)?;
+                self.store.set_archived(origin, &destination.id, true)?;
                 Ok(())
             }
             Ok(current) => {

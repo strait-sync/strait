@@ -92,6 +92,8 @@ async fn a_replica_is_provisioned_in_order_and_replicating_once_its_issues_are_w
             "push",
             "settings and signposting",
             "push",
+            // Its description, topics and default branch, once its refs are pushed.
+            "settings and signposting",
             "create an issue",
             // The second pass resumes provisioning: its settings again, then the issues.
             "settings and signposting",

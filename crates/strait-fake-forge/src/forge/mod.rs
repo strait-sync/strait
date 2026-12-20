@@ -392,6 +392,18 @@ impl Forge {
             .contains(&(owner.to_string(), name.to_string()))
     }
 
+    /// Whether a request writes inside an archived repository, to one of its issues,
+    /// comments, labels or milestones, which Forgejo answers `423`.
+    fn writes_archived(&self, method: &Method, path: &str) -> bool {
+        let Some((owner, name, true)) = under_repository(path) else {
+            return false;
+        };
+        method != Method::GET
+            && self
+                .get(owner, name)
+                .is_some_and(|repository| repository.archived)
+    }
+
     /// The time on the forge's clock, which dates the repositories it creates and the
     /// pushes it receives.
     fn now(&self) -> Timestamp {
@@ -549,8 +561,10 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
         }
     };
     let revoked = api && forge.revoked(request.uri().path());
+    let locked = api && forge.writes_archived(request.method(), request.uri().path());
     let mut response = match answer {
         None | Some(Answer::Serve) if revoked => unauthorized(),
+        None | Some(Answer::Serve) if locked => StatusCode::LOCKED.into_response(),
         None | Some(Answer::Serve) => next.run(request).await,
         Some(Answer::Hang) => std::future::pending().await,
         Some(Answer::RateLimited { retry_after }) => (
