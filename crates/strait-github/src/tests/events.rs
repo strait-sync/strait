@@ -19,7 +19,10 @@ fn event(repository: &str, kind: RepositoryEventKind) -> RepositoryEvent {
 /// cursor keeps no name.
 #[tokio::test]
 async fn each_repository_event_is_reported_against_the_cursor() {
-    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2), collections()]);
+    // widgets (4242) is public at first.
+    let public = PAGE_1.replace("\"visibility\": \"PRIVATE\"", "\"visibility\": \"PUBLIC\"");
+    assert_ne!(public, PAGE_1);
+    let replay = Replay::new([ok(&public), ok(PAGE_2), collections()]);
     let github = connector(&replay, "https://github.com");
     let first = github
         .detect(&org("acme"), None, &Known::default())
@@ -27,12 +30,11 @@ async fn each_repository_event_is_reported_against_the_cursor() {
         .unwrap();
     assert_eq!(first.events, []);
 
-    // widgets (4242) is renamed, archived and made public; gadgets (4343) is gone, and
-    // 4444 is new.
+    // widgets is renamed, archived and made private, a narrowing; gadgets (4343) is gone,
+    // and 4444 is new.
     let page_1 = PAGE_1
         .replace("\"name\": \"widgets\"", "\"name\": \"sprockets\"")
-        .replace("\"isArchived\": false", "\"isArchived\": true")
-        .replace("\"visibility\": \"PRIVATE\"", "\"visibility\": \"PUBLIC\"");
+        .replace("\"isArchived\": false", "\"isArchived\": true");
     let page_2 = PAGE_2.replace("4343", "4444");
     let listed = collections_of(&[(4242, &["2024-03-04T05:06:08Z"]), (4444, &[])]);
     let replay = Replay::new([ok(&page_1), ok(&page_2), ok(&listed)]);
