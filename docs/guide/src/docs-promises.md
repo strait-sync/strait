@@ -66,6 +66,6 @@ grep -rn -i -E "\b(the|our) docs\b|docs' setup|stated in the docs" docs/adr docs
 ## Lifecycle
 
 - [x] Describe leaving GitHub: remove the sync first, revoke the tokens, then unlock issues and clear signposting by hand. [ADR 0017](https://github.com/strait-sync/strait/blob/main/docs/adr/0017-personal-namespaces.md#leaving-github) → [Stopping a sync](stopping.md#leaving-github), and the replicas' `stopped` state in [What a replica holds](replicas.md#leaving-the-selection).
-- [ ] A repository rename breaks Forgejo SSH remotes. [ADR 0009](https://github.com/strait-sync/strait/blob/main/docs/adr/0009-organization-lifecycle.md), [FJ-17](https://github.com/strait-sync/strait/blob/main/docs/spec/forgejo-destination.md). Waits for renames, [#15](https://github.com/strait-sync/strait/issues/15).
+- [x] A repository rename breaks Forgejo SSH remotes. [ADR 0009](https://github.com/strait-sync/strait/blob/main/docs/adr/0009-organization-lifecycle.md#repository-events), [FJ-17](https://github.com/strait-sync/strait/blob/main/docs/spec/forgejo-destination.md) → [What a replica holds](replicas.md#paths)
 - [ ] Keeping the replica of a deleted repository is the operator's choice and responsibility. [ADR 0009](https://github.com/strait-sync/strait/blob/main/docs/adr/0009-organization-lifecycle.md). Waits for orphaned replicas, [#16](https://github.com/strait-sync/strait/issues/16).
 - [x] On Codeberg, advise a namespace with real activity. [Spec README](https://github.com/strait-sync/strait/blob/main/docs/spec/README.md) → [What a replica holds](replicas.md#on-codeberg)

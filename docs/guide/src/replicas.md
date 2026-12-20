@@ -1,10 +1,11 @@
 # What a replica holds
 
-A replica is a Forgejo repository Strait created from a GitHub repository and keeps in step with it. It is created under the source repository's name, at the visibility [below](#visibility), and holds:
+A replica is a Forgejo repository Strait created from a GitHub repository and keeps in step with it. It is created under the source repository's name, or the path [below](#paths) when Forgejo refuses that name, at the visibility [below](#visibility), and holds:
 
 - **Branches and tags**, as on GitHub, through Git. Strait also pushes refs of its own under `refs/strait/`: `refs/strait/replica`, the marker that tells it this repository is its replica, and the kept tips below.
 - **Issues and their comments.** Strait creates issues in the order of their GitHub numbers. Forgejo numbers them itself, so a number differs from GitHub's where a pull request took a number there.
 - **Labels and milestones**, set on each issue natively.
+- **The repository's description, topics and default branch**, and whether it is archived, as [below](#following-the-source-repository).
 
 It doesn't hold pull requests, releases, attachments, Git LFS objects or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
 
@@ -16,7 +17,41 @@ Unless a destination's [`protections`](configuration.md#destinations) switch one
 - **Features off:** the replica's Actions, packages, wiki and pull requests are off, so it doesn't run the source's workflows or take contributions.
 - **Locked issues:** every copied issue is locked, with the reason "Replica: comment on the source". Discussion happens on GitHub.
 
-Strait sets these when it creates the replica and doesn't check them again in the preview. Someone with Admin on a replica can turn Actions back on, and the replica then runs the source's workflows on Strait's next push. Keep Admin on replicas to Strait's account.
+Strait sets these when it creates the replica, and the website field again when the source is renamed. It doesn't check them otherwise in the preview. Someone with Admin on a replica can turn Actions back on, and the replica then runs the source's workflows on Strait's next push. Keep Admin on replicas to Strait's account.
+
+## Paths
+
+A replica takes its source repository's name when Forgejo accepts it. Forgejo refuses a name that ends in `.git`, `.wiki`, `.rss` or `.atom`, in any case, one with characters other than ASCII letters, digits, `-`, `_` and `.`, and one over 100 characters. For those, Strait derives a path:
+
+- the dot before such an ending becomes a dash: `docs.wiki` is `docs-wiki`, `feed.rss` is `feed-rss`, `x.git` is `x-git`;
+- each run of other characters becomes one dash;
+- a name over 100 characters is cut to 100.
+
+A derived path is reported as `degraded` in the sync log, once. It never takes the name of another repository of the source, selected or not, compared without case: with a `tools-git` on GitHub, `tools.git` isn't provisioned. Nor is a repository whose path is taken on Forgejo, by a native repository or another replica: Strait never takes over a repository it didn't create. The end of a run counts either as `not_provisioned`. For those, and to choose any other name, set the replica's path with [`paths`](configuration.md#destinations):
+
+```toml
+[syncs.acme]
+source = { credential = "github-acme", org = "acme" }
+
+[syncs.acme.destinations.forgejo]
+credential = "forgejo"
+org = "acme-replicas"
+paths = { "acme/tools.git" = "tools-mirror", "id:123456" = "widgets-replica" }
+```
+
+A key names the repository on GitHub by its full name, case ignored, or by `id:` and its numeric id, which survives a rename. An override always wins: a replica already at another path is renamed to it.
+
+Strait chooses a path once, when it provisions the replica, and again only when the source is renamed. A later release of Strait that derives paths differently doesn't move your replicas.
+
+**A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
+
+Issues and comments copied before a rename still link to the old GitHub URL in their header, until they next change. GitHub redirects it meanwhile ([the limits](limits.md#what-isnt-copied-yet)).
+
+## Following the source repository
+
+- **Archiving.** A repository archived on GitHub is archived on its replica, once Strait has written what it still owed it. One unarchived on GitHub is unarchived first, then copied as before. Forgejo refuses pushes and issue writes on an archived repository, so a write Strait still owes an archived replica unarchives it, writes, and archives it again, once for the whole batch of that repository's writes. If Strait stops in between, the next cycle archives it again first. The end of a run counts these as `archived` and `unarchived`.
+- **Default branch.** A new default branch on GitHub is pushed first, then made the replica's default.
+- **Description and topics** are copied when they change. Forgejo takes a topic of at most 35 characters, starting with a letter or a digit, then letters, digits, `-` and `.`, and at most 25 of them. Strait writes the topics Forgejo takes, and reports `topics` as `degraded`, once per change, when it had to leave one out. A description over 2,048 characters is cut, and reported the same way. GitHub's homepage field isn't copied: the website field holds signposting.
 
 ## Visibility
 
