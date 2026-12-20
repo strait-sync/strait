@@ -1711,10 +1711,12 @@ pub mod types {
             value.parse()
         }
     }
-    ///One source object as a canonical snapshot, tagged by its kind.
+    ///One source object as a canonical snapshot, tagged by its kind. A repository is one only as a source `read` answers it, wherever it is now (GH-23); the sweep reports repositories on their own.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "tag", content = "data")]
     pub enum Snapshot {
+        #[serde(rename = "repository")]
+        Repository(Repository),
         #[serde(rename = "issue")]
         Issue(Issue),
         #[serde(rename = "comment")]
@@ -1723,6 +1725,11 @@ pub mod types {
         Label(Label),
         #[serde(rename = "milestone")]
         Milestone(Milestone),
+    }
+    impl ::std::convert::From<Repository> for Snapshot {
+        fn from(value: Repository) -> Self {
+            Self::Repository(value)
+        }
     }
     impl ::std::convert::From<Issue> for Snapshot {
         fn from(value: Issue) -> Self {
@@ -2154,7 +2161,7 @@ pub mod model {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 4,
+        minor: 5,
         patch: 0,
     };
     pub use super::types::{
