@@ -88,6 +88,7 @@ macro_rules! sweep_query {
         isArchived
         visibility
         pushedAt
+        diskUsage
         createdAt
         defaultBranchRef { name }
         description
@@ -120,6 +121,9 @@ pub(crate) const USER_QUERY: &str = sweep_query!("user");
 pub(crate) struct SweptRepository {
     pub(crate) repository: Repository,
     pub(crate) pushed_at: Option<Timestamp>,
+    /// Its size in bytes, from `diskUsage` in kilobytes: Git objects only, never its LFS
+    /// objects (GH-12, GIT-26).
+    pub(crate) size: Option<u64>,
     /// The repository's node id, which the collection listing reads it by (GH-15).
     pub(crate) node_id: String,
     /// The issues' `totalCount`, pull requests excluded, and the newest issue's `updatedAt`
@@ -305,6 +309,7 @@ struct Node {
     is_archived: bool,
     visibility: String,
     pushed_at: Option<Timestamp>,
+    disk_usage: Option<u64>,
     created_at: Timestamp,
     default_branch_ref: Option<Name>,
     description: Option<String>,
@@ -432,6 +437,9 @@ impl Node {
         Some(SweptRepository {
             repository,
             pushed_at: self.pushed_at,
+            size: self
+                .disk_usage
+                .map(|kilobytes| kilobytes.saturating_mul(1024)),
             node_id: self.id,
             issues: self.issues.newest(),
             milestones: self.milestones.newest(),
