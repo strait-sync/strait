@@ -14,6 +14,8 @@ mod refs;
 mod selection;
 mod visibility;
 
+use std::sync::atomic::Ordering;
+
 use jiff::Timestamp;
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{
@@ -28,6 +30,10 @@ use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
 pub(crate) use refs::tracked;
+
+/// Why a repository isn't provisioned on a full namespace: a person makes room, or has the
+/// limit raised, such as by asking Codeberg (FJ-42).
+const NAMESPACE_FULL: &str = "the destination namespace holds as many repositories as it may";
 pub(crate) use selection::{Selected, Standing};
 
 impl Run<'_> {
@@ -209,6 +215,12 @@ impl Run<'_> {
             return Ok(None);
         }
         self.forget_not_provisioned_for(destination, origin, &[NotProvisionedReason::Size])?;
+        // A namespace found full this sweep takes no other create before the next one.
+        if destination.full.load(Ordering::Relaxed) {
+            let reason = NotProvisionedReason::NamespaceFull;
+            self.report_not_provisioned(destination, origin, reason, NAMESPACE_FULL)?;
+            return Ok(None);
+        }
         let visibility = if destination.create_private {
             Visibility::Private
         } else {
@@ -242,6 +254,12 @@ impl Run<'_> {
                     NotProvisionedReason::PathTaken,
                     why,
                 )?;
+                return Ok(None);
+            }
+            Err(Outcome::NamespaceFull) => {
+                destination.full.store(true, Ordering::Relaxed);
+                let reason = NotProvisionedReason::NamespaceFull;
+                self.report_not_provisioned(destination, origin, reason, NAMESPACE_FULL)?;
                 return Ok(None);
             }
             Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),

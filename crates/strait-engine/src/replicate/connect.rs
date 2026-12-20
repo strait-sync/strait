@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use jiff::SignedDuration;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
@@ -140,6 +141,9 @@ pub(crate) struct Destination {
     pub(crate) paths: BTreeMap<String, String>,
     /// Whether a replica is archived as it goes `orphaned` (ENG-63).
     pub(crate) archive_orphaned: bool,
+    /// Whether a create was refused this sweep because its namespace is full: no other is
+    /// tried before the next sweep, which checks again (FJ-42).
+    pub(crate) full: AtomicBool,
     pub(crate) connected: Connected,
 }
 
@@ -192,6 +196,7 @@ impl Run<'_> {
             standings: BTreeMap::new(),
             paths: destination.paths.clone(),
             archive_orphaned: destination.archive_orphaned,
+            full: AtomicBool::new(false),
             connected: self.connect(&destination.credential)?,
         })
     }

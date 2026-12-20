@@ -337,3 +337,68 @@ async fn a_colliding_path_is_recorded_until_a_path_is_named() {
     assert_eq!(not_provisioned(&world, "tools.git"), None);
     assert!(world.destination.get("replicas", "tools").is_some());
 }
+
+/// The creates the destination received, refused ones included.
+fn creates(world: &World) -> usize {
+    world
+        .destination
+        .requests()
+        .iter()
+        .filter(|request| {
+            request.method == http::Method::POST
+                && request.path == "/api/namespaces/replicas/repositories"
+        })
+        .count()
+}
+
+/// FJ-A11 (part), FJ-42, ENG-65: a create refused because the namespace is at its
+/// repository limit is not provisioned as `namespace_full`, action needed, and no other
+/// create is tried there that sweep; each sweep tries again, and one with room provisions
+/// what waited.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_namespace_holds_new_repositories_until_it_has_room() {
+    let world = World::new().await;
+    world.source.repository("acme", "gadgets");
+    world.source.repository("acme", "sprockets");
+    world.destination.set_namespace_repository_limit(Some(1));
+
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.provisioned, report.not_provisioned, report.failures),
+        (1, 2, 0),
+        "{report:?}"
+    );
+    assert_eq!(creates(&world), 2, "the third isn't tried that sweep");
+    let full: Vec<&str> = ["widgets", "gadgets", "sprockets"]
+        .into_iter()
+        .filter(|name| not_provisioned(&world, name) == Some(("namespace_full".into(), T0)))
+        .collect();
+    assert_eq!(full.len(), 2, "{full:?}");
+
+    // Checked again every sweep, the first-seen time kept across the restart.
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.not_provisioned, report.failures),
+        (2, 0),
+        "{report:?}"
+    );
+    assert_eq!(creates(&world), 3);
+    for name in &full {
+        assert_eq!(
+            not_provisioned(&world, name),
+            Some(("namespace_full".into(), T0))
+        );
+    }
+
+    world.destination.set_namespace_repository_limit(Some(3));
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.provisioned, report.not_provisioned, report.failures),
+        (2, 0, 0),
+        "{report:?}"
+    );
+    for name in &full {
+        assert_eq!(not_provisioned(&world, name), None);
+        assert!(world.destination.get("replicas", name).is_some());
+    }
+}

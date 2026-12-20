@@ -25,13 +25,17 @@ pub(crate) enum NotProvisionedReason {
     /// It has no path of its own there: the path derived for it is another source
     /// repository's name, or the destination derives none (ENG-66).
     PathColliding,
+    /// The destination namespace holds as many repositories as it may, such as Codeberg's
+    /// 100: its create was refused so (FJ-42, ADR 0017).
+    NamespaceFull,
 }
 
-const REASONS: [NotProvisionedReason; 4] = [
+const REASONS: [NotProvisionedReason; 5] = [
     NotProvisionedReason::ObjectFormat,
     NotProvisionedReason::Size,
     NotProvisionedReason::PathTaken,
     NotProvisionedReason::PathColliding,
+    NotProvisionedReason::NamespaceFull,
 ];
 
 impl NotProvisionedReason {
@@ -41,6 +45,7 @@ impl NotProvisionedReason {
             NotProvisionedReason::Size => "size",
             NotProvisionedReason::PathTaken => "path_taken",
             NotProvisionedReason::PathColliding => "path_colliding",
+            NotProvisionedReason::NamespaceFull => "namespace_full",
         }
     }
 
@@ -49,11 +54,14 @@ impl NotProvisionedReason {
     }
 
     /// Whether only a person can clear it, by an override or room on the destination: a
-    /// path is action needed, a format or a size a stable degradation (ADR 0016).
+    /// path or a full namespace is action needed, a format or a size a stable degradation
+    /// (ADR 0016, ADR 0017).
     pub(crate) fn action_needed(self) -> bool {
         matches!(
             self,
-            NotProvisionedReason::PathTaken | NotProvisionedReason::PathColliding
+            NotProvisionedReason::PathTaken
+                | NotProvisionedReason::PathColliding
+                | NotProvisionedReason::NamespaceFull
         )
     }
 }
