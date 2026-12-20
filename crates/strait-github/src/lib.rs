@@ -23,6 +23,7 @@ mod outcome;
 mod parse;
 mod probe;
 mod reactions;
+mod repositories;
 mod rest;
 mod sweep;
 
@@ -142,6 +143,9 @@ impl Connector for GitHub {
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
         let (client, endpoints, instance) = (&self.client, &self.endpoints, &self.instance);
         match arguments.origin.kind {
+            ObjectKind::Repository => {
+                repositories::read(client, endpoints, instance, arguments).await
+            }
             ObjectKind::Comment => comments::read(client, endpoints, instance, arguments).await,
             _ => issues::read(client, endpoints, instance, arguments).await,
         }
