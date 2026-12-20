@@ -95,12 +95,12 @@ impl Run<'_> {
     }
 
     /// Brings one repository's replica on one destination up to date: provisions it if it
-    /// has none, at the path an override names or its destination derives, avoiding the
-    /// names of the other repositories of `sweep`; follows a source rename (ENG-62,
+    /// has none, at the path an override names or its destination derives, never the
+    /// name of another repository of `sweep`; follows a source rename (ENG-62,
     /// ENG-66); resumes provisioning (GIT-28 step 1), then pushes the refs that differ,
     /// unless `refs_current` says the sweep saw the source's refs move since they were
-    /// read: what the cache holds may then be what the source rewrote or deleted; then
-    /// writes its description, topics and default branch. Whether the replica's repository
+    /// read: what the cache holds may then be what the source rewrote or deleted; and
+    /// writes its description, topics and default branch, refs pushed or not. Whether the replica's repository
     /// is up to date. Provisioning completes once the issues are written too.
     pub(super) async fn drain_repository(
         &mut self,

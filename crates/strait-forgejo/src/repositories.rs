@@ -347,9 +347,9 @@ const RESERVED_SUFFIXES: [&str; 4] = [".git", ".wiki", ".rss", ".atom"];
 /// (FJ-16): each run of characters other than ASCII letters, digits, `_`, `-` and `.`
 /// becomes one `-`; the `.` of a reserved suffix becomes a `-`; a name over
 /// [`NAME_LIMIT`] is cut to it, and its suffix checked again. A name with nothing left, or
-/// one Forgejo reserves whole (`.`, `..`, `-`), has no path. A derived path that is the
-/// name of a repository in `avoid`, compared without case, is `path_taken`.
-pub(crate) fn derive_path(name: &str, avoid: &[String]) -> Result<String, Outcome> {
+/// one Forgejo reserves whole (`.`, `..`, `-`), has no path. The engine checks that a
+/// derived path takes no other source repository's name (ENG-66).
+pub(crate) fn derive_path(name: &str) -> Result<String, Outcome> {
     let mut derived = String::with_capacity(name.len());
     for c in name.chars() {
         if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
@@ -364,13 +364,6 @@ pub(crate) fn derive_path(name: &str, avoid: &[String]) -> Result<String, Outcom
         return Err(Outcome::Validation {
             field: Some("name".into()),
         });
-    }
-    if derived != name
-        && avoid
-            .iter()
-            .any(|other| other.eq_ignore_ascii_case(&derived))
-    {
-        return Err(Outcome::PathTaken);
     }
     Ok(derived)
 }

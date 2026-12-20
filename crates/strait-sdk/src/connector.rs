@@ -101,10 +101,10 @@ pub trait Connector: Send + Sync {
     }
 
     /// Destination: a replica path for a source repository's name, by a deterministic rule:
-    /// the name itself when the forge takes it, and otherwise a derived one that takes none
-    /// of `avoid`'s names, `path_taken` when the rule can't avoid them, `validation` when no
-    /// path can be hosted (ADR 0009, FJ-16). The engine calls it at provisioning and on a
-    /// source rename only.
+    /// the name itself when the forge takes it, and otherwise a derived one; `validation`
+    /// when no path can be hosted (ADR 0009, ADR 0011, FJ-16). The engine calls it at
+    /// provisioning and on a source rename only, and checks that a derived path takes no
+    /// other source repository's name (ENG-66).
     fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
         let _ = arguments;
         Err(not_in_role("derive_path"))

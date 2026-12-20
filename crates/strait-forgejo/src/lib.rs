@@ -120,7 +120,7 @@ impl Connector for Forgejo {
     /// The path a source repository takes on Forgejo: its name, or one derived by the
     /// pinned rule when Forgejo refuses it (FJ-16).
     fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
-        let name = repositories::derive_path(&arguments.name, &arguments.avoid)?;
+        let name = repositories::derive_path(&arguments.name)?;
         Ok(DerivedPath { name })
     }
 }

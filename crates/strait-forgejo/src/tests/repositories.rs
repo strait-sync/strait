@@ -70,41 +70,28 @@ fn not_found() -> Response<Bytes> {
 fn derive_path_maps_reserved_suffixes_and_refused_characters_by_the_pinned_rule() {
     let replay = Replay::new([]);
     let forgejo = forgejo(&replay);
-    let derive = |name: &str, avoid: &[&str]| {
-        forgejo.derive_path(DerivePath {
-            name: name.into(),
-            avoid: avoid.iter().map(|name| name.to_string()).collect(),
-        })
-    };
+    let derive = |name: &str| forgejo.derive_path(DerivePath { name: name.into() });
     let derived = |name: &str| Ok(DerivedPath { name: name.into() });
     // A name Forgejo takes is kept, a leading dot included.
-    assert_eq!(derive("widgets", &[]), derived("widgets"));
-    assert_eq!(derive(".github", &["github"]), derived(".github"));
+    assert_eq!(derive("widgets"), derived("widgets"));
+    assert_eq!(derive(".github"), derived(".github"));
     // Reserved suffixes, compared without case: their dot becomes a dash.
-    assert_eq!(derive("docs.wiki", &[]), derived("docs-wiki"));
-    assert_eq!(derive("feed.rss", &[]), derived("feed-rss"));
-    assert_eq!(derive("feed.atom", &[]), derived("feed-atom"));
-    assert_eq!(derive("x.git", &[]), derived("x-git"));
-    assert_eq!(derive("Tools.GIT", &[]), derived("Tools-GIT"));
+    assert_eq!(derive("docs.wiki"), derived("docs-wiki"));
+    assert_eq!(derive("feed.rss"), derived("feed-rss"));
+    assert_eq!(derive("feed.atom"), derived("feed-atom"));
+    assert_eq!(derive("x.git"), derived("x-git"));
+    assert_eq!(derive("Tools.GIT"), derived("Tools-GIT"));
     // A run of characters Forgejo refuses becomes one dash.
-    assert_eq!(derive("café  au lait", &[]), derived("caf-au-lait"));
-    // Never onto another source repository's name, compared without case.
-    assert_eq!(
-        derive("x.git", &["widgets", "X-Git"]),
-        Err(Outcome::PathTaken)
-    );
+    assert_eq!(derive("café  au lait"), derived("caf-au-lait"));
     // Over 100 characters, it is cut to 100, and stays clear of a reserved suffix.
     let long = format!("{}.git", "a".repeat(120));
-    assert_eq!(derive(&long, &[]), derived(&"a".repeat(100)));
+    assert_eq!(derive(&long), derived(&"a".repeat(100)));
     let cut = format!("{}.git{}", "a".repeat(96), "b".repeat(10));
-    assert_eq!(
-        derive(&cut, &[]),
-        derived(&format!("{}-git", "a".repeat(96)))
-    );
+    assert_eq!(derive(&cut), derived(&format!("{}-git", "a".repeat(96))));
     // A name with nothing left to keep has no path.
     for name in ["-", "..", "."] {
         assert!(
-            matches!(derive(name, &[]), Err(Outcome::Validation { .. })),
+            matches!(derive(name), Err(Outcome::Validation { .. })),
             "{name}"
         );
     }

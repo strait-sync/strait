@@ -393,7 +393,7 @@ impl Connector for FakeForge {
     /// A name ending in `.git`, which the forge refuses, takes a `-` for that `.`; any
     /// other name the forge takes is kept as it is.
     fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
-        let name = self.derive(&arguments.name, &arguments.avoid)?;
+        let name = self.derive(&arguments.name)?;
         Ok(DerivedPath { name })
     }
 

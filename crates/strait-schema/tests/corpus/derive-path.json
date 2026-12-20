@@ -1,9 +1,8 @@
 {
   "type": "DerivePath",
-  "about": "a source name the destination may refuse, and the source's other names to avoid",
+  "about": "a source name the destination may refuse",
   "value": {
-    "name": "docs.wiki",
-    "avoid": ["docs-wiki-site", "widgets"]
+    "name": "docs.wiki"
   },
   "validator": "accept",
   "serde": "accept"

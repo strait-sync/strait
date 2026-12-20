@@ -362,17 +362,10 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct DerivePath {
-        ///The names of the source's other repositories, selected or not: a path the rule derives never takes one, compared as the destination compares names. A name the destination takes as it is needs no derivation and is answered as it is.
-        #[serde(
-            default,
-            skip_serializing_if = "::std::vec::Vec::is_empty",
-            deserialize_with = "crate::values::null_as_empty"
-        )]
-        pub avoid: ::std::vec::Vec<::std::string::String>,
         ///The source repository's name.
         pub name: ::std::string::String,
     }
-    ///What `derive_path` answers: a name the destination takes, by a deterministic rule the conformance kit pins, which the engine reports degraded when it isn't the source's (FJ-16). When the rule can't avoid a name of `avoid`, the outcome is `path_taken`; when no valid path exists, `validation`.
+    ///What `derive_path` answers: a name the destination takes, by a deterministic rule the conformance kit pins, which the engine reports degraded when it isn't the source's (FJ-16). When no valid path exists, the outcome is `validation`. That a derived path never takes another source repository's name is the engine's to check (ENG-66).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct DerivedPath {

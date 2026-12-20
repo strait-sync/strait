@@ -142,8 +142,8 @@ impl FakeForge {
 
     /// The name the forge takes for a source repository named `name`: the name itself
     /// unless it ends in `.git`, which the forge refuses, in which case that `.` becomes a
-    /// `-`; never one of `avoid`, compared without case (FJ-16).
-    pub(crate) fn derive(&self, name: &str, avoid: &[String]) -> Result<String, Outcome> {
+    /// `-` (FJ-16).
+    pub(crate) fn derive(&self, name: &str) -> Result<String, Outcome> {
         let derived = match name.strip_suffix(".git") {
             Some(stem) => format!("{stem}-git"),
             None => name.to_string(),
@@ -152,13 +152,6 @@ impl FakeForge {
             return Err(Outcome::Validation {
                 field: Some("name".into()),
             });
-        }
-        if derived != name
-            && avoid
-                .iter()
-                .any(|other| other.eq_ignore_ascii_case(&derived))
-        {
-            return Err(Outcome::PathTaken);
         }
         Ok(derived)
     }

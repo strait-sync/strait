@@ -27,8 +27,10 @@ pub(super) struct Chosen {
 
 impl Run<'_> {
     /// The path the replica of `swept` takes on `destination`: the override's, or the one
-    /// its connector derives, avoiding the name of every other repository of `sweep`. An
-    /// outcome when there is none: the repository is then not provisioned, or not renamed.
+    /// its connector derives (ADR 0011's `derive_path(name)`). A derived path that is the
+    /// name of another repository of `sweep`, selected or not, compared without case as the
+    /// forges compare names, is `path_taken` (ENG-66). An outcome when there is none: the
+    /// repository is then not provisioned, or not renamed.
     pub(super) fn choose_path(
         &self,
         destination: &Destination,
@@ -41,20 +43,27 @@ impl Run<'_> {
                 derived: false,
             }));
         }
-        let avoid = sweep
-            .iter()
-            .filter(|other| other.repository.origin != repository.origin)
-            .map(|other| other.repository.name.clone())
-            .collect();
         let derived = destination.connected.connector.derive_path(DerivePath {
             name: repository.name.clone(),
-            avoid,
         });
         match derived {
-            Ok(derived) => Ok(Ok(Chosen {
-                derived: derived.name != repository.name,
+            Ok(derived) if derived.name == repository.name => Ok(Ok(Chosen {
                 name: derived.name,
+                derived: false,
             })),
+            Ok(derived) => {
+                let taken = sweep.iter().any(|other| {
+                    other.repository.origin != repository.origin
+                        && other.repository.name.eq_ignore_ascii_case(&derived.name)
+                });
+                if taken {
+                    return Ok(Err(Outcome::PathTaken));
+                }
+                Ok(Ok(Chosen {
+                    name: derived.name,
+                    derived: true,
+                }))
+            }
             Err(outcome @ (Outcome::PathTaken | Outcome::Validation { .. })) => Ok(Err(outcome)),
             Err(outcome) => Err(outcome_error(ConnectorOperation::DerivePath, outcome)),
         }

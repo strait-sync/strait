@@ -369,16 +369,9 @@ async fn an_archived_repository_takes_nothing_but_its_unarchiving() {
 fn derive_path_takes_a_name_the_forge_takes_and_derives_one_it_refuses() {
     let world = World::new();
     let connector = world.connector(BOT_TOKEN);
-    let derive = |name: &str, avoid: &[&str]| {
-        connector.derive_path(DerivePath {
-            name: name.into(),
-            avoid: avoid.iter().map(|name| name.to_string()).collect(),
-        })
-    };
+    let derive = |name: &str| connector.derive_path(DerivePath { name: name.into() });
     let derived = |name: &str| Ok(DerivedPath { name: name.into() });
-    assert_eq!(derive("widgets", &["x-git"]), derived("widgets"));
-    assert_eq!(derive("x.git", &["widgets"]), derived("x-git"));
-    // Never onto another source repository's name, compared without case.
-    assert_eq!(derive("x.git", &["X-Git"]), Err(Outcome::PathTaken));
-    assert!(matches!(derive("..", &[]), Err(Outcome::Validation { .. })));
+    assert_eq!(derive("widgets"), derived("widgets"));
+    assert_eq!(derive("x.git"), derived("x-git"));
+    assert!(matches!(derive(".."), Err(Outcome::Validation { .. })));
 }
