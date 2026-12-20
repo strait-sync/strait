@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The `strait` binary with the example connector: a fake-forge organization's repositories
-//! and refs replicated to another fake forge with no network (PROTO-34, ticket #10), and
-//! `strait refs purge` on what it kept (ticket #11).
+//! and refs replicated to another fake forge with no network (PROTO-34, ticket #10),
+//! `strait refs purge` on what it kept (ticket #11), and `strait replica keep|delete` on
+//! an orphaned replica (ticket #16).
 
 // The offline GitHub and Forgejo there go unused here.
 #[allow(dead_code)]
@@ -290,6 +291,67 @@ async fn refs_purge_lists_then_deletes_only_with_yes() {
     let kinds: Vec<Kind> = log.iter().map(|logged| logged.entry.kind).collect();
     assert_eq!(kinds, [Kind::Correction, Kind::RefPurge]);
     assert_eq!(log[1].entry.r#ref.as_deref(), Some(kept[0].as_str()));
+}
+
+/// `replica delete` lists the replica it would delete and deletes nothing without `--yes`
+/// and without a terminal, exiting 1; with `--yes` it deletes it. `replica keep` on a
+/// replicating repository is refused, naming why, and exits 3 (CLI-21, CLI-22, CLI-A9).
+#[tokio::test(flavor = "multi_thread")]
+async fn replica_delete_lists_then_deletes_only_with_yes_and_keep_refuses_a_replicating_one() {
+    let deployment = Deployment::new().await;
+    deployment
+        .destination
+        .set_owner("replicas", "strait-bot", true);
+    deployment.run_once().await;
+    deployment.source.delete("acme", "widgets");
+    deployment.run_once().await;
+
+    let output = deployment
+        .strait(&["replica", "keep", "acme/gadgets", "--destination", "home"])
+        .await;
+    assert_eq!(output.status.code(), Some(3), "{}", logs(&output));
+    let refused = String::from_utf8_lossy(&output.stderr);
+    assert!(refused.contains("replicating"), "{refused}");
+
+    let output = deployment
+        .strait(&["replica", "delete", "acme/widgets", "--destination", "home"])
+        .await;
+    assert_eq!(output.status.code(), Some(1), "{}", logs(&output));
+    let listed = String::from_utf8_lossy(&output.stdout);
+    assert!(listed.contains("replicas/widgets"), "{listed}");
+    assert!(listed.contains("orphaned"), "{listed}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("pass --yes"),
+        "{}",
+        logs(&output)
+    );
+    assert!(
+        deployment.destination.get("replicas", "widgets").is_some(),
+        "nothing deleted"
+    );
+
+    let output = deployment
+        .strait(&[
+            "replica",
+            "delete",
+            "acme/widgets",
+            "--destination",
+            "main.home",
+            "--yes",
+        ])
+        .await;
+    assert!(output.status.success(), "{}", logs(&output));
+    assert!(deployment.destination.get("replicas", "widgets").is_none());
+    assert!(deployment.destination.get("replicas", "gadgets").is_some());
+    let output = deployment
+        .strait(&["replica", "delete", "acme/widgets", "--destination", "home"])
+        .await;
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "forgotten: {}",
+        logs(&output)
+    );
 }
 
 /// A name two repositories share is refused with both listed, `id:<n>` reaches each, and a

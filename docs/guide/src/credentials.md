@@ -49,7 +49,7 @@ The permissions are the same: *Contents*, *Issues* and *Metadata*, read-only. It
 
 ## A Forgejo organization
 
-An **access token of the dedicated Forgejo user** that is Owner of the destination organization, as in [the quick start](quick-start/organization.md#1-prepare-forgejo). An account that isn't Owner but belongs to a team allowed to create repositories also works, since Forgejo makes it Admin of each repository it creates. The guide leads with Owner all the same: in an organization with no human members it gives nobody any access, and it is the only setup in which a replica can be deleted through Strait, once that command lands.
+An **access token of the dedicated Forgejo user** that is Owner of the destination organization, as in [the quick start](quick-start/organization.md#1-prepare-forgejo). An account that isn't Owner but belongs to a team allowed to create repositories also works, since Forgejo makes it Admin of each repository it creates. The guide leads with Owner all the same: in an organization with no human members it gives nobody any access, and it is the only setup in which [`strait replica delete`](running.md#deciding-on-a-replica) can delete a replica.
 
 1. Signed in as that user, open *Settings → Applications*, under *Manage access tokens*.
 2. **Token name:** such as `strait`.
@@ -59,7 +59,7 @@ An **access token of the dedicated Forgejo user** that is Owner of the destinati
    | Category | Access | What Strait does with it |
    | --- | --- | --- |
    | organization | Read and write | Create repositories in the organization |
-   | repository | Read and write | Push branches and tags; set each replica's settings |
+   | repository | Read and write | Push branches and tags; set each replica's settings; delete a replica with `strait replica delete` |
    | issue | Read and write | Issues, comments, labels, milestones; lock issues |
    | user | Read | Read the token's own account |
 

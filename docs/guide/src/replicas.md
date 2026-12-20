@@ -65,11 +65,31 @@ A replica takes its source repository's visibility, as far as its destination's 
 
 ## Leaving the selection
 
-A destination copies the repositories its [selection](configuration.md#selection) takes. When a repository leaves it, because the repository changed or the rules did, its replica is **stopped**: Strait no longer reads that repository's source for this destination, and keeps the replica and what it knows about it as they are. The one thing it still writes to a stopped replica is a narrowing: a source that goes private is made private on its replica first, as above, stopped or not, even when going private is what took it out of the selection. You then decide whether to keep the replica or delete it. Strait deletes nothing.
+A destination copies the repositories its [selection](configuration.md#selection) takes. When a repository leaves it, because the repository changed or the rules did, its replica is **stopped**: Strait no longer reads that repository's source for this destination, and keeps the replica and what it knows about it as they are. The one thing it still writes to a stopped replica is a narrowing: a source that goes private is made private on its replica first, as above, stopped or not, even when going private is what took it out of the selection. A replica made private on its way out waits for you to keep it or delete it, with `strait replica keep` or `strait replica delete` ([Running Strait](running.md#deciding-on-a-replica)). Strait deletes nothing by itself.
 
 When the repository matches the selection again, its replica resumes: Strait sets its settings again, reads what the source did meanwhile and copies it. Removing a destination or a whole sync from the file stops its replicas the same way, and putting it back resumes them ([Stopping a sync](stopping.md)).
 
 With [`auto_join`](configuration.md#destinations) off, a repository that appears in the source after the destination's first cycle isn't copied, even when the selection matches it: the end of each run counts it as `waiting`, until you turn `auto_join` on.
+
+## When the source repository goes
+
+A repository deleted on GitHub, or transferred to another owner, no longer shows in the source's sweep. Strait then reads it where it was: a transferred repository answers at its new owner, through GitHub's redirect, and a deleted one answers "not found" while the organization or account still reads. Either makes its replicas **orphaned** on that cycle, and the end of the run counts them as `orphaned`. When Strait can read neither the repository nor its owner, it leaves the replicas as they are and checks again on the next cycle. GitHub answers alike for a repository it deleted and one your credential can no longer see, so a private repository your credential lost access to reads as deleted.
+
+An orphaned replica is kept as it is: Strait writes nothing more to it, except
+
+- **signposting**: after a transfer, its website field points to the repository's new address. After a deletion it keeps the old address, which no longer leads anywhere;
+- **an archive**, with [`archive_orphaned`](configuration.md#destinations) on: the replica is archived on the cycle it goes orphaned.
+
+**The same repository coming back within 90 days recovers its replica by itself.** GitHub restores a deleted repository within 90 days with its id, and a repository transferred back keeps its id too: Strait recognises it by that id, under whatever name it comes back, and the end of the run counts it as `recovered`. Its signposting points to the source again, an archived replica is unarchived, and Strait copies what changed meanwhile from where it stopped reading.
+
+A new repository created under the old name has another id: it is a new repository, provisioned like any other, and the old replica stays orphaned. Until you decide on the old one, the new one would take its path on Forgejo, so it isn't provisioned; and both answer to the name, so a command that names it lists both, and `id:<n>` names each.
+
+**After 90 days**, Strait makes the orphaned replica private and records the visibility its source last had, so you can restore it by hand. The end of the run counts it as `narrowed`; when Forgejo refuses, the run counts a failure, and Strait tries again on each cycle. A repository that comes back after 90 days no longer recovers its replica. The replica waits for you to decide, with one of two commands ([Running Strait](running.md#deciding-on-a-replica)):
+
+- `strait replica keep` keeps it as it is: it is stopped, and Strait doesn't make it public again;
+- `strait replica delete` deletes it on Forgejo, with everything it holds, and forgets what Strait knew about it.
+
+Both also work before the 90 days are up. **Keeping the replica of a deleted repository is your choice and your responsibility.** It keeps text people wrote on GitHub, and deleted there, readable to whoever can read the replica: making it private narrows who that is, and deletes nothing.
 
 ## On Codeberg
 

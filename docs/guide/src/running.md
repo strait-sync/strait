@@ -167,9 +167,25 @@ Strait logs to standard error: one line per event, a `cycle done` line at the en
 | --- | --- |
 | `0` | The run went through, or the daemon was stopped by a SIGINT or a SIGTERM. |
 | `1` | Something failed: the configuration, a credential, a forge, or some objects (`N failures during the run`). The log says what. The daemon goes on through a sync's failures, counting them in its `cycle done` line, and exits `1` only when it can't go on, such as when its data directory fails. |
-| `3` | A usage error: an unknown flag or command, or a malformed argument. |
+| `3` | A usage error: an unknown flag or command, a malformed argument, or a command on something it can't act on, such as a repository name two repositories share. |
 
-For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run. A repository that [halts](replicas.md#visibility) doesn't fail the run: alert on a `halted` count above zero in those lines too. The count covers only the repositories that halted in that cycle, so the next line says zero while the replica is still more open than its source: keep the alert until you have made the replica private. The sync log's `halted` entry says which replica it is.
+For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run. A repository that [halts](replicas.md#visibility) doesn't fail the run: alert on a `halted` count above zero in those lines too, and on an `orphaned` one, which waits for your [decision](#deciding-on-a-replica). The count covers only the repositories that halted in that cycle, so the next line says zero while the replica is still more open than its source: keep the alert until you have made the replica private. The sync log's `halted` entry says which replica it is.
+
+## Deciding on a replica
+
+Two kinds of replica wait for you: an [orphaned](replicas.md#when-the-source-repository-goes) one, whose source repository was deleted or transferred out, and one made private as its repository [left the selection](replicas.md#leaving-the-selection). For each, keep it or delete it:
+
+```sh
+strait replica keep acme/api --destination forgejo      # keep it as it is
+strait replica delete acme/api --destination forgejo    # delete it on Forgejo
+```
+
+The repository is its last GitHub full name, or `id:<n>` for its GitHub id, which tells apart a repository and an orphaned one of the same name. The destination is its key under `[syncs.<name>.destinations]`, or `<sync>.<key>` when two syncs have a destination of that key.
+
+- **`keep`** stops the replica and leaves it as it is: Strait writes nothing more to it, and doesn't make it public again. If its repository comes back into the selection, the replica resumes.
+- **`delete`** prints the replica it will delete, with its address and the issues Strait copied there, and asks first; `--yes` skips the question, and without a terminal and without `--yes` it deletes nothing and exits `1`. It deletes the repository on Forgejo, with its issues, comments, branches and tags, and forgets what Strait knew about it: a repository with that id coming back later is a new one. Forgejo lets only an Owner of the organization delete a repository there ([Credentials](credentials.md#a-forgejo-organization)): otherwise Forgejo refuses, the command exits `1`, and Strait keeps the replica and what it knows of it. A replica you kept can still be deleted.
+
+A command on a replica that waits for no decision, such as one Strait is replicating, is refused with what state the replica is in, and exits `3`.
 
 ## Removing a commit from the replicas
 

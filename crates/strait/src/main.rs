@@ -13,6 +13,7 @@ use strait_engine::config::Config;
 use strait_engine::pacing::Pacing;
 use strait_engine::paths::Environment;
 use strait_engine::purge::{self, Place, Selector};
+use strait_engine::replica;
 use strait_engine::{ConfigError, DataDir, Error, Registry};
 
 /// Usage errors exit 3 on every command (CLI-24).
@@ -45,6 +46,36 @@ enum Command {
     Refs {
         #[command(subcommand)]
         command: RefsCommand,
+    },
+    /// A replica that waits for a person's decision: an orphaned one, whose source
+    /// repository was deleted or transferred out, or one its destination can't hold.
+    Replica {
+        #[command(subcommand)]
+        command: ReplicaCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ReplicaCommand {
+    /// Keep the replica as it is: it is stopped, and never made more open again.
+    Keep {
+        /// The repository: its source full name, or id:<n> for its source id.
+        repository: String,
+        /// The destination: its key in the configuration, or <sync>.<key>.
+        #[arg(long, value_name = "DESTINATION")]
+        destination: String,
+    },
+    /// Delete the replica on its destination, with everything it holds, and forget what
+    /// Strait knew about it.
+    Delete {
+        /// The repository: its source full name, or id:<n> for its source id.
+        repository: String,
+        /// The destination: its key in the configuration, or <sync>.<key>.
+        #[arg(long, value_name = "DESTINATION")]
+        destination: String,
+        /// Delete without asking.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -173,6 +204,46 @@ async fn run(cli: Cli) -> Result<(), Error> {
             };
             let (config, data) = open(cli.config, cli.data_dir)?;
             refs_purge(&config, &data, &repository, &selector, yes).await
+        }
+        Command::Replica {
+            command:
+                ReplicaCommand::Keep {
+                    repository,
+                    destination,
+                },
+        } => {
+            let (config, data) = open(cli.config, cli.data_dir)?;
+            let kept = replica::keep(
+                &config,
+                &data,
+                &registry(),
+                &pacing(),
+                &repository,
+                &destination,
+            )
+            .await?;
+            println!(
+                "Kept the replica {} of {} (id:{}) on {}.{}, which was {}: Strait writes \
+                 nothing more to it and never makes it more open.",
+                kept.replica,
+                kept.repository.name,
+                kept.repository.origin.key,
+                kept.sync,
+                kept.destination,
+                kept.state
+            );
+            Ok(())
+        }
+        Command::Replica {
+            command:
+                ReplicaCommand::Delete {
+                    repository,
+                    destination,
+                    yes,
+                },
+        } => {
+            let (config, data) = open(cli.config, cli.data_dir)?;
+            replica_delete(&config, &data, &repository, &destination, yes).await
         }
         Command::Run { once: true } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
@@ -309,7 +380,7 @@ async fn refs_purge(
         println!("  {place}: {} {}", target.name, target.value);
     }
     println!("The replicas keep the objects until their own garbage collection.");
-    if !yes && !confirm()? {
+    if !yes && !confirm("Delete them?")? {
         return Err(Error::NotConfirmed);
     }
     let purged = purge::purge(config, data, &registry, &pacing, &plan).await?;
@@ -326,15 +397,49 @@ async fn refs_purge(
     Ok(())
 }
 
-/// Asks on the terminal; without one, nothing is confirmed.
-fn confirm() -> Result<bool, Error> {
+/// `strait replica delete`: prints the replica it will delete, then deletes it with `--yes`
+/// or an interactive confirmation; without a terminal and without `--yes`, it exits 1
+/// having deleted nothing (CLI-21, CLI-22).
+async fn replica_delete(
+    config: &Config,
+    data: &DataDir,
+    address: &str,
+    destination: &str,
+    yes: bool,
+) -> Result<(), Error> {
+    let registry = registry();
+    let pacing = pacing();
+    let plan = replica::plan_delete(config, data, &registry, &pacing, address, destination).await?;
+    println!(
+        "This deletes the replica of {} (id:{}) on {}.{}, which is {}:",
+        plan.repository.name, plan.repository.origin.key, plan.sync, plan.destination, plan.state
+    );
+    println!("  {} ({})", plan.replica, plan.url);
+    println!(
+        "with its branches, tags and the {} issue(s) Strait copied there, their comments too, \
+         and what Strait knew about it. It can't be undone.",
+        plan.issues
+    );
+    if !yes && !confirm("Delete it?")? {
+        return Err(Error::NotConfirmed);
+    }
+    replica::delete(config, data, &registry, &pacing, &plan).await?;
+    println!(
+        "Deleted {} on {}.{}.",
+        plan.replica, plan.sync, plan.destination
+    );
+    Ok(())
+}
+
+/// Asks `question` on the terminal; without one, nothing is confirmed.
+fn confirm(question: &str) -> Result<bool, Error> {
     use std::io::{BufRead, IsTerminal, Write};
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         eprintln!("strait: no terminal to confirm on: pass --yes to delete");
         return Ok(false);
     }
-    print!("Delete them? [y/N] ");
+    print!("{question} [y/N] ");
     std::io::stdout().flush().map_err(|source| Error::Io {
         context: "asking for a confirmation".into(),
         source,
@@ -404,6 +509,57 @@ mod tests {
                 "strait", "refs", "purge", "acme/api", "--ref", "a", "--commit", "abcdef0",
             ],
             &["strait", "refs", "purge", "--ref", "main"],
+        ] {
+            let error = Cli::try_parse_from(refused).unwrap_err();
+            assert!(error.use_stderr(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn replica_keep_and_delete_name_a_repository_and_a_destination() {
+        let cli = Cli::try_parse_from([
+            "strait",
+            "replica",
+            "keep",
+            "acme/api",
+            "--destination",
+            "forgejo",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Replica {
+                command: ReplicaCommand::Keep { ref repository, ref destination }
+            } if repository == "acme/api" && destination == "forgejo"
+        ));
+        let cli = Cli::try_parse_from([
+            "strait",
+            "replica",
+            "delete",
+            "id:7",
+            "--destination",
+            "acme.forgejo",
+            "--yes",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Replica {
+                command: ReplicaCommand::Delete { yes: true, .. }
+            }
+        ));
+        for refused in [
+            &["strait", "replica", "keep", "acme/api"][..],
+            &["strait", "replica", "delete", "--destination", "forgejo"],
+            &[
+                "strait",
+                "replica",
+                "keep",
+                "acme/api",
+                "--destination",
+                "forgejo",
+                "--yes",
+            ],
         ] {
             let error = Cli::try_parse_from(refused).unwrap_err();
             assert!(error.use_stderr(), "{refused:?}");
