@@ -174,8 +174,9 @@ async fn without_create_private_a_replica_is_created_at_its_final_visibility_sig
     assert_eq!((report.failures, report.widened), (0, 0));
     assert_eq!(replica_visibility(&world), Visibility::Public);
 
-    // Created public: the settings found it so, and its description and topics after.
-    assert_eq!(edits(&seen), [(false, Some(Visibility::Public)); 2]);
+    // Created public: the settings found it so. Its source has no description and no
+    // topics, and the create gave it its default branch: no other edit.
+    assert_eq!(edits(&seen), [(false, Some(Visibility::Public))]);
     // The marker is pushed first, as ever (GIT-20), and carries none of the source's
     // content; the settings, the website among them, land before the refs.
     let requests: Vec<_> = world
@@ -199,7 +200,7 @@ async fn without_create_private_a_replica_is_created_at_its_final_visibility_sig
             _ => "other",
         })
         .collect();
-    assert_eq!(order, ["create", "push", "settings", "push", "settings"]);
+    assert_eq!(order, ["create", "push", "settings", "push"]);
     let website = world
         .destination
         .get("replicas", "widgets")
@@ -472,9 +473,9 @@ async fn a_private_create_made_public_gets_nothing_before_it_is_narrowed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_widening_whose_answer_was_lost_is_narrowed_when_the_source_goes_private() {
     let world = World::with("ceiling = \"public\"").await;
-    // The settings are the first edit, the description and topics the second, the widening
-    // the third: it lands, and its answer is lost.
-    fail_edit(&world, 3, |forge| {
+    // The settings are the first edit, the widening the second: it lands, and its answer
+    // is lost.
+    fail_edit(&world, 2, |forge| {
         forge.update_repository("replicas", "widgets", |replica| {
             replica.visibility = Visibility::Public;
         });

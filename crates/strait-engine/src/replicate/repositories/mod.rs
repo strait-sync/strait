@@ -249,6 +249,9 @@ impl Run<'_> {
             created,
             self.clock.now(),
         )?;
+        let fields = fields::created(repository.default_branch.as_ref());
+        self.store
+            .set_fields(&repository.origin, &destination.id, &fields)?;
         if dropped {
             self.downgrade_widening(destination)?;
             self.report.capped += 1;
@@ -268,7 +271,7 @@ impl Run<'_> {
             rearchive: false,
             archived: false,
             named_for: Some(repository.name.clone()),
-            fields: None,
+            fields: Some(fields),
         };
         // Once, as it is created: no forge takes a fork relation through its API, and a
         // derived path is the one it keeps.

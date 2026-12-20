@@ -9,6 +9,7 @@
 //! altogether, which are then left alone until they change on the source.
 
 use strait_sdk::field_mask::FieldMask;
+use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{Action, Outcome, ReplicaObject, ReplicaRepository, Swept, WriteItem};
 
 use super::copy_of;
@@ -33,20 +34,11 @@ impl Run<'_> {
             .default_branch
             .as_ref()
             .filter(|branch| pushed.contains_key(&format!("refs/heads/{branch}")));
-        let fields = ReplicaRepository {
-            namespace: None,
-            name: replica.key.path.name.clone(),
-            visibility: replica.visibility,
-            archived: None,
-            object_format: None,
-            default_branch: branch.cloned(),
-            description: repository.description.clone(),
-            topics: repository.topics.clone(),
-        };
-        let mut mask = vec!["description".to_string(), "topics".to_string()];
-        if branch.is_some() {
-            mask.push("default_branch".to_string());
-        }
+        let (mut fields, mask) = fields(
+            repository.description.clone(),
+            repository.topics.clone(),
+            branch.cloned(),
+        );
         let fingerprint = FieldMask::new(&mask).fingerprint(&fields);
         if replica.fields.as_deref() == Some(fingerprint.as_str()) {
             return Ok(true);
@@ -54,6 +46,8 @@ impl Run<'_> {
         if !self.ready(destination).await? {
             return Ok(false);
         }
+        fields.name = replica.key.path.name.clone();
+        fields.visibility = replica.visibility;
         let item = WriteItem {
             action: Action::Update,
             replica: Some(replica.key.clone()),
@@ -89,4 +83,36 @@ impl Run<'_> {
             }
         }
     }
+}
+
+/// The fingerprint of the fields a create gives a replica: no description, no topics, and
+/// its source's default branch, which the replica keeps as its default when that branch is
+/// pushed. A replica whose source has none of the first two is written no fields.
+pub(super) fn created(default_branch: Option<&String>) -> String {
+    let (fields, mask) = fields(None, Vec::new(), default_branch.cloned());
+    FieldMask::new(&mask).fingerprint(&fields)
+}
+
+/// The repository fields written to a replica, and their mask: the default branch only
+/// when there is one to make the default.
+fn fields(
+    description: Option<String>,
+    topics: Vec<String>,
+    default_branch: Option<String>,
+) -> (ReplicaRepository, Vec<String>) {
+    let mut mask = vec!["description".to_string(), "topics".to_string()];
+    if default_branch.is_some() {
+        mask.push("default_branch".to_string());
+    }
+    let fields = ReplicaRepository {
+        namespace: None,
+        name: String::new(),
+        visibility: Visibility::Private,
+        archived: None,
+        object_format: None,
+        default_branch,
+        description,
+        topics,
+    };
+    (fields, mask)
 }
