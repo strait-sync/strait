@@ -142,16 +142,47 @@ async fn the_probe_reports_lfs_on_attachments_off_and_what_it_couldnt_read() {
     assert_eq!((probe.lfs, probe.attachments), (None, None));
 }
 
-/// A settings route the instance fails on fails the probe, as any other of its requests.
+/// A settings route the instance fails on, or answers in a way that can't be read, leaves
+/// its limits unknown: they are capabilities, and the probe of the account and the
+/// namespace stands.
 #[tokio::test]
-async fn a_settings_route_that_fails_fails_the_probe() {
-    let replay = Replay::new([
-        respond(StatusCode::OK, user_json(5, "ada")),
-        respond(StatusCode::UNAUTHORIZED, serde_json::json!({})),
-    ]);
-    let outcome = forgejo(&replay)
-        .probe(&namespace(NamespaceKind::User, "ada"))
-        .await
-        .unwrap_err();
-    assert_eq!(outcome, Outcome::NoAccess);
+async fn a_settings_route_that_fails_leaves_its_limits_unknown() {
+    for answers in [
+        [
+            respond(StatusCode::UNAUTHORIZED, serde_json::json!({})),
+            respond(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({})),
+        ],
+        [
+            respond(StatusCode::OK, serde_json::json!(["not", "settings"])),
+            respond(StatusCode::OK, serde_json::json!({ "enabled": "yes" })),
+        ],
+    ] {
+        let (probe, _) = probe_with(answers).await;
+        assert_eq!(probe.account.login, "ada");
+        assert_eq!((probe.lfs, probe.attachments), (None, None));
+    }
+}
+
+/// Forgejo also takes `|` between allowed attachment types, as its upload check does.
+#[tokio::test]
+async fn allowed_attachment_types_split_on_a_bar_too() {
+    let (probe, _) = probe_with(settings(
+        false,
+        serde_json::json!({ "enabled": true, "allowed_types": ".zip|.pdf, image/*", "max_size": 4 }),
+    ))
+    .await;
+    assert_eq!(
+        probe.attachments.unwrap().allowed_types,
+        [".zip", ".pdf", "image/*"]
+    );
+
+    let (probe, _) = probe_with(settings(
+        false,
+        serde_json::json!({ "enabled": true, "allowed_types": "*/*|.zip", "max_size": 4 }),
+    ))
+    .await;
+    assert!(
+        probe.attachments.unwrap().allowed_types.is_empty(),
+        "any type"
+    );
 }

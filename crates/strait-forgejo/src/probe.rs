@@ -56,7 +56,7 @@ pub(crate) async fn probe(
         } else {
             lookup(transport, endpoints, &account, login).await?
         };
-    let (lfs, attachments) = limits(transport, endpoints).await?;
+    let (lfs, attachments) = limits(transport, endpoints).await;
     Ok(Probe {
         account,
         namespace: found,
@@ -143,37 +143,37 @@ async fn is_owner(
     }
 }
 
-/// The instance's limits (FJ-10): whether it takes LFS objects, and its attachment limits.
-/// Both routes answer without a token scope. One the instance doesn't serve leaves its
-/// limits unread.
+/// The instance's limits, from its settings (FJ-10): whether it runs an LFS server, and its
+/// attachment limits. Both routes answer without a token scope. The limits are
+/// capabilities, not the account's or the namespace's standing: a route the instance doesn't answer, fails on, or answers in a way that can't
+/// be read leaves its limits unknown, and the probe stands.
 async fn limits(
     transport: &HttpService,
     endpoints: &Endpoints,
-) -> Result<(Option<bool>, Option<AttachmentLimits>), Outcome> {
+) -> (Option<bool>, Option<AttachmentLimits>) {
     let get = |route| call(transport, endpoints.request(&route, None));
     let lfs = match get(Route::RepositorySettings).await {
-        Ok(body) => decode::<GeneralRepoSettings>(body)?
-            .lfs_disabled
+        Ok(body) => decode::<GeneralRepoSettings>(body)
+            .ok()
+            .and_then(|settings| settings.lfs_disabled)
             .map(|disabled| !disabled),
-        Err(Outcome::NotFound) => None,
-        Err(outcome) => return Err(outcome),
+        Err(_) => None,
     };
     let attachments = match get(Route::AttachmentSettings).await {
-        Ok(body) => attachment_limits(decode(body)?),
-        Err(Outcome::NotFound) => None,
-        Err(outcome) => return Err(outcome),
+        Ok(body) => decode(body).ok().and_then(attachment_limits),
+        Err(_) => None,
     };
-    Ok((lfs, attachments))
+    (lfs, attachments)
 }
 
 /// Forgejo's attachment settings as limits: `max_size` is in megabytes, of 2^20 bytes as
-/// Forgejo counts them, none at `0`; `allowed_types` is one comma-separated list, `*/*`
-/// for any type.
+/// Forgejo counts them, none at `0`; `allowed_types` is one list, its types separated by
+/// `,` or `|` as Forgejo's upload check takes them, `*/*` for any type.
 fn attachment_limits(settings: GeneralAttachmentSettings) -> Option<AttachmentLimits> {
     let allowed_types: Vec<String> = settings
         .allowed_types
         .unwrap_or_default()
-        .split(',')
+        .split([',', '|'])
         .map(str::trim)
         .filter(|kind| !kind.is_empty())
         .map(str::to_string)
