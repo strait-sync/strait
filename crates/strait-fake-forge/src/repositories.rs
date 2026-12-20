@@ -5,11 +5,13 @@
 //! cursor, and created, updated and read as replicas on it as a destination.
 
 use http::Method;
+use std::collections::BTreeSet;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Visibility};
+
 use strait_sdk::protocol::{
     Changed, Cursor, Detection, Known, Namespace, Outcome, ReplicaKey, ReplicaRepository,
-    ReplicaSettings, RepositoryPath, Swept, Written,
+    ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath, Swept, Written,
 };
 
 use crate::{FakeForge, api, cursor};
@@ -58,17 +60,46 @@ impl FakeForge {
         })
     }
 
-    /// Sets the replica's visibility, or whether it is archived, as the mask names them,
-    /// and reads back what the forge kept: a forge forcing private repositories keeps a
-    /// widened one private, and its visibility is reported dropped.
+    /// Sets the replica's fields the mask names, and reads back what the forge kept: a
+    /// forge forcing private repositories keeps a widened one private, and its visibility
+    /// is reported dropped; a topic the forge refuses is left out, and `topics` reported
+    /// degraded. A rename finds the replica by its key, wherever its path is now, so a
+    /// replayed one finds it renamed already; the key written carries its path after the
+    /// write.
     pub(crate) async fn update_repository(
         &self,
         replica: ReplicaKey,
         repository: ReplicaRepository,
         mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
-        let url = self.api(["repositories", &replica.path.owner, &replica.path.name]);
+        let path = if mask.has("name") {
+            let url = self.api(["repository-ids", &replica.key]);
+            let current: api::Repository = self.get(url).await?;
+            RepositoryPath {
+                owner: current.owner,
+                name: current.name,
+            }
+        } else {
+            replica.path.clone()
+        };
+        let url = self.api(["repositories", &path.owner, &path.name]);
+        let topics: Vec<String> = repository
+            .topics
+            .iter()
+            .filter(|topic| api::valid_topic(topic))
+            .cloned()
+            .collect();
         let edit = api::EditRepository {
+            name: mask.has("name").then(|| repository.name.clone()),
+            description: mask
+                .has("description")
+                .then(|| repository.description.clone().unwrap_or_default()),
+            topics: mask.has("topics").then(|| topics.clone()),
+            default_branch: if mask.has("default_branch") {
+                repository.default_branch.clone()
+            } else {
+                None
+            },
             private: mask
                 .has("visibility")
                 .then_some(repository.visibility != Visibility::Public),
@@ -80,19 +111,56 @@ impl FakeForge {
             ..api::EditRepository::default()
         };
         let edited: api::Repository = self.call(Method::PATCH, url, Some(&edit)).await?;
+        if edited.id.to_string() != replica.key {
+            return Err(Outcome::NotFound);
+        }
         let dropped = if mask.has("visibility") && edited.visibility != repository.visibility {
             vec!["visibility".to_string()]
+        } else {
+            Vec::new()
+        };
+        let degraded = if mask.has("topics") && topics != repository.topics {
+            vec!["topics".to_string()]
         } else {
             Vec::new()
         };
         Ok(Written {
             dropped,
             unfinished: None,
-            key: replica,
-            degraded: Vec::new(),
+            key: ReplicaKey {
+                key: replica.key,
+                path: RepositoryPath {
+                    owner: edited.owner,
+                    name: edited.name,
+                },
+            },
+            degraded,
             copy: None,
             fingerprint: None,
         })
+    }
+
+    /// The name the forge takes for a source repository named `name`: the name itself
+    /// unless it ends in `.git`, which the forge refuses, in which case that `.` becomes a
+    /// `-`; never one of `avoid`, compared without case (FJ-16).
+    pub(crate) fn derive(&self, name: &str, avoid: &[String]) -> Result<String, Outcome> {
+        let derived = match name.strip_suffix(".git") {
+            Some(stem) => format!("{stem}-git"),
+            None => name.to_string(),
+        };
+        if !api::valid_name(&derived) {
+            return Err(Outcome::Validation {
+                field: Some("name".into()),
+            });
+        }
+        if derived != name
+            && avoid
+                .iter()
+                .any(|other| other.eq_ignore_ascii_case(&derived))
+        {
+            return Err(Outcome::PathTaken);
+        }
+        Ok(derived)
     }
 
     /// Every feature off, and the source's URL as the website. Setting the same values
@@ -173,10 +241,42 @@ impl FakeForge {
         }
         let mut next = cursor::Marks::from(answered);
         let mut changed = Vec::new();
+        let mut events = Vec::new();
+        let present: BTreeSet<u64> = listed
+            .repositories
+            .iter()
+            .map(|repository| repository.id)
+            .collect();
+        // Without a cursor there is nothing to report an event against.
+        if cursor.is_some() {
+            events.extend(
+                previous
+                    .vanished(&present)
+                    .into_iter()
+                    .map(|id| RepositoryEvent {
+                        repository: id.to_string(),
+                        kind: RepositoryEventKind::Vanished,
+                    }),
+            );
+        }
         let repositories = listed
             .repositories
             .into_iter()
             .map(|repository| {
+                let standing = cursor::Standing::new(
+                    &repository.name,
+                    repository.archived,
+                    repository.visibility,
+                );
+                if cursor.is_some() {
+                    events.extend(previous.events(repository.id, &standing).into_iter().map(
+                        |kind| RepositoryEvent {
+                            repository: repository.id.to_string(),
+                            kind,
+                        },
+                    ));
+                }
+                next.record_standing(repository.id, standing);
                 let pushed_at = repository.pushed_at;
                 let refs_moved = previous.moved(repository.id, pushed_at);
                 let key = repository.id.to_string();
@@ -226,13 +326,13 @@ impl FakeForge {
             namespace_id: listed.namespace.id,
             repositories,
             changed,
-            events: Vec::new(),
+            events,
             cursor: next.encode(),
         })
     }
 
-    /// The replica itself, as the forge stores it: another repository at its path is
-    /// `not_found`.
+    /// The replica itself, as the forge stores it, its fields the engine writes: another
+    /// repository at its path is `not_found`.
     pub(crate) async fn read_replica(
         &self,
         replica: &ReplicaKey,
@@ -250,8 +350,8 @@ impl FakeForge {
             archived: Some(stored.archived),
             object_format: Some(stored.object_format),
             default_branch: stored.default_branch,
-            description: None,
-            topics: Vec::new(),
+            description: stored.description,
+            topics: stored.topics,
         })
     }
 }

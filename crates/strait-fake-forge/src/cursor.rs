@@ -4,12 +4,13 @@
 //! The connector's cursors: positions only, never a name or a text (ST-14). The engine
 //! stores each as an opaque blob and hands it back to the next call.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use strait_sdk::protocol::{Cursor, Outcome};
+use strait_sdk::model::Visibility;
+use strait_sdk::protocol::{Cursor, Outcome, RepositoryEventKind};
 
 const VERSION: u32 = 2;
 
@@ -35,10 +36,33 @@ pub(crate) struct Marks {
     labels: BTreeMap<u64, Collection>,
     #[serde(default)]
     milestones: BTreeMap<u64, Collection>,
+    /// Each repository's standing, which a repository event is reported against. Marks
+    /// written before it was kept report no rename, archiving or visibility change.
+    #[serde(default)]
+    standing: BTreeMap<u64, Standing>,
 }
 
 /// A collection's count and the newest update to one of its items, as `detect` read them.
 pub(crate) type Collection = (u64, Option<Timestamp>);
+
+/// What a repository was when `detect` read it: its name as a fingerprint, never the name,
+/// whether it was archived, and its visibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Standing {
+    name: String,
+    archived: bool,
+    visibility: Visibility,
+}
+
+impl Standing {
+    pub(crate) fn new(name: &str, archived: bool, visibility: Visibility) -> Standing {
+        Standing {
+            name: strait_sdk::fingerprint::of(&name),
+            archived,
+            visibility,
+        }
+    }
+}
 
 impl Default for Marks {
     fn default() -> Self {
@@ -50,6 +74,7 @@ impl Default for Marks {
             issue_counts: BTreeMap::new(),
             labels: BTreeMap::new(),
             milestones: BTreeMap::new(),
+            standing: BTreeMap::new(),
         }
     }
 }
@@ -120,6 +145,44 @@ impl Marks {
     ) {
         self.labels.insert(id, labels);
         self.milestones.insert(id, milestones);
+    }
+
+    /// The events a repository's standing reports against these marks: created when they
+    /// don't know it, renamed, archived, unarchived or visibility changed when its standing
+    /// moved since.
+    pub(crate) fn events(&self, id: u64, now: &Standing) -> Vec<RepositoryEventKind> {
+        if !self.pushed_at.contains_key(&id) {
+            return vec![RepositoryEventKind::Created];
+        }
+        let Some(then) = self.standing.get(&id) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if then.name != now.name {
+            events.push(RepositoryEventKind::Renamed);
+        }
+        match (then.archived, now.archived) {
+            (false, true) => events.push(RepositoryEventKind::Archived),
+            (true, false) => events.push(RepositoryEventKind::Unarchived),
+            _ => {}
+        }
+        if then.visibility != now.visibility {
+            events.push(RepositoryEventKind::VisibilityChanged);
+        }
+        events
+    }
+
+    /// The repositories these marks know that `present` doesn't hold: they vanished.
+    pub(crate) fn vanished(&self, present: &BTreeSet<u64>) -> Vec<u64> {
+        self.pushed_at
+            .keys()
+            .filter(|id| !present.contains(id))
+            .copied()
+            .collect()
+    }
+
+    pub(crate) fn record_standing(&mut self, id: u64, standing: Standing) {
+        self.standing.insert(id, standing);
     }
 
     /// The issue count a complete read explained, if these marks know the repository.

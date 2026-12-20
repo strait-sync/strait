@@ -384,13 +384,7 @@ impl Forge {
 
     /// Whether an API path is under a repository whose access was taken away.
     fn revoked(&self, path: &str) -> bool {
-        let mut segments = path.trim_start_matches('/').split('/');
-        let (Some("api"), Some("repositories"), Some(owner), Some(name)) = (
-            segments.next(),
-            segments.next(),
-            segments.next(),
-            segments.next(),
-        ) else {
+        let Some((owner, name, _)) = under_repository(path) else {
             return false;
         };
         self.state()
@@ -439,6 +433,7 @@ impl Forge {
                 "/api/namespaces/{login}/repositories",
                 get(repositories::repositories).post(repositories::create),
             )
+            .route("/api/repository-ids/{id}", get(repositories::by_id))
             .route(
                 "/api/repositories/{owner}/{name}",
                 get(repositories::get_repository).patch(repositories::edit),
@@ -577,6 +572,21 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
             .expect("an HTTP date is a header value"),
     );
     response
+}
+
+/// The repository an API path is under, `/api/repositories/{owner}/{name}…`, and whether
+/// the path goes further, inside it.
+fn under_repository(path: &str) -> Option<(&str, &str, bool)> {
+    let mut segments = path.trim_start_matches('/').split('/');
+    let (Some("api"), Some("repositories"), Some(owner), Some(name)) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return None;
+    };
+    Some((owner, name, segments.next().is_some()))
 }
 
 /// The account the request's token is, or `401`.

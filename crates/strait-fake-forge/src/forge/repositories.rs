@@ -18,7 +18,9 @@ use crate::api;
 
 impl Forge {
     /// Adds an empty public repository of `owner`, never pushed to, with `main` as its
-    /// default branch, and returns its bare repository's path, which a test may fill.
+    /// default branch, and returns its bare repository's path, which a test may fill. Its
+    /// name may be one the API refuses, such as `docs.git`, standing for a source on a forge
+    /// whose names follow other rules.
     pub fn repository(&self, owner: &str, name: &str) -> PathBuf {
         let create = api::CreateRepository {
             name: name.to_string(),
@@ -35,16 +37,62 @@ impl Forge {
     /// id.
     pub fn rename(&self, owner: &str, name: &str, new_name: &str) {
         let mut state = self.state();
+        self.move_repository(&mut state, owner, name, new_name)
+            .unwrap_or_else(|status| panic!("{owner}/{name} wasn't renamed: {status}"));
+    }
+
+    /// Moves `owner/name` to `owner/new_name`, its bare repository with it, keeping its id:
+    /// `404` for no such repository, `409` when another holds the new name, `422` for a
+    /// name the forge refuses.
+    fn move_repository(
+        &self,
+        state: &mut ForgeState,
+        owner: &str,
+        name: &str,
+        new_name: &str,
+    ) -> Result<(), StatusCode> {
+        if name == new_name {
+            return Ok(());
+        }
+        if !api::valid_name(new_name) {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let new_key = (owner.to_string(), new_name.to_string());
+        if state.repositories.contains_key(&new_key) {
+            return Err(StatusCode::CONFLICT);
+        }
         let mut repository = state
             .repositories
             .remove(&(owner.to_string(), name.to_string()))
-            .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
+            .ok_or(StatusCode::NOT_FOUND)?;
         std::fs::rename(self.path(owner, name), self.path(owner, new_name))
-            .expect("the bare repository moves");
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         repository.name = new_name.to_string();
-        state
-            .repositories
-            .insert((owner.to_string(), new_name.to_string()), repository);
+        state.repositories.insert(new_key, repository);
+        Ok(())
+    }
+
+    /// Makes `branch` the default of `owner/name`'s bare repository: `422` for a branch it
+    /// doesn't hold.
+    fn set_default_branch(&self, owner: &str, name: &str, branch: &str) -> Result<(), StatusCode> {
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .env("GIT_DIR", self.path(owner, name))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+        };
+        let reference = format!("refs/heads/{branch}");
+        let held = git(&["rev-parse", "--verify", "--quiet", &reference])?;
+        if !held.status.success() {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        if !git(&["symbolic-ref", "HEAD", &reference])?.status.success() {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        Ok(())
     }
 
     /// Deletes `owner/name` and its bare repository.
@@ -118,9 +166,6 @@ impl Forge {
         owner: &str,
         create: &api::CreateRepository,
     ) -> Result<api::Repository, StatusCode> {
-        if !valid_name(&create.name) {
-            return Err(StatusCode::UNPROCESSABLE_ENTITY);
-        }
         let key = (owner.to_string(), create.name.clone());
         let now = self.now();
         let mut state = self.state();
@@ -202,18 +247,6 @@ impl ForgeState {
     }
 }
 
-/// A name the forge takes: letters, digits, `.`, `-` and `_`, never `.` or `..` alone, and
-/// not ending in `.git`.
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.ends_with(".git")
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-}
-
 pub(super) async fn repositories(
     State(forge): State<Forge>,
     Segments(login): Segments<String>,
@@ -257,6 +290,9 @@ pub(super) async fn create(
     if namespace.kind == NamespaceKind::User && namespace.id != account.id {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if !api::valid_name(&create.name) {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
     match forge.create(&login, &create) {
         Ok(repository) => (StatusCode::CREATED, Json(repository)).into_response(),
         Err(status) => status.into_response(),
@@ -278,6 +314,28 @@ pub(super) async fn get_repository(
     }
 }
 
+/// The repository with an id, wherever its path is now.
+pub(super) async fn by_id(
+    State(forge): State<Forge>,
+    Segments(id): Segments<u64>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    let state = forge.state();
+    match state
+        .repositories
+        .values()
+        .find(|repository| repository.id == id)
+    {
+        Some(repository) => Json(state.listed(repository)).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Edits a repository: everything the edit names is checked before anything changes, so a
+/// refused edit changes nothing.
 pub(super) async fn edit(
     State(forge): State<Forge>,
     Segments((owner, name)): Segments<(String, String)>,
@@ -289,7 +347,7 @@ pub(super) async fn edit(
     }
     let mut state = forge.state();
     let (force_private, refuse_visibility) = (state.force_private, state.refuse_visibility);
-    let Some(repository) = state.repositories.get_mut(&(owner, name)) else {
+    let Some(repository) = state.repositories.get(&(owner.clone(), name.clone())) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if edit.private.is_some() && refuse_visibility {
@@ -298,9 +356,57 @@ pub(super) async fn edit(
     // An archived repository takes nothing but its unarchiving, as GitLab refuses a
     // visibility change on an archived project.
     let unarchives = edit.archived == Some(false);
-    let changes = edit.features_off.is_some() || edit.website.is_some() || edit.private.is_some();
+    let changes = edit.features_off.is_some()
+        || edit.website.is_some()
+        || edit.private.is_some()
+        || edit.name.is_some()
+        || edit.description.is_some()
+        || edit.topics.is_some()
+        || edit.default_branch.is_some();
     if repository.archived && changes && !unarchives {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    if let Some(new_name) = &edit.name
+        && new_name != &name
+        && (!api::valid_name(new_name)
+            || state
+                .repositories
+                .contains_key(&(owner.clone(), new_name.clone())))
+    {
+        return if api::valid_name(new_name) {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        .into_response();
+    }
+    if let Some(branch) = &edit.default_branch
+        && let Err(status) = forge.set_default_branch(&owner, &name, branch)
+    {
+        return status.into_response();
+    }
+    let name = match &edit.name {
+        Some(new_name) => match forge.move_repository(&mut state, &owner, &name, new_name) {
+            Ok(()) => new_name.clone(),
+            Err(status) => return status.into_response(),
+        },
+        None => name,
+    };
+    let repository = state
+        .repositories
+        .get_mut(&(owner, name))
+        .expect("checked above, and moved under the lock");
+    if let Some(branch) = edit.default_branch {
+        repository.default_branch = Some(branch);
+    }
+    if let Some(description) = edit.description {
+        repository.description = (!description.is_empty()).then_some(description);
+    }
+    if let Some(topics) = edit.topics {
+        repository.topics = topics
+            .into_iter()
+            .filter(|topic| api::valid_topic(topic))
+            .collect();
     }
     if let Some(archived) = edit.archived {
         repository.archived = archived;

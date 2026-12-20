@@ -67,6 +67,7 @@ pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Respons
     if push && namespace.kind == NamespaceKind::User && namespace.id != account.id {
         return StatusCode::FORBIDDEN.into_response();
     }
+
     let query = request.uri().query().unwrap_or_default().to_string();
     let receive = push && path.ends_with("/git-receive-pack");
     let fault = if receive {

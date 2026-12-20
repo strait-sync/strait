@@ -34,10 +34,11 @@ use serde::de::DeserializeOwned;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Account, Action, BucketCost, Compose, Composed, CredentialKind, Cursor, CursorNow, Detection,
-    Estimate, GitRemote, KindFields, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome,
-    Parse, Parsed, Pass, Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering,
-    ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    Account, Action, BucketCost, Compose, Composed, CredentialKind, Cursor, CursorNow, DerivePath,
+    DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed, Manifest,
+    Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbedNamespace,
+    Read, ReadCopy, Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Unreadable,
+    WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -387,6 +388,13 @@ impl Connector for FakeForge {
             url: url_with_segments(&self.url, ["git", &repository.owner, &name]).to_string(),
             presentation: Presentation::Basic("strait".into()),
         })
+    }
+
+    /// A name ending in `.git`, which the forge refuses, takes a `-` for that `.`; any
+    /// other name the forge takes is kept as it is.
+    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+        let name = self.derive(&arguments.name, &arguments.avoid)?;
+        Ok(DerivedPath { name })
     }
 
     /// The fake forge autolinks nothing: every text is closed and has no span.
