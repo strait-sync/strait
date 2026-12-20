@@ -43,7 +43,7 @@ A key names the repository on GitHub by its full name, case ignored, or by `id:`
 
 Strait chooses a path once, when it provisions the replica, and again only when the source is renamed. A later release of Strait that derives paths differently doesn't move your replicas.
 
-**A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
+**A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working until another repository is created at the old path or renamed to it, which ends the redirect. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
 
 Issues and comments copied before a rename still link to the old GitHub URL in their header, until they next change. GitHub redirects it meanwhile ([the limits](limits.md#what-isnt-copied-yet)).
 
