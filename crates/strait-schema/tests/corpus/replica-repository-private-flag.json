@@ -1,0 +1,12 @@
+{
+  "type": "ReplicaRepository",
+  "about": "a replica's visibility is one of the model's values, no longer a private flag",
+  "value": {
+    "namespace": { "kind": "organization", "login": "acme-mirror" },
+    "name": "widgets",
+    "private": true,
+    "object_format": "sha1"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

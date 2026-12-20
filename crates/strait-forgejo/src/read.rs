@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The destination `read`: one copy as Forgejo stores it, for read before write (FJ-35), or
-//! the replica's settings, the access check. Forgejo answers `404` both for a missing object
+//! the replica itself, read before its visibility changes and as the access check. Forgejo
+//! answers `404` both for a missing object
 //! and for a repository the token can no longer see, so a copy's `404` is `not_found` only
 //! once the replica answers (FJ-36). The replica's own `404` is `not_found`: whether it was
 //! deleted or lost, the engine tells by the account's role in the namespace (ENG-32).
 
-use forgejo_api::structs::{Comment, Issue, Label, Milestone, Repository};
-use strait_sdk::model::ObjectKind;
+use forgejo_api::structs::{Comment, Issue, Label, Milestone, ObjectFormatName, Repository};
+use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    CopyKey, Outcome, ReadCopy, ReplicaKey, ReplicaObject, ReplicaSettings,
+    CopyKey, Outcome, ReadCopy, ReplicaKey, ReplicaObject, ReplicaRepository,
 };
 use strait_sdk::transport::HttpService;
 
@@ -32,9 +33,9 @@ pub(crate) async fn copy(
         copy,
     } = arguments;
     let Some(copy) = copy else {
-        return settings(transport, endpoints, &replica)
+        return repository(transport, endpoints, &replica)
             .await
-            .map(ReplicaObject::ReplicaSettings);
+            .map(ReplicaObject::Repository);
     };
     let read = match kind {
         ObjectKind::Issue => issue(transport, endpoints, &replica, &copy).await,
@@ -136,42 +137,48 @@ async fn not_found_or_no_access(
     endpoints: &Endpoints,
     replica: &ReplicaKey,
 ) -> Outcome {
-    match settings(transport, endpoints, replica).await {
+    match repository(transport, endpoints, replica).await {
         Ok(_) => Outcome::NotFound,
         Err(Outcome::NotFound) => Outcome::NoAccess,
         Err(outcome) => outcome,
     }
 }
 
-/// The replica's settings as Forgejo stores them: features off when Actions, packages, the
-/// wiki and pull requests all are, and the website as the signpost (FJ-15). A `404` is
-/// `not_found`, which Forgejo answers for a deleted repository and for one the token lost
-/// alike: the engine tells them apart by the account's role (ENG-32). Another repository
-/// at the replica's path is `not_found` too: replicas are keyed by id, and one is never
-/// taken for another.
-async fn settings(
+/// The replica as Forgejo stores it: its name, its visibility, whether it is archived, its
+/// object format and its default branch (FJ-9, FJ-18). A `404` is `not_found`, which
+/// Forgejo answers for a deleted repository and for one the token lost alike: the engine
+/// tells them apart by the account's role (ENG-32). Another repository at the replica's
+/// path is `not_found` too: replicas are keyed by id, and one is never taken for another.
+pub(crate) async fn repository(
     transport: &HttpService,
     endpoints: &Endpoints,
     replica: &ReplicaKey,
-) -> Result<ReplicaSettings, Outcome> {
+) -> Result<ReplicaRepository, Outcome> {
     let request = endpoints.request(&Route::Repository(&replica.path), None);
-    let stored: Repository = match call(transport, request).await {
-        Ok(body) => decode(body)?,
-        Err(outcome) => return Err(outcome),
-    };
+    let stored: Repository = decode(call(transport, request).await?)?;
     if stored.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
         return Err(Outcome::NotFound);
     }
-    let on = |feature: Option<bool>| feature.unwrap_or(true);
-    Ok(ReplicaSettings {
-        features_off: ![
-            stored.has_actions,
-            stored.has_packages,
-            stored.has_wiki,
-            stored.has_pull_requests,
-        ]
-        .into_iter()
-        .any(on),
-        signpost: stored.website.filter(|website| !website.is_empty()),
+    stored_repository(stored)
+}
+
+/// A repository as Forgejo answered it, as the protocol reads a replica. Its visibility and
+/// its archived flag must be stated: neither is ever guessed.
+pub(crate) fn stored_repository(stored: Repository) -> Result<ReplicaRepository, Outcome> {
+    let private = stored.private.ok_or_else(|| missing("private"))?;
+    Ok(ReplicaRepository {
+        namespace: None,
+        name: stored.name.ok_or_else(|| missing("name"))?,
+        visibility: if private {
+            Visibility::Private
+        } else {
+            Visibility::Public
+        },
+        archived: Some(stored.archived.ok_or_else(|| missing("archived"))?),
+        object_format: stored.object_format_name.map(|format| match format {
+            ObjectFormatName::Sha1 => ObjectFormat::Sha1,
+            ObjectFormatName::Sha256 => ObjectFormat::Sha256,
+        }),
+        default_branch: stored.default_branch.filter(|branch| !branch.is_empty()),
     })
 }

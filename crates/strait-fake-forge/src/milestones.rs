@@ -124,6 +124,7 @@ impl FakeForge {
         let url = self.milestones_url(&replica.path, Some(milestone_id));
         let written = stored_milestone(self.get(url).await?);
         Ok(Written {
+            dropped: Vec::new(),
             unfinished: None,
             key: replica,
             degraded: mask.differing(sent, &written),

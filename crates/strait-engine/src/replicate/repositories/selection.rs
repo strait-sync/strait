@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Where each repository a sweep found stands with each destination (ENG-58, ENG-59).
+//!
+//! A destination's rules are evaluated on every sweep. A repository they select is
+//! replicated, unless it is new since the destination's first sweep and `auto_join` is
+//! off: it then waits, reported. A stopped replica whose repository matches again resumes,
+//! provisioned again from what it holds.
+//! A sync reads only the repositories one of its destinations selects; one it didn't read
+//! for a while is read again from where its own cursors stand once it does, which catches
+//! up on what the source did meanwhile.
+
+use std::collections::BTreeSet;
+
+use jiff::Timestamp;
+use strait_sdk::protocol::Swept;
+
+use crate::Error;
+use crate::replicate::{Destination, Run};
+use crate::store::{Authority, RepositoryStore, SelectionStore};
+
+/// Where a repository stands with one destination this cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// The destination's rules select it: it is replicated.
+    Selected,
+    /// Selected, but new since the destination's first sweep, under `auto_join = false`:
+    /// it waits, reported (ENG-58).
+    Waiting,
+    /// The rules leave it out: a replica it has is narrowed if need be, then stopped
+    /// (ENG-59).
+    NotSelected,
+}
+
+/// What a sweep's selection leaves for the source's reads.
+#[derive(Debug, Default)]
+pub(crate) struct Selected {
+    /// The repositories some destination selects: the only ones read.
+    pub(crate) read: BTreeSet<String>,
+    /// Those whose reads catch up: the sync didn't read them for a while, so what the
+    /// source did meanwhile is read again, from each one's own cursors, until those reads
+    /// landed.
+    pub(crate) catch_up: BTreeSet<String>,
+}
+
+impl Run<'_> {
+    /// Evaluates each destination's selection over a sweep's repositories at `now`: records
+    /// where each stands, resumes a stopped replica whose repository matches again, and
+    /// says which repositories the source is read for.
+    pub(crate) fn select(
+        &mut self,
+        sync: &str,
+        destinations: &mut [Destination],
+        repositories: &[Swept],
+        now: Timestamp,
+    ) -> Result<Selected, Error> {
+        let mut selected = Selected::default();
+        for destination in destinations.iter_mut() {
+            self.store.record_joined(&destination.id, now)?;
+            let joined = self.store.joined(&destination.id)?.unwrap_or(now);
+            destination.standings.clear();
+            for swept in repositories {
+                let repository = &swept.repository;
+                let origin = &repository.origin;
+                let replica = self.store.replica(origin, &destination.id)?;
+                let standing = if !destination.selection.selects(repository) {
+                    Standing::NotSelected
+                } else if replica.is_none()
+                    && !destination.auto_join
+                    && self
+                        .store
+                        .detected_at(origin)?
+                        .is_some_and(|detected| detected > joined)
+                {
+                    Standing::Waiting
+                } else {
+                    Standing::Selected
+                };
+                match standing {
+                    Standing::NotSelected if replica.is_none() => self.report.not_selected += 1,
+                    Standing::NotSelected => {}
+                    Standing::Waiting => {
+                        self.report.waiting += 1;
+                        tracing::info!(
+                            repository = %origin.key,
+                            destination = %destination.id.destination,
+                            "a new repository waits: auto_join is off"
+                        );
+                    }
+                    Standing::Selected => {
+                        selected.read.insert(origin.key.clone());
+                        // A resumed replica is provisioned again, from what it holds: its
+                        // marker stays, its settings are written again, which corrects their
+                        // drift, and a provisioning it stopped in the middle of finishes
+                        // (ENG-59, GIT-28).
+                        if replica.is_some_and(|replica| replica.authority == Authority::Stopped) {
+                            self.store.set_authority(
+                                origin,
+                                &destination.id,
+                                Authority::Provisioning,
+                                now,
+                            )?;
+                            self.report.resumed += 1;
+                            tracing::info!(
+                                repository = %origin.key,
+                                destination = %destination.id.destination,
+                                "resumed: the repository matches the selection again"
+                            );
+                        }
+                        let held = self.visibility_now(destination, repository)?;
+                        if held.capped {
+                            self.report.capped += 1;
+                            tracing::debug!(
+                                repository = %origin.key,
+                                destination = %destination.id.destination,
+                                visibility = %held.visibility,
+                                source = %repository.visibility,
+                                "capped: the replica stays below its source's visibility"
+                            );
+                        }
+                    }
+                }
+                destination.standings.insert(origin.key.clone(), standing);
+            }
+        }
+        for swept in repositories {
+            let origin = &swept.repository.origin;
+            if selected.read.contains(&origin.key) {
+                // Forgotten only once the catch-up's reads landed: a restart before then
+                // reads them again (ENG-59).
+                if self.store.is_unread(sync, origin)? {
+                    selected.catch_up.insert(origin.key.clone());
+                }
+            } else {
+                self.store.set_unread(sync, origin, now)?;
+            }
+        }
+        Ok(selected)
+    }
+}

@@ -23,7 +23,7 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::protocol::Presentation;
-use strait_sdk::transport::{Bucket, HttpService, Meter, TransportError};
+use strait_sdk::transport::{Bucket, Held, HttpService, Meter, TransportError};
 use tower::Service;
 use tower::util::BoxCloneSyncService;
 use url::Url;
@@ -134,6 +134,7 @@ impl Transport {
                 bucket.0
             )));
         }
+        let held = request.extensions().get::<Held>().cloned();
         let (mut parts, body) = request.into_parts();
         let url = Url::parse(&parts.uri.to_string())
             .map_err(|_| TransportError::Invalid("the request's URI isn't absolute".into()))?;
@@ -155,8 +156,13 @@ impl Transport {
         let request = reqwest::Request::try_from(Request::from_parts(parts, body))
             .map_err(|_| TransportError::Invalid("the request can't be built".into()))?;
 
-        // Held until the response is read: a serial bucket has one request in flight.
+        // Held until the response is read: a serial bucket has one request in flight. How
+        // long the request waited for it is the connector's to know (GH-11).
+        let waiting = tokio::time::Instant::now();
         let ticket = self.paced.ticket(&origin, bucket.0).await;
+        if let Some(held) = held {
+            held.record(waiting.elapsed());
+        }
         let charge = ticket.charge();
         let response = match self.client.execute(request).await {
             Ok(response) => response,

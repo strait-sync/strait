@@ -165,6 +165,13 @@ pub struct Repository {
     /// Every feature but the code switched off.
     pub features_off: bool,
     pub website: Option<String>,
+    /// The id of the repository it was forked from, for a fork.
+    #[serde(default)]
+    pub fork_of: Option<u64>,
+    #[serde(default)]
+    pub template: bool,
+    #[serde(default)]
+    pub topics: Vec<String>,
     /// How many issues it holds, and when the newest update to one was: what a source's
     /// detection compares.
     #[serde(default)]
@@ -198,13 +205,18 @@ pub struct CreateRepository {
     pub default_branch: Option<String>,
 }
 
-/// The settings to change; a field left out is left alone.
+/// The settings to change; a field left out is left alone. An archived repository takes
+/// nothing but its `archived`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditRepository {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features_off: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 
 /// An account, as an issue credits it.

@@ -174,6 +174,7 @@ async fn reread(
     let request = endpoints.request(&Route::Milestone(&replica.path, id), None);
     let (copy, written) = stored_milestone(decode(call(transport, request).await?)?)?;
     Ok(Written {
+        dropped: Vec::new(),
         unfinished: None,
         key: replica,
         degraded: mask.differing(sent, &written),

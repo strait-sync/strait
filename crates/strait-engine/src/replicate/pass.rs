@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A cycle of the syncs, in three phases: each sync's namespaces probed and its source
-//! swept, then each one's source backlog worked, then each one's destinations drained.
-//! Every sync's reads come before any write, so that one sync's writes never hold another
-//! sync's reads (ENG-7).
+//! A cycle of the syncs, in four phases: each sync's namespaces probed, its source swept and
+//! its selections evaluated, then each one's narrowings written, then each one's source
+//! backlog worked, then each one's destinations drained. Narrowing comes before everything
+//! else, and every sync's reads before any other write, so that one sync's writes never
+//! hold another sync's reads (ENG-7).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,9 +18,12 @@ use super::backlog::{Listing, Pending, Reads, Until, Work, spent_since};
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
+use super::repositories::Standing;
 use super::{Connected, Destination, Run, outcome_error};
 use crate::schedule::{Costs, PassKind, Slot};
-use crate::store::{Authority, NamespaceOf, ObjectStore, RepositoryStore, ScheduleStore};
+use crate::store::{
+    Authority, NamespaceOf, ObjectStore, RepositoryStore, ScheduleStore, SelectionStore,
+};
 use crate::{ConfiguredNamespace, ConnectorOperation, Error, NamespaceError};
 
 /// What a sync's sweep leaves for its reads and its drain.
@@ -36,6 +40,8 @@ pub(crate) struct Sweep {
     /// back for the sweeps to come (ENG-9).
     keep: Costs,
     reads: Reads,
+    /// The repositories whose reads catch up this cycle (ENG-59).
+    catch_up: BTreeSet<String>,
 }
 
 impl Run<'_> {
@@ -67,6 +73,21 @@ impl Run<'_> {
             match self.sweep(key, pending, &mut listed).await {
                 Ok(sweep) => sweeps.push(sweep),
                 Err(error) => self.failed(key, &error),
+            }
+            self.record_pacing()?;
+        }
+
+        // Narrowing comes first of all the work: within the cycle that detected it, before
+        // any read and any other write (ENG-7, ENG-61).
+        for sweep in &sweeps {
+            if self.stop.is_stopped() {
+                break;
+            }
+            let narrowed = self
+                .narrow(&sweep.destinations, &sweep.detection.repositories)
+                .await;
+            if let Err(error) = narrowed {
+                self.failed(&sweep.key, &error);
             }
             self.record_pacing()?;
         }
@@ -193,6 +214,7 @@ impl Run<'_> {
             destination.size_limit = declared.size;
             destination.title_limit = declared.title;
             destination.degraded = declared.degraded.clone();
+            destination.visibilities = declared.visibilities.clone();
             destinations.push(destination);
         }
 
@@ -263,11 +285,13 @@ impl Run<'_> {
         self.record_repositories(&detection.repositories)?;
         let swept_at = self.clock.now();
         self.store.record_sweep(key, swept_at)?;
+        // Each destination's rules, evaluated on every sweep (ENG-58).
+        let selected = self.select(key, &mut destinations, &detection.repositories, swept_at)?;
 
         // Queue what the sweep found and what fell due, then work the backlog: the
         // source's refs, the objects detection reported changed, for exactly the pairs it
         // reported (ENG-16), and the cadences' work.
-        self.queue(&source, scope, pending, &detection, swept_at)?;
+        self.queue(&source, scope, pending, &detection, &selected, swept_at)?;
         pending.detected(swept_at, detection.cursor.clone());
         let reads = Reads {
             issues: IssuesRead::new(
@@ -286,6 +310,7 @@ impl Run<'_> {
             listing: collections_due.then_some(Listing { due, started }),
             keep,
             reads,
+            catch_up: selected.catch_up,
         })
     }
 
@@ -313,6 +338,17 @@ impl Run<'_> {
         let spent = self
             .work(source, &repositories, pending, reads, keep, until)
             .await?;
+        // A catch-up whose reads all landed is done; one with reads left keeps them in the
+        // backlog, and a restart queues it again (ENG-59).
+        for key in &sweep.catch_up {
+            if !pending.waits_for(key)
+                && let Some(swept) = repositories.get(key.as_str())
+            {
+                self.store
+                    .clear_unread(&sweep.key, &swept.repository.origin)?;
+                pending.catching_up.remove(key);
+            }
+        }
 
         // The state's detection cursor advances to the newest one whose changes were all
         // read (ENG-19). A collection listing falls due an interval on once the reads it
@@ -368,10 +404,14 @@ impl Run<'_> {
         // the state, and the next cycle's drain starts where this one stopped.
         let (mut labels, mut milestones, issues) = (reads.labels, reads.milestones, reads.issues);
         let refs_waiting = pending.refs_waiting();
+        // Only the repositories a destination selects are drained to it (ENG-58).
         let pairs: Vec<(&Destination, &Swept)> = destinations
             .iter()
             .flat_map(|destination| {
-                let repositories = detection.repositories.iter();
+                let repositories = detection.repositories.iter().filter(|swept| {
+                    destination.standings.get(&swept.repository.origin.key)
+                        == Some(&Standing::Selected)
+                });
                 repositories.map(move |swept| (destination, swept))
             })
             .collect();
@@ -400,6 +440,23 @@ impl Run<'_> {
                         "the replica's access wasn't checked: {error}"
                     );
                     self.report.failures += 1;
+                    continue;
+                }
+            }
+            // A replica looser than its source gets nothing before its narrowing lands, which
+            // the next cycle writes again (ENG-61).
+            match self.narrowing_waits(destination, swept) {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::warn!(
+                        repository = %swept.repository.origin.key,
+                        destination = %destination.id.destination,
+                        "nothing is written to the replica before its narrowing lands"
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    self.failed(&destination.id.sync, &error);
                     continue;
                 }
             }
@@ -446,6 +503,16 @@ impl Run<'_> {
                 .drain_comments(&source, destination, swept, &issues)
                 .await;
             done &= self.drained("comments", destination, swept, drained);
+            // A replica is widened last, once everything else landed, its source's reads
+            // included; its provisioning ends with that widening (GIT-28).
+            if done {
+                if pending.waits_for(&swept.repository.origin.key) {
+                    done &= self.widened(destination, swept)?;
+                } else {
+                    let widened = self.widen(destination, swept).await;
+                    done &= self.drained("visibility", destination, swept, widened);
+                }
+            }
             if done {
                 self.provisioned(destination, swept)?;
             }

@@ -46,6 +46,7 @@ impl Run<'_> {
                     .map(|readable| (readable.kind, &readable.fields)),
             ),
             degraded: kind_fields(probe.degraded.iter().map(|of| (of.kind, &of.fields))),
+            visibilities: probe.visibilities.clone(),
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store
@@ -104,6 +105,9 @@ pub(crate) struct Declared {
     /// On a destination, the fields of each kind it holds degraded whatever their value
     /// (ADR 0014).
     pub(super) degraded: BTreeSet<(ObjectKind, String)>,
+    /// On a destination, the visibilities a replica can take there, narrowest first
+    /// (ENG-60).
+    pub(super) visibilities: Vec<strait_sdk::model::Visibility>,
 }
 
 impl Declared {
@@ -138,6 +142,7 @@ mod tests {
             namespace_owner: None,
             repository_size_limit: None,
             title_limit: None,
+            visibilities: Vec::new(),
             readable: Vec::new(),
             degraded: Vec::new(),
         }

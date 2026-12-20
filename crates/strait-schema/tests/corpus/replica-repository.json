@@ -4,7 +4,7 @@
   "value": {
     "namespace": { "kind": "organization", "login": "acme-mirror" },
     "name": "widgets",
-    "private": true,
+    "visibility": "private",
     "object_format": "sha1",
     "default_branch": "main"
   },

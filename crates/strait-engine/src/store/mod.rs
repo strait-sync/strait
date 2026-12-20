@@ -5,20 +5,26 @@
 //! that it can change without a protocol version (ST-1). It holds ids, keys, ref names
 //! and commit ids, and no one's text.
 
+mod capabilities;
 mod config;
 mod objects;
 mod pacing;
 mod repositories;
 mod schedule;
+mod selection;
 mod sqlite;
 
 use std::collections::BTreeMap;
 
+pub(crate) use capabilities::CapabilityStore;
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
 pub(crate) use pacing::PacingStore;
-pub(crate) use repositories::{Authority, Intent, Lookup, Replica, RepositoryStore, SourceRefs};
+pub(crate) use repositories::{
+    Authority, Intent, Lookup, Replica, RepositoryStore, SourceRefs, StopReason,
+};
 pub(crate) use schedule::ScheduleStore;
+pub(crate) use selection::SelectionStore;
 pub(crate) use sqlite::Sqlite;
 
 pub(crate) type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -35,8 +41,23 @@ pub(crate) struct DestinationId {
 
 /// The whole sync state: every table group.
 pub(crate) trait Store:
-    ConfigStore + RepositoryStore + ObjectStore + PacingStore + ScheduleStore
+    ConfigStore
+    + RepositoryStore
+    + ObjectStore
+    + PacingStore
+    + ScheduleStore
+    + SelectionStore
+    + CapabilityStore
 {
 }
 
-impl<T: ConfigStore + RepositoryStore + ObjectStore + PacingStore + ScheduleStore> Store for T {}
+impl<T> Store for T where
+    T: ConfigStore
+        + RepositoryStore
+        + ObjectStore
+        + PacingStore
+        + ScheduleStore
+        + SelectionStore
+        + CapabilityStore
+{
+}

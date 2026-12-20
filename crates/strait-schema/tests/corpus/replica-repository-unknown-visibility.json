@@ -1,0 +1,10 @@
+{
+  "type": "ReplicaRepository",
+  "about": "a visibility the model doesn't know is refused: visibility is fail-closed",
+  "value": {
+    "name": "widgets",
+    "visibility": "unlisted"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

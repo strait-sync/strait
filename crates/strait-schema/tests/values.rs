@@ -50,7 +50,7 @@ fn a_null_an_absent_field_and_an_empty_list_read_the_same() {
     let item = json!({
         "action": "create",
         "object": { "tag": "repository", "data": {
-            "namespace": { "kind": "organization", "login": "acme-mirror" }, "name": "widgets", "private": true, "object_format": "sha1"
+            "namespace": { "kind": "organization", "login": "acme-mirror" }, "name": "widgets", "visibility": "private", "object_format": "sha1"
         } }
     });
     let mut with_null = item.clone();

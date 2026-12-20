@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use forgejo_api::structs::{CreateRepoOption, EditRepoOption, ObjectFormatName};
 use http::{Request, Response, StatusCode};
-use strait_sdk::model::ObjectFormat;
+use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     Account, Action, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace, ReplicaKey,
     ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Side, Unreadable, WriteItem,
@@ -75,6 +75,7 @@ fn repository_json(id: i64, owner: &str, name: &str) -> serde_json::Value {
         "full_name": format!("{owner}/{name}"),
         "owner": { "id": 7, "login": owner },
         "private": true,
+        "archived": false,
         "empty": true,
         "object_format_name": "sha1",
         "has_actions": false,
@@ -101,13 +102,14 @@ fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
-            namespace: Namespace {
+            namespace: Some(Namespace {
                 kind,
                 login: login.into(),
-            },
+            }),
             name: name.into(),
-            private: true,
-            object_format: ObjectFormat::Sha1,
+            visibility: Visibility::Private,
+            archived: None,
+            object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
         }),
         mask: Vec::new(),
@@ -584,6 +586,11 @@ async fn a_personal_destination_needs_no_organization_scope() {
         .unwrap();
     assert_eq!(probe.namespace_owner, Some(true));
     assert_eq!(probe.namespace.unwrap().kind, NamespaceKind::User);
+    // Private, then public: the narrowest first (FJ-9).
+    assert_eq!(
+        probe.visibilities,
+        [Visibility::Private, Visibility::Public]
+    );
     let paths: Vec<_> = replay
         .requests
         .lock()
@@ -720,3 +727,4 @@ mod issues;
 mod labels;
 mod milestones;
 mod read;
+mod visibility;

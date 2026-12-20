@@ -126,7 +126,7 @@ impl Run<'_> {
         }
     }
 
-    /// Reads a replica itself, as its settings: whether it can be read (ENG-32). One Strait
+    /// Reads a replica itself, as its repository: whether it can be read (ENG-32). One Strait
     /// can't read is `disconnected`. One its forge says isn't there is `missing` where the
     /// account owns the namespace, which can't lose access to a repository there; elsewhere
     /// a forge answers alike for a repository deleted and one the account lost, and the

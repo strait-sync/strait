@@ -2,7 +2,7 @@
 
 To stop a sync, remove it from the configuration file, or remove one destination from it. From the next run on, Strait no longer reads that source or writes those replicas. The replicas stay as they are: Strait deletes nothing, and their issues stay locked and their website field keeps pointing at GitHub.
 
-Strait keeps what it knew about a removed sync in its data directory, and doesn't act on it.
+Strait keeps what it knew about a removed sync in its data directory, and doesn't act on it: its replicas are `stopped`. Put the sync or the destination back in the file, and each stopped replica whose repository the selection still takes resumes, with what the source did meanwhile ([Leaving the selection](replicas.md#leaving-the-selection)). A replica that was `halted` or `missing` when you removed it stays so: a person resolves it.
 
 Then:
 

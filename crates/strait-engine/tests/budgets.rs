@@ -42,7 +42,7 @@ fn busiest(times: &[Timestamp], period: SignedDuration) -> usize {
         .unwrap_or(0)
 }
 
-/// The state's rows of a table, as text, in order.
+/// The state's rows of a table, as text, in order; a `NULL` as an empty string.
 fn rows(world: &World, query: &str) -> Vec<Vec<String>> {
     let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
     let mut statement = state.prepare(query).unwrap();
@@ -50,8 +50,17 @@ fn rows(world: &World, query: &str) -> Vec<Vec<String>> {
     statement
         .query_map([], |row| {
             (0..columns)
-                .map(|column| row.get::<_, String>(column))
-                .collect::<Result<Vec<_>, _>>()
+                .map(|column| {
+                    let value = row.get::<_, rusqlite::types::Value>(column)?;
+                    Ok(match value {
+                        rusqlite::types::Value::Null => String::new(),
+                        rusqlite::types::Value::Integer(value) => value.to_string(),
+                        rusqlite::types::Value::Real(value) => value.to_string(),
+                        rusqlite::types::Value::Text(value) => value,
+                        rusqlite::types::Value::Blob(value) => format!("{value:?}"),
+                    })
+                })
+                .collect::<Result<Vec<_>, rusqlite::Error>>()
         })
         .unwrap()
         .collect::<Result<_, _>>()

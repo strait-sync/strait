@@ -73,6 +73,7 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
         namespace,
         // A source writes nothing: no role is read.
         namespace_owner: None,
+        visibilities: Vec::new(),
         repository_size_limit: None,
         title_limit: None,
         readable: vec![

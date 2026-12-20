@@ -43,7 +43,9 @@ use crate::pacing::transport;
 use crate::registry::Registry;
 use crate::schedule::{Ledger, PassCost};
 use crate::stop::Stop;
-use crate::store::{ConfigKeys, ConfigStore, DestinationId, PacingStore, Sqlite, Store};
+use crate::store::{
+    ConfigKeys, ConfigStore, DestinationId, PacingStore, RepositoryStore, Sqlite, Store,
+};
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::{ConnectorError, ConnectorOperation, DataDir, Error};
 
@@ -95,6 +97,24 @@ pub struct Report {
     pub labels_updated: usize,
     pub milestones_created: usize,
     pub milestones_updated: usize,
+    /// Repositories a destination's rules leave out, with no replica there, and new ones
+    /// waiting under `auto_join = false`, counted per destination (ENG-58).
+    pub not_selected: usize,
+    pub waiting: usize,
+    /// Replicas their destination's ceiling or forge holds below their source's visibility
+    /// this cycle (ENG-60).
+    pub capped: usize,
+    /// Replicas narrowed because their source narrowed, and widened to their final
+    /// visibility (ENG-61, GIT-28).
+    pub narrowed: usize,
+    pub widened: usize,
+    /// Replicas whose repository left the selection, `stopped`, and that resumed when it
+    /// matched again (ENG-59).
+    pub stopped: usize,
+    pub resumed: usize,
+    /// Repositories halted because a narrowing failed, each logged: an action-needed
+    /// condition for a person to resolve (ENG-61, ADR 0016).
+    pub halted: usize,
     /// Repositories or syncs that failed, each logged.
     pub failures: usize,
     /// Each pass, with what it was estimated to cost and what it cost (ENG-6).
@@ -174,8 +194,9 @@ pub(crate) struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    /// Checks Git, and opens the state, recording the configuration keys it knows, and the
-    /// sync log. The runs of failures the state records are taken up.
+    /// Checks Git, and opens the state, recording the configuration keys it knows and
+    /// stopping the replicas of a removed destination, and the sync log. The runs of
+    /// failures the state records are taken up.
     pub(crate) async fn open(
         config: &'a Config,
         data: &DataDir,
@@ -185,7 +206,21 @@ impl<'a> Run<'a> {
         let git = Git::new();
         git.check_version().await?;
         let mut store = Sqlite::open(&data.state_file())?;
-        store.record_config_keys(&config_keys(config))?;
+        let keys = config_keys(config);
+        store.record_config_keys(&keys)?;
+        // A destination or a sync removed from the file stops its replicas (ENG-59).
+        let configured: Vec<DestinationId> = keys
+            .destinations
+            .iter()
+            .map(|(id, ..)| id.clone())
+            .collect();
+        let stopped = store.stop_removed(&configured, pacing.clock().now())?;
+        if stopped > 0 {
+            tracing::info!(
+                replicas = stopped,
+                "stopped: their destination or sync was removed from the configuration"
+            );
+        }
         pacing.backoff().restore(store.failure_starts()?);
         pacing.budgets().restore(store.budgets()?);
         // Opened, or created again if it was lost: losing it never stops sync (ST-30).

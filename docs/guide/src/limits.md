@@ -22,9 +22,9 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 ## What isn't chosen yet
 
-- **Every repository the source owns is copied,** forks and archived repositories included. Choosing repositories comes later.
-- **Every replica is private.** A public replica, and a visibility ceiling to allow it, come later. Codeberg, whose rules are about public projects, isn't a destination for the preview.
 - **Nothing checks a replica's settings after it is created:** someone with Admin on it can turn its Actions back on.
+- **A halted repository stays halted** until a command to resume it comes ([#50](https://github.com/strait-sync/strait/issues/50)). See [Visibility](replicas.md#visibility).
+- **A repository waiting under `auto_join = false`** can't be let in on its own: turning `auto_join` on lets in every one that waits.
 
 ## What doesn't exist yet
 

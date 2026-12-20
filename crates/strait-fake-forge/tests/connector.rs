@@ -204,6 +204,45 @@ async fn detect_reads_the_repositories_a_namespace_owns_and_which_refs_moved() {
 }
 
 #[tokio::test]
+async fn a_source_repository_says_what_it_was_forked_from_whether_a_template_and_its_topics() {
+    let world = World::new();
+    world.forge.repository("acme", "upstream");
+    let upstream = world.forge.get("acme", "upstream").unwrap().id;
+    world.forge.update_repository("acme", "widgets", |widgets| {
+        widgets.fork_of = Some(upstream);
+        widgets.template = true;
+        widgets.topics = vec!["rust".into(), "sync".into()];
+    });
+    let connector = world.connector(ADA_TOKEN);
+    let detection = connector
+        .detect(&organization("acme"), None, &Known::default())
+        .await
+        .unwrap();
+    let widgets = detection
+        .repositories
+        .iter()
+        .find(|swept| swept.repository.name == "widgets")
+        .unwrap();
+    assert_eq!(
+        widgets.repository.fork_of,
+        Some(Origin {
+            instance: "fake".into(),
+            key: upstream.to_string(),
+            kind: ObjectKind::Repository,
+        })
+    );
+    assert!(widgets.repository.template);
+    assert_eq!(widgets.repository.topics, ["rust", "sync"]);
+    let upstream = detection
+        .repositories
+        .iter()
+        .find(|swept| swept.repository.name == "upstream")
+        .unwrap();
+    assert_eq!(upstream.repository.fork_of, None);
+    assert!(!upstream.repository.template);
+}
+
+#[tokio::test]
 async fn a_cursor_holds_no_name_and_one_it_cant_read_is_unusable() {
     let world = World::new();
     let connector = world.connector(ADA_TOKEN);
@@ -242,10 +281,11 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
-            namespace,
+            namespace: Some(namespace),
             name: name.into(),
-            private: true,
-            object_format: format,
+            visibility: Visibility::Private,
+            archived: None,
+            object_format: Some(format),
             default_branch: Some("main".into()),
         }),
         mask: Vec::new(),
@@ -312,6 +352,177 @@ async fn a_path_taken_and_a_personal_namespace_of_another_account_are_refused() 
     );
     assert!(results[2].is_ok(), "{:?}", results[2]);
     assert!(world.forge.get("ada", "widgets").is_none());
+}
+
+fn replica_of(world: &World, owner: &str, name: &str) -> ReplicaKey {
+    ReplicaKey {
+        key: world.forge.get(owner, name).unwrap().id.to_string(),
+        path: RepositoryPath {
+            owner: owner.into(),
+            name: name.into(),
+        },
+    }
+}
+
+/// An update of a replica's fields `mask` names, to `visibility` and `archived`.
+fn update(
+    replica: &ReplicaKey,
+    visibility: Visibility,
+    archived: Option<bool>,
+    mask: &[&str],
+) -> WriteItem {
+    WriteItem {
+        action: Action::Update,
+        replica: Some(replica.clone()),
+        copy: None,
+        parent: None,
+        object: ReplicaObject::Repository(ReplicaRepository {
+            namespace: None,
+            name: replica.path.name.clone(),
+            visibility,
+            archived,
+            object_format: None,
+            default_branch: None,
+        }),
+        mask: mask.iter().map(|field| field.to_string()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn a_replicas_visibility_and_archived_flag_change_as_the_mask_names_them() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let widgets = replica_of(&world, "acme", "widgets");
+    assert_eq!(
+        world.forge.get("acme", "widgets").unwrap().visibility,
+        Visibility::Public
+    );
+
+    let written = connector
+        .write(vec![update(
+            &widgets,
+            Visibility::Private,
+            None,
+            &["visibility"],
+        )])
+        .await;
+    let written = written.into_iter().next().unwrap().unwrap();
+    assert_eq!(written.key, widgets);
+    assert!(written.dropped.is_empty());
+    assert_eq!(
+        world.forge.get("acme", "widgets").unwrap().visibility,
+        Visibility::Private
+    );
+
+    // A field the mask doesn't name is left alone.
+    connector
+        .write(vec![update(
+            &widgets,
+            Visibility::Public,
+            Some(true),
+            &["archived"],
+        )])
+        .await
+        .remove(0)
+        .unwrap();
+    let stored = world.forge.get("acme", "widgets").unwrap();
+    assert!(stored.archived);
+    assert_eq!(stored.visibility, Visibility::Private);
+
+    // An archived repository takes nothing but its unarchiving.
+    let refused = connector
+        .write(vec![update(
+            &widgets,
+            Visibility::Public,
+            None,
+            &["visibility"],
+        )])
+        .await;
+    assert!(
+        matches!(refused[0], Err(Outcome::Validation { .. })),
+        "{refused:?}"
+    );
+    let results = connector
+        .write(vec![
+            update(&widgets, Visibility::Public, Some(false), &["archived"]),
+            update(&widgets, Visibility::Public, None, &["visibility"]),
+        ])
+        .await;
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    let stored = world.forge.get("acme", "widgets").unwrap();
+    assert!(!stored.archived);
+    assert_eq!(stored.visibility, Visibility::Public);
+}
+
+#[tokio::test]
+async fn a_forge_forcing_private_repositories_keeps_a_replica_private_and_says_so() {
+    let world = World::new();
+    world.forge.organization("replicas");
+    world.forge.force_private(true);
+    let connector = world.connector(BOT_TOKEN);
+    let mut public = create(organization("replicas"), "widgets", ObjectFormat::Sha1);
+    if let ReplicaObject::Repository(repository) = &mut public.object {
+        repository.visibility = Visibility::Public;
+    }
+    let written = connector.write(vec![public]).await.remove(0).unwrap();
+    assert_eq!(written.dropped, ["visibility"]);
+    assert_eq!(
+        world.forge.get("replicas", "widgets").unwrap().visibility,
+        Visibility::Private
+    );
+
+    let widgets = replica_of(&world, "replicas", "widgets");
+    let widened = connector
+        .write(vec![update(
+            &widgets,
+            Visibility::Public,
+            None,
+            &["visibility"],
+        )])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(widened.dropped, ["visibility"]);
+    assert_eq!(
+        world.forge.get("replicas", "widgets").unwrap().visibility,
+        Visibility::Private
+    );
+    // A private one was kept as asked.
+    let narrowed = connector
+        .write(vec![update(
+            &widgets,
+            Visibility::Private,
+            None,
+            &["visibility"],
+        )])
+        .await
+        .remove(0)
+        .unwrap();
+    assert!(narrowed.dropped.is_empty());
+}
+
+#[tokio::test]
+async fn a_forge_refusing_visibility_changes_refuses_a_narrowing() {
+    let world = World::new();
+    world.forge.refuse_visibility_changes(true);
+    let connector = world.connector(BOT_TOKEN);
+    let widgets = replica_of(&world, "acme", "widgets");
+    let refused = connector
+        .write(vec![update(
+            &widgets,
+            Visibility::Private,
+            None,
+            &["visibility"],
+        )])
+        .await;
+    assert!(
+        matches!(refused[0], Err(Outcome::Refused { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        world.forge.get("acme", "widgets").unwrap().visibility,
+        Visibility::Public
+    );
 }
 
 #[tokio::test]
@@ -1136,13 +1347,18 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             body: "a comment".into()
         }))
     );
+    // With no copy, the replica itself: its visibility, and whether it is archived.
     assert_eq!(
         connector
             .read_copy(read(ObjectKind::Repository, None))
             .await,
-        Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
-            features_off: false,
-            signpost: None,
+        Ok(ReplicaObject::Repository(ReplicaRepository {
+            namespace: None,
+            name: "widgets".into(),
+            visibility: Visibility::Public,
+            archived: Some(false),
+            object_format: Some(ObjectFormat::Sha1),
+            default_branch: Some("main".into()),
         }))
     );
 

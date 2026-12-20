@@ -5,7 +5,7 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 10] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
+pub(super) const MIGRATIONS: [&str; 11] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 
 pub(super) const V1: &str = "
 CREATE TABLE config_instances (
@@ -253,6 +253,42 @@ CREATE TABLE schedule (
 CREATE TABLE sweeps (
     sync TEXT PRIMARY KEY,
     completed TEXT NOT NULL
+);
+";
+
+/// Version 11: each replica's visibility as Strait last gave it, private for every replica
+/// before it since none was widened (ENG-60), with a widening whose outcome isn't known
+/// and an archive a narrowing has yet to restore (ENG-61); why a replica is `stopped`, and
+/// the sync-log entry that `halted` it (ST-12); when each destination first swept, which `auto_join`
+/// measures a new repository from; the repositories no destination of a sync selects, which
+/// it doesn't read (ENG-58); and capability rows (ST-16).
+pub(super) const V11: &str = "
+ALTER TABLE authority ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';
+ALTER TABLE authority ADD COLUMN reason TEXT;
+ALTER TABLE authority ADD COLUMN halted_by INTEGER;
+ALTER TABLE authority ADD COLUMN rearchive INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE authority ADD COLUMN widening TEXT;
+CREATE TABLE joined (
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (sync, destination)
+);
+CREATE TABLE unread (
+    sync TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (sync, instance, repository)
+);
+CREATE TABLE capabilities (
+    scope TEXT NOT NULL,
+    capability TEXT NOT NULL,
+    value TEXT NOT NULL,
+    source TEXT NOT NULL,
+    since TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (scope, capability)
 );
 ";
 

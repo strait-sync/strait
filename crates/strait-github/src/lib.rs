@@ -101,7 +101,14 @@ impl Connector for GitHub {
         known: &Known,
     ) -> Result<Detection, Outcome> {
         let previous = cursor::GitHubCursor::decode(cursor)?;
-        let swept = sweep::sweep(&self.client, &self.endpoints, &self.instance, namespace).await?;
+        let swept = sweep::sweep(
+            &self.client,
+            &self.endpoints,
+            &self.instance,
+            namespace,
+            previous.page(),
+        )
+        .await?;
         let beyond = known.collections_due.unwrap_or(false);
         // The collection listing adds to the sweep and never holds it back: one that fails
         // leaves each repository's label marks where they were, for the next cycle to

@@ -64,6 +64,7 @@ impl FakeForge {
                 .await
         };
         Ok(finished.await.unwrap_or_else(|outcome| Written {
+            dropped: Vec::new(),
             key: replica,
             copy: Some(CopyKey {
                 key: created.id.to_string(),
@@ -304,6 +305,7 @@ impl FakeForge {
         let written = stored_issue(stored);
         let degraded = mask.differing(sent, &written);
         Ok(Written {
+            dropped: Vec::new(),
             unfinished: None,
             key: replica,
             degraded,

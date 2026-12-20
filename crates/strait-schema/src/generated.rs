@@ -1216,6 +1216,13 @@ pub mod types {
         ///On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub title_limit: ::std::option::Option<::std::num::NonZeroU64>,
+        ///On a destination, the visibilities a replica can take there, narrowest first: Forgejo's `private` and `public` (FJ-9). The engine lowers a replica's visibility to the destination's ceiling in this order, and keeps every replica of a destination that reports none `private` (ENG-60, ADR 0011).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub visibilities: ::std::vec::Vec<Visibility>,
     }
     ///A namespace as its forge answers for it: its kind, current login, numeric id and, on GitHub, node id (ST-20, GH-9, FJ-6).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1252,7 +1259,7 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository: ::std::option::Option<Origin>,
     }
-    ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its settings: the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).
+    ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its repository with its visibility and whether it is archived: read before a narrowing or a widening (ENG-61), and the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReadCopy {
@@ -1406,17 +1413,24 @@ pub mod types {
             Self::Milestone(value)
         }
     }
-    ///A replica repository, as Strait creates it (FJ-14, GIT-25).
+    ///A replica repository: as Strait creates it (FJ-14, GIT-25); as an update, which sets the fields its mask names, `visibility` or `archived`, and leaves the rest alone (ENG-60, ENG-61); and as a destination `read` with no copy answers it.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReplicaRepository {
+        ///Whether the replica is archived. An update whose mask names it archives or unarchives the replica, and does nothing else: the engine unarchives an archived replica before any other write to it (ENG-25, ENG-61, FJ-18). A create makes the replica unarchived.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub archived: ::std::option::Option<bool>,
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub default_branch: ::std::option::Option<::std::string::String>,
         pub name: ::std::string::String,
-        ///The destination namespace.
-        pub namespace: Namespace,
-        pub object_format: ObjectFormat,
-        pub private: bool,
+        ///The destination namespace, which a create needs.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub namespace: ::std::option::Option<Namespace>,
+        ///The object format, which a create needs (GIT-25).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub object_format: ::std::option::Option<ObjectFormat>,
+        ///One of the visibilities the destination's probe orders: what a create makes the replica, an update sets it to, or a read found (ENG-60, GIT-30).
+        pub visibility: Visibility,
     }
     ///Replica administration, computed by the engine from policy (ENG-67). The connector picks the calls that reach it.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1941,7 +1955,7 @@ pub mod types {
         ///The copy an update of an object inside the replica writes to.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub copy: ::std::option::Option<CopyKey>,
-        ///For an object inside the replica, its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. The engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). A repository and its settings set every field they carry.
+        ///Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, its `visibility` or its `archived` flag; a repository's create and its settings set every field they carry.
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -1970,6 +1984,13 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub degraded: ::std::vec::Vec<::std::string::String>,
+        ///The item's fields the destination dropped or changed whatever their value, such as the `visibility` of a replica an instance forcing private repositories keeps private, whether it refused the widening or answered it as done (FJ-18): the engine downgrades each one's capability for its scope, recorded once, never per object (ADR 0014, PROTO-29).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub dropped: ::std::vec::Vec<::std::string::String>,
         ///For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub fingerprint: ::std::option::Option<::std::string::String>,
@@ -2034,7 +2055,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 8,
+        minor: 9,
         patch: 0,
     };
     pub use super::types::{

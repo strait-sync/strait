@@ -9,4 +9,4 @@ The two mix: a GitHub user to a Forgejo organization, or a GitHub organization t
 
 Both start from an installed `strait` ([Installation](../installation.md)) and run it by hand. [Running Strait](../running.md) takes it from there.
 
-In the preview, Strait copies **every repository the source namespace owns**, forks and archived repositories included, and creates each replica **private**, under the same name. Choosing which repositories sync comes later. Try it first on a namespace whose repositories you are happy to copy whole.
+By default, Strait copies **every repository the source namespace owns but its forks**, archived and private ones included, and creates each replica **private**, under the same name. A destination's [selection](../configuration.md#selection) chooses other repositories, and its [ceiling](../replicas.md#visibility) lets public ones stay public. Try it first on a namespace whose repositories you are happy to copy whole.

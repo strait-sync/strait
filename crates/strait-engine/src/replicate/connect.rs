@@ -4,17 +4,18 @@
 //! The connectors a run starts, one per credential, with the pacing of their requests, and
 //! the destinations of a sync.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use jiff::SignedDuration;
-use strait_sdk::model::ObjectKind;
+use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::protocol::{Namespace, Outcome, RepositoryPath, Side};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
+use super::repositories::Standing;
 use super::{Run, outcome_error};
-use crate::config::{Protections, origins_error};
+use crate::config::{Protections, Selection, origins_error};
 use crate::git::GitAuth;
 use crate::pacing::Paced;
 use crate::pacing::backoff::Failure;
@@ -118,6 +119,18 @@ pub(crate) struct Destination {
     /// The fields of each kind it holds degraded whatever their value, as its probe
     /// declared them, each recorded once per capability scope (ADR 0014).
     pub(crate) degraded: BTreeSet<(ObjectKind, String)>,
+    /// The repositories it selects (ENG-58), and whether a new one joins unasked.
+    pub(crate) selection: Selection,
+    pub(crate) auto_join: bool,
+    /// The loosest visibility its replicas take (ENG-60).
+    pub(crate) ceiling: Visibility,
+    /// Whether a replica is created private and widened last (GIT-30).
+    pub(crate) create_private: bool,
+    /// The visibilities a replica can take there, narrowest first, as its probe read them
+    /// (ENG-60).
+    pub(crate) visibilities: Vec<Visibility>,
+    /// Where each repository of this cycle's sweep stands with it, by its key.
+    pub(crate) standings: BTreeMap<String, Standing>,
     pub(crate) connected: Connected,
 }
 
@@ -136,6 +149,11 @@ impl Run<'_> {
     /// The destination `name` of the sync `key`, connected and not probed.
     pub(crate) fn destination(&self, key: &str, name: &str) -> Result<Destination, Error> {
         let destination = &self.config.syncs[key].destinations[name];
+        let codeberg = self
+            .config
+            .instance_of(&destination.credential)
+            .1
+            .is_codeberg();
         Ok(Destination {
             id: DestinationId {
                 sync: key.to_string(),
@@ -149,6 +167,12 @@ impl Run<'_> {
             size_limit: None,
             title_limit: None,
             degraded: BTreeSet::new(),
+            selection: destination.selection(codeberg),
+            auto_join: destination.auto_join,
+            ceiling: destination.ceiling(),
+            create_private: destination.create_private(codeberg),
+            visibilities: Vec::new(),
+            standings: BTreeMap::new(),
             connected: self.connect(&destination.credential)?,
         })
     }

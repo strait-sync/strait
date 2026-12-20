@@ -1,0 +1,11 @@
+{
+  "type": "ReplicaRepository",
+  "about": "an update of a replica that sets its visibility and its archived flag, as its mask names them, with no namespace or object format",
+  "value": {
+    "name": "widgets",
+    "visibility": "private",
+    "archived": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

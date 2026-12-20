@@ -1,0 +1,13 @@
+{
+  "type": "Probe",
+  "about": "a probe whose visibilities are null, read as none",
+  "value": {
+    "account": {
+      "id": 7,
+      "login": "strait-bot"
+    },
+    "visibilities": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

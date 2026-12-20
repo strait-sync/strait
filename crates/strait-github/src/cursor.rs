@@ -11,7 +11,7 @@ use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Changed, Cursor, Detection, Known, Outcome, Swept};
 
 use crate::collections::Collections;
-use crate::sweep::{Newest, Swept as SweptNamespace};
+use crate::sweep::{Newest, PageSize, Swept as SweptNamespace};
 
 const VERSION: u32 = 1;
 
@@ -29,6 +29,10 @@ pub(crate) struct GitHubCursor {
     /// for the window start (GH-15).
     #[serde(default)]
     beyond_start: Option<Timestamp>,
+    /// The sweep page size the last sweep left, which the next one starts at (GH-11). A
+    /// cursor from before it was kept has none: the next sweep starts at 25.
+    #[serde(default)]
+    page: Option<u32>,
     /// Per repository `databaseId`, the marks the sweep compares against.
     repositories: BTreeMap<String, Marks>,
 }
@@ -88,6 +92,11 @@ impl GitHubCursor {
         }
     }
 
+    /// The page size the next sweep starts at (GH-11).
+    pub(crate) fn page(&self) -> PageSize {
+        self.page.map(PageSize::new).unwrap_or_default()
+    }
+
     fn encode(&self) -> Cursor {
         Cursor(serde_json::to_string(self).expect("a cursor always serializes"))
     }
@@ -118,6 +127,7 @@ impl GitHubCursor {
             } else {
                 self.beyond_start
             },
+            page: Some(swept.page.get()),
             repositories: BTreeMap::new(),
         };
         let mut changed = Vec::new();
