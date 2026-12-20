@@ -336,3 +336,67 @@ async fn a_write_inside_an_archived_repository_is_refused() {
         "{results:?}"
     );
 }
+
+/// The deletion `strait replica delete` asks for (CLI-22).
+fn delete() -> WriteItem {
+    WriteItem {
+        action: Action::Delete,
+        mask: Vec::new(),
+        ..update(named("widgets"), &[])
+    }
+}
+
+fn no_content() -> Response<Bytes> {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .body(Bytes::new())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_replica_is_deleted_by_its_id_at_its_path_now() {
+    let replay = Replay::new([
+        respond(StatusCode::OK, repository_json(17, "replicas", "gears")),
+        no_content(),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![delete()])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(written.key.key, "17");
+    assert_eq!(written.key.path.name, "gears", "where it was deleted");
+    assert_eq!(
+        requests(&replay),
+        [
+            ("GET".into(), "/api/v1/repositories/17".into()),
+            ("DELETE".into(), "/api/v1/repos/replicas/gears".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_delete_forgejo_refuses_is_refused_and_a_gone_replica_not_found() {
+    let replay = Replay::new([
+        located(),
+        respond(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({ "message": "only owners can delete" }),
+        ),
+        not_found(),
+    ]);
+    let results = forgejo(&replay).write(vec![delete(), delete()]).await;
+    assert!(
+        matches!(results[0], Err(Outcome::Refused { .. })),
+        "{results:?}"
+    );
+    assert_eq!(results[1], Err(Outcome::NotFound));
+    assert_eq!(
+        requests(&replay)
+            .iter()
+            .filter(|(method, _)| method == "DELETE")
+            .count(),
+        1,
+        "nothing is deleted at a path the replica isn't at"
+    );
+}

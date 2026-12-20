@@ -33,6 +33,9 @@ pub(crate) async fn item(
         (Action::Update, ReplicaObject::Repository(repository), Some(replica)) => {
             repositories::update(transport, endpoints, replica, repository, &item.mask).await
         }
+        (Action::Delete, ReplicaObject::Repository(_), Some(replica)) => {
+            repositories::delete(transport, endpoints, replica).await
+        }
         (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
             repositories::write_settings(transport, endpoints, &replica.path, settings).await?;
             Ok(Written {

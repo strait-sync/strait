@@ -313,6 +313,27 @@ async fn locate(
     })
 }
 
+/// Deletes the replica, found by its id at its path now (CLI-22): one gone already is
+/// `not_found`, and a path it isn't at is never deleted. Forgejo lets only an Owner of
+/// the organization delete a repository there, and answers anyone else `403`, `refused`.
+pub(crate) async fn delete(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: ReplicaKey,
+) -> Result<Written, Outcome> {
+    let key = locate(transport, endpoints, replica).await?;
+    let request = endpoints.request(&Route::DeleteRepository(&key.path), None);
+    call(transport, request).await?;
+    Ok(Written {
+        dropped: Vec::new(),
+        unfinished: None,
+        key,
+        degraded: Vec::new(),
+        copy: None,
+        fingerprint: None,
+    })
+}
+
 /// Renames the replica to `name` by its id (FJ-17): it is found at its path now, so a
 /// replayed rename finds it renamed already, and the key returned carries its new path.
 /// Forgejo answers a name another repository holds as it answers one it refuses, `422`,
