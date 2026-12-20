@@ -106,6 +106,30 @@ async fn a_forge_without_sha256_refuses_a_sha256_replica() {
     assert!(forge.get("acme", "new").is_none());
 }
 
+/// FJ-42: a create past the namespace's repository limit is `namespace_full`, as
+/// Codeberg's past 100, and goes through once the namespace has room.
+#[tokio::test]
+async fn a_create_past_the_namespaces_limit_is_namespace_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = forge(dir.path());
+    forge.set_namespace_repository_limit(Some(1));
+    let results = connector(&forge)
+        .write(vec![
+            create("first", ObjectFormat::Sha1),
+            create("second", ObjectFormat::Sha1),
+        ])
+        .await;
+    assert!(results[0].is_ok(), "{:?}", results[0]);
+    assert_eq!(results[1], Err(Outcome::NamespaceFull));
+    assert!(forge.get("acme", "second").is_none());
+
+    forge.set_namespace_repository_limit(Some(2));
+    let results = connector(&forge)
+        .write(vec![create("second", ObjectFormat::Sha1)])
+        .await;
+    assert!(results[0].is_ok(), "{:?}", results[0]);
+}
+
 /// GIT-26: the sweep reports the size the forge says a repository is, as GitHub's `size`,
 /// and a repository in SHA-256 as such.
 #[tokio::test]

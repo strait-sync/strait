@@ -407,6 +407,23 @@ pub(super) async fn create(
     if !api::valid_name(&create.name) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
+    let full = {
+        let state = forge.state();
+        let held = state
+            .repositories
+            .keys()
+            .filter(|(owner, _)| *owner == login);
+        state
+            .limits
+            .repositories
+            .is_some_and(|limit| held.count() as u64 >= limit)
+    };
+    if full {
+        let refusal = api::Refusal {
+            reason: api::NAMESPACE_FULL.into(),
+        };
+        return (StatusCode::FORBIDDEN, Json(refusal)).into_response();
+    }
     match forge.create(&login, &create) {
         Ok(repository) => (StatusCode::CREATED, Json(repository)).into_response(),
         Err(status) => status.into_response(),

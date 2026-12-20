@@ -372,6 +372,11 @@ impl Forge {
         self.state().limits.push_size = bytes;
     }
 
+    /// Sets the most repositories a namespace holds; a create past it is refused (FJ-42).
+    pub fn set_namespace_repository_limit(&self, repositories: Option<u64>) {
+        self.state().limits.repositories = repositories;
+    }
+
     /// Makes the forge's probe leave its push limit out, or report it again (GIT-27).
     pub fn hide_push_size_limit(&self, hidden: bool) {
         self.state().limits.push_size_hidden = hidden;

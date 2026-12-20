@@ -515,7 +515,7 @@ impl Connector for FakeForge {
 }
 
 /// A JSON answer, decoded.
-fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
+pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
     serde_json::from_slice(body).map_err(|error| {
         // Where decoding stopped, never serde's message, which quotes the forge's values.
         Outcome::from(Unreadable::Body {
@@ -528,7 +528,7 @@ fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
 /// The outcome a non-2xx status stands for. A `5xx` never reaches a connector: the engine
 /// assigns it `unavailable`. A `429` is `rate_limited`, the engine waiting for its
 /// `Retry-After` itself.
-fn outcome_of(status: StatusCode, headers: &http::HeaderMap) -> Outcome {
+pub(crate) fn outcome_of(status: StatusCode, headers: &http::HeaderMap) -> Outcome {
     match status {
         StatusCode::UNAUTHORIZED => Outcome::NoAccess,
         StatusCode::FORBIDDEN => Outcome::Refused {

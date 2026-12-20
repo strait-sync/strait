@@ -15,7 +15,7 @@ use strait_sdk::protocol::{
     Written,
 };
 
-use crate::{FakeForge, api, cursor};
+use crate::{FakeForge, api, cursor, decode, outcome_of};
 
 impl FakeForge {
     /// Creates the replica, empty, in the source's object format, at the visibility the
@@ -39,7 +39,18 @@ impl FakeForge {
             object_format,
             default_branch: repository.default_branch,
         };
-        let created: api::Repository = self.call(Method::POST, url, Some(&create)).await?;
+        let response = self.exchange(Method::POST, url, Some(&create)).await?;
+        let status = response.status();
+        if status == StatusCode::FORBIDDEN
+            && serde_json::from_slice::<api::Refusal>(response.body())
+                .is_ok_and(|refusal| refusal.reason == api::NAMESPACE_FULL)
+        {
+            return Err(Outcome::NamespaceFull);
+        }
+        if !status.is_success() {
+            return Err(outcome_of(status, response.headers()));
+        }
+        let created: api::Repository = decode(response.body())?;
         let dropped = if created.visibility == repository.visibility {
             Vec::new()
         } else {
