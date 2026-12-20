@@ -98,3 +98,25 @@ async fn a_cursor_from_before_standing_was_kept_reports_no_change_of_it() {
         .unwrap();
     assert_eq!(detection.events, []);
 }
+
+/// GH-12: a cursor of a namespace that held no repository, written before the window start
+/// was kept, is no first sweep: what the namespace holds now was created since.
+#[tokio::test]
+async fn an_old_cursor_of_an_empty_namespace_reports_what_was_created_since() {
+    let old = r#"{"version":1,"repositories":{}}"#;
+    let replay = Replay::new([ok(PAGE_1), ok(PAGE_2), collections()]);
+    let github = connector(&replay, "https://github.com");
+    let detection = github
+        .detect(&org("acme"), Some(&Cursor(old.into())), &Known::default())
+        .await
+        .unwrap();
+    let mut events = detection.events;
+    events.sort_by(|a, b| a.repository.cmp(&b.repository));
+    assert_eq!(
+        events,
+        [
+            event("4242", RepositoryEventKind::Created),
+            event("4343", RepositoryEventKind::Created),
+        ]
+    );
+}

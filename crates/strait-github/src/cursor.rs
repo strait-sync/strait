@@ -37,6 +37,10 @@ pub(crate) struct GitHubCursor {
     page: Option<u32>,
     /// Per repository `databaseId`, the marks the sweep compares against.
     repositories: BTreeMap<String, Marks>,
+    /// Whether the engine handed this cursor in: a sweep without one is the first, and has
+    /// nothing to report an event against (GH-12). Never encoded.
+    #[serde(skip)]
+    received: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,7 +134,10 @@ impl GitHubCursor {
             });
         };
         match serde_json::from_str::<GitHubCursor>(text) {
-            Ok(cursor) if cursor.version == VERSION => Ok(cursor),
+            Ok(cursor) if cursor.version == VERSION => Ok(GitHubCursor {
+                received: true,
+                ..cursor
+            }),
             _ => Err(Outcome::CursorUnusable),
         }
     }
@@ -174,10 +181,12 @@ impl GitHubCursor {
             },
             page: Some(swept.page.get()),
             repositories: BTreeMap::new(),
+            received: false,
         };
         let mut changed = Vec::new();
-        // A first sweep has nothing to report an event against.
-        let first = self.window_start.is_none() && self.repositories.is_empty();
+        // A first sweep has nothing to report an event against; a cursor of a namespace
+        // that held no repository, written before the window start was kept, is no first.
+        let first = !self.received;
         let mut events = Vec::new();
         if !first {
             let present: std::collections::BTreeSet<&str> = swept
