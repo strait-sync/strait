@@ -10,6 +10,10 @@
 //! [OWNER]`, ENG-58), and drops any whose owner isn't the namespace, so a repository the
 //! namespace only collaborates on is never read.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
 use bytes::Bytes;
 use http::Request;
 use jiff::Timestamp;
@@ -22,8 +26,59 @@ use crate::client::Client;
 use crate::endpoints::Endpoints;
 use crate::{graphql, rest};
 
-/// Repositories per sweep page (GH-11).
+/// Repositories on a sweep's first page, and the most on any page (GH-11).
 const PAGE_SIZE: u32 = 25;
+
+/// How long a sweep call should take at most: a call under half of it grows the page
+/// (GH-11, ADR 0008).
+const AIM: Duration = Duration::from_secs(5);
+
+/// The repositories a namespace's sweep asks for a page. It starts at 25, halves after a
+/// timeout, and doubles back towards 25 after a call that took under half the 5-second aim
+/// (GH-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageSize(u32);
+
+impl Default for PageSize {
+    fn default() -> Self {
+        PageSize(PAGE_SIZE)
+    }
+}
+
+impl PageSize {
+    pub(crate) fn get(self) -> u32 {
+        self.0
+    }
+
+    /// A call at this size timed out: the next asks for half, and never for none.
+    pub(crate) fn timed_out(&mut self) {
+        self.0 = (self.0 / 2).max(1);
+    }
+
+    /// A call at this size answered in `elapsed`.
+    pub(crate) fn answered(&mut self, elapsed: Duration) {
+        if elapsed < AIM / 2 {
+            self.0 = self.0.saturating_mul(2).min(PAGE_SIZE);
+        }
+    }
+}
+
+/// Each namespace's page size, which the connector keeps from one sweep to the next: a
+/// large organization's timeouts never shrink another's pages.
+#[derive(Debug, Default)]
+pub(crate) struct PageSizes(Mutex<HashMap<String, PageSize>>);
+
+impl PageSizes {
+    fn of(&self, namespace: &Namespace) -> PageSize {
+        let sizes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sizes.get(&namespace.login).copied().unwrap_or_default()
+    }
+
+    fn set(&self, namespace: &Namespace, size: PageSize) {
+        let mut sizes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sizes.insert(namespace.login.clone(), size);
+    }
+}
 
 /// The sweep's query over a namespace field of the root, aliased `namespace` so that both
 /// kinds answer in the same shape.
@@ -105,10 +160,12 @@ pub(crate) struct Swept {
     pub(crate) started: Timestamp,
 }
 
-/// Sweeps every repository `namespace` owns, page by page.
+/// Sweeps every repository `namespace` owns, page by page, at the page size the namespace's
+/// last calls left (GH-11).
 pub(crate) async fn sweep(
     client: &Client,
     endpoints: &Endpoints,
+    sizes: &PageSizes,
     instance: &str,
     namespace: &Namespace,
 ) -> Result<Swept, Outcome> {
@@ -117,8 +174,7 @@ pub(crate) async fn sweep(
     let mut after: Option<String> = None;
     let mut started = None;
     loop {
-        let (body, date) =
-            graphql::execute_dated(client, request(endpoints, namespace, after.as_deref())).await?;
+        let (body, date) = page(client, endpoints, sizes, namespace, after.as_deref()).await?;
         if started.is_none() {
             started = Some(rest::require_server_date(date)?);
         }
@@ -164,13 +220,53 @@ pub(crate) async fn sweep(
     }
 }
 
+/// One sweep page after `after`. A call that times out, which the engine answers
+/// `unavailable` as it does any `5xx`, is asked once more at half the page; a second
+/// timeout is the sweep's outcome, and the next sweep starts at the smaller page (GH-11).
+async fn page(
+    client: &Client,
+    endpoints: &Endpoints,
+    sizes: &PageSizes,
+    namespace: &Namespace,
+    after: Option<&str>,
+) -> Result<(Bytes, Option<Timestamp>), Outcome> {
+    let mut size = sizes.of(namespace);
+    let mut retried = false;
+    loop {
+        let sent = Instant::now();
+        let request = request(endpoints, namespace, size, after);
+        match graphql::execute_dated(client, request).await {
+            Ok(answer) => {
+                size.answered(sent.elapsed());
+                sizes.set(namespace, size);
+                return Ok(answer);
+            }
+            Err(Outcome::Unavailable) if size.get() > 1 => {
+                size.timed_out();
+                sizes.set(namespace, size);
+                tracing::debug!(page = size.get(), "a sweep page timed out: asked at half");
+                if retried {
+                    return Err(Outcome::Unavailable);
+                }
+                retried = true;
+            }
+            Err(outcome) => return Err(outcome),
+        }
+    }
+}
+
 /// The GraphQL request for one sweep page.
-fn request(endpoints: &Endpoints, namespace: &Namespace, after: Option<&str>) -> Request<Bytes> {
+fn request(
+    endpoints: &Endpoints,
+    namespace: &Namespace,
+    size: PageSize,
+    after: Option<&str>,
+) -> Request<Bytes> {
     let query = match namespace.kind {
         NamespaceKind::Organization => ORGANIZATION_QUERY,
         NamespaceKind::User => USER_QUERY,
     };
-    let variables = json!({ "login": namespace.login, "first": PAGE_SIZE, "after": after });
+    let variables = json!({ "login": namespace.login, "first": size.get(), "after": after });
     graphql::request(endpoints, query, variables)
 }
 

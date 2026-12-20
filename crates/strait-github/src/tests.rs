@@ -87,6 +87,11 @@ impl Replay {
                     .unwrap()
                     .pop_front()
                     .ok_or(TransportError::Unavailable)?;
+                // The engine's transport answers a 5xx, a timed-out query's among them, as
+                // `unavailable` (PROTO-27).
+                if response.status().is_server_error() {
+                    return Err(TransportError::Unavailable);
+                }
                 let reports = replay.reports.clone();
                 response.extensions_mut().insert(Meter::new(move |cost| {
                     reports.lock().unwrap().push((bucket, cost));
@@ -833,3 +838,4 @@ async fn a_secondary_limit_403_is_rate_limited_and_reported() {
 
 mod collections;
 mod issues;
+mod pages;
