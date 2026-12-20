@@ -118,6 +118,23 @@ async fn a_widening_read_back_as_private_drops_its_visibility() {
 }
 
 #[tokio::test]
+async fn a_narrowing_read_back_as_public_drops_its_visibility() {
+    // Fail-closed: a replica still public after a narrowing is never taken as narrowed.
+    let replay = Replay::new([answered(false), answered(true)]);
+    let results = forgejo(&replay)
+        .write(vec![
+            update(Visibility::Private, None, &["visibility"]),
+            update(Visibility::Private, None, &["visibility"]),
+        ])
+        .await;
+    let dropped: Vec<_> = results
+        .into_iter()
+        .map(|written| written.unwrap().dropped)
+        .collect();
+    assert_eq!(dropped, [vec!["visibility".to_string()], Vec::new()]);
+}
+
+#[tokio::test]
 async fn another_422_is_never_taken_for_force_private() {
     // A narrowing, and an update that also archives: neither is a widening alone.
     let replay = Replay::new([force_private(), force_private()]);
