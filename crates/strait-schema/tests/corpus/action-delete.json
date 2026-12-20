@@ -1,0 +1,7 @@
+{
+  "type": "Action",
+  "about": "a delete, which `replica delete` asks for",
+  "value": "delete",
+  "validator": "accept",
+  "serde": "accept"
+}

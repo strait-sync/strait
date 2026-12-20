@@ -1,0 +1,23 @@
+{
+  "type": "WriteItem",
+  "about": "a replica's delete, by its key",
+  "value": {
+    "action": "delete",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "object": {
+      "tag": "repository",
+      "data": {
+        "name": "widgets",
+        "visibility": "private"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
