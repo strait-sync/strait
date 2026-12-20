@@ -61,35 +61,61 @@ impl Forge {
         if state.repositories.contains_key(&new_key) {
             return Err(StatusCode::CONFLICT);
         }
-        let mut repository = state
-            .repositories
-            .remove(&(owner.to_string(), name.to_string()))
-            .ok_or(StatusCode::NOT_FOUND)?;
+        let old_key = (owner.to_string(), name.to_string());
+        if !state.repositories.contains_key(&old_key) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        // The bare repository first: a move that fails leaves the repository as it was.
         std::fs::rename(self.path(owner, name), self.path(owner, new_name))
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut repository = state
+            .repositories
+            .remove(&old_key)
+            .expect("checked above, under the lock");
         repository.name = new_name.to_string();
         state.repositories.insert(new_key, repository);
         Ok(())
     }
 
+    /// Runs `git` on `owner/name`'s bare repository.
+    fn git(
+        &self,
+        owner: &str,
+        name: &str,
+        args: &[&str],
+    ) -> Result<std::process::Output, StatusCode> {
+        std::process::Command::new("git")
+            .args(args)
+            .env("GIT_DIR", self.path(owner, name))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
+    /// Whether `owner/name`'s bare repository holds `branch`.
+    fn holds_branch(&self, owner: &str, name: &str, branch: &str) -> bool {
+        let reference = format!("refs/heads/{branch}");
+        self.git(
+            owner,
+            name,
+            &["rev-parse", "--verify", "--quiet", &reference],
+        )
+        .is_ok_and(|held| held.status.success())
+    }
+
     /// Makes `branch` the default of `owner/name`'s bare repository: `422` for a branch it
     /// doesn't hold.
     fn set_default_branch(&self, owner: &str, name: &str, branch: &str) -> Result<(), StatusCode> {
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .args(args)
-                .env("GIT_DIR", self.path(owner, name))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .output()
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-        };
-        let reference = format!("refs/heads/{branch}");
-        let held = git(&["rev-parse", "--verify", "--quiet", &reference])?;
-        if !held.status.success() {
+        if !self.holds_branch(owner, name, branch) {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
-        if !git(&["symbolic-ref", "HEAD", &reference])?.status.success() {
+        let reference = format!("refs/heads/{branch}");
+        if !self
+            .git(owner, name, &["symbolic-ref", "HEAD", &reference])?
+            .status
+            .success()
+        {
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
         }
         Ok(())
@@ -381,10 +407,11 @@ pub(super) async fn edit(
         .into_response();
     }
     if let Some(branch) = &edit.default_branch
-        && let Err(status) = forge.set_default_branch(&owner, &name, branch)
+        && !forge.holds_branch(&owner, &name, branch)
     {
-        return status.into_response();
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
+    // The move first, which can fail: the default branch is set at the path it moved to.
     let name = match &edit.name {
         Some(new_name) => match forge.move_repository(&mut state, &owner, &name, new_name) {
             Ok(()) => new_name.clone(),
@@ -392,6 +419,11 @@ pub(super) async fn edit(
         },
         None => name,
     };
+    if let Some(branch) = &edit.default_branch
+        && let Err(status) = forge.set_default_branch(&owner, &name, branch)
+    {
+        return status.into_response();
+    }
     let repository = state
         .repositories
         .get_mut(&(owner, name))
