@@ -9,6 +9,7 @@
 //! instance's Git origin (GIT-3), passed in the environment: never in an argument, a remote
 //! URL or a log line.
 
+mod chunks;
 mod lfs;
 mod output;
 
@@ -25,6 +26,7 @@ use crate::secret::Secret;
 use crate::store::Refs;
 use crate::{Error, GitError, USER_AGENT};
 
+pub(crate) use chunks::refused_for_size;
 use output::{complaint, parse_push, parse_refs, parse_version};
 
 /// The oldest Git with `fetch --porcelain` (GIT-1).
@@ -293,9 +295,16 @@ impl Git {
         Ok(status.success())
     }
 
-    /// The bytes on disk of the objects reachable from `tips` in a local repository; a tip
-    /// or an object it doesn't hold counts nothing.
-    pub(crate) async fn disk_usage(&self, repository: &Path, tips: &[&str]) -> Result<u64, Error> {
+    /// The bytes on disk of the objects reachable from `tips` in a local repository and not
+    /// from `excluded`: what a replica holding `tips` takes, or with `excluded` the values
+    /// it holds, what a push of `tips` sends it. A tip or an object the repository doesn't
+    /// hold counts nothing.
+    pub(crate) async fn disk_usage(
+        &self,
+        repository: &Path,
+        tips: &[&str],
+        excluded: &[&str],
+    ) -> Result<u64, Error> {
         let mut command = self.command(None);
         command
             .arg("-C")
@@ -314,7 +323,7 @@ impl Git {
         let mut child = command
             .spawn()
             .map_err(Error::io("running git to measure a repository"))?;
-        let input: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
+        let input = revisions(tips, excluded);
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let writer = tokio::spawn(async move {
             use tokio::io::AsyncWriteExt;
@@ -532,15 +541,23 @@ impl Git {
             .output()
             .await
             .map_err(Error::io("running git to push"))?;
-        let reported = parse_push(&String::from_utf8_lossy(&output.stdout));
+        let mut reported = parse_push(&String::from_utf8_lossy(&output.stdout));
         if reported.is_empty() {
             return Err(Error::Git(GitError::Failed {
                 what: "push",
                 complaint: complaint(&output.stderr),
             }));
         }
+        chunks::mark_size_refusal(&mut reported, &output.stderr);
         Ok(reported)
     }
+}
+
+/// `rev-list --stdin` input: each tip, then each excluded value negated.
+fn revisions(tips: &[&str], excluded: &[&str]) -> String {
+    let tips = tips.iter().map(|tip| format!("{tip}\n"));
+    let excluded = excluded.iter().map(|value| format!("^{value}\n"));
+    tips.chain(excluded).collect()
 }
 
 /// The ref Strait pushes first to every replica (GIT-20).

@@ -145,7 +145,7 @@ impl Run<'_> {
     /// What a replica holding `tips` takes on its destination: the cache's Git objects
     /// they reach, on disk, and the LFS objects they name (GIT-18, GIT-26).
     pub(crate) async fn replica_size(&self, cache: &Path, tips: &[&str]) -> Result<u64, Error> {
-        let git = self.git.disk_usage(cache, tips).await?;
+        let git = self.git.disk_usage(cache, tips, &[]).await?;
         let lfs: u64 = self.git.lfs_objects(cache, tips).await?.values().sum();
         Ok(git.saturating_add(lfs))
     }

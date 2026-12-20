@@ -4,6 +4,7 @@
 //! Repositories and their refs: provisioning a replica, following its source's name and
 //! fields, and replicating its branches and tags.
 
+mod chunks;
 mod fields;
 mod hosting;
 pub(crate) mod kept_tips;
