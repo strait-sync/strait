@@ -53,11 +53,10 @@ fn edits(seen: &Seen, replica: &str) -> Vec<bool> {
 
 /// The position of the first request `matches` picks.
 fn first(seen: &Seen, matches: impl Fn(&str, &str) -> bool) -> usize {
-    seen.lock()
-        .unwrap()
-        .iter()
+    let seen = seen.lock().unwrap();
+    seen.iter()
         .position(|(method, path, _)| matches(method, path))
-        .unwrap_or_else(|| panic!("no such request in {:#?}", seen.lock().unwrap()))
+        .unwrap_or_else(|| panic!("no such request in {seen:#?}"))
 }
 
 /// The sync-log entries that degraded a field of an object.
