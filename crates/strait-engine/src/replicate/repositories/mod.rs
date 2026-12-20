@@ -7,7 +7,7 @@
 pub(crate) mod kept_tips;
 mod refs;
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use strait_sdk::protocol::{
     Action, ObjectPath, Outcome, ReplicaObject, ReplicaRepository, ReplicaSettings, Side, Swept,
     WriteItem,
@@ -21,41 +21,23 @@ use crate::{ConnectorOperation, Error};
 
 pub(crate) use refs::tracked;
 
-/// Every repository's refs are listed at least this often, as a safety net for a ref change
-/// the `pushedAt` trigger misses (GIT-6).
-pub(crate) const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
-
 impl Run<'_> {
-    /// Records each repository the sweep reported, and reads its source's refs. Returns
-    /// whether every one's refs were recorded (ENG-19).
-    pub(super) async fn read_repositories(
-        &mut self,
-        source: &Connected,
-        repositories: &[Swept],
-    ) -> Result<bool, Error> {
+    /// Records each repository the sweep reported.
+    pub(super) fn record_repositories(&mut self, repositories: &[Swept]) -> Result<(), Error> {
         let now = self.clock.now();
-        let mut all_recorded = true;
         for swept in repositories {
             let repository = &swept.repository;
             let name = format!("{}/{}", repository.owner, repository.name);
             self.store
                 .record_repository(&repository.origin, &name, now)?;
-            if let Err(error) = self.refresh_source(source, swept, now).await {
-                tracing::warn!(
-                    repository = %swept.repository.origin.key,
-                    "the source's refs weren't read: {error}"
-                );
-                self.report.failures += 1;
-                all_recorded = false;
-            }
         }
-        Ok(all_recorded)
+        Ok(())
     }
 
-    /// Lists a repository's source refs when its `pushedAt` moved, when they were never
-    /// read, when the cache is gone, or once a day, and fetches only when they differ from
-    /// what the state holds (GIT-6).
-    async fn refresh_source(
+    /// Lists a repository's source refs, and fetches only when they differ from what the
+    /// state holds or the cache is gone (GIT-6). The backlog runs it when the sweep moved
+    /// `pushedAt`, when the refs were never read, when the cache is gone, and once a day.
+    pub(super) async fn refresh_source(
         &mut self,
         source: &Connected,
         swept: &Swept,
@@ -65,17 +47,6 @@ impl Run<'_> {
         let cache = self.cache(&repository.origin);
         let recorded = self.store.source_refs(&repository.origin)?;
         let cache_exists = cache.join("HEAD").exists();
-        let due = match &recorded {
-            None => true,
-            Some(recorded) => {
-                swept.refs_moved
-                    || !cache_exists
-                    || now.duration_since(recorded.checked_at) >= LS_REMOTE_INTERVAL
-            }
-        };
-        if !due {
-            return Ok(());
-        }
         let remote = source
             .git_remote(&path_of(repository), Side::Source)
             .await?;
@@ -118,24 +89,28 @@ impl Run<'_> {
     }
 
     /// Brings one repository's replica on one destination up to date: provisions it if it
-    /// has none, resumes provisioning (GIT-28 step 1), then pushes the refs that differ.
-    /// Provisioning completes once the issues are written too.
+    /// has none, resumes provisioning (GIT-28 step 1), then pushes the refs that differ,
+    /// unless `refs_current` says the sweep saw the source's refs move since they were
+    /// read: what the cache holds may then be what the source rewrote or deleted. Whether
+    /// the replica's repository is up to date. Provisioning completes once the issues are
+    /// written too.
     pub(super) async fn drain_repository(
         &mut self,
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
-    ) -> Result<(), Error> {
+        refs_current: bool,
+    ) -> Result<bool, Error> {
         let origin = &swept.repository.origin;
         if self.store.source_refs(origin)?.is_none() {
             // Nothing to replicate until the source's refs are read.
-            return Ok(());
+            return Ok(false);
         }
         let replica = match self.store.replica(origin, &destination.id)? {
             Some(replica) => replica,
             None => match self.create(destination, swept).await? {
                 Some(replica) => replica,
-                None => return Ok(()),
+                None => return Ok(false),
             },
         };
         let interrupted = self.settle_intents(destination, origin, &replica).await?;
@@ -144,10 +119,13 @@ impl Run<'_> {
             self.write_settings(source, destination, swept, &replica)
                 .await?;
         }
+        if !refs_current {
+            return Ok(false);
+        }
         self.push_refs(destination, origin, &replica, &interrupted)
             .await?;
         self.expire_tips(destination, origin, &replica).await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Completes a replica's provisioning once every step did (GIT-28): it is then

@@ -1,0 +1,574 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A sync's source backlog: the reads its sweeps found and the scheduled work that fell
+//! due, one task per object, worked in priority order within the budgets (ENG-7 to ENG-9).
+//!
+//! The backlog is held in memory, for as long as the daemon runs (ADR 0016). Each sweep
+//! detects from the previous sweep's cursor, so that a change already queued or read isn't
+//! reported again; the state holds the newest cursor none of whose changes waits, so a
+//! change whose read a restart lost is detected again (ENG-19).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::Timestamp;
+use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::protocol::{Cursor, Detection, Pass, Swept};
+
+use super::connect::GIT_BUCKET;
+use super::issues::IssuesRead;
+use super::labels::LabelsRead;
+use super::milestones::MilestonesRead;
+use super::{Connected, Run};
+use crate::Error;
+use crate::schedule::cadence::{self, LS_REMOTE_INTERVAL};
+use crate::schedule::ledger::costs;
+use crate::schedule::{Backlog, Class, Costs, PassCost, PassKind, Slot};
+use crate::store::{ObjectStore, RepositoryStore, ScheduleStore};
+
+/// One object's work on a source.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Work {
+    /// A repository's source refs, by its key: an `ls-remote`, and a fetch when they
+    /// differ from what the state holds (GIT-6).
+    Refs(String),
+    /// A repository's objects of one kind, read since its cursor (ENG-16).
+    Read(String, ObjectKind),
+    /// A cadence that fell due for its scope (ENG-10).
+    Slot(Slot, String),
+}
+
+impl Work {
+    fn repository(&self) -> Option<&str> {
+        match self {
+            Work::Refs(repository)
+            | Work::Read(repository, _)
+            | Work::Slot(Slot::Reconciliation(_), repository) => Some(repository),
+            Work::Slot(..) => None,
+        }
+    }
+}
+
+/// What one sync keeps from cycle to cycle.
+#[derive(Debug, Default)]
+pub(crate) struct Pending {
+    pub(crate) backlog: Backlog<Work>,
+    /// The latest corrected estimate of each waiting task, which times bounded work.
+    estimates: BTreeMap<Work, Costs>,
+    /// How many repositories the namespace owned at the last sweep: what the sweep's
+    /// estimate is told.
+    pub(crate) repositories: u64,
+    /// The cursors of the sweeps the state doesn't hold yet, oldest first, each with when
+    /// its changes were queued.
+    detections: Vec<(Timestamp, Cursor)>,
+    /// A collection listing whose reads still wait: it isn't run again meanwhile, and its
+    /// cadence moves on once they landed (ENG-10).
+    pub(super) listing: Option<Listing>,
+    /// Where the drain resumes: the destination and the repository the last cycle's end
+    /// left undrained, so that each gets its turn.
+    pub(super) drain_from: Option<(String, String)>,
+}
+
+/// A collection listing a sweep carried.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Listing {
+    /// The next-due time that let the sweep carry it.
+    pub(super) due: Option<Timestamp>,
+    /// When the sweep started.
+    pub(super) started: Timestamp,
+}
+
+impl Pending {
+    /// Where the next sweep detects from, when the state doesn't hold it yet: the previous
+    /// sweep's cursor.
+    pub(super) fn cursor(&self) -> Option<&Cursor> {
+        self.detections.last().map(|(_, cursor)| cursor)
+    }
+
+    /// Records a sweep's cursor, its changes queued at `queued`.
+    pub(super) fn detected(&mut self, queued: Timestamp, cursor: Cursor) {
+        self.detections.push((queued, cursor));
+    }
+
+    /// The newest cursor the state can hold: every change a sweep up to it reported was
+    /// read (ENG-19). It and the cursors before it are forgotten.
+    pub(super) fn settled(&mut self) -> Option<Cursor> {
+        let waiting = self.backlog.oldest_change();
+        let newest = self
+            .detections
+            .iter()
+            .rposition(|(queued, _)| waiting.is_none_or(|waiting| *queued < waiting))?;
+        self.detections
+            .drain(..=newest)
+            .next_back()
+            .map(|(_, cursor)| cursor)
+    }
+
+    /// Whether a read of labels or milestones waits: what a collection listing found.
+    pub(super) fn collections_wait(&self) -> bool {
+        self.backlog.keys().any(|work| {
+            matches!(
+                work,
+                Work::Read(_, ObjectKind::Label | ObjectKind::Milestone)
+            )
+        })
+    }
+
+    /// The repositories whose source refs a sweep saw move and that aren't read yet: their
+    /// replicas get none of the refs the cache holds meanwhile, which the source may have
+    /// rewritten or deleted.
+    pub(super) fn refs_waiting(&self) -> BTreeSet<String> {
+        self.backlog
+            .tasks()
+            .filter(|(_, task)| task.class <= Class::SourceChange)
+            .filter_map(|(work, _)| match work {
+                Work::Refs(repository) => Some(repository.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How many tasks wait.
+    pub(crate) fn len(&self) -> usize {
+        self.backlog.len()
+    }
+}
+
+/// How far a cycle's work goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Until {
+    /// `run --once`: all of it, waiting on the budgets as long as they need.
+    Done,
+    /// The daemon: what fits in the budgets' headroom, until the cycle's end (ENG-9).
+    Deadline(Timestamp),
+}
+
+impl Until {
+    pub(crate) fn passed(self, now: Timestamp) -> bool {
+        matches!(self, Until::Deadline(end) if now >= end)
+    }
+}
+
+/// What a cycle's reads found, for the drain.
+pub(super) struct Reads {
+    pub(super) issues: IssuesRead,
+    pub(super) labels: LabelsRead,
+    pub(super) milestones: MilestonesRead,
+}
+
+impl Run<'_> {
+    /// What a source has spent on each bucket of its manifest while the process runs.
+    pub(super) fn spent(&self, source: &Connected) -> Costs {
+        let budgets = self.pacing.budgets();
+        source
+            .connector
+            .manifest()
+            .buckets
+            .into_iter()
+            .map(|bucket| {
+                let spent = budgets.spent(&source.instance, &bucket);
+                (bucket, spent)
+            })
+            .collect()
+    }
+
+    /// A connector's estimate of a pass, or none from a connector that gives none.
+    pub(super) async fn estimate(&mut self, source: &Connected, pass: Pass) -> Costs {
+        let estimated = source.connector.estimate(pass).await;
+        match self.settle(source, estimated) {
+            Ok(Ok(estimate)) => costs(&estimate),
+            Ok(Err(outcome)) => {
+                tracing::debug!(instance = %source.instance, "no estimate: {outcome}");
+                Costs::new()
+            }
+            Err(error) => {
+                tracing::debug!(instance = %source.instance, "no estimate: {error}");
+                Costs::new()
+            }
+        }
+    }
+
+    /// Records what a pass cost against its estimate: the ledger corrects the next
+    /// estimates of its kind on it, and the report and the process log carry both (ENG-6).
+    /// A pass that failed is recorded too, and corrects no estimate.
+    pub(super) fn record_pass(
+        &mut self,
+        source: &Connected,
+        kind: PassKind,
+        scope: &str,
+        (estimated, actual): (Costs, Costs),
+        failed: bool,
+    ) {
+        let actual: Costs = actual.into_iter().filter(|(_, cost)| *cost > 0).collect();
+        if !failed {
+            self.ledger
+                .record(&source.instance, kind, &estimated, &actual);
+        }
+        tracing::debug!(
+            instance = %source.instance,
+            pass = %kind.name(),
+            scope,
+            estimated = ?estimated,
+            actual = ?actual,
+            failed,
+            "pass done"
+        );
+        self.report.passes.push(PassCost {
+            kind: kind.name(),
+            scope: scope.to_string(),
+            estimated,
+            actual,
+            failed,
+        });
+    }
+
+    /// Queues a sync's work after a sweep: each repository's refs where the sweep moved
+    /// them, they were never read or the cache is gone, as source changes, and where their
+    /// daily `ls-remote` fell due, as bounded work; the reads detection reported (ENG-16),
+    /// folded into the same objects' reads still waiting (ENG-9); and the cadences that
+    /// fell due (ENG-10). Work for a repository the sweep no longer reports is dropped.
+    pub(super) fn queue(
+        &mut self,
+        source: &Connected,
+        scope: &str,
+        pending: &mut Pending,
+        detection: &Detection,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let swept: BTreeSet<&str> = detection
+            .repositories
+            .iter()
+            .map(|swept| swept.repository.origin.key.as_str())
+            .collect();
+        let gone: Vec<Work> = pending
+            .backlog
+            .keys()
+            .filter(|work| work.repository().is_some_and(|key| !swept.contains(key)))
+            .cloned()
+            .collect();
+        for work in gone {
+            pending.backlog.remove(&work);
+            pending.estimates.remove(&work);
+        }
+        for swept in &detection.repositories {
+            let origin = &swept.repository.origin;
+            let work = Work::Refs(origin.key.clone());
+            match self.store.source_refs(origin)? {
+                Some(recorded) if !swept.refs_moved && self.cached(origin) => {
+                    let due = recorded.checked_at + LS_REMOTE_INTERVAL;
+                    if due <= now {
+                        let deadline = due + LS_REMOTE_INTERVAL;
+                        pending
+                            .backlog
+                            .push(work, Class::Bounded, due, Some(deadline));
+                    }
+                }
+                _ => pending.backlog.push(work, Class::SourceChange, now, None),
+            }
+        }
+        for changed in &detection.changed {
+            if !swept.contains(changed.repository.as_str()) {
+                tracing::warn!(
+                    repository = %changed.repository,
+                    "a change reported for a repository the sweep didn't report is ignored"
+                );
+                continue;
+            }
+            if matches!(
+                changed.kind,
+                ObjectKind::Issue | ObjectKind::Label | ObjectKind::Milestone
+            ) {
+                let work = Work::Read(changed.repository.clone(), changed.kind);
+                pending.backlog.push(work, Class::SourceChange, now, None);
+            }
+        }
+        let mut slots = vec![
+            (Slot::RelationProbe, scope.to_string()),
+            (Slot::ActorCheck, String::new()),
+        ];
+        let reconciled = Slot::Reconciliation(ObjectKind::Issue);
+        slots.extend(swept.iter().map(|key| (reconciled, key.to_string())));
+        for (slot, slot_scope) in slots {
+            let interval = slot.interval(self.config);
+            let name = slot.name();
+            let due = match self.store.due(&source.instance, &slot_scope, &name)? {
+                Some(due) => due,
+                None => {
+                    let first = slot.first_due(&source.instance, &slot_scope, now, interval);
+                    self.store
+                        .set_due(&source.instance, &slot_scope, &name, first)?;
+                    first
+                }
+            };
+            if due <= now {
+                let work = Work::Slot(slot, slot_scope);
+                pending
+                    .backlog
+                    .push(work, Class::Bounded, due, Some(due + interval));
+            }
+        }
+        Ok(())
+    }
+
+    /// Works a sync's backlog in priority order (ENG-7, ENG-8). Each pass is estimated
+    /// first, and its actual cost recorded (ENG-6). Until the cycle's end, a pass runs only
+    /// if its corrected estimate fits each budget it spends, past what `keep`, the sweep's
+    /// cost, holds back for the sweeps to come; once a pass doesn't fit a bucket, no pass
+    /// after it spends that bucket this cycle, so that priority holds within a budget, and
+    /// what waits runs in a later cycle (ENG-9). Returns what the work spent.
+    pub(super) async fn work(
+        &mut self,
+        source: &Connected,
+        repositories: &BTreeMap<&str, &Swept>,
+        pending: &mut Pending,
+        reads: &mut Reads,
+        keep: &Costs,
+        until: Until,
+    ) -> Result<Costs, Error> {
+        let cycle = self.config.cycle();
+        let now = self.clock.now();
+        let order = {
+            let (ledger, estimates) = (&self.ledger, &pending.estimates);
+            pending.backlog.order(now, |work, _| {
+                let costs = estimates.get(work).cloned().unwrap_or_default();
+                ledger.time_to_finish(&source.instance, &costs, cycle)
+            })
+        };
+        let known = self.known_counts(source)?;
+        let mut closed: BTreeSet<String> = BTreeSet::new();
+        let mut spent_on_work = Costs::new();
+        for work in order {
+            if until.passed(self.clock.now()) || self.stop.is_stopped() {
+                break;
+            }
+            let spends = |costs: &Costs| -> Vec<String> {
+                costs
+                    .iter()
+                    .filter(|(_, cost)| **cost > 0)
+                    .map(|(bucket, _)| bucket.clone())
+                    .collect()
+            };
+            // Work waiting on a budget already full this cycle isn't estimated again.
+            if pending
+                .estimates
+                .get(&work)
+                .is_some_and(|costs| spends(costs).iter().any(|b| closed.contains(b)))
+            {
+                continue;
+            }
+            let Some(kind) = pass_kind(&work) else {
+                pending.backlog.remove(&work);
+                if let Work::Slot(slot, scope) = &work {
+                    self.fire(source, *slot, scope)?;
+                }
+                continue;
+            };
+            let swept = work
+                .repository()
+                .and_then(|key| repositories.get(key).copied());
+            let Some(swept) = swept else {
+                pending.backlog.remove(&work);
+                continue;
+            };
+            // A daily check another sync of the source ran meanwhile isn't due any more.
+            let daily = pending
+                .backlog
+                .get(&work)
+                .is_some_and(|task| task.class == Class::Bounded);
+            if matches!(work, Work::Refs(_)) && daily && !self.daily_check_due(swept)? {
+                pending.backlog.remove(&work);
+                pending.estimates.remove(&work);
+                continue;
+            }
+            let estimated = match &work {
+                Work::Read(key, object_kind) => {
+                    let full = *object_kind != ObjectKind::Issue
+                        || self
+                            .store
+                            .cursor(&source.instance, key, ObjectKind::Issue)?
+                            .is_none();
+                    let pass = Pass::List {
+                        object_kind: *object_kind,
+                        repository: swept.repository.origin.clone(),
+                        known: known
+                            .get(&(key.clone(), *object_kind))
+                            .copied()
+                            .unwrap_or(0),
+                        full: Some(full),
+                    };
+                    self.estimate(source, pass).await
+                }
+                _ => self.refs_estimate(source, swept)?,
+            };
+            let corrected = self.ledger.corrected(&source.instance, kind, &estimated);
+            pending.estimates.insert(work.clone(), corrected.clone());
+            if let Until::Deadline(_) = until {
+                let budgets = self.pacing.budgets();
+                let fits = corrected.iter().all(|(bucket, cost)| {
+                    let keep = keep.get(bucket).copied().unwrap_or(0);
+                    !closed.contains(bucket)
+                        && budgets
+                            .headroom(
+                                &source.instance,
+                                &source.credential_key,
+                                bucket,
+                                keep,
+                                cycle,
+                            )
+                            .is_none_or(|headroom| headroom.fits(*cost))
+                });
+                if !fits {
+                    closed.extend(spends(&corrected));
+                    continue;
+                }
+            }
+            let task = pending.backlog.remove(&work);
+            pending.estimates.remove(&work);
+            let before = self.spent(source);
+            let done = match &work {
+                Work::Read(_, ObjectKind::Issue) => {
+                    let (issues, labels) = (&mut reads.issues, &mut reads.labels);
+                    self.read_issues(source, swept, issues, labels).await
+                }
+                Work::Read(_, ObjectKind::Label) => {
+                    self.read_labels(source, swept, &mut reads.labels).await
+                }
+                Work::Read(_, ObjectKind::Milestone) => {
+                    let milestones = &mut reads.milestones;
+                    self.read_milestones(source, swept, milestones).await
+                }
+                Work::Read(..) | Work::Slot(..) => true,
+                Work::Refs(_) => {
+                    let refreshed = self.refresh_source(source, swept, self.clock.now()).await;
+                    if let Err(error) = &refreshed {
+                        tracing::warn!(
+                            repository = %swept.repository.origin.key,
+                            "the source's refs weren't read: {error}"
+                        );
+                        self.report.failures += 1;
+                    } else if task
+                        .as_ref()
+                        .is_some_and(|task| task.class == Class::Bounded)
+                    {
+                        *self.report.slots.entry(LS_REMOTE.into()).or_default() += 1;
+                    }
+                    refreshed.is_ok()
+                }
+            };
+            // A read that failed waits for the next cycle, and the cursor with it (ENG-19).
+            if !done && let Some(task) = task {
+                let (class, detected, deadline) = (task.class, task.detected, task.deadline);
+                pending
+                    .backlog
+                    .push(work.clone(), class, detected, deadline);
+            }
+            let actual = spent_since(&before, &self.spent(source));
+            for (bucket, cost) in &actual {
+                *spent_on_work.entry(bucket.clone()).or_default() += cost;
+            }
+            let scope = swept.repository.origin.key.clone();
+            self.record_pass(source, kind, &scope, (estimated, actual), !done);
+        }
+        Ok(spent_on_work)
+    }
+
+    /// A cadence's work, which falls due again an interval on (ENG-10). The relation
+    /// probe, Actor checks and the reconciliation pass have no work of their own yet: their
+    /// slots keep their cadence for the work later releases plug in. A slot another sync
+    /// on the instance ran meanwhile isn't due any more.
+    fn fire(&mut self, source: &Connected, slot: Slot, scope: &str) -> Result<(), Error> {
+        let now = self.clock.now();
+        let due = self.store.due(&source.instance, scope, &slot.name())?;
+        if due.is_some_and(|due| due > now) {
+            return Ok(());
+        }
+        self.ran(source, slot, scope, now)
+    }
+
+    /// Records that a cadence's work ran at `at`: it falls due an interval after the time
+    /// it was due, or after `at` if it fell behind by more (ENG-10).
+    pub(super) fn ran(
+        &mut self,
+        source: &Connected,
+        slot: Slot,
+        scope: &str,
+        at: Timestamp,
+    ) -> Result<(), Error> {
+        let name = slot.name();
+        let due = self.store.due(&source.instance, scope, &name)?;
+        let next = cadence::next_due(due.unwrap_or(at), at, slot.interval(self.config));
+        self.store.set_due(&source.instance, scope, &name, next)?;
+        tracing::debug!(instance = %source.instance, slot = %name, %next, "slot ran");
+        *self.report.slots.entry(name).or_default() += 1;
+        Ok(())
+    }
+
+    /// What a refs pass costs, which the engine estimates as it runs Git itself: an
+    /// `ls-remote`, and a fetch when the refs were never read or the cache is gone.
+    fn refs_estimate(&self, source: &Connected, swept: &Swept) -> Result<Costs, Error> {
+        if !source.git_bucket {
+            return Ok(Costs::new());
+        }
+        let origin = &swept.repository.origin;
+        let fresh = self.store.source_refs(origin)?.is_none() || !self.cached(origin);
+        Ok(Costs::from([(
+            GIT_BUCKET.to_string(),
+            1 + u64::from(fresh),
+        )]))
+    }
+
+    /// Whether a repository's daily `ls-remote` is due: its refs were read a day ago or
+    /// more, and nothing else made them due sooner.
+    fn daily_check_due(&self, swept: &Swept) -> Result<bool, Error> {
+        let origin = &swept.repository.origin;
+        let now = self.clock.now();
+        Ok(match self.store.source_refs(origin)? {
+            Some(recorded) if !swept.refs_moved && self.cached(origin) => {
+                recorded.checked_at + LS_REMOTE_INTERVAL <= now
+            }
+            _ => true,
+        })
+    }
+
+    /// Whether the Git cache holds a repository's clone.
+    fn cached(&self, origin: &Origin) -> bool {
+        self.cache(origin).join("HEAD").exists()
+    }
+
+    /// How many objects of each kind the state holds per repository of the source.
+    fn known_counts(
+        &self,
+        source: &Connected,
+    ) -> Result<BTreeMap<(String, ObjectKind), u64>, Error> {
+        Ok(self
+            .store
+            .known(&source.instance)?
+            .into_iter()
+            .map(|known| ((known.repository, known.kind), known.count))
+            .collect())
+    }
+}
+
+/// What a report counts each repository's daily `ls-remote` as (GIT-6).
+const LS_REMOTE: &str = "ls_remote";
+
+/// What was spent on each bucket between two readings.
+pub(super) fn spent_since(before: &Costs, after: &Costs) -> Costs {
+    after
+        .iter()
+        .map(|(bucket, cost)| {
+            let before = before.get(bucket).copied().unwrap_or(0);
+            (bucket.clone(), cost.saturating_sub(before))
+        })
+        .filter(|(_, cost)| *cost > 0)
+        .collect()
+}
+
+/// The kind of pass a task runs, if it runs one.
+fn pass_kind(work: &Work) -> Option<PassKind> {
+    match work {
+        Work::Refs(_) => Some(PassKind::Refs),
+        Work::Read(_, kind) => Some(PassKind::List(*kind)),
+        Work::Slot(..) => None,
+    }
+}

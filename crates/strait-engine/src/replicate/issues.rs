@@ -271,6 +271,11 @@ impl Run<'_> {
         let mut creating = !read.held.contains(&repository.key);
         let mut complete = creating;
         for queued in queue {
+            // Stopping: what is left stays queued in the state.
+            if self.stop.is_stopped() {
+                complete = false;
+                break;
+            }
             let copy = queued.copy.as_ref();
             if copy.is_none() && !creating {
                 continue;

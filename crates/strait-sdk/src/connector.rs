@@ -8,9 +8,9 @@ use url::Url;
 
 use crate::model::Snapshot;
 use crate::protocol::{
-    Compose, Composed, Cursor, CursorNow, Detection, GitRemote, Known, List, Listed, Manifest,
-    Namespace, ObjectPath, Outcome, Parse, Parsed, Probe, Read, ReadCopy, ReplicaObject,
-    RepositoryPath, Side, WriteItem, Written,
+    Compose, Composed, Cursor, CursorNow, Detection, Estimate, GitRemote, Known, List, Listed,
+    Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe, Read, ReadCopy,
+    ReplicaObject, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -51,6 +51,14 @@ pub trait Connector: Send + Sync {
     ) -> Result<Detection, Outcome> {
         let _ = (namespace, cursor, known);
         Err(not_in_role("detect"))
+    }
+
+    /// Source: what a pass will cost on each bucket, before the engine runs it (ENG-6). The
+    /// engine plans on the estimate and corrects it with what the pass actually cost, so it
+    /// needn't be exact: pagination makes the real cost unknowable up front (ADR 0008).
+    async fn estimate(&self, pass: Pass) -> Result<Estimate, Outcome> {
+        let _ = pass;
+        Err(not_in_role("estimate"))
     }
 
     /// Source: a repository's objects of one kind that changed since the cursor, or all of

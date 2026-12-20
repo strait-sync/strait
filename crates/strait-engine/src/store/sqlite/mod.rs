@@ -9,13 +9,13 @@ mod migrations;
 mod objects;
 mod pacing;
 mod repositories;
+mod schedule;
 
 use std::path::Path;
 
 use jiff::Timestamp;
 use rusqlite::Connection;
 
-use super::Result;
 use migrations::MIGRATIONS;
 
 pub(crate) struct Sqlite {
@@ -23,7 +23,9 @@ pub(crate) struct Sqlite {
 }
 
 impl Sqlite {
-    pub(crate) fn open(path: &Path) -> Result<Sqlite> {
+    /// Opens the state, migrating it to this release's version. A state a newer release
+    /// migrated is refused: this one would misread it.
+    pub(crate) fn open(path: &Path) -> std::result::Result<Sqlite, crate::Error> {
         let connection = Connection::open(path)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -32,12 +34,18 @@ impl Sqlite {
         Ok(store)
     }
 
-    fn migrate(&mut self) -> Result<()> {
+    fn migrate(&mut self) -> std::result::Result<(), crate::Error> {
         let version: i64 = self
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
         let done = usize::try_from(version).unwrap_or(0);
-        if done >= MIGRATIONS.len() {
+        if done > MIGRATIONS.len() {
+            return Err(crate::Error::NewerState {
+                found: version,
+                known: MIGRATIONS.len(),
+            });
+        }
+        if done == MIGRATIONS.len() {
             return Ok(());
         }
         let transaction = self.connection.transaction()?;
@@ -45,7 +53,7 @@ impl Sqlite {
             transaction.execute_batch(step)?;
         }
         transaction.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
-        transaction.commit()
+        Ok(transaction.commit()?)
     }
 }
 

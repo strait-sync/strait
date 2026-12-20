@@ -50,33 +50,6 @@ impl ObjectStore for Sqlite {
         Ok(())
     }
 
-    fn cadence(&self, instance: &str, scope: &str, cadence: &str) -> Result<Option<Timestamp>> {
-        let at: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT at FROM cadences WHERE instance = ?1 AND scope = ?2 AND cadence = ?3",
-                params![instance, scope, cadence],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(at.and_then(|at| at.parse().ok()))
-    }
-
-    fn set_cadence(
-        &mut self,
-        instance: &str,
-        scope: &str,
-        cadence: &str,
-        at: Timestamp,
-    ) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO cadences (instance, scope, cadence, at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (instance, scope, cadence) DO UPDATE SET at = excluded.at",
-            params![instance, scope, cadence, time(at)],
-        )?;
-        Ok(())
-    }
-
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>> {
         let mut statement = self.connection.prepare(
             "SELECT repository, kind, count(*) FROM objects

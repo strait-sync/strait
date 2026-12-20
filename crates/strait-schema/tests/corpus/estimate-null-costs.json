@@ -1,0 +1,7 @@
+{
+  "type": "Estimate",
+  "about": "a pass that costs nothing, its costs null as an empty list",
+  "value": { "costs": null },
+  "validator": "accept",
+  "serde": "accept"
+}

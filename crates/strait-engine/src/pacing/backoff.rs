@@ -91,6 +91,8 @@ struct Failing {
 /// Every instance origin's backoff. Origins are keyed by their ASCII serialization.
 pub(crate) struct Backoff {
     origins: Mutex<BTreeMap<String, Failing>>,
+    /// The instance whose requests each failing origin answered.
+    instances: Mutex<BTreeMap<String, String>>,
     jitter: Jitter,
 }
 
@@ -98,8 +100,28 @@ impl Backoff {
     pub(crate) fn new(jitter: Jitter) -> Self {
         Backoff {
             origins: Mutex::default(),
+            instances: Mutex::default(),
             jitter,
         }
+    }
+
+    /// Records that `origin` answers `instance`'s requests.
+    pub(crate) fn attribute(&self, origin: &str, instance: &str) {
+        self.instances
+            .lock()
+            .unwrap()
+            .insert(origin.to_string(), instance.to_string());
+    }
+
+    /// Until when an instance's requests wait for the backoff of an origin they go to.
+    pub(crate) fn until_of_instance(&self, instance: &str) -> Option<Timestamp> {
+        let instances = self.instances.lock().unwrap();
+        let origins = self.origins.lock().unwrap();
+        origins
+            .iter()
+            .filter(|(origin, _)| instances.get(*origin).is_some_and(|of| of == instance))
+            .filter_map(|(_, failing)| failing.until)
+            .max()
     }
 
     /// When the origin may be sent to again, if it is backing off.

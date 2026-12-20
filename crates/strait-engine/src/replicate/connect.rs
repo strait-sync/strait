@@ -40,7 +40,7 @@ pub(crate) struct Connected {
 
 /// The bucket Git over HTTPS draws on, where a connector's manifest names it (GIT-7, GH-7,
 /// FJ-4).
-const GIT_BUCKET: &str = "git";
+pub(super) const GIT_BUCKET: &str = "git";
 
 /// A Git remote, ready for one Git command: its origin out of its backoff, and the command
 /// counted on the `git` bucket, which it holds until dropped.

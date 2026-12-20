@@ -141,6 +141,13 @@ pub mod types {
             value.parse()
         }
     }
+    ///A cost on one bucket of the manifest: requests, or the points a forge counts in their place.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct BucketCost {
+        pub bucket: ::std::string::String,
+        pub cost: u64,
+    }
     ///Byte offsets into a text's UTF-8, from `start` included to `end` excluded.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -432,6 +439,25 @@ pub mod types {
         ) -> ::std::result::Result<Self, self::error::ConversionError> {
             value.parse()
         }
+    }
+    ///What `estimate` answers: what a pass will cost on each bucket of the manifest, in the units its budget counts, before it runs. The engine plans on it and corrects on what the pass actually cost (ENG-6, ADR 0011). A bucket left out is estimated at nothing.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Debug,
+        Default,
+        Eq,
+        PartialEq
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct Estimate {
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub costs: ::std::vec::Vec<BucketCost>,
     }
     ///One occurrence of a syntax neutralised with a fallback that works by construction (NEU-18).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1120,6 +1146,33 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub spans: ::std::vec::Vec<Span>,
+    }
+    ///The arguments of `estimate`: a pass the engine is about to run on a source, described by what the engine knows of it, since a connector never reads the sync state (ENG-6, ADR 0008).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum Pass {
+        ///A `detect` over a namespace: the sweep, with the collection listing it carries.
+        #[serde(rename = "sweep")]
+        Sweep {
+            ///Whether the collection-listing cadence is due, as `detect` will be told (ENG-10). Absent is false.
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            collections_due: ::std::option::Option<bool>,
+            namespace: Namespace,
+            ///How many repositories the namespace owned at the last sweep the engine knows of: 0 before the first.
+            repositories: u64,
+        },
+        ///A `list` of one repository's objects of one kind, with the `cursor_now` before it when it is a full read.
+        #[serde(rename = "list")]
+        List {
+            ///A read with no cursor: the provisioning read of every object. Absent is false.
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            full: ::std::option::Option<bool>,
+            ///How many objects of the kind the engine holds in the repository.
+            known: u64,
+            object_kind: ObjectKind,
+            ///The repository's origin.
+            repository: Origin,
+        },
     }
     ///How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1981,19 +2034,19 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 7,
+        minor: 8,
         patch: 0,
     };
     pub use super::types::{
-        Account, Action, ByteRange, Changed, Compose, ComposeText, Composed, CopyKey,
-        CredentialKind, Cursor, CursorNow, Detection, Fallback, GitRemote,
-        IncompleteObject, KindFields, Known, KnownCount, List, Listed, Manifest,
-        Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Presentation,
-        Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering, ReplicaComment,
-        ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject,
-        ReplicaRepository, ReplicaSettings, RepositoryPath, ResolvedSpan, Role, Side,
-        SourceText, Span, Swept, Syntax, Target, Technique, TextKind, Unreadable,
-        WriteItem, Written,
+        Account, Action, BucketCost, ByteRange, Changed, Compose, ComposeText, Composed,
+        CopyKey, CredentialKind, Cursor, CursorNow, Detection, Estimate, Fallback,
+        GitRemote, IncompleteObject, KindFields, Known, KnownCount, List, Listed,
+        Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
+        Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering,
+        ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone,
+        ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, ResolvedSpan,
+        Role, Side, SourceText, Span, Swept, Syntax, Target, Technique, TextKind,
+        Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -2027,6 +2080,7 @@ pub fn round_trip(
             "Action" => through::<types::Action>(value),
             "Actor" => through::<types::Actor>(value),
             "ActorKind" => through::<types::ActorKind>(value),
+            "BucketCost" => through::<types::BucketCost>(value),
             "ByteRange" => through::<types::ByteRange>(value),
             "Changed" => through::<types::Changed>(value),
             "CivilDate" => through::<::jiff::civil::Date>(value),
@@ -2041,6 +2095,7 @@ pub fn round_trip(
             "CursorNow" => through::<types::CursorNow>(value),
             "Detection" => through::<types::Detection>(value),
             "Dialect" => through::<types::Dialect>(value),
+            "Estimate" => through::<types::Estimate>(value),
             "Fallback" => through::<types::Fallback>(value),
             "Features" => through::<types::Features>(value),
             "GitRemote" => through::<types::GitRemote>(value),
@@ -2068,6 +2123,7 @@ pub fn round_trip(
             "Outcome" => through::<types::Outcome>(value),
             "Parse" => through::<types::Parse>(value),
             "Parsed" => through::<types::Parsed>(value),
+            "Pass" => through::<types::Pass>(value),
             "Presentation" => through::<types::Presentation>(value),
             "Probe" => through::<types::Probe>(value),
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),

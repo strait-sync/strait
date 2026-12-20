@@ -87,4 +87,4 @@ If the run finds fewer private repositories than you expected, check the GitHub 
 
 Your Forgejo account now holds one private repository per repository you own on GitHub, under the same name, with its branches, tags, issues, comments, labels and milestones ([What a replica holds](../replicas.md)). Change something on GitHub, run the same command again, and the change is carried.
 
-Next: [run it on a schedule](../running.md). To stop syncing, or before deleting your GitHub account, read [Stopping a sync](../stopping.md).
+Next: [keep it running](../running.md). To stop syncing, or before deleting your GitHub account, read [Stopping a sync](../stopping.md).

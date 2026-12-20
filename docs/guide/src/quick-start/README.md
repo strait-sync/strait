@@ -7,6 +7,6 @@ Two walkthroughs, each from an empty machine to a first run and a second one:
 
 The two mix: a GitHub user to a Forgejo organization, or a GitHub organization to a Forgejo user. Each side follows its own walkthrough: the source's credential from one, the destination's from the other.
 
-Both start from an installed `strait` ([Installation](../installation.md)) and run it by hand. [Running on a schedule](../running.md) takes it from there.
+Both start from an installed `strait` ([Installation](../installation.md)) and run it by hand. [Running Strait](../running.md) takes it from there.
 
 In the preview, Strait copies **every repository the source namespace owns**, forks and archived repositories included, and creates each replica **private**, under the same name. Choosing which repositories sync comes later. Try it first on a namespace whose repositories you are happy to copy whole.

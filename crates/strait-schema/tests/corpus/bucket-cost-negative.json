@@ -1,0 +1,7 @@
+{
+  "type": "BucketCost",
+  "about": "a cost below nothing",
+  "value": { "bucket": "rest", "cost": -1 },
+  "validator": "reject",
+  "serde": "reject"
+}

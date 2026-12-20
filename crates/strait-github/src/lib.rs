@@ -14,6 +14,7 @@ mod comments;
 mod cost;
 mod cursor;
 mod endpoints;
+mod estimate;
 mod graphql;
 mod issues;
 mod labels;
@@ -28,9 +29,9 @@ mod sweep;
 use async_trait::async_trait;
 use strait_sdk::model::{ObjectKind, Snapshot};
 use strait_sdk::protocol::{
-    CredentialKind, Cursor, CursorNow, Detection, GitRemote, Known, List, Listed, Manifest,
-    Namespace, ObjectPath, Outcome, Parse, Parsed, Presentation, Probe, Read, RepositoryPath, Role,
-    Side,
+    CredentialKind, Cursor, CursorNow, Detection, Estimate, GitRemote, Known, List, Listed,
+    Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, Read,
+    RepositoryPath, Role, Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -116,6 +117,10 @@ impl Connector for GitHub {
                 }
             };
         Ok(previous.detection(swept, &collections, known))
+    }
+
+    async fn estimate(&self, pass: Pass) -> Result<Estimate, Outcome> {
+        Ok(estimate::estimate(&pass))
     }
 
     async fn list(&self, arguments: List) -> Result<Listed, Outcome> {

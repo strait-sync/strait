@@ -50,6 +50,12 @@ impl World {
 
     /// The same world, with `extra` added to the destination's table of the configuration.
     pub async fn with(extra: &str) -> World {
+        World::configured("", "", extra).await
+    }
+
+    /// The same world, with `top` added to the top level of the configuration, `source`
+    /// to the source instance's table and `extra` to the destination's.
+    pub async fn configured(top: &str, source_keys: &str, extra: &str) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         // One clock: the engine's, which both forges read.
@@ -88,9 +94,12 @@ impl World {
         }
         let config = Config::parse(&format!(
             r#"
+            {top}
+
             [instances.alpha]
             kind = "fake-forge"
             url = "{source_url}"
+            {source_keys}
 
             [instances.beta]
             kind = "fake-forge"
@@ -248,7 +257,7 @@ impl World {
 }
 
 /// The connectors the engine runs: the example connector only.
-fn registry() -> Registry {
+pub fn registry() -> Registry {
     Registry::new().with(strait_fake_forge::manifest, |context| {
         Arc::new(FakeForge::new(context))
     })

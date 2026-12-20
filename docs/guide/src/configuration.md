@@ -1,6 +1,6 @@
 # Configuration
 
-Strait reads one TOML file: `--config <path>`, else `$STRAIT_CONFIG`, else `$XDG_CONFIG_HOME/strait/strait.toml`. Each run reads it afresh, so an edit takes effect on the next run.
+Strait reads one TOML file: `--config <path>`, else `$STRAIT_CONFIG`, else `$XDG_CONFIG_HOME/strait/strait.toml`. Strait reads it when it starts: a `--once` run takes an edit on its next run, and the daemon once restarted.
 
 The file is checked before anything runs. A key Strait doesn't know is refused, with the line it is on, and so is an inline `token`: secrets stay in files or environment variables. A key left out takes its default.
 
@@ -46,10 +46,23 @@ The names in brackets are yours to choose: an instance id (`github`), a credenti
 
 ## Top level
 
+Each duration here is longer than `0` and at most `"3650d"`: another is refused.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `git_cache_dir` | `<data dir>/git` | Where Strait keeps a bare Git cache of each source repository. |
+| `cycle` | `"5m"` | How often `strait run` sweeps every source. Never below `"1m"`: `"30s"` is refused. Strait starts no read the cycle's share of the rate limits can't hold: it waits for the next cycle ([Running Strait](running.md#the-cycle)). |
+| `attribution_bound` | `"1h"` | Parsed; the preview doesn't act on it yet. |
+| `relation_probe_interval` | `"1h"`, or `cycle` when longer | Parsed, and refused below `cycle`; the preview doesn't act on it yet. |
 | `collection_listing_interval` | `"1h"` | How often Strait lists a repository's labels and milestones in full. A change to one beyond the first 100 is seen only then. |
+| `rejected_retry_interval` | `"24h"` | Parsed; the preview doesn't act on it yet. |
+| `stale_after` | 3 × `cycle` | Parsed; the preview doesn't act on it yet. |
+| `escalate_after` | `"24h"` | Parsed; the preview doesn't act on it yet. |
+| `expiry_warning` | `"30d"` | Parsed; the preview doesn't act on it yet. |
+| `log_retention` | `"90d"` | Parsed; the preview doesn't act on it yet. |
+| `log_content_retention` | `"30d"` | Parsed; the preview doesn't act on it yet. |
+| `log_format` | `"text"` | `"text"` or `"json"`. Parsed; the preview doesn't act on it yet. |
+| `git_cache_dir` | `<data dir>/git` | Where Strait keeps a bare Git cache of each source repository. |
+| `control_socket` | `<data dir>/control.sock` | Parsed; the preview doesn't act on it yet. |
 
 ## Instances
 
@@ -120,4 +133,4 @@ Strait checks each namespace's kind: a `user` that is an organization, or the re
 | `syncs.<name>.destinations.<name>.protections.features_off` | `true` | Turn the replica's Actions, packages, wiki and pull requests off. |
 | `syncs.<name>.destinations.<name>.protections.lock_issues` | `true` | Lock every copied issue, so that discussion happens on the source. Off, a copy is locked only when its source is. |
 
-`strait refs purge` deletes kept tips before they expire: see [Running on a schedule](running.md#removing-a-commit-from-the-replicas).
+`strait refs purge` deletes kept tips before they expire: see [Running Strait](running.md#removing-a-commit-from-the-replicas).

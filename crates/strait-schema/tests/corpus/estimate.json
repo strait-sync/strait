@@ -1,0 +1,12 @@
+{
+  "type": "Estimate",
+  "about": "a pass costing 20 GraphQL points and 2 REST requests",
+  "value": {
+    "costs": [
+      { "bucket": "graphql", "cost": 20 },
+      { "bucket": "rest", "cost": 2 }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

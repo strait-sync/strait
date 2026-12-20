@@ -301,16 +301,22 @@ impl<'de> de::Deserializer<'de> for Walk<'_> {
         })
     }
 
+    /// An enum of unit variants, such as `log_format`, is a leaf written as its first
+    /// variant's name; one whose variants carry fields the walk doesn't know how to visit.
     fn deserialize_enum<V: Visitor<'de>>(
         self,
         _name: &'static str,
-        _variants: &'static [&'static str],
-        _visitor: V,
+        variants: &'static [&'static str],
+        visitor: V,
     ) -> Result<V::Value, Error> {
-        Err(de::Error::custom(format!(
-            "{}: an enum, which the walk doesn't know how to visit",
-            self.path
-        )))
+        self.leaf();
+        let first: StrDeserializer<'_, Error> = variants[0].into_deserializer();
+        visitor.visit_enum(first).map_err(|error: Error| {
+            de::Error::custom(format!(
+                "{}: an enum the walk can't visit as a name: {error}",
+                self.path
+            ))
+        })
     }
 }
 

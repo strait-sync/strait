@@ -1,18 +1,19 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `strait run --once`: probe every sync's namespaces, sweep each source namespace once,
-//! drain each destination's write queue, and return (CLI-15).
+//! Replication: what a sync does each cycle, for the daemon and `strait run --once` alike
+//! (CLI-15).
 //!
 //! No selection yet, so every repository a source namespace owns is provisioned.
 //!
-//! A sync runs in phases: probe its namespaces, detect what changed, read, then drain. Each
-//! object kind has its own module with a read phase, which records what the source changed,
-//! and a drain phase, which brings one repository's replica on one destination up to date:
-//! `repositories` (the replica itself, its settings and its refs), `labels`, `milestones`,
-//! `issues` and `comments`, whose read is their issues' and whose copies are written
-//! through `copies`.
+//! A sync's cycle runs in phases, in `pass`: probe its namespaces, sweep the source, work
+//! the source backlog of `backlog` in priority order, then drain. Each object kind has its
+//! own module with a read phase, which records what the source changed, and a drain phase,
+//! which brings one repository's replica on one destination up to date: `repositories`
+//! (the replica itself, its settings and its refs), `labels`, `milestones`, `issues` and
+//! `comments`, whose read is their issues' and whose copies are written through `copies`.
 
+mod backlog;
 mod comments;
 mod connect;
 mod copies;
@@ -21,18 +22,18 @@ mod issues;
 mod labels;
 mod milestones;
 mod namespaces;
+mod pass;
 pub(crate) mod repositories;
 
+pub(crate) use backlog::{Pending, Until};
 pub(crate) use connect::{Connected, Destination};
-use issues::IssuesRead;
-use labels::LabelsRead;
-use milestones::MilestonesRead;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
 use strait_sdk::model::{ObjectKind, Origin};
-use strait_sdk::protocol::{Known, Outcome, RepositoryPath, Side, Swept, WriteItem, Written};
+use strait_sdk::protocol::{Outcome, RepositoryPath, WriteItem, Written};
 
 use crate::config::Config;
 use crate::git::Git;
@@ -40,14 +41,11 @@ use crate::pacing::Pacing;
 use crate::pacing::clock::Clock;
 use crate::pacing::transport;
 use crate::registry::Registry;
-use crate::store::{
-    Authority, ConfigKeys, ConfigStore, DestinationId, NamespaceOf, ObjectStore, PacingStore,
-    RepositoryStore, Sqlite, Store,
-};
+use crate::schedule::{Ledger, PassCost};
+use crate::stop::Stop;
+use crate::store::{ConfigKeys, ConfigStore, DestinationId, PacingStore, Sqlite, Store};
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
-use crate::{
-    ConfiguredNamespace, ConnectorError, ConnectorOperation, DataDir, Error, NamespaceError,
-};
+use crate::{ConnectorError, ConnectorOperation, DataDir, Error};
 
 /// What one run did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -99,6 +97,15 @@ pub struct Report {
     pub milestones_updated: usize,
     /// Repositories or syncs that failed, each logged.
     pub failures: usize,
+    /// Each pass, with what it was estimated to cost and what it cost (ENG-6).
+    pub passes: Vec<PassCost>,
+    /// Scheduled work that fell due and ran, by its cadence: `relation_probe`,
+    /// `collection_listing`, `actor_check`, `reconciliation.issue` and `ls_remote`
+    /// (ENG-10).
+    pub slots: BTreeMap<String, usize>,
+    /// Source work still waiting once the run's time was up, every sync's together: the
+    /// backlog (ENG-9).
+    pub backlog: usize,
 }
 
 impl Report {
@@ -117,25 +124,6 @@ impl Report {
             updated_count
         } += 1;
     }
-}
-
-/// Sweeps every sync once and drains its write queues, every request paced by `pacing`
-/// and the time read from its clock.
-pub async fn run_once(
-    config: &Config,
-    data: &DataDir,
-    registry: &Registry,
-    pacing: &Pacing,
-) -> Result<Report, Error> {
-    let mut run = Run::open(config, data, registry, pacing).await?;
-    for key in config.syncs.keys() {
-        if let Err(error) = run.sync(key).await {
-            tracing::error!(sync = %key, "the sync failed: {error}");
-            run.report.failures += 1;
-        }
-        run.record_pacing()?;
-    }
-    Ok(run.report)
 }
 
 fn config_keys(config: &Config) -> ConfigKeys {
@@ -179,6 +167,10 @@ pub(crate) struct Run<'a> {
     cache_root: PathBuf,
     http: reqwest::Client,
     pub(crate) report: Report,
+    /// What passes cost against their estimates, for as long as the process runs.
+    pub(crate) ledger: Ledger,
+    /// Asked to stop: the work ends at the next point between two writes.
+    pub(crate) stop: Stop,
 }
 
 impl<'a> Run<'a> {
@@ -209,6 +201,8 @@ impl<'a> Run<'a> {
             cache_root: data.git_cache(config.git_cache_dir.as_deref()),
             http: transport::client(),
             report: Report::default(),
+            ledger: Ledger::default(),
+            stop: Stop::default(),
         })
     }
 }
@@ -240,225 +234,6 @@ impl Run<'_> {
             result,
             self.clock.now(),
         )
-    }
-
-    async fn sync(&mut self, key: &str) -> Result<(), Error> {
-        let sync = &self.config.syncs[key];
-
-        // Every namespace of the sync is probed before anything is read or written: one
-        // that doesn't answer, or is refused, fails the sync and changes nothing.
-        let source = self.connect(&sync.source.credential)?;
-        let namespace = sync.source.namespace();
-        let named = ConfiguredNamespace {
-            side: Side::Source,
-            key: format!("syncs.{key}.source"),
-            namespace: namespace.clone(),
-        };
-        let (probed, declared) = self
-            .probe(&source, &named, NamespaceOf::Source(key.to_string()))
-            .await?;
-        let mut destinations = Vec::new();
-        for name in sync.destinations.keys() {
-            let mut destination = self.destination(key, name)?;
-            let destination_named = ConfiguredNamespace {
-                side: Side::Destination,
-                key: format!("syncs.{key}.destinations.{name}"),
-                namespace: destination.namespace.clone(),
-            };
-            let (_, declared) = self
-                .probe(
-                    &destination.connected,
-                    &destination_named,
-                    NamespaceOf::Destination(destination.id.clone()),
-                )
-                .await?;
-            destination.namespace_owner = declared.namespace_owner;
-            destination.size_limit = declared.size;
-            destination.title_limit = declared.title;
-            destination.degraded = declared.degraded.clone();
-            destinations.push(destination);
-        }
-
-        // Detect: the engine passes what it knows and keeps the cursor (ENG-16, ST-14).
-        let scope = &namespace.login;
-        let cursor = self
-            .store
-            .cursor(&source.instance, scope, ObjectKind::Repository)?;
-        // Collections past their first 100 items are listed at their own cadence (ENG-10).
-        let started = self.clock.now();
-        let collections_due = self
-            .store
-            .cadence(&source.instance, scope, COLLECTION_LISTING)?
-            .is_none_or(|last| {
-                started.duration_since(last) >= self.config.collection_listing_interval()
-            });
-        let known = Known {
-            counts: self.store.known(&source.instance)?,
-            collections_due: Some(collections_due),
-        };
-        let detected = source
-            .connector
-            .detect(&namespace, cursor.as_ref(), &known)
-            .await;
-        let detection = self
-            .settle(&source, detected)?
-            .map_err(|outcome| match outcome {
-                // Never read as every repository vanished (ENG-91).
-                Outcome::NotFound => Error::Namespace(NamespaceError::Vanished(named.clone())),
-                outcome => outcome_error(ConnectorOperation::Detect, outcome),
-            })?;
-        if detection.namespace_id != probed.id {
-            return Err(Error::Namespace(NamespaceError::SweptAnother(named)));
-        }
-        self.report.repositories += detection.repositories.len();
-        tracing::info!(
-            sync = %key,
-            repositories = detection.repositories.len(),
-            "sweep started"
-        );
-
-        // Read the source's refs. The cursor advances only once every repository it covers
-        // has its refs recorded (ENG-19).
-        let mut all_recorded = self
-            .read_repositories(&source, &detection.repositories)
-            .await?;
-        // Read the objects detection reported changed, for exactly the pairs it reported
-        // (ENG-16). The detection cursor advances only once every one is recorded (ENG-19).
-        let mut issues = IssuesRead::new(
-            declared.readable(ObjectKind::Issue),
-            declared.readable(ObjectKind::Comment),
-        );
-        let mut labels = LabelsRead::new(declared.readable(ObjectKind::Label));
-        let mut milestones = MilestonesRead::new(declared.readable(ObjectKind::Milestone));
-        for changed in &detection.changed {
-            let Some(swept) = detection
-                .repositories
-                .iter()
-                .find(|swept| swept.repository.origin.key == changed.repository)
-            else {
-                tracing::warn!(
-                    repository = %changed.repository,
-                    "a change reported for a repository the sweep didn't report is ignored"
-                );
-                continue;
-            };
-            all_recorded &= match changed.kind {
-                ObjectKind::Issue => {
-                    self.read_issues(&source, swept, &mut issues, &mut labels)
-                        .await
-                }
-                ObjectKind::Label => self.read_labels(&source, swept, &mut labels).await,
-                ObjectKind::Milestone => {
-                    self.read_milestones(&source, swept, &mut milestones).await
-                }
-                _ => true,
-            };
-        }
-        if all_recorded {
-            self.store.set_cursor(
-                &source.instance,
-                scope,
-                ObjectKind::Repository,
-                &detection.cursor,
-            )?;
-            if collections_due {
-                self.store
-                    .set_cadence(&source.instance, scope, COLLECTION_LISTING, started)?;
-            }
-        }
-
-        // Drain each destination's write queue, derived from the state (ENG-22), in the
-        // order a new replica is provisioned in (GIT-28): the repository, its settings and
-        // its refs, then its labels and milestones, then its issues, then their comments;
-        // it is `replicating` once they all landed.
-        for destination in &destinations {
-            for swept in &detection.repositories {
-                // A replica Strait lost is written to only once it is readable again, and
-                // a deleted one never by itself (ENG-32).
-                match self.writable(destination, &swept.repository.origin).await {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(error) => {
-                        tracing::warn!(
-                            repository = %swept.repository.origin.key,
-                            destination = %destination.id.destination,
-                            "the replica's access wasn't checked: {error}"
-                        );
-                        self.report.failures += 1;
-                        continue;
-                    }
-                }
-                let mut done = true;
-                if let Err(error) = self.drain_repository(&source, destination, swept).await {
-                    tracing::warn!(
-                        repository = %swept.repository.origin.key,
-                        sync = %destination.id.sync,
-                        destination = %destination.id.destination,
-                        "the replica wasn't brought up to date: {error}"
-                    );
-                    self.report.failures += 1;
-                    done = false;
-                    // A replica still provisioning gets no issue before its repository's
-                    // own steps landed (GIT-28).
-                    if self
-                        .store
-                        .replica(&swept.repository.origin, &destination.id)?
-                        .is_none_or(|replica| replica.authority == Authority::Provisioning)
-                    {
-                        continue;
-                    }
-                }
-                let drained = self
-                    .drain_labels(&source, destination, swept, &mut labels)
-                    .await;
-                done &= self.drained("labels", destination, swept, drained);
-                let drained = self
-                    .drain_milestones(&source, destination, swept, &mut milestones)
-                    .await;
-                done &= self.drained("milestones", destination, swept, drained);
-                let drained = self
-                    .drain_issues(&source, destination, swept, &issues)
-                    .await;
-                done &= self.drained("issues", destination, swept, drained);
-                let drained = self
-                    .drain_comments(&source, destination, swept, &issues)
-                    .await;
-                done &= self.drained("comments", destination, swept, drained);
-                if done {
-                    self.provisioned(destination, swept)?;
-                }
-            }
-        }
-        tracing::info!(
-            sync = %key,
-            repositories = detection.repositories.len(),
-            "sweep done"
-        );
-        Ok(())
-    }
-
-    /// Whether one kind's drain brought a replica up to date; a failure is logged and
-    /// counted, and the next kinds are drained all the same.
-    fn drained(
-        &mut self,
-        kind: &str,
-        destination: &Destination,
-        swept: &Swept,
-        result: Result<bool, Error>,
-    ) -> bool {
-        match result {
-            Ok(done) => done,
-            Err(error) => {
-                tracing::warn!(
-                    repository = %swept.repository.origin.key,
-                    sync = %destination.id.sync,
-                    destination = %destination.id.destination,
-                    "the replica's {kind} weren't brought up to date: {error}"
-                );
-                self.report.failures += 1;
-                false
-            }
-        }
     }
 
     pub(crate) fn cache(&self, repository: &Origin) -> PathBuf {
@@ -509,9 +284,6 @@ fn mask(fields: &[(&str, &str)], readable: &std::collections::BTreeSet<String>) 
         .map(|(field, _)| field.to_string())
         .collect()
 }
-
-/// The cadence of collection listings past their first 100 items (ENG-10).
-const COLLECTION_LISTING: &str = "collection_listing";
 
 /// A time truncated to seconds, as fingerprints take it: a different precision is never a
 /// change (ADR 0004).

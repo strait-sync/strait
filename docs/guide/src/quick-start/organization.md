@@ -93,4 +93,4 @@ On Forgejo, `acme-replicas` now holds one private repository per repository of `
 
 Change something on GitHub: comment on an issue, add a label, push a branch. Then run the same command again. The run copies what changed and nothing else.
 
-Next: [run it on a schedule](../running.md).
+Next: [keep it running](../running.md).

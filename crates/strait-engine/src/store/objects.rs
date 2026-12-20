@@ -80,16 +80,6 @@ pub(crate) trait ObjectStore {
         cursor: &Cursor,
     ) -> Result<()>;
 
-    /// When a cadence last ran for a scope of a source instance (ENG-10).
-    fn cadence(&self, instance: &str, scope: &str, cadence: &str) -> Result<Option<Timestamp>>;
-    fn set_cadence(
-        &mut self,
-        instance: &str,
-        scope: &str,
-        cadence: &str,
-        at: Timestamp,
-    ) -> Result<()>;
-
     /// How many objects of each kind the state holds per repository of a source instance:
     /// what `detect` compares the source's counts with (ENG-16).
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>>;

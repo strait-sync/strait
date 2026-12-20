@@ -9,6 +9,7 @@ mod config;
 mod objects;
 mod pacing;
 mod repositories;
+mod schedule;
 mod sqlite;
 
 use std::collections::BTreeMap;
@@ -17,6 +18,7 @@ pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
 pub(crate) use pacing::PacingStore;
 pub(crate) use repositories::{Authority, Intent, Lookup, Replica, RepositoryStore, SourceRefs};
+pub(crate) use schedule::ScheduleStore;
 pub(crate) use sqlite::Sqlite;
 
 pub(crate) type Result<T> = std::result::Result<T, rusqlite::Error>;
@@ -32,6 +34,9 @@ pub(crate) struct DestinationId {
 }
 
 /// The whole sync state: every table group.
-pub(crate) trait Store: ConfigStore + RepositoryStore + ObjectStore + PacingStore {}
+pub(crate) trait Store:
+    ConfigStore + RepositoryStore + ObjectStore + PacingStore + ScheduleStore
+{
+}
 
-impl<T: ConfigStore + RepositoryStore + ObjectStore + PacingStore> Store for T {}
+impl<T: ConfigStore + RepositoryStore + ObjectStore + PacingStore + ScheduleStore> Store for T {}

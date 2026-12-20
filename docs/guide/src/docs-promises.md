@@ -27,10 +27,10 @@ grep -rn -i -E "\b(the|our) docs\b|docs' setup|stated in the docs" docs/adr docs
 
 ## Running
 
-- [x] Carry an example systemd unit. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md), [CLI-35](https://github.com/strait-sync/strait/blob/main/docs/spec/cli-and-configuration.md) → [Running on a schedule](running.md#a-systemd-unit-and-its-timer)
-- [x] `strait run --once` carries no latency guarantee. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#process-model) → [Running on a schedule](running.md)
-- [x] Present no GitHub-hosted Actions deployment. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#process-model) → [Running on a schedule](running.md) says not to.
-- [ ] Tell cron users to set `stale_after` above their cron interval. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#process-model), [ADR 0016](https://github.com/strait-sync/strait/blob/main/docs/adr/0016-observability.md#liveness). The key doesn't exist in the preview; waits for [#47](https://github.com/strait-sync/strait/issues/47).
+- [x] Carry an example systemd unit. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md), [CLI-35](https://github.com/strait-sync/strait/blob/main/docs/spec/cli-and-configuration.md) → [Running Strait](running.md#a-systemd-unit)
+- [x] `strait run --once` carries no latency guarantee. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#process-model) → [Running Strait](running.md)
+- [x] Present no GitHub-hosted Actions deployment. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#process-model) → [Running Strait](running.md) says not to.
+- [ ] Tell cron users to set `stale_after` above their cron interval. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#process-model), [ADR 0016](https://github.com/strait-sync/strait/blob/main/docs/adr/0016-observability.md#liveness). The key is parsed, but nothing acts on it yet; waits for [#47](https://github.com/strait-sync/strait/issues/47).
 - [ ] Show `sudo -u strait strait status` for a monitoring check. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#reaching-the-daemon), [ADR 0016](https://github.com/strait-sync/strait/blob/main/docs/adr/0016-observability.md). Waits for [#47](https://github.com/strait-sync/strait/issues/47).
 - [ ] Say a sync log entry records an attempt. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md). Waits for `strait log`, [#48](https://github.com/strait-sync/strait/issues/48).
 - [ ] Don't run `strait verify` from cron on GitLab.com. [ADR 0002](https://github.com/strait-sync/strait/blob/main/docs/adr/0002-destinations-are-replicas.md). Waits for GitLab and `verify`.
@@ -61,7 +61,7 @@ grep -rn -i -E "\b(the|our) docs\b|docs' setup|stated in the docs" docs/adr docs
 - [x] Tell the organization to clear edit history by hand where its forge allows it. [ADR 0005](https://github.com/strait-sync/strait/blob/main/docs/adr/0005-attribution-as-text.md) → [What a replica holds](replicas.md#what-attribution-cant-cover)
 - [ ] The same advice for a deleted issue's stub. [ADR 0013](https://github.com/strait-sync/strait/blob/main/docs/adr/0013-source-deletions.md). Waits for deletions, [#38](https://github.com/strait-sync/strait/issues/38).
 - [ ] Give the organization running Strait a template notice to publish. [ADR 0005](https://github.com/strait-sync/strait/blob/main/docs/adr/0005-attribution-as-text.md). Open: not written yet.
-- [x] Point to each forge's procedure for removing sensitive data after a purge. [ADR 0009](https://github.com/strait-sync/strait/blob/main/docs/adr/0009-organization-lifecycle.md) → [Running on a schedule](running.md#removing-a-commit-from-the-replicas), for Forgejo.
+- [x] Point to each forge's procedure for removing sensitive data after a purge. [ADR 0009](https://github.com/strait-sync/strait/blob/main/docs/adr/0009-organization-lifecycle.md) → [Running Strait](running.md#removing-a-commit-from-the-replicas), for Forgejo.
 
 ## Lifecycle
 

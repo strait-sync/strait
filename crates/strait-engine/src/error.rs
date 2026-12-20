@@ -20,6 +20,11 @@ pub enum Error {
     AlreadyRunning(std::path::PathBuf),
     #[error("the sync state: {0}")]
     Store(#[from] rusqlite::Error),
+    /// A state a later release migrated, which this one can't read safely.
+    #[error(
+        "the sync state is version {found}, from a newer Strait: this one reads up to version {known}"
+    )]
+    NewerState { found: i64, known: usize },
     #[error("the sync log: {0}")]
     Log(rusqlite::Error),
     /// A command's arguments that name nothing it can act on.
@@ -239,8 +244,6 @@ pub enum ConfigError {
     NoFile,
     #[error("no data directory: pass --data-dir")]
     NoDataDir,
-    #[error("the daemon isn't built in this release; use `strait run --once`")]
-    NoDaemon,
     /// The file isn't TOML, or doesn't match the configuration's shape: the message and the
     /// line only, since TOML's own rendering quotes the line, which may hold an inline secret.
     #[error("{}{message}", .line.map(|line| format!("line {line}: ")).unwrap_or_default())]
@@ -278,6 +281,14 @@ pub enum ConfigRule {
     BackoffSchedule,
     #[error("no credential {0:?}")]
     NoCredential(String),
+    #[error("a cycle is never shorter than 1m")]
+    Cycle,
+    #[error("an interval is never shorter than the cycle")]
+    BelowCycle,
+    #[error("a duration longer than 0")]
+    Positive,
+    #[error("a duration of at most 3650d")]
+    TooLong,
     #[error("set exactly one of org and user")]
     OneNamespace,
     #[error("a user namespace on a GitLab destination isn't supported yet; use a group with org")]

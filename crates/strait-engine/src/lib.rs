@@ -9,6 +9,7 @@
 
 pub mod address;
 pub mod config;
+mod daemon;
 mod data_dir;
 mod error;
 mod git;
@@ -18,10 +19,13 @@ pub mod purge;
 mod registry;
 mod render;
 mod replicate;
+mod schedule;
 mod secret;
+mod stop;
 mod store;
 pub mod sync_log;
 
+pub use daemon::{Daemon, log, run_once};
 pub use data_dir::DataDir;
 pub use error::{
     ConfigError, ConfigRule, ConfiguredNamespace, ConnectorError, ConnectorOperation, Error,
@@ -29,7 +33,9 @@ pub use error::{
 };
 pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};
-pub use replicate::{Report, run_once};
+pub use replicate::Report;
+pub use schedule::{Costs, PassCost};
+pub use stop::Stop;
 
 /// The User-Agent of every request Strait sends, which identifies no deployment (CLI-18).
 pub const USER_AGENT: &str = concat!(

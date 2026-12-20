@@ -3,9 +3,10 @@
 
 //! The configuration file: one TOML file, the deployment's only declarative input (CLI-1).
 //!
-//! The keys so far: instances with every key of CLI-6, credentials, and syncs with one source
-//! and their destinations, each a namespace named with `org` or `user` (ADR 0017). Secrets
-//! are referenced, never inline: an unknown key, an inline `token` among them, is refused.
+//! The keys so far: the deployment keys of CLI-5, instances with every key of CLI-6,
+//! credentials, and syncs with one source and their destinations, each a namespace named
+//! with `org` or `user` (ADR 0017). Secrets are referenced, never inline: an unknown key, an
+//! inline `token` among them, is refused.
 //!
 //! The user guide lists every key, and only those, in `docs/guide/src/configuration.md`: a
 //! key added or removed here changes its tables, or the `guide` test fails.
@@ -23,6 +24,10 @@ use crate::pacing::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
 use crate::secret::Secret;
 use crate::{ConfigError, ConfigRule, Error};
 
+pub mod deployment;
+
+pub use deployment::LogFormat;
+
 /// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).
 const GITLAB: &str = "gitlab";
 /// The `kind` of a Forgejo instance, which sends no rate-limit headers (FJ-4).
@@ -33,16 +38,37 @@ const GITHUB: &str = "github";
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Where the bare caches live, `<data dir>/git` by default (GIT-4).
-    pub git_cache_dir: Option<PathBuf>,
-    /// How often collections are listed past their first 100 items, `1h` by default
-    /// (ENG-10, CLI-5). See [`Config::collection_listing_interval`].
+    /// The deployment keys (CLI-5): each takes its default, which its method in
+    /// [`deployment`] gives, when left out.
+    #[serde(default, deserialize_with = "some_duration")]
+    pub cycle: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub attribution_bound: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub relation_probe_interval: Option<SignedDuration>,
     #[serde(
         default,
         rename = "collection_listing_interval",
         deserialize_with = "some_duration"
     )]
     pub collection_listing: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub rejected_retry_interval: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub stale_after: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub escalate_after: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub expiry_warning: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub log_retention: Option<SignedDuration>,
+    #[serde(default, deserialize_with = "some_duration")]
+    pub log_content_retention: Option<SignedDuration>,
+    #[serde(default)]
+    pub log_format: LogFormat,
+    /// Where the bare caches live, `<data dir>/git` by default (GIT-4).
+    pub git_cache_dir: Option<PathBuf>,
+    pub control_socket: Option<PathBuf>,
     #[serde(default)]
     pub instances: BTreeMap<String, Instance>,
     #[serde(default)]
@@ -106,18 +132,6 @@ pub struct BackoffKeys {
     pub initial: Option<SignedDuration>,
     #[serde(default, deserialize_with = "some_duration")]
     pub max: Option<SignedDuration>,
-}
-
-impl Config {
-    /// The collection-listing cadence's default (ENG-10).
-    pub const COLLECTION_LISTING_INTERVAL: SignedDuration = SignedDuration::from_hours(1);
-
-    /// How often collections are listed past their first 100 items: labels and releases
-    /// beyond them are read only then (ENG-10, GH-15).
-    pub fn collection_listing_interval(&self) -> SignedDuration {
-        self.collection_listing
-            .unwrap_or(Config::COLLECTION_LISTING_INTERVAL)
-    }
 }
 
 fn reserve<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Reserve, D::Error> {
@@ -323,6 +337,7 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), Error> {
+        self.validate_deployment()?;
         for (key, credential) in &self.credentials {
             if !self.instances.contains_key(&credential.instance) {
                 return Err(Error::Config(ConfigError::key(
