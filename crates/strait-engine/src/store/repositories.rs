@@ -163,6 +163,9 @@ pub(crate) trait RepositoryStore {
     fn mark_source_checked(&mut self, repository: &Origin, checked_at: Timestamp) -> Result<()>;
 
     fn replica(&self, repository: &Origin, destination: &DestinationId) -> Result<Option<Replica>>;
+    /// The repositories whose replica on `destination` has an archive owed: unarchived by a
+    /// narrowing or a batch, or archived with that not yet recorded (ENG-25).
+    fn rearchives(&self, destination: &DestinationId) -> Result<Vec<Origin>>;
     /// Records a replica just created, `provisioning`, at the visibility it was created at,
     /// its path chosen for the source name `named_for`.
     #[allow(clippy::too_many_arguments)]

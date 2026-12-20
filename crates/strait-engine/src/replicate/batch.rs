@@ -33,6 +33,9 @@ pub(crate) struct Batch {
     unarchived: bool,
     /// Whether that unarchive failed: nothing more is written to the replica this cycle.
     refused: bool,
+    /// Whether the destination refused a write of the batch that the next cycle tries
+    /// again, such as a ref push: the replica's first archiving waits for it.
+    owed: bool,
 }
 
 impl Run<'_> {
@@ -50,6 +53,7 @@ impl Run<'_> {
             destination: destination.id.clone(),
             unarchived: false,
             refused: false,
+            owed: false,
         });
         let Some(replica) = self.store.replica(origin, &destination.id)? else {
             return Ok(true);
@@ -130,6 +134,14 @@ impl Run<'_> {
         }
     }
 
+    /// Records that the destination refused a write of the open batch, which the next cycle
+    /// tries again: until it lands, the replica isn't archived for the first time (ENG-62).
+    pub(super) fn left_owed(&mut self) {
+        if let Some(batch) = &mut self.batch {
+            batch.owed = true;
+        }
+    }
+
     /// Closes the open batch: the replica of an archived source is archived again when the
     /// batch unarchived it (ENG-25), and archived for the first time once its source's
     /// archiving finds nothing `finished` left pending: everything written, no read waiting
@@ -150,16 +162,61 @@ impl Run<'_> {
         };
         // A replica still provisioning is archived once it is replicating: its pending
         // writes come first.
-        let first = finished && replica.authority == crate::store::Authority::Replicating;
+        let first =
+            finished && !batch.owed && replica.authority == crate::store::Authority::Replicating;
         let archive = swept.repository.archived && !replica.archived && (batch.unarchived || first);
         if !archive {
             return Ok(());
         }
-        match self.set_archived(destination, &replica, true).await? {
+        self.archive(destination, origin, &replica, !batch.unarchived)
+            .await
+    }
+
+    /// Opens a batch for writes to `origin`'s replica outside a cycle's drain, such as
+    /// `refs purge`: an archived replica is unarchived at its first write, as in a drain.
+    pub(crate) fn open_write(&mut self, destination: &Destination, origin: &Origin) {
+        self.batch = Some(Batch {
+            origin: origin.clone(),
+            destination: destination.id.clone(),
+            unarchived: false,
+            refused: false,
+            owed: false,
+        });
+    }
+
+    /// Closes a batch [`Run::open_write`] opened: a replica it unarchived is archived
+    /// again, whether its writes landed or not.
+    pub(crate) async fn close_write(&mut self, destination: &Destination) -> Result<(), Error> {
+        let Some(batch) = self.batch.take() else {
+            return Ok(());
+        };
+        if !batch.unarchived {
+            return Ok(());
+        }
+        let Some(replica) = self.store.replica(&batch.origin, &destination.id)? else {
+            return Ok(());
+        };
+        self.archive(destination, &batch.origin, &replica, false)
+            .await
+    }
+
+    /// Archives the replica, `first` when its source's archiving is what it follows, which
+    /// the run counts. The archive is owed before it is written, as an unarchive is: a stop
+    /// after the archive landed and before it is recorded leaves a state the next
+    /// narrowing phase reads the replica again from, rather than one that says unarchived.
+    async fn archive(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        replica: &Replica,
+        first: bool,
+    ) -> Result<(), Error> {
+        self.store.set_rearchive(origin, &destination.id, true)?;
+        match self.set_archived(destination, replica, true).await? {
             Ok(_) => {
                 self.store.set_archived(origin, &destination.id, true)?;
                 self.store.set_rearchive(origin, &destination.id, false)?;
-                if !batch.unarchived {
+                if first {
                     self.report.archived += 1;
                     tracing::info!(
                         repository = %origin.key,
@@ -168,6 +225,8 @@ impl Run<'_> {
                     );
                 }
             }
+            // Whether it landed isn't known: the archive stays owed, and the next narrowing
+            // phase restores it from a read.
             Err(outcome) => {
                 tracing::warn!(
                     repository = %origin.key,

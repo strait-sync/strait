@@ -280,6 +280,30 @@ async fn a_replica_is_archived_only_once_nothing_is_pending() {
     );
 }
 
+/// ENG-62: a ref push the destination refuses is tried again each cycle, and the replica
+/// isn't archived before it lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_ref_push_keeps_the_replica_from_its_first_archive() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new().await;
+    world.run_once().await;
+    world.commit_on_source("last");
+    archive_source(&world, true);
+    let hook = world.replica().join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let report = next_cycle(&world).await;
+    assert_eq!((report.refs_refused, report.archived), (1, 0), "{report:?}");
+    let replica = || world.destination.get("replicas", "widgets").unwrap();
+    assert!(!replica().archived, "a refused push is still owed");
+
+    std::fs::remove_file(&hook).unwrap();
+    let report = next_cycle(&world).await;
+    assert_eq!((report.refs_pushed, report.archived), (1, 1), "{report:?}");
+    assert!(replica().archived);
+}
+
 /// ENG-62: an unarchived source has its replica unarchived first, then the writes.
 #[tokio::test(flavor = "multi_thread")]
 async fn unarchiving_goes_first() {
@@ -401,6 +425,36 @@ async fn a_crash_after_the_unarchive_replays_to_an_archived_replica() {
             .archived
     );
     assert_eq!(world.destination.issues("replicas", "widgets").len(), 1);
+}
+
+/// ENG-25: a crash after the unarchive, then the source gone from the sweep: the next
+/// cycle archives the replica again all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_owed_is_restored_when_the_source_has_vanished() {
+    let world = World::new().await;
+    archive_source(&world, true);
+    world.run_once().await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Late", Some("after archiving"));
+    let unarchived = Arc::new(AtomicBool::new(false));
+    let (forge, flag) = (world.destination.clone(), unarchived.clone());
+    world.destination.on_api_request(move |method, path| {
+        if flag.load(Ordering::SeqCst) {
+            forge.set_down(true);
+        } else if method == "PATCH" && path == "/api/repositories/replicas/widgets" {
+            flag.store(true, Ordering::SeqCst);
+        }
+    });
+    next_cycle(&world).await;
+    let replica = || world.destination.get("replicas", "widgets").unwrap();
+    assert!(!replica().archived);
+
+    world.destination.on_api_request(|_, _| {});
+    world.destination.set_down(false);
+    world.source.delete("acme", "widgets");
+    next_cycle(&world).await;
+    assert!(replica().archived, "the archive the batch owed is restored");
 }
 
 /// GIT-A4 (part): a new default branch exists on the replica before it becomes the

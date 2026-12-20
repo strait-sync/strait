@@ -180,6 +180,8 @@ impl Run<'_> {
                         summary(why)
                     );
                     self.report.refs_refused += 1;
+                    // Tried again next cycle, as the source's tip still differs.
+                    self.left_owed();
                 }
             }
         }
@@ -280,6 +282,8 @@ impl Run<'_> {
                         summary(why)
                     );
                     self.report.refs_refused += 1;
+                    // Tried again next cycle, as the source's tip still differs.
+                    self.left_owed();
                 }
             }
         }

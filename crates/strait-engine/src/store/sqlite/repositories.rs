@@ -377,6 +377,24 @@ impl RepositoryStore for Sqlite {
         Ok(())
     }
 
+    fn rearchives(&self, destination: &DestinationId) -> Result<Vec<Origin>> {
+        let mut statement = self.connection.prepare(
+            "SELECT instance, repository FROM authority
+             WHERE sync = ?1 AND destination = ?2 AND rearchive = 1
+             ORDER BY instance, repository",
+        )?;
+        let origins = statement
+            .query_map(params![destination.sync, destination.destination], |row| {
+                Ok(Origin {
+                    instance: row.get(0)?,
+                    kind: ObjectKind::Repository,
+                    key: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(origins)
+    }
+
     fn set_rearchive(
         &mut self,
         repository: &Origin,
