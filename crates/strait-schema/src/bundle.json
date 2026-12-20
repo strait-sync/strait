@@ -1314,6 +1314,19 @@
         },
         {
           "additionalProperties": false,
+          "description": "A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100 (FJ-42): the repository isn't provisioned there until the namespace has room (ENG-65).",
+          "properties": {
+            "kind": {
+              "const": "namespace_full"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The role the account lacks, or an operation outside the connector's roles.",
           "properties": {
             "kind": {

@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the namespace_full outcome",
+  "value": {
+    "kind": "namespace_full"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

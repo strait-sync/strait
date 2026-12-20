@@ -1152,6 +1152,9 @@ pub mod types {
         CursorUnusable,
         #[serde(rename = "path_taken")]
         PathTaken,
+        ///A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100 (FJ-42): the repository isn't provisioned there until the namespace has room (ENG-65).
+        #[serde(rename = "namespace_full")]
+        NamespaceFull,
         ///The role the account lacks, or an operation outside the connector's roles.
         #[serde(rename = "refused")]
         Refused { lacking: ::std::string::String },

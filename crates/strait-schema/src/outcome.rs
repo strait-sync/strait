@@ -28,6 +28,7 @@ impl fmt::Display for Outcome {
             Outcome::RateLimited { .. } => f.write_str("rate limited"),
             Outcome::CursorUnusable => f.write_str("cursor unusable"),
             Outcome::PathTaken => f.write_str("path taken"),
+            Outcome::NamespaceFull => f.write_str("namespace full"),
             Outcome::Refused { lacking } => write!(f, "refused: {lacking} lacking"),
             Outcome::UnreadableResponse { unreadable } => {
                 write!(f, "unreadable response: {unreadable}")
