@@ -545,7 +545,9 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
         [
             "GET /user",
             "GET /orgs/replicas",
-            "GET /users/strait-bot/orgs/replicas/permissions"
+            "GET /users/strait-bot/orgs/replicas/permissions",
+            "GET /settings/repository",
+            "GET /settings/attachment"
         ],
         "the probe only"
     );

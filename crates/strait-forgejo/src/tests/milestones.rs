@@ -222,11 +222,7 @@ async fn a_create_whose_re_read_fails_still_names_its_copy() {
 /// degraded, for the engine to log once per capability scope.
 #[tokio::test]
 async fn the_probe_declares_closed_at_degraded() {
-    let replay = Replay::new([
-        respond(StatusCode::OK, user_json(5, "ada")),
-        not_found(),
-        respond(StatusCode::OK, user_json(5, "ada")),
-    ]);
+    let replay = probed([respond(StatusCode::OK, user_json(5, "ada"))]);
     let probe = forgejo(&replay)
         .probe(&namespace(NamespaceKind::User, "ada"))
         .await

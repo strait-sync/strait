@@ -390,6 +390,8 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
     use crate::endpoints::Route;
     vec![
         Route::CurrentUser,
+        Route::RepositorySettings,
+        Route::AttachmentSettings,
         Route::CreateUserRepository,
         Route::User("ada"),
         Route::Organization("replicas"),
@@ -504,6 +506,28 @@ fn user_json(id: i64, login: &str) -> serde_json::Value {
     serde_json::json!({ "id": id, "login": login, "is_admin": false })
 }
 
+/// The instance's settings, which every probe reads after the namespace (FJ-10): an LFS
+/// server on, and Forgejo's default attachment limits.
+fn instance_settings() -> [Response<Bytes>; 2] {
+    [
+        respond(StatusCode::OK, serde_json::json!({ "lfs_disabled": false })),
+        respond(
+            StatusCode::OK,
+            serde_json::json!({
+                "enabled": true,
+                "allowed_types": ".zip,.gz,image/*",
+                "max_size": 2048,
+                "max_files": 5,
+            }),
+        ),
+    ]
+}
+
+/// `answers`, then the instance's settings.
+fn probed(answers: impl IntoIterator<Item = Response<Bytes>>) -> Replay {
+    Replay::new(answers.into_iter().chain(instance_settings()))
+}
+
 fn not_found() -> Response<Bytes> {
     respond(
         StatusCode::NOT_FOUND,
@@ -522,7 +546,7 @@ fn namespace(kind: NamespaceKind, login: &str) -> Namespace {
 async fn the_owners_own_token_is_its_personal_namespace_from_get_user_alone() {
     // `GET /user` names the configured login, in any case: the namespace is that account.
     for configured in ["ada", "Ada"] {
-        let replay = Replay::new([respond(StatusCode::OK, user_json(5, "ada"))]);
+        let replay = probed([respond(StatusCode::OK, user_json(5, "ada"))]);
         let probe = forgejo(&replay)
             .probe(&namespace(NamespaceKind::User, configured))
             .await
@@ -548,7 +572,12 @@ async fn the_owners_own_token_is_its_personal_namespace_from_get_user_alone() {
         assert_eq!(request.method(), "GET");
         assert_eq!(request.extensions().get::<Bucket>(), Some(&API));
         assert_eq!(request.uri(), "https://forgejo.example/api/v1/user");
-        assert_eq!(replay.requests.lock().unwrap().len(), 1, "{configured}");
+        // No lookup of the namespace: the instance's settings come next.
+        assert_eq!(
+            replay.request(1).uri(),
+            "https://forgejo.example/api/v1/settings/repository"
+        );
+        assert_eq!(replay.requests.lock().unwrap().len(), 3, "{configured}");
     }
 }
 
@@ -566,6 +595,8 @@ fn forgejo_without_read_organization(account: serde_json::Value) -> (Forgejo, Re
             requests.lock().unwrap().push(request);
             let response = if path == "/api/v1/user" {
                 respond(StatusCode::OK, account)
+            } else if path.starts_with("/api/v1/settings/") {
+                respond(StatusCode::OK, serde_json::json!({}))
             } else if path.contains("/orgs/") {
                 respond(
                     StatusCode::FORBIDDEN,
@@ -608,7 +639,14 @@ async fn a_personal_destination_needs_no_organization_scope() {
         .iter()
         .map(|request| request.uri().path().to_string())
         .collect();
-    assert_eq!(paths, ["/api/v1/user"]);
+    assert_eq!(
+        paths,
+        [
+            "/api/v1/user",
+            "/api/v1/settings/repository",
+            "/api/v1/settings/attachment"
+        ]
+    );
 
     // An organization destination still asks: such a token can't probe one.
     let (forgejo, _) = forgejo_without_read_organization(user_json(5, "ada"));
@@ -621,7 +659,7 @@ async fn a_personal_destination_needs_no_organization_scope() {
 
 #[tokio::test]
 async fn a_site_administrators_token_probes_as_another_account() {
-    let replay = Replay::new([
+    let replay = probed([
         respond(
             StatusCode::OK,
             serde_json::json!({ "id": 1, "login": "root", "is_admin": true }),
@@ -640,7 +678,7 @@ async fn a_site_administrators_token_probes_as_another_account() {
 
 #[tokio::test]
 async fn an_organization_probes_as_one_and_an_unknown_login_as_none() {
-    let replay = Replay::new([
+    let replay = probed([
         respond(StatusCode::OK, user_json(5, "ada")),
         respond(
             StatusCode::OK,
@@ -656,7 +694,7 @@ async fn an_organization_probes_as_one_and_an_unknown_login_as_none() {
     assert_eq!((found.kind, found.id), (NamespaceKind::Organization, 3));
     assert_eq!(probe.namespace_owner, Some(false));
 
-    let replay = Replay::new([
+    let replay = probed([
         respond(StatusCode::OK, user_json(5, "ada")),
         not_found(),
         not_found(),
@@ -688,7 +726,7 @@ async fn the_probe_reads_the_accounts_role_in_an_organization() {
         )
     };
     // An Owner of the organization owns its repositories.
-    let replay = Replay::new([
+    let replay = probed([
         respond(StatusCode::OK, user_json(7, "strait")),
         organization(),
         respond(StatusCode::OK, permissions_json(true)),
@@ -709,7 +747,7 @@ async fn the_probe_reads_the_accounts_role_in_an_organization() {
         respond(StatusCode::OK, permissions_json(false)),
         respond(StatusCode::FORBIDDEN, serde_json::json!({})),
     ] {
-        let replay = Replay::new([
+        let replay = probed([
             respond(StatusCode::OK, user_json(7, "strait")),
             organization(),
             answer,
@@ -736,6 +774,7 @@ mod comments;
 mod issues;
 mod labels;
 mod milestones;
+mod probe;
 mod read;
 mod repositories;
 mod visibility;

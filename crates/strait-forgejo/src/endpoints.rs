@@ -31,6 +31,8 @@ const fn template(method: &'static str, path: &'static str) -> Template {
 }
 
 const CURRENT_USER: Template = template("GET", "/user");
+const REPOSITORY_SETTINGS: Template = template("GET", "/settings/repository");
+const ATTACHMENT_SETTINGS: Template = template("GET", "/settings/attachment");
 const CREATE_USER_REPOSITORY: Template = template("POST", "/user/repos");
 const USER: Template = template("GET", "/users/{username}");
 const ORGANIZATION: Template = template("GET", "/orgs/{org}");
@@ -60,8 +62,10 @@ const MILESTONE: Template = template("GET", "/repos/{owner}/{repo}/milestones/{i
 const EDIT_MILESTONE: Template = template("PATCH", "/repos/{owner}/{repo}/milestones/{id}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 26] = [
+pub const ROUTES: [Template; 28] = [
     CURRENT_USER,
+    REPOSITORY_SETTINGS,
+    ATTACHMENT_SETTINGS,
     CREATE_USER_REPOSITORY,
     USER,
     ORGANIZATION,
@@ -111,6 +115,11 @@ pub fn route_of(method: &str, path: &str) -> Option<Template> {
 pub(crate) enum Route<'a> {
     /// `GET /user`: the token's own account.
     CurrentUser,
+    /// `GET /settings/repository`: the instance's repository settings, `lfs_disabled` among
+    /// them (FJ-10).
+    RepositorySettings,
+    /// `GET /settings/attachment`: what the instance takes as attachments (FJ-10).
+    AttachmentSettings,
     /// `POST /user/repos`: a repository in the token's own namespace.
     CreateUserRepository,
     /// `GET /users/{username}`.
@@ -174,6 +183,8 @@ impl Route<'_> {
     pub(crate) fn template(&self) -> Template {
         match self {
             Route::CurrentUser => CURRENT_USER,
+            Route::RepositorySettings => REPOSITORY_SETTINGS,
+            Route::AttachmentSettings => ATTACHMENT_SETTINGS,
             Route::CreateUserRepository => CREATE_USER_REPOSITORY,
             Route::User(_) => USER,
             Route::Organization(_) => ORGANIZATION,
@@ -214,6 +225,8 @@ impl Route<'_> {
         let strings = |segments: &[&str]| segments.iter().map(|s| s.to_string()).collect();
         match self {
             Route::CurrentUser => strings(&["user"]),
+            Route::RepositorySettings => strings(&["settings", "repository"]),
+            Route::AttachmentSettings => strings(&["settings", "attachment"]),
             Route::CreateUserRepository => strings(&["user", "repos"]),
             Route::User(username) => strings(&["users", username]),
             Route::Organization(org) => strings(&["orgs", org]),
