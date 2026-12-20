@@ -33,7 +33,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::{ObjectKind, Snapshot, Visibility};
+use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, Action, BucketCost, Compose, Composed, CredentialKind, Cursor, CursorNow, DerivePath,
     DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed, Manifest,
@@ -265,8 +265,12 @@ impl Connector for FakeForge {
             namespace: found,
             namespace_owner: owner,
             repository_size_limit: limits.repository_size,
-            push_size_limit: None,
-            object_formats: Vec::new(),
+            push_size_limit: limits.push_size.and_then(std::num::NonZeroU64::new),
+            object_formats: if limits.sha1_only {
+                vec![ObjectFormat::Sha1]
+            } else {
+                vec![ObjectFormat::Sha1, ObjectFormat::Sha256]
+            },
             lfs: None,
             attachments: None,
             // A replica is private or public, as on Forgejo (FJ-9).

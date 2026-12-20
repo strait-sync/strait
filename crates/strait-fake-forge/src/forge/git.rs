@@ -81,7 +81,8 @@ pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Respons
     if fault == PushFault::Before {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let response = http_backend(&forge.shared.root, &path, &query, request).await;
+    let push_limit = forge.state().limits.push_size;
+    let response = http_backend(&forge.shared.root, &path, &query, request, push_limit).await;
     if receive && response.status().is_success() {
         forge.pushed(&owner, &name);
     }
@@ -99,8 +100,16 @@ fn repository_of(path: &str) -> Option<(String, String)> {
     Some((owner.to_string(), name.to_string()))
 }
 
-/// Runs `git http-backend` as a CGI program on one request.
-async fn http_backend(root: &Path, path: &str, query: &str, request: Request) -> Response {
+/// Runs `git http-backend` as a CGI program on one request. A push limit is Git's own
+/// `receive.maxInputSize`, which refuses a bigger pack with `pack exceeds maximum allowed
+/// size`, the words GitLab's refusal carries too.
+async fn http_backend(
+    root: &Path,
+    path: &str,
+    query: &str,
+    request: Request,
+    push_limit: Option<u64>,
+) -> Response {
     let (parts, body) = request.into_parts();
     let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -113,8 +122,17 @@ async fn http_backend(root: &Path, path: &str, query: &str, request: Request) ->
             .unwrap_or("")
             .to_string()
     };
-    let child = tokio::process::Command::new("git")
+    let mut command = tokio::process::Command::new("git");
+    if let Some(limit) = push_limit {
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "receive.maxInputSize")
+            .env("GIT_CONFIG_VALUE_0", limit.to_string());
+    }
+    let child = command
         .arg("http-backend")
+        // Git's own words in English, as a forge's server speaks them.
+        .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_PROJECT_ROOT", root)

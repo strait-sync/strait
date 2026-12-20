@@ -309,10 +309,11 @@ impl FakeForge {
                     repository.issues_updated_at,
                     repository.issue_count,
                 );
+                let size = repository.size;
                 Swept {
                     repository: self.canonical(repository),
                     pushed_at,
-                    size: None,
+                    size,
                     refs_moved,
                 }
             })

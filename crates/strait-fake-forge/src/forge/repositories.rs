@@ -22,10 +22,15 @@ impl Forge {
     /// name may be one the API refuses, such as `docs.git`, standing for a source on a forge
     /// whose names follow other rules.
     pub fn repository(&self, owner: &str, name: &str) -> PathBuf {
+        self.repository_in(owner, name, ObjectFormat::Sha1)
+    }
+
+    /// The same repository, in `object_format`.
+    pub fn repository_in(&self, owner: &str, name: &str, object_format: ObjectFormat) -> PathBuf {
         let create = api::CreateRepository {
             name: name.to_string(),
             private: false,
-            object_format: ObjectFormat::Sha1,
+            object_format,
             default_branch: Some("main".into()),
         };
         self.create(owner, &create)
@@ -279,6 +284,9 @@ impl Forge {
         if state.repositories.contains_key(&key) {
             return Err(StatusCode::CONFLICT);
         }
+        if state.limits.sha1_only && create.object_format != ObjectFormat::Sha1 {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
         let path = self.path(owner, &create.name);
         let branch = create.default_branch.as_deref().unwrap_or("main");
         let output = std::process::Command::new("git")
@@ -308,6 +316,7 @@ impl Forge {
             description: None,
             created_at: now,
             pushed_at: None,
+            size: None,
             features_off: false,
             website: None,
             fork_of: None,
