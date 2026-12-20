@@ -133,9 +133,10 @@ impl Run<'_> {
         Ok(wanted)
     }
 
-    /// Whether a replica is looser than it may be: a narrowing of it waits, and nothing else
-    /// of its repository is written to it before that lands, so that no content its source
-    /// made private reaches it (ENG-7, ENG-61).
+    /// Whether a replica is looser than it may be, or a narrowing left it unarchived: a
+    /// narrowing of it waits, and nothing else of its repository is written to it before
+    /// that lands, so that no content its source made private reaches it, and none reaches
+    /// a replica someone archived while its archive is lifted (ENG-7, ENG-61).
     pub(crate) fn narrowing_waits(
         &self,
         destination: &Destination,
@@ -148,7 +149,7 @@ impl Run<'_> {
             return Ok(false);
         };
         let wanted = destination.final_visibility(&swept.repository).visibility;
-        Ok(rank(loosest(&replica)) > rank(wanted))
+        Ok(rank(loosest(&replica)) > rank(wanted) || replica.rearchive)
     }
 
     /// A sync's narrowing phase (ENG-61, ENG-7): every replica that may be looser than its

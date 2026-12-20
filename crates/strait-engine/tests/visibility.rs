@@ -505,11 +505,15 @@ async fn an_archive_the_narrowing_couldnt_restore_is_restored_next_cycle() {
         .destination
         .update_repository("replicas", "widgets", |replica| replica.archived = true);
     narrow_source(&world);
-    // Unarchived and narrowed; archiving it again fails.
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Private now", Some("secret"));
+    // Unarchived and narrowed; archiving it again fails, and nothing else reaches the
+    // replica while it is unarchived.
     fail_edit(&world, 3, |_| {});
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
-    assert_eq!(report.narrowed, 1);
+    assert_eq!((report.narrowed, report.issues_created), (1, 0));
     assert!(report.failures > 0);
     let replica = || world.destination.get("replicas", "widgets").unwrap();
     assert_eq!(
@@ -519,11 +523,12 @@ async fn an_archive_the_narrowing_couldnt_restore_is_restored_next_cycle() {
 
     world.destination.on_api_request(|_, _| {});
     world.clock.advance(SignedDuration::from_mins(5));
-    world.run_once().await;
+    let report = world.run_once().await;
     assert_eq!(
         (replica().archived, replica().visibility),
         (true, Visibility::Private)
     );
+    assert_eq!(report.issues_created, 1);
 }
 
 /// ENG-61: a replica Strait lost access to, whose source went private and left the
