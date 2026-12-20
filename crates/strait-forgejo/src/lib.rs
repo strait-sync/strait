@@ -22,8 +22,9 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use http::Request;
 use strait_sdk::protocol::{
-    Compose, Composed, CredentialKind, GitRemote, Manifest, Namespace, Outcome, Presentation,
-    Probe, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace,
+    Outcome, Presentation, Probe, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable,
+    WriteItem, Written,
 };
 use strait_sdk::transport::{Bucket, HttpService, send};
 use strait_sdk::{Connector, ConnectorContext};
@@ -114,6 +115,13 @@ impl Connector for Forgejo {
             url: self.endpoints.git_remote(repository).to_string(),
             presentation: Presentation::Basic("strait".into()),
         })
+    }
+
+    /// The path a source repository takes on Forgejo: its name, or one derived by the
+    /// pinned rule when Forgejo refuses it (FJ-16).
+    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+        let name = repositories::derive_path(&arguments.name, &arguments.avoid)?;
+        Ok(DerivedPath { name })
     }
 }
 

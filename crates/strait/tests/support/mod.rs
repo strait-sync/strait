@@ -529,6 +529,10 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
                 }),
             )
         }
+        (&Method::PUT, ["api", "v1", "repos", owner, name, "topics"]) => {
+            mock.event(&format!("api topics {owner}/{name}"));
+            status(StatusCode::NO_CONTENT)
+        }
         (&Method::POST, ["api", "v1", "repos", owner, name, "issues"]) => {
             forgejo_create_issue(&mock, &format!("{owner}/{name}"), &recorded.body)
         }

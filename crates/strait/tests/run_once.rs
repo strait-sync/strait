@@ -337,6 +337,14 @@ fn logs(output: &Output) -> String {
     )
 }
 
+/// The fields an edit's body sets: Forgejo takes a `null` as a field left alone.
+fn set_fields(body: &[u8]) -> serde_json::Value {
+    let mut fields: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(body).unwrap();
+    fields.retain(|_, value| !value.is_null());
+    fields.into()
+}
+
 fn assert_success(output: &Output) {
     assert!(output.status.success(), "strait failed:\n{}", logs(output));
 }
@@ -410,14 +418,19 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     assert_eq!(option["auto_init"], false);
     assert_eq!(option["object_format_name"], "sha1");
 
-    // ...then its settings: every feature off, the source as signposting.
+    // ...then its settings: every feature off, the source as signposting; and once its
+    // refs are pushed, the source's description and default branch (ENG-62, GIT-15).
     let edits: Vec<_> = world
         .forgejo
         .requests()
         .into_iter()
         .filter(|r| r.path == "/api/v1/repos/replicas/widgets")
         .collect();
-    assert_eq!(edits.len(), 1);
+    assert_eq!(edits.len(), 2);
+    assert_eq!(
+        set_fields(&edits[1].body),
+        serde_json::json!({ "description": "Widgets for everyone", "default_branch": "main" })
+    );
     let option: serde_json::Value = serde_json::from_slice(&edits[0].body).unwrap();
     for feature in [
         "has_actions",
@@ -456,7 +469,8 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
     // The sweep, then the collection listing of what it swept (GH-15).
     assert_eq!(queries, ["query Probe", "query Sweep", "query Collections"]);
 
-    // The order: create, the marker first of all refs, the settings, then the refs.
+    // The order: create, the marker first of all refs, the settings, the refs, then the
+    // repository's fields, its default branch pushed by then (GIT-15).
     let events = world.events();
     assert_eq!(events[0], "api create replicas/widgets");
     assert!(
@@ -464,9 +478,20 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
         "{events:?}"
     );
     assert_eq!(events[2], "api edit replicas/widgets");
-    let pushed: Vec<_> = events[3..]
+    let (pushed, fields) = events[3..].split_at(events.len() - 5);
+    assert_eq!(
+        fields,
+        ["api edit replicas/widgets", "api topics replicas/widgets"]
+    );
+    let pushed: Vec<_> = pushed
         .iter()
-        .map(|line| line.split(' ').nth(1).unwrap())
+        .map(|line| {
+            line.strip_prefix("ref ")
+                .unwrap()
+                .split(' ')
+                .next()
+                .unwrap()
+        })
         .collect();
     assert_eq!(
         pushed.len(),
@@ -667,7 +692,25 @@ async fn a_destination_with_every_protection_off_gets_no_settings_write() {
         .into_iter()
         .filter(|write| write.contains(" /api/"))
         .collect();
-    assert_eq!(api, ["POST /api/v1/orgs/replicas/repos"]);
+    // No settings: only the source's description and topics, which no protection covers.
+    assert_eq!(
+        api,
+        [
+            "POST /api/v1/orgs/replicas/repos",
+            "PATCH /api/v1/repos/replicas/widgets",
+            "PUT /api/v1/repos/replicas/widgets/topics",
+        ]
+    );
+    let fields = world
+        .forgejo
+        .requests()
+        .into_iter()
+        .find(|r| r.method == "PATCH")
+        .unwrap();
+    assert_eq!(
+        set_fields(&fields.body),
+        serde_json::json!({ "description": "Widgets for everyone", "default_branch": "main" })
+    );
     let source = branches_and_tags(&world.source());
     let mut replica = refs(&world.replica());
     assert!(replica.remove("refs/strait/replica").is_some());
@@ -786,7 +829,8 @@ async fn each_pairing_replicates_what_the_source_namespace_owns() {
         assert_requests_clean(&world);
 
         // One replica, created in the destination namespace, private and empty, with the
-        // settings of #8; nothing for the repository the source only collaborates on.
+        // settings of #8, then its source's description and topics; nothing for the
+        // repository the source only collaborates on.
         let name = repository.split_once('/').unwrap().1;
         let replica = world
             .dir
@@ -800,7 +844,9 @@ async fn each_pairing_replicates_what_the_source_namespace_owns() {
             writes,
             [
                 create.to_string(),
-                format!("PATCH /repos/{}/{name}", destination.1)
+                format!("PATCH /repos/{}/{name}", destination.1),
+                format!("PATCH /repos/{}/{name}", destination.1),
+                format!("PUT /repos/{}/{name}/topics", destination.1),
             ],
             "{pairing}"
         );

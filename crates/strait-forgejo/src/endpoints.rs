@@ -38,7 +38,9 @@ const ORGANIZATION_PERMISSIONS: Template =
     template("GET", "/users/{username}/orgs/{org}/permissions");
 const CREATE_ORGANIZATION_REPOSITORY: Template = template("POST", "/orgs/{org}/repos");
 const REPOSITORY: Template = template("GET", "/repos/{owner}/{repo}");
+const REPOSITORY_BY_ID: Template = template("GET", "/repositories/{id}");
 const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
+const REPLACE_TOPICS: Template = template("PUT", "/repos/{owner}/{repo}/topics");
 const CREATE_ISSUE: Template = template("POST", "/repos/{owner}/{repo}/issues");
 const ISSUE: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}");
 const EDIT_ISSUE: Template = template("PATCH", "/repos/{owner}/{repo}/issues/{index}");
@@ -57,7 +59,7 @@ const MILESTONE: Template = template("GET", "/repos/{owner}/{repo}/milestones/{i
 const EDIT_MILESTONE: Template = template("PATCH", "/repos/{owner}/{repo}/milestones/{id}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 23] = [
+pub const ROUTES: [Template; 25] = [
     CURRENT_USER,
     CREATE_USER_REPOSITORY,
     USER,
@@ -65,7 +67,9 @@ pub const ROUTES: [Template; 23] = [
     ORGANIZATION_PERMISSIONS,
     CREATE_ORGANIZATION_REPOSITORY,
     REPOSITORY,
+    REPOSITORY_BY_ID,
     EDIT_REPOSITORY,
+    REPLACE_TOPICS,
     CREATE_ISSUE,
     ISSUE,
     EDIT_ISSUE,
@@ -118,8 +122,12 @@ pub(crate) enum Route<'a> {
     CreateOrganizationRepository(&'a str),
     /// `GET /repos/{owner}/{repo}`: the access check of read before write (FJ-36).
     Repository(&'a RepositoryPath),
+    /// `GET /repositories/{id}`: a replica by its id, wherever its path is now (FJ-17).
+    RepositoryById(&'a str),
     /// `PATCH /repos/{owner}/{repo}`.
     EditRepository(&'a RepositoryPath),
+    /// `PUT /repos/{owner}/{repo}/topics`: a replica's topics, all of them (FJ-19).
+    ReplaceTopics(&'a RepositoryPath),
     /// `POST /repos/{owner}/{repo}/issues`.
     CreateIssue(&'a RepositoryPath),
     /// `GET /repos/{owner}/{repo}/issues/{index}`: the read before a write and the re-read
@@ -167,7 +175,9 @@ impl Route<'_> {
             Route::OrganizationPermissions(..) => ORGANIZATION_PERMISSIONS,
             Route::CreateOrganizationRepository(_) => CREATE_ORGANIZATION_REPOSITORY,
             Route::Repository(_) => REPOSITORY,
+            Route::RepositoryById(_) => REPOSITORY_BY_ID,
             Route::EditRepository(_) => EDIT_REPOSITORY,
+            Route::ReplaceTopics(_) => REPLACE_TOPICS,
             Route::CreateIssue(_) => CREATE_ISSUE,
             Route::Issue(..) => ISSUE,
             Route::EditIssue(..) => EDIT_ISSUE,
@@ -206,6 +216,12 @@ impl Route<'_> {
             }
             Route::CreateOrganizationRepository(org) => strings(&["orgs", org, "repos"]),
             Route::Repository(path) | Route::EditRepository(path) => repository(path),
+            Route::RepositoryById(id) => strings(&["repositories", id]),
+            Route::ReplaceTopics(path) => {
+                let mut segments = repository(path);
+                segments.push("topics".into());
+                segments
+            }
             Route::CreateIssue(path) => {
                 let mut segments = repository(path);
                 segments.push("issues".into());

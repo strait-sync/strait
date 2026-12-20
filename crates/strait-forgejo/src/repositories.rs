@@ -4,7 +4,9 @@
 //! Repositories as replicas: creating one, its settings, and updating its fields.
 
 use bytes::Bytes;
-use forgejo_api::structs::{CreateRepoOption, EditRepoOption, ObjectFormatName, Repository};
+use forgejo_api::structs::{
+    CreateRepoOption, EditRepoOption, ObjectFormatName, RepoTopicOptions, Repository,
+};
 use http::Request;
 use serde_json::json;
 use strait_sdk::field_mask::FieldMask;
@@ -117,12 +119,16 @@ pub(crate) async fn create(
     })
 }
 
-/// Sets the replica's visibility, or whether it is archived, as the mask names them (FJ-9,
-/// FJ-18). An instance with `FORCE_PRIVATE` answers a widening `422`, and Forgejo answers
-/// no other `422` to an edit that only widens: the replica stays private, which is
-/// fail-closed, and its visibility is reported dropped. A widening read back as private
-/// is the same loss, and a narrowing read back as public too. An answer for another
-/// repository than the replica, which took its path meanwhile, is `not_found`.
+/// Sets the replica's fields the mask names (FJ-9, FJ-17, FJ-18, FJ-19). A rename comes
+/// first, by the replica's id ([`rename`]); then one edit of its visibility, whether it is
+/// archived, its description and its default branch; then its topics, all of them.
+///
+/// An instance with `FORCE_PRIVATE` answers a widening `422`, and Forgejo answers no other
+/// `422` to an edit that only widens: the replica stays private, which is fail-closed, and
+/// its visibility is reported dropped. A widening read back as private is the same loss,
+/// and a narrowing read back as public too. An answer for another repository than the
+/// replica, which took its path meanwhile, is `not_found`. A description over
+/// [`DESCRIPTION_LIMIT`] is cut, and a topic Forgejo refuses left out, each degraded.
 pub(crate) async fn update(
     transport: &HttpService,
     endpoints: &Endpoints,
@@ -131,6 +137,12 @@ pub(crate) async fn update(
     mask: &[String],
 ) -> Result<Written, Outcome> {
     let mask = FieldMask::new(mask);
+    let replica = if mask.has("name") {
+        rename(transport, endpoints, replica, &repository.name).await?
+    } else {
+        replica
+    };
+    let mut degraded = Vec::new();
     let mut option = json!({});
     if mask.has("visibility") {
         option["private"] = json!(repository.visibility != Visibility::Public);
@@ -143,13 +155,93 @@ pub(crate) async fn update(
         };
         option["archived"] = json!(archived);
     }
+    if mask.has("description") {
+        let description = repository.description.as_deref().unwrap_or_default();
+        let cut: String = description.chars().take(DESCRIPTION_LIMIT).collect();
+        if cut.len() != description.len() {
+            degraded.push("description".to_string());
+        }
+        option["description"] = json!(cut);
+    }
+    if mask.has("default_branch")
+        && let Some(branch) = &repository.default_branch
+    {
+        option["default_branch"] = json!(branch);
+    }
+    let dropped = if option.as_object().is_some_and(|fields| !fields.is_empty()) {
+        edit(transport, endpoints, &replica, &repository, mask, option).await?
+    } else {
+        Vec::new()
+    };
+    if mask.has("topics") {
+        let topics = topics(&repository.topics);
+        if topics != repository.topics {
+            degraded.push("topics".to_string());
+        }
+        let option = RepoTopicOptions {
+            topics: Some(topics),
+        };
+        let request = json_request(endpoints, &Route::ReplaceTopics(&replica.path), &option);
+        call(transport, request).await?;
+    }
+    Ok(Written {
+        dropped,
+        unfinished: None,
+        key: replica,
+        degraded,
+        copy: None,
+        fingerprint: None,
+    })
+}
+
+/// The longest description Forgejo takes, in characters.
+pub(crate) const DESCRIPTION_LIMIT: usize = 2048;
+
+/// The longest topic Forgejo takes, and how many a repository holds.
+const TOPIC_LIMIT: usize = 35;
+const TOPICS_PER_REPOSITORY: usize = 25;
+
+/// The topics Forgejo keeps of `topics`, as it validates them: trimmed and lowercased,
+/// starting with a letter or a digit, then letters, digits, `-` and `.`, at most
+/// [`TOPIC_LIMIT`] characters, each once, and no more than [`TOPICS_PER_REPOSITORY`]. It
+/// refuses the whole list otherwise; the connector leaves out the ones it would refuse.
+fn topics(topics: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for topic in topics {
+        let topic = topic.trim().to_lowercase();
+        let valid = topic.len() <= TOPIC_LIMIT
+            && topic
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+            && topic
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.');
+        if valid && !kept.contains(&topic) {
+            kept.push(topic);
+        }
+    }
+    kept.truncate(TOPICS_PER_REPOSITORY);
+    kept
+}
+
+/// One edit of the replica, at its path: the fields of `option`. Returns the fields
+/// Forgejo dropped.
+async fn edit(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: &ReplicaKey,
+    repository: &ReplicaRepository,
+    mask: FieldMask<'_>,
+    option: serde_json::Value,
+) -> Result<Vec<String>, Outcome> {
     let option: EditRepoOption =
         serde_json::from_value(option).expect("every field of EditRepoOption is optional");
     let widens_alone = repository.visibility == Visibility::Public
         && mask.has("visibility")
         && !mask.has("archived");
     let request = json_request(endpoints, &Route::EditRepository(&replica.path), &option);
-    let dropped = match call(transport, request).await {
+    match call(transport, request).await {
         Ok(body) => {
             let edited: Repository = decode(body)?;
             // Another repository at the replica's path is never taken for it (ENG-32).
@@ -158,24 +250,142 @@ pub(crate) async fn update(
             }
             if mask.has("visibility") {
                 let private = edited.private.ok_or_else(|| missing("private"))?;
-                kept_other(&repository, private)
+                Ok(kept_other(repository, private))
             } else {
-                Vec::new()
+                Ok(Vec::new())
             }
         }
         Err(Outcome::Validation { field: None }) if widens_alone => {
-            vec!["visibility".to_string()]
+            Ok(vec!["visibility".to_string()])
+        }
+        Err(outcome) => Err(outcome),
+    }
+}
+
+/// Renames the replica to `name` by its id (FJ-17): it is found at its path now, so a
+/// replayed rename finds it renamed already, and the key returned carries its new path.
+/// Forgejo answers a name another repository holds as it answers one it refuses, `422`,
+/// so that path is read first: another repository there is `path_taken`. Forgejo keeps a
+/// redirect from the old path for the web, the API and Git over HTTP, not for SSH.
+async fn rename(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: ReplicaKey,
+    name: &str,
+) -> Result<ReplicaKey, Outcome> {
+    let by_id = endpoints.request(&Route::RepositoryById(&replica.key), None);
+    let current = path_of(decode(call(transport, by_id).await?)?)?;
+    if current.name == name {
+        return Ok(ReplicaKey {
+            key: replica.key,
+            path: current,
+        });
+    }
+    let target = RepositoryPath {
+        owner: current.owner.clone(),
+        name: name.to_string(),
+    };
+    let at_target = endpoints.request(&Route::Repository(&target), None);
+    match call(transport, at_target).await {
+        // Another repository holds the name. The replica itself may, by a name that
+        // differs only in case; and an answer under another name came through the
+        // redirect a rename left, which a rename onto that name takes over.
+        Ok(body) => {
+            let held: Repository = decode(body)?;
+            let other = held.id.ok_or_else(|| missing("id"))?.to_string() != replica.key;
+            let holds = held
+                .name
+                .as_deref()
+                .is_some_and(|held| held.eq_ignore_ascii_case(name));
+            if other && holds {
+                return Err(Outcome::PathTaken);
+            }
+        }
+        Err(Outcome::NotFound) => {}
+        Err(outcome) => return Err(outcome),
+    }
+    let option: EditRepoOption = serde_json::from_value(json!({ "name": name }))
+        .expect("every field of EditRepoOption is optional");
+    let request = json_request(endpoints, &Route::EditRepository(&current), &option);
+    let renamed: Repository = match call(transport, request).await {
+        Ok(body) => decode(body)?,
+        Err(Outcome::Validation { .. }) => {
+            return Err(Outcome::Validation {
+                field: Some("name".into()),
+            });
         }
         Err(outcome) => return Err(outcome),
     };
-    Ok(Written {
-        dropped,
-        unfinished: None,
-        key: replica,
-        degraded: Vec::new(),
-        copy: None,
-        fingerprint: None,
+    if renamed.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
+        return Err(Outcome::NotFound);
+    }
+    Ok(ReplicaKey {
+        key: replica.key,
+        path: path_of(renamed)?,
     })
+}
+
+/// A repository's path, as Forgejo answers it.
+fn path_of(repository: Repository) -> Result<RepositoryPath, Outcome> {
+    Ok(RepositoryPath {
+        owner: repository
+            .owner
+            .and_then(|owner| owner.login)
+            .ok_or_else(|| missing("owner"))?,
+        name: repository.name.ok_or_else(|| missing("name"))?,
+    })
+}
+
+/// The longest repository name Forgejo takes, in characters.
+const NAME_LIMIT: usize = 100;
+
+/// The suffixes Forgejo reserves for a repository's wiki and feeds, and its Git path,
+/// compared without case.
+const RESERVED_SUFFIXES: [&str; 4] = [".git", ".wiki", ".rss", ".atom"];
+
+/// The path a source repository named `name` takes on Forgejo, by the rule the kit pins
+/// (FJ-16): each run of characters other than ASCII letters, digits, `_`, `-` and `.`
+/// becomes one `-`; the `.` of a reserved suffix becomes a `-`; a name over
+/// [`NAME_LIMIT`] is cut to it, and its suffix checked again. A name with nothing left, or
+/// one Forgejo reserves whole (`.`, `..`, `-`), has no path. A derived path that is the
+/// name of a repository in `avoid`, compared without case, is `path_taken`.
+pub(crate) fn derive_path(name: &str, avoid: &[String]) -> Result<String, Outcome> {
+    let mut derived = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+            derived.push(c);
+        } else if !derived.ends_with('-') {
+            derived.push('-');
+        }
+    }
+    let derived = clear_suffix(derived);
+    let derived = clear_suffix(derived.chars().take(NAME_LIMIT).collect());
+    if derived.is_empty() || matches!(derived.as_str(), "." | ".." | "-") {
+        return Err(Outcome::Validation {
+            field: Some("name".into()),
+        });
+    }
+    if derived != name
+        && avoid
+            .iter()
+            .any(|other| other.eq_ignore_ascii_case(&derived))
+    {
+        return Err(Outcome::PathTaken);
+    }
+    Ok(derived)
+}
+
+/// `name` with the `.` of a reserved suffix turned into a `-`.
+fn clear_suffix(mut name: String) -> String {
+    let lower = name.to_ascii_lowercase();
+    if let Some(suffix) = RESERVED_SUFFIXES
+        .iter()
+        .find(|suffix| lower.ends_with(*suffix))
+    {
+        let dot = name.len() - suffix.len();
+        name.replace_range(dot..=dot, "-");
+    }
+    name
 }
 
 /// `visibility`, dropped, when Forgejo answered another visibility than the one asked

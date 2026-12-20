@@ -392,6 +392,8 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::CreateOrganizationRepository("replicas"),
         Route::Repository(repository),
         Route::EditRepository(repository),
+        Route::RepositoryById("17"),
+        Route::ReplaceTopics(repository),
         Route::CreateIssue(repository),
         Route::Issue(repository, 4),
         Route::EditIssue(repository, 4),
@@ -729,4 +731,5 @@ mod issues;
 mod labels;
 mod milestones;
 mod read;
+mod repositories;
 mod visibility;
