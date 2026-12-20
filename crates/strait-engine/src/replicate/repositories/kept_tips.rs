@@ -342,6 +342,13 @@ fn kept_prefix(kind: KeptKind, name: &str) -> String {
     )
 }
 
+/// Whether `kept`, a kept tip's name, keeps what a source rewrite replaced on the ref
+/// `name`, rather than on a ref under it.
+pub(crate) fn keeps_rewritten(kept: &str, name: &str) -> bool {
+    kept.strip_prefix(&kept_prefix(KeptKind::Rewritten, name))
+        .is_some_and(|at| !at.contains('/'))
+}
+
 /// Where the cache keeps a destination's tips when its forge refuses `refs/strait/*`
 /// (GIT-13): `refs/strait/kept/<sync>/<destination>/`, then the kept tip's name after
 /// `refs/strait/`. The cache serves every destination of the source repository, and each
@@ -376,6 +383,21 @@ fn stamp(at: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rewritten_tip_belongs_to_its_own_ref_only() {
+        let kept = "refs/strait/rewritten/heads/a/20261213T101500Z";
+        assert!(keeps_rewritten(kept, "refs/heads/a"));
+        assert!(!keeps_rewritten(kept, "refs/heads/b"));
+        assert!(!keeps_rewritten(
+            "refs/strait/rewritten/heads/a/b/20261213T101500Z",
+            "refs/heads/a"
+        ));
+        assert!(!keeps_rewritten(
+            "refs/strait/overwritten/heads/a/20261213T101500Z",
+            "refs/heads/a"
+        ));
+    }
 
     #[test]
     fn a_kept_tip_is_named_by_its_kind_its_ref_and_its_time_in_utc() {

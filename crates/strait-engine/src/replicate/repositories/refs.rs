@@ -12,6 +12,7 @@ use strait_sdk::protocol::{Outcome, Side, Swept};
 
 use super::chunks::TooBig;
 use super::copy_of;
+use super::kept_tips::keeps_rewritten;
 use crate::git::{MARKER_REF, Pushed, RefUpdate, refused_for_size};
 use crate::render::marker;
 use crate::replicate::{Destination, Run, outcome_error};
@@ -329,7 +330,10 @@ impl Run<'_> {
     /// Pushes the rewritten tips to keep, `kept`, then `updates`, a branch too big for one
     /// push in chunks (GIT-27): ahead of the rest over the destination's push limit, the
     /// rewritten tips before it so that each is kept before its branch moves; and after the
-    /// rest when a push was refused for its size. What each push did.
+    /// rest when a push was refused for its size. A branch whose rewritten tip the
+    /// destination refused to keep is never cut, so as not to move without it (GIT-17):
+    /// pushed whole, it lands or is refused as it would be without chunks. What each push
+    /// did.
     async fn push_all(
         &mut self,
         destination: &Destination,
@@ -344,12 +348,17 @@ impl Run<'_> {
             if !kept.is_empty() {
                 results = self.push(destination, cache, replica, kept).await?;
             }
+            let cut: Vec<RefUpdate> = updates
+                .iter()
+                .filter(|update| tip_kept(kept, &results, update))
+                .cloned()
+                .collect();
             chunked = self
                 .push_in_chunks(
                     destination,
                     (origin, replica),
                     cache,
-                    updates,
+                    &cut,
                     TooBig::OverLimit,
                 )
                 .await?;
@@ -371,6 +380,7 @@ impl Run<'_> {
             .iter()
             .filter(|update| !chunked.contains_key(&update.name))
             .filter(|update| results.get(&update.name).is_some_and(refused_for_size))
+            .filter(|update| tip_kept(kept, &results, update))
             .cloned()
             .collect();
         if !refused.is_empty() {
@@ -413,6 +423,17 @@ impl Run<'_> {
             .push(cache, &remote.url, remote.auth.as_ref(), updates)
             .await
     }
+}
+
+/// Whether every rewritten tip of `kept` that keeps what `update` replaces landed.
+fn tip_kept(
+    kept: &[RefUpdate],
+    results: &std::collections::BTreeMap<String, Pushed>,
+    update: &RefUpdate,
+) -> bool {
+    kept.iter()
+        .filter(|tip| keeps_rewritten(&tip.name, &update.name))
+        .all(|tip| results.get(&tip.name) == Some(&Pushed::Done))
 }
 
 /// A branch or a tag: a ref Strait replicates from the source (GIT-10).

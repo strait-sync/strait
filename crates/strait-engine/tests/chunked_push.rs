@@ -168,3 +168,74 @@ async fn chunks_that_landed_before_a_commit_too_big_are_not_drift() {
     assert_eq!(replica["refs/heads/main"], before_huge.trim());
     assert_eq!(unsettled(&world), 0);
 }
+
+/// Rewrites `main` at the source with six big commits on top, past a 250 KB push limit
+/// the probe reports or leaves out, and returns the tip the rewrite replaced.
+async fn rewrite_main_past_the_push_limit(world: &World, hidden: bool) -> String {
+    world.run_once().await;
+    let before = tracked(&world.replica())["refs/heads/main"].clone();
+    world.push(&format!(
+        "git checkout -q main && git commit -q --amend -m rewritten
+         for n in 1 2 3 4 5 6; do
+             head -c 100000 /dev/urandom > big$n && git add big$n && git commit -qm big$n
+         done
+         git push -q -f {widgets} main",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+    world.destination.set_push_size_limit(Some(250_000));
+    world.destination.hide_push_size_limit(hidden);
+    before
+}
+
+/// The replica's rewritten tips of `main` that point at `tip`.
+fn kept_rewritten_main(world: &World, tip: &str) -> Vec<String> {
+    refs(&world.replica())
+        .into_iter()
+        .filter(|(name, value)| {
+            name.starts_with("refs/strait/rewritten/heads/main/") && value == tip
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// GIT-17, GIT-27, GIT-32: a source rewrite too big for one push keeps the tip it replaces
+/// before its branch moves in chunks, whether the probe reports the limit or the
+/// destination refuses the whole push, kept tip included, for its size.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewrite_pushed_in_chunks_keeps_the_tip_it_replaces() {
+    for hidden in [false, true] {
+        let world = World::with("keep_rewritten_tips = true").await;
+        let before = rewrite_main_past_the_push_limit(&world, hidden).await;
+
+        let report = world.run_once().await;
+        assert_eq!((report.failures, report.refs_refused), (0, 0), "{report:?}");
+        assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
+        let kept = kept_rewritten_main(&world, &before);
+        assert_eq!(kept.len(), 1, "hidden {hidden}: {kept:?}");
+    }
+}
+
+/// GIT-17, GIT-27: a branch whose rewritten tip the destination refuses to keep isn't
+/// moved in chunks without it: pushed whole, it is refused for its size, and stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewrite_whose_tip_isnt_kept_isnt_pushed_in_chunks() {
+    for hidden in [false, true] {
+        let world = World::with("keep_rewritten_tips = true").await;
+        let before = rewrite_main_past_the_push_limit(&world, hidden).await;
+        support::sh(
+            &world.replica(),
+            "printf '#!/bin/sh\\ncase \"$1\" in refs/strait/rewritten/*) exit 1;; esac\\n' \
+                 > hooks/update
+             chmod +x hooks/update",
+        );
+
+        let report = world.run_once().await;
+        assert_eq!(report.refs_refused, 1, "hidden {hidden}: {report:?}");
+        assert_eq!(
+            tracked(&world.replica())["refs/heads/main"],
+            before,
+            "hidden {hidden}"
+        );
+        assert!(kept_rewritten_main(&world, &before).is_empty());
+    }
+}
