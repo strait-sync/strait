@@ -586,6 +586,11 @@ async fn a_personal_destination_needs_no_organization_scope() {
         .unwrap();
     assert_eq!(probe.namespace_owner, Some(true));
     assert_eq!(probe.namespace.unwrap().kind, NamespaceKind::User);
+    // Private, then public: the narrowest first (FJ-9).
+    assert_eq!(
+        probe.visibilities,
+        [Visibility::Private, Visibility::Public]
+    );
     let paths: Vec<_> = replay
         .requests
         .lock()
@@ -722,3 +727,4 @@ mod issues;
 mod labels;
 mod milestones;
 mod read;
+mod visibility;

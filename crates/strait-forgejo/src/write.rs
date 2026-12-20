@@ -31,6 +31,9 @@ pub(crate) async fn item(
         (Action::Create, ReplicaObject::Repository(repository), None) => {
             create_repository(transport, endpoints, repository).await
         }
+        (Action::Update, ReplicaObject::Repository(repository), Some(replica)) => {
+            update_repository(transport, endpoints, replica, repository, &item.mask).await
+        }
         (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
             write_settings(transport, endpoints, &replica.path, settings).await?;
             Ok(Written {
@@ -129,7 +132,9 @@ pub(crate) async fn item(
 }
 
 /// Creates a repository of the destination namespace through REST, never
-/// `POST /repos/migrate`: empty, with the source's object format (FJ-14). A personal
+/// `POST /repos/migrate`: empty, with the source's object format (FJ-14), private unless the
+/// item asks for public, which the engine does only for a replica created at its final
+/// visibility (GIT-30). A personal
 /// namespace's is created through `POST /user/repos`, in the token's own namespace, which
 /// the probe checked is the destination's (FJ-6).
 pub(crate) fn create_repository_request(
@@ -193,6 +198,9 @@ pub(crate) fn settings_request(
     json_request(endpoints, &Route::EditRepository(replica), &option)
 }
 
+/// Creates the replica, and reads back the visibility it got: an instance with
+/// `FORCE_PRIVATE` creates a public one private without a word, and its visibility is
+/// reported dropped (FJ-18).
 async fn create_repository(
     transport: &HttpService,
     endpoints: &Endpoints,
@@ -200,6 +208,7 @@ async fn create_repository(
 ) -> Result<Written, Outcome> {
     let request = create_repository_request(endpoints, &repository)?;
     let created: Repository = decode(call(transport, request).await?)?;
+    let dropped = kept_private(&repository, created.private);
     let id = created.id.ok_or_else(|| missing("id"))?;
     let name = created.name.ok_or_else(|| missing("name"))?;
     let owner = created
@@ -208,7 +217,7 @@ async fn create_repository(
         .or(repository.namespace.map(|namespace| namespace.login))
         .ok_or_else(|| missing("owner"))?;
     Ok(Written {
-        dropped: Vec::new(),
+        dropped,
         unfinished: None,
         key: ReplicaKey {
             key: id.to_string(),
@@ -218,6 +227,71 @@ async fn create_repository(
         copy: None,
         fingerprint: None,
     })
+}
+
+/// Sets the replica's visibility, or whether it is archived, as the mask names them (FJ-9,
+/// FJ-18). An instance with `FORCE_PRIVATE` answers a widening `422`, and Forgejo answers
+/// no other `422` to an edit that only widens: the replica stays private, which is
+/// fail-closed, and its visibility is reported dropped. A widening read back as private
+/// is the same loss.
+async fn update_repository(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: ReplicaKey,
+    repository: ReplicaRepository,
+    mask: &[String],
+) -> Result<Written, Outcome> {
+    let mask = FieldMask::new(mask);
+    let mut option = json!({});
+    if mask.has("visibility") {
+        option["private"] = json!(repository.visibility != Visibility::Public);
+    }
+    if mask.has("archived") {
+        let Some(archived) = repository.archived else {
+            return Err(Outcome::Validation {
+                field: Some("archived".into()),
+            });
+        };
+        option["archived"] = json!(archived);
+    }
+    let option: EditRepoOption =
+        serde_json::from_value(option).expect("every field of EditRepoOption is optional");
+    let widens_alone = repository.visibility == Visibility::Public
+        && mask.has("visibility")
+        && !mask.has("archived");
+    let request = json_request(endpoints, &Route::EditRepository(&replica.path), &option);
+    let dropped = match call(transport, request).await {
+        Ok(body) => {
+            let edited: Repository = decode(body)?;
+            if mask.has("visibility") {
+                kept_private(&repository, edited.private)
+            } else {
+                Vec::new()
+            }
+        }
+        Err(Outcome::Validation { field: None }) if widens_alone => {
+            vec!["visibility".to_string()]
+        }
+        Err(outcome) => return Err(outcome),
+    };
+    Ok(Written {
+        dropped,
+        unfinished: None,
+        key: replica,
+        degraded: Vec::new(),
+        copy: None,
+        fingerprint: None,
+    })
+}
+
+/// `visibility`, dropped, when a public repository was asked for and Forgejo answered a
+/// private one. An answer that says neither is read as private: never as public.
+fn kept_private(repository: &ReplicaRepository, private: Option<bool>) -> Vec<String> {
+    if repository.visibility == Visibility::Public && private != Some(false) {
+        vec!["visibility".to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Creates an issue: its title, and its body, state, labels and milestone when the mask holds
