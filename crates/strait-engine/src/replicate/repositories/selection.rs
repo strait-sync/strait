@@ -10,16 +10,21 @@
 //! back within its window.
 //! A sync reads only the repositories one of its destinations selects; one it didn't read
 //! for a while is read again from where its own cursors stand once it does, which catches
-//! up on what the source did meanwhile.
+//! up on what the source did meanwhile. A selected repository a destination can't host by
+//! its object format or the size its source reports is not provisioned there, and not
+//! read for it (ENG-65, GIT-25, GIT-26).
 
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 use strait_sdk::protocol::Swept;
 
+use super::hosting;
 use crate::Error;
 use crate::replicate::{Destination, Run};
-use crate::store::{Authority, RepositoryStore, SelectionStore};
+use crate::store::{
+    Authority, NotProvisionedReason, NotProvisionedStore, RepositoryStore, SelectionStore,
+};
 
 /// Where a repository stands with one destination this cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +37,10 @@ pub(crate) enum Standing {
     /// The rules leave it out: a replica it has is narrowed if need be, then stopped
     /// (ENG-59).
     NotSelected,
+    /// Selected, with no replica, but the destination can't host it, by its object format
+    /// or the size its source reports: it isn't provisioned, nor read for it, and is
+    /// checked again on the next sweep (ENG-65).
+    NotProvisioned,
 }
 
 /// What a sweep's selection leaves for the source's reads.
@@ -61,10 +70,24 @@ impl Run<'_> {
             self.store.record_joined(&destination.id, now)?;
             let joined = self.store.joined(&destination.id)?.unwrap_or(now);
             destination.standings.clear();
+            // A repository the sweep no longer reports is not one the destination is to
+            // host.
+            for (origin, _) in self.store.not_provisioned_on(&destination.id)? {
+                if !repositories
+                    .iter()
+                    .any(|swept| swept.repository.origin == origin)
+                {
+                    self.forget_not_provisioned(destination, &origin)?;
+                }
+            }
             for swept in repositories {
                 let repository = &swept.repository;
                 let origin = &repository.origin;
                 let replica = self.store.replica(origin, &destination.id)?;
+                let unhosted = replica
+                    .is_none()
+                    .then(|| hosting::before_fetch(destination, swept))
+                    .flatten();
                 let standing = if !destination.selection.selects(repository) {
                     Standing::NotSelected
                 } else if replica.is_none()
@@ -75,10 +98,18 @@ impl Run<'_> {
                         .is_some_and(|detected| detected > joined)
                 {
                     Standing::Waiting
+                } else if let Some((reason, why)) = unhosted {
+                    self.report_not_provisioned(destination, origin, reason, &why)?;
+                    Standing::NotProvisioned
                 } else {
                     Standing::Selected
                 };
+                // A repository the destination isn't to host, now, is no longer one it can't.
+                if matches!(standing, Standing::NotSelected | Standing::Waiting) {
+                    self.forget_not_provisioned(destination, origin)?;
+                }
                 match standing {
+                    Standing::NotProvisioned => {}
                     Standing::NotSelected if replica.is_none() => self.report.not_selected += 1,
                     Standing::NotSelected => {}
                     Standing::Waiting => {
@@ -90,6 +121,10 @@ impl Run<'_> {
                         );
                     }
                     Standing::Selected => {
+                        // A format the destination now creates; what a size or a path holds
+                        // back is checked again as the replica is created.
+                        let format = [NotProvisionedReason::ObjectFormat];
+                        self.forget_not_provisioned_for(destination, origin, &format)?;
                         // The same id back within its window recovers an orphaned replica;
                         // past it, the replica waits for a person, and nothing is read for
                         // it (ENG-63, ENG-64).

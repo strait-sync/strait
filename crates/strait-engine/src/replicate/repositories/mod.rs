@@ -5,6 +5,7 @@
 //! fields, and replicating its branches and tags.
 
 mod fields;
+mod hosting;
 pub(crate) mod kept_tips;
 mod orphans;
 mod paths;
@@ -21,7 +22,7 @@ use strait_sdk::protocol::{
 
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::config::Protections;
-use crate::store::{Authority, RefStore, Replica, RepositoryStore};
+use crate::store::{Authority, NotProvisionedReason, RefStore, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
@@ -181,24 +182,32 @@ impl Run<'_> {
     /// downgrades the instance's widening capability (FJ-18). An included fork is created
     /// a plain repository, its `fork_of` degraded (ENG-58). Its path is an override's or a
     /// derived one, degraded; with none, or a path taken, it is not provisioned (ENG-66).
+    /// Nor is it when its Git and LFS objects, fetched, are over the destination's
+    /// repository limit (GIT-26). Each reason is recorded with the time it was first seen,
+    /// and forgotten once the replica is created (ENG-65).
     async fn create(
         &mut self,
         destination: &Destination,
         (swept, sweep): (&Swept, &[Swept]),
     ) -> Result<Option<Replica>, Error> {
         let repository = &swept.repository;
+        let origin = &repository.origin;
         let path = match self.choose_path(destination, (swept, sweep))? {
             Ok(path) => path,
             Err(outcome) => {
-                tracing::warn!(
-                    repository = %repository.origin.key,
-                    destination = %destination.id.destination,
-                    "not provisioned: the destination has no path for it: {outcome}"
-                );
-                self.report.not_provisioned += 1;
+                let why = format!("the destination has no path for it: {outcome}");
+                let reason = NotProvisionedReason::PathColliding;
+                self.report_not_provisioned(destination, origin, reason, &why)?;
                 return Ok(None);
             }
         };
+        let colliding = [NotProvisionedReason::PathColliding];
+        self.forget_not_provisioned_for(destination, origin, &colliding)?;
+        if let Some(why) = self.too_big(destination, origin).await? {
+            self.report_not_provisioned(destination, origin, NotProvisionedReason::Size, &why)?;
+            return Ok(None);
+        }
+        self.forget_not_provisioned_for(destination, origin, &[NotProvisionedReason::Size])?;
         let visibility = if destination.create_private {
             Visibility::Private
         } else {
@@ -225,12 +234,13 @@ impl Run<'_> {
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
             Err(Outcome::PathTaken) => {
-                tracing::warn!(
-                    repository = %repository.origin.key,
-                    destination = %destination.id.destination,
-                    "not provisioned: its path is taken on the destination"
-                );
-                self.report.not_provisioned += 1;
+                let why = "its path is taken on the destination";
+                self.report_not_provisioned(
+                    destination,
+                    origin,
+                    NotProvisionedReason::PathTaken,
+                    why,
+                )?;
                 return Ok(None);
             }
             Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
@@ -254,6 +264,7 @@ impl Run<'_> {
             created,
             self.clock.now(),
         )?;
+        self.forget_not_provisioned(destination, origin)?;
         let fields = fields::created(repository.default_branch.as_ref());
         self.store
             .set_fields(&repository.origin, &destination.id, &fields)?;

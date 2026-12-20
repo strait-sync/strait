@@ -9,6 +9,7 @@
 //! instance's Git origin (GIT-3), passed in the environment: never in an argument, a remote
 //! URL or a log line.
 
+mod lfs;
 mod output;
 
 use std::collections::BTreeMap;

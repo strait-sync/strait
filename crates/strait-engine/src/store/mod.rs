@@ -7,6 +7,7 @@
 
 mod capabilities;
 mod config;
+mod not_provisioned;
 mod objects;
 mod orphans;
 mod pacing;
@@ -20,6 +21,7 @@ use std::collections::BTreeMap;
 
 pub(crate) use capabilities::CapabilityStore;
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
+pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvisionedStore};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
 pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
 pub(crate) use pacing::PacingStore;
@@ -52,6 +54,7 @@ pub(crate) trait Store:
     + ScheduleStore
     + SelectionStore
     + CapabilityStore
+    + NotProvisionedStore
 {
 }
 
@@ -65,5 +68,6 @@ impl<T> Store for T where
         + ScheduleStore
         + SelectionStore
         + CapabilityStore
+        + NotProvisionedStore
 {
 }

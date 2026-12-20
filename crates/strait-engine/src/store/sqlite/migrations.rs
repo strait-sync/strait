@@ -5,7 +5,8 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 13] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+pub(super) const MIGRATIONS: [&str; 14] =
+    [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 pub(super) const V1: &str = "
 CREATE TABLE config_instances (
@@ -320,6 +321,20 @@ pub(super) const V13: &str = "
 ALTER TABLE authority ADD COLUMN location TEXT;
 ALTER TABLE authority ADD COLUMN source_visibility TEXT;
 ALTER TABLE objects ADD COLUMN visibility TEXT;
+";
+
+/// Version 14: why each selected repository isn't provisioned on a destination, and when
+/// that was first seen (ST-13, ENG-65). None before it: the next cycle checks again.
+pub(super) const V14: &str = "
+CREATE TABLE not_provisioned (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (instance, repository, sync, destination)
+);
 ";
 
 #[cfg(test)]

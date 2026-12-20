@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use jiff::SignedDuration;
-use strait_sdk::model::{ObjectKind, Visibility};
+use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{Namespace, Outcome, RepositoryPath, Side};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -112,8 +112,13 @@ pub(crate) struct Destination {
     /// (GIT-16, GIT-17).
     pub(crate) keep_overwritten: Option<SignedDuration>,
     pub(crate) keep_rewritten: Option<SignedDuration>,
-    /// The largest repository it takes, as its probe read it (GIT-18).
+    /// The largest repository it takes, as its probe read it (GIT-18, GIT-26).
     pub(crate) size_limit: Option<u64>,
+    /// The largest push it takes, as its probe read it (GIT-27).
+    pub(crate) push_limit: Option<u64>,
+    /// The object formats it creates repositories in, as its probe read them: SHA-1 only
+    /// when it names none (GIT-25).
+    pub(crate) object_formats: Vec<ObjectFormat>,
     /// The longest title it takes, in characters, as its probe read it (FJ-21).
     pub(crate) title_limit: Option<u64>,
     /// The fields of each kind it holds degraded whatever their value, as its probe
@@ -175,6 +180,8 @@ impl Run<'_> {
             keep_rewritten: destination.keep_rewritten_tips.0,
             namespace_owner: false,
             size_limit: None,
+            push_limit: None,
+            object_formats: Vec::new(),
             title_limit: None,
             degraded: BTreeSet::new(),
             selection: destination.selection(codeberg),

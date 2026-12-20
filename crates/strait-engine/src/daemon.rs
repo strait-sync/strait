@@ -143,6 +143,7 @@ pub fn log(report: &Report, message: &str) {
         refs_refused = report.refs_refused,
         corrections = report.corrections,
         tips_pruned = report.tips_pruned,
+        refs_behind = report.refs_behind,
         not_selected = report.not_selected,
         waiting = report.waiting,
         capped = report.capped,

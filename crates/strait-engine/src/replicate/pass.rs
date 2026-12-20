@@ -217,6 +217,8 @@ impl Run<'_> {
                 .await?;
             destination.namespace_owner = declared.namespace_owner;
             destination.size_limit = declared.size;
+            destination.push_limit = declared.push;
+            destination.object_formats = declared.object_formats.clone();
             destination.title_limit = declared.title;
             destination.degraded = declared.degraded.clone();
             destination.visibilities = declared.visibilities.clone();

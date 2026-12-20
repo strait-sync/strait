@@ -128,8 +128,27 @@ impl Run<'_> {
             return Ok(());
         }
         let cache = self.cache(origin);
-        self.prune_for_size(destination, replica, &cache, &source)
-            .await?;
+        if !self
+            .prune_for_size(destination, replica, &cache, &source)
+            .await?
+        {
+            // Past the limit, the replica stays `replicating` and its refs fall behind:
+            // only deletions, which never grow it, are pushed (GIT-26).
+            let held = updates.iter().filter(|update| update.new.is_some()).count();
+            tracing::warn!(
+                repository = %origin.key,
+                destination = %destination.id.destination,
+                refs = held,
+                "the replica's refs fall behind: pushing them would take it past the \
+                 destination's size limit"
+            );
+            self.report.refs_behind += 1;
+            self.left_owed();
+            updates.retain(|update| update.new.is_none());
+            if updates.is_empty() {
+                return Ok(());
+            }
+        }
         let backups = self
             .rewritten_backups(destination, replica, &cache, &updates)
             .await?;

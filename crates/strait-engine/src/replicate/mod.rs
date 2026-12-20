@@ -75,6 +75,10 @@ pub struct Report {
     /// Kept tips pruned so that a replica stays within its destination's size limit
     /// (GIT-18).
     pub tips_pruned: usize,
+    /// Replicas whose refs fall behind their source's, each logged: pushing them would take
+    /// the replica past its destination's size limit even with every kept tip pruned. The
+    /// replica stays `replicating` (GIT-26).
+    pub refs_behind: usize,
     /// Issues read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub issues_read: usize,
