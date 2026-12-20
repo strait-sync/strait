@@ -23,11 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{Origin, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Action, Namespace, ObjectPath, Outcome, Read, ReplicaObject, ReplicaRepository, RepositoryPath,
-    Swept, WriteItem,
+    Action, Namespace, ObjectPath, Outcome, Read, ReplicaObject, ReplicaRepository,
+    ReplicaSettings, RepositoryPath, Swept, WriteItem,
 };
 
-use super::{replica_settings, visibility_dropped};
+use super::visibility_dropped;
 use crate::replicate::{Connected, Destination, Run, outcome_error, write_one};
 use crate::store::{
     Authority, Lookup, OrphanReason, OrphanStore, Replica, RepositoryStore, SelectionStore,
@@ -84,13 +84,18 @@ impl Run<'_> {
                     continue;
                 };
                 let now = self.clock.now();
-                self.store
-                    .orphan(&origin, &destination.id, reason, location.as_deref(), now)?;
-                // A recovery reads it again from its own cursors (ENG-59).
+                // A recovery reads it again from its own cursors (ENG-59): marked first, so
+                // that a stop after it leaves nothing the orphan owes.
                 self.store.set_unread(sync, &origin, now)?;
-                if destination.archive_orphaned && !replica.archived {
-                    self.store.set_rearchive(&origin, &destination.id, true)?;
-                }
+                let archive = destination.archive_orphaned && !replica.archived;
+                self.store.orphan(
+                    &origin,
+                    &destination.id,
+                    reason,
+                    location.as_deref(),
+                    now,
+                    archive,
+                )?;
                 self.report.orphaned += 1;
                 tracing::warn!(
                     repository = %origin.key,
@@ -208,9 +213,9 @@ impl Run<'_> {
         Ok(true)
     }
 
-    /// Tends a sync's orphaned replicas in the narrowing phase, before an archive owed is
-    /// restored: a transfer's new location is signposted, once; past its window a replica
-    /// is narrowed to private.
+    /// Tends a sync's orphaned replicas in the narrowing phase, after its narrowings, which
+    /// go first (ENG-61): a transfer's new location is signposted, once; past its window a
+    /// replica is narrowed to private; and an archive it owes is restored.
     pub(crate) async fn tend_orphans(
         &mut self,
         source: &Connected,
@@ -243,6 +248,13 @@ impl Run<'_> {
                         self.narrow_orphan(destination, &origin, &replica).await?;
                     }
                 }
+                // An archive it still owes, which the narrowing phase restores only for a
+                // repository the sweep left out: its source may be back past the window.
+                if let Some(replica) = self.store.replica(&origin, &destination.id)?
+                    && replica.rearchive
+                {
+                    self.restore_archive(destination, &origin, &replica).await?;
+                }
             }
         }
         Ok(())
@@ -261,19 +273,23 @@ impl Run<'_> {
         let Some((owner, name)) = location.split_once('/') else {
             return Ok(());
         };
-        let Some(settings) = replica_settings(&destination.protections, || {
-            source
-                .connector
-                .url_of(&ObjectPath::Repository {
-                    owner: owner.to_string(),
-                    name: name.to_string(),
-                })
-                .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
-        })?
-        else {
+        // With signposting off, an orphan takes no write at all.
+        if !destination.protections.signposting {
             self.store
                 .set_signposted(origin, &destination.id, location)?;
             return Ok(());
+        }
+        let url = source
+            .connector
+            .url_of(&ObjectPath::Repository {
+                owner: owner.to_string(),
+                name: name.to_string(),
+            })
+            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
+        // The signpost alone: the replica's other settings stay as they are (ENG-63).
+        let settings = ReplicaSettings {
+            features_off: false,
+            signpost: Some(url.to_string()),
         };
         if replica.archived
             && let Err(outcome) = self
@@ -399,6 +415,25 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Refuses a deletion on another instance than the one the replica was created on: its
+    /// key is a key there, and on another instance it may name another repository.
+    pub(crate) fn same_instance(
+        &self,
+        destination: &Destination,
+        origin: &Origin,
+    ) -> Result<(), Error> {
+        let configured = &destination.connected.instance;
+        match self.store.replica_instance(origin, &destination.id)? {
+            Some(instance) if instance == *configured => Ok(()),
+            recorded => Err(Error::Usage(format!(
+                "the replica on {} was created on the instance {}, and the configuration \
+                 now points it at {configured}: nothing is deleted",
+                destination.id.destination,
+                recorded.as_deref().unwrap_or("none"),
+            ))),
+        }
+    }
+
     /// The page of a replica on its destination.
     pub(crate) fn replica_url(
         &self,
@@ -427,6 +462,7 @@ impl Run<'_> {
         origin: &Origin,
         replica: &Replica,
     ) -> Result<(), Error> {
+        self.same_instance(destination, origin)?;
         let item = WriteItem {
             action: Action::Delete,
             replica: Some(replica.key.clone()),

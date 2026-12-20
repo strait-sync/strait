@@ -73,7 +73,7 @@ With [`auto_join`](configuration.md#destinations) off, a repository that appears
 
 ## When the source repository goes
 
-A repository deleted on GitHub, or transferred to another organization or account, no longer shows in the source's sweep. Strait then reads it where it was: a transferred repository answers at its new place, through GitHub's redirect, and a deleted one answers "not found" while the organization or account still reads. Either makes its replicas **orphaned** on that cycle, and the end of the run counts them as `orphaned`. When Strait can read neither the repository nor its organization or account, it leaves the replicas as they are and checks again on the next cycle. GitHub answers alike for a repository it deleted and one your credential can no longer see, so a private repository your credential lost access to reads as deleted.
+A repository deleted on GitHub, or transferred to another organization or account, no longer shows in the source's sweep. Strait then reads it where it was: a transferred repository answers at its new place, through GitHub's redirect, and a deleted one answers "not found" while the organization or account still reads. Either makes its replicas **orphaned** on that cycle, and the end of the run counts them as `orphaned`. When Strait can read neither the repository nor its organization or account, or GitHub refuses the credential outright, as an organization's single sign-on does, it leaves the replicas as they are and checks again on the next cycle. GitHub answers alike for a repository it deleted and one your credential can no longer see, so a private repository your credential lost access to reads as deleted.
 
 An orphaned replica is kept as it is: Strait writes nothing more to it, except
 

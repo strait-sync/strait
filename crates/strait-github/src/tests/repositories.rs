@@ -159,6 +159,22 @@ async fn a_404_with_the_namespace_unreadable_is_lost_access() {
 }
 
 #[tokio::test]
+async fn a_403_by_id_is_lost_access_whatever_the_namespace_answers() {
+    let (read, asked) = read_with([
+        missing(),
+        answer(StatusCode::FORBIDDEN, FORBIDDEN),
+        ok(ACME),
+    ])
+    .await;
+    assert_eq!(read, Err(Outcome::NoAccess), "never a deletion");
+    assert_eq!(
+        asked.len(),
+        2,
+        "no namespace check after an explicit refusal"
+    );
+}
+
+#[tokio::test]
 async fn a_redirect_whose_target_is_unreadable_is_a_deletion_or_lost_access() {
     let (read, _) = read_with([moved(), missing(), ok(ACME)]).await;
     assert_eq!(read, Err(Outcome::NotFound), "with no new location");

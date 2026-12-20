@@ -227,6 +227,99 @@ async fn archive_orphaned_archives_on_entry_and_a_recovery_unarchives() {
     );
 }
 
+/// ENG-63: with signposting off, an orphaned replica takes no write at all, a transfer's
+/// included: its other settings stay as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_signposting_off_a_transfer_out_writes_nothing() {
+    let world = World::with("protections = { signposting = false }").await;
+    world.source.organization("elsewhere");
+    world.run_once().await;
+    let origin = world.origin("widgets").key;
+    let written = writes(&world);
+    world.source.transfer("acme", "widgets", "elsewhere");
+
+    let report = next_cycle(&world).await;
+    assert_eq!((report.orphaned, report.failures), (1, 0), "{report:?}");
+    assert_eq!(held(&world, &origin).state, "orphaned");
+    assert_eq!(writes(&world), written, "nothing is written to it");
+    next_cycle(&world).await;
+    assert_eq!(writes(&world), written);
+}
+
+/// ENG-61: a narrowing goes before any other write of its cycle, an orphan's signposting
+/// included; and a transfer out with `archive_orphaned` on still signposts its archived
+/// replica, which stays archived.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_narrowing_goes_before_an_orphans_signposting() {
+    let world = World::with("ceiling = \"public\"\narchive_orphaned = true").await;
+    world.source.organization("elsewhere");
+    world.source.repository("acme", "gadgets");
+    world.run_once().await;
+    let asked = world.destination.requests().len();
+    world.source.transfer("acme", "widgets", "elsewhere");
+    world
+        .source
+        .update_repository("acme", "gadgets", |repository| {
+            repository.visibility = Visibility::Private
+        });
+
+    let report = next_cycle(&world).await;
+    assert_eq!((report.orphaned, report.failures), (1, 0), "{report:?}");
+    let first_write = |path: &str| {
+        world.destination.requests()[asked..]
+            .iter()
+            .position(|request| request.method != http::Method::GET && request.path == path)
+            .unwrap_or_else(|| panic!("no write to {path}"))
+    };
+    assert!(
+        first_write("/api/repositories/replicas/gadgets")
+            < first_write("/api/repositories/replicas/widgets"),
+        "the narrowing first"
+    );
+    let widgets = world.destination.get("replicas", "widgets").unwrap();
+    assert!(widgets.archived);
+    let website = widgets.website.unwrap();
+    assert!(website.ends_with("/elsewhere/widgets"), "{website}");
+}
+
+/// ENG-63: an archive an orphaned replica still owes is restored, its source back in the
+/// sweep past the window included.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owed_archive_is_restored_with_the_source_back_past_the_window() {
+    let world = World::new().await;
+    world.run_once().await;
+    let origin = world.origin("widgets").key;
+    world.source.delete("acme", "widgets");
+    next_cycle(&world).await;
+    cycle_after(&world, DAY * 91).await;
+    world.source.restore("acme", "widgets");
+    next_cycle(&world).await;
+    assert_eq!(held(&world, &origin).state, "orphaned");
+
+    // A stop between an unarchive and the archive after it left the archive owed.
+    world
+        .destination
+        .update_repository("replicas", "widgets", |repository| {
+            repository.archived = false
+        });
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE authority SET rearchive = 1, archived = 0 WHERE repository = ?1",
+            [&origin],
+        )
+        .unwrap();
+    let report = next_cycle(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert!(
+        world
+            .destination
+            .get("replicas", "widgets")
+            .unwrap()
+            .archived
+    );
+}
+
 /// ENG-A16 (part): after 90 days an orphaned replica is narrowed to private, the visibility
 /// its source last had recorded; it waits for a person, and the same id coming back no
 /// longer recovers it.
@@ -358,6 +451,36 @@ async fn replica_keep_moves_an_orphaned_replica_to_stopped() {
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// A replica's key is a key on the instance it was created on: a destination the
+/// configuration now points at another instance is refused a delete, and nothing is
+/// deleted there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_on_another_instance_than_the_replicas_is_refused() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.source.delete("acme", "widgets");
+    next_cycle(&world).await;
+    let plan = world.plan_delete("acme/widgets", "home").await.unwrap();
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE copies SET copy_instance = 'gamma' WHERE kind = 'repository'",
+            [],
+        )
+        .unwrap();
+
+    for refused in [
+        world.plan_delete("acme/widgets", "home").await.map(|_| ()),
+        world.delete(&plan).await,
+    ] {
+        match refused {
+            Err(Error::Usage(why)) => assert!(why.contains("gamma"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(world.destination.get("replicas", "widgets").is_some());
 }
 
 /// CLI-A9 (part): `replica delete` lists what it would delete and deletes nothing by

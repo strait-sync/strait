@@ -83,15 +83,15 @@ impl Run<'_> {
             if self.stop.is_stopped() {
                 break;
             }
-            // An orphaned replica's signposting goes before an archive owed it is restored.
-            let tended = self.tend_orphans(&sweep.source, &sweep.destinations).await;
-            if let Err(error) = tended {
-                self.failed(&sweep.key, &error);
-            }
             let narrowed = self
                 .narrow(&sweep.destinations, &sweep.detection.repositories)
                 .await;
             if let Err(error) = narrowed {
+                self.failed(&sweep.key, &error);
+            }
+            // An orphaned replica's writes come after every narrowing (ENG-61).
+            let tended = self.tend_orphans(&sweep.source, &sweep.destinations).await;
+            if let Err(error) = tended {
                 self.failed(&sweep.key, &error);
             }
             self.record_pacing()?;

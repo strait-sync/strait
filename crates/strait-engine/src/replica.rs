@@ -103,6 +103,7 @@ pub async fn plan_delete(
     let (repository, id, replica, state) = named(&run, config, address, destination)?;
     let source_visibility = source_visibility(&run, &repository, &id)?;
     let configured = run.destination(&id.sync, &id.destination)?;
+    run.same_instance(&configured, &repository.origin)?;
     let url = run.replica_url(&configured, &replica)?;
     let issues = run.store.issue_copies(&repository.origin, &id)?;
     Ok(Deletion {
@@ -210,16 +211,19 @@ fn source_visibility(
 
 /// The destination a command names: its key, or `<sync>.<key>` where two syncs share one.
 fn destination_id(config: &Config, named: &str) -> Result<DestinationId, Error> {
-    if let Some((sync, destination)) = named.split_once('.')
-        && config
-            .syncs
-            .get(sync)
-            .is_some_and(|configured| configured.destinations.contains_key(destination))
-    {
-        return Ok(DestinationId {
-            sync: sync.to_string(),
-            destination: destination.to_string(),
-        });
+    // Each configured pair, compared whole: a sync key may hold a dot itself.
+    let qualified = config.syncs.iter().find_map(|(sync, configured)| {
+        configured
+            .destinations
+            .keys()
+            .find(|destination| format!("{sync}.{destination}") == named)
+            .map(|destination| DestinationId {
+                sync: sync.clone(),
+                destination: destination.clone(),
+            })
+    });
+    if let Some(id) = qualified {
+        return Ok(id);
     }
     let syncs: Vec<&String> = config
         .syncs
@@ -250,4 +254,83 @@ fn destination_id(config: &Config, named: &str) -> Result<DestinationId, Error> 
 /// A replica's path, `owner/name`.
 fn path(replica: &Replica) -> String {
     format!("{}/{}", replica.key.path.owner, replica.key.path.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two syncs with a destination `home` each, one of them keyed with a dot.
+    const TWO_SYNCS: &str = r#"
+        [instances.github]
+        kind = "github"
+        url = "https://github.com"
+
+        [instances.home]
+        kind = "forgejo"
+        url = "https://forgejo.example/"
+
+        [credentials.gh]
+        instance = "github"
+        kind = "github-pat"
+        token_file = "/run/secrets/gh"
+
+        [credentials.fj]
+        instance = "home"
+        kind = "token"
+        token_env = "FORGEJO_TOKEN"
+
+        [syncs."team.prod"]
+        source = { credential = "gh", org = "acme" }
+
+        [syncs."team.prod".destinations.home]
+        credential = "fj"
+        org = "acme-replicas"
+
+        [syncs.other]
+        source = { credential = "gh", org = "other" }
+
+        [syncs.other.destinations.home]
+        credential = "fj"
+        org = "other-replicas"
+
+        [syncs.other.destinations.spare]
+        credential = "fj"
+        org = "spare-replicas"
+    "#;
+
+    fn id(sync: &str, destination: &str) -> DestinationId {
+        DestinationId {
+            sync: sync.into(),
+            destination: destination.into(),
+        }
+    }
+
+    #[test]
+    fn a_destination_is_named_by_its_key_or_by_its_sync_and_key() {
+        let config = Config::parse(TWO_SYNCS).unwrap();
+        assert_eq!(
+            destination_id(&config, "spare").unwrap(),
+            id("other", "spare")
+        );
+        assert_eq!(
+            destination_id(&config, "other.home").unwrap(),
+            id("other", "home")
+        );
+        // A sync key with a dot in it, as the refusal below suggests it.
+        assert_eq!(
+            destination_id(&config, "team.prod.home").unwrap(),
+            id("team.prod", "home")
+        );
+        match destination_id(&config, "home") {
+            Err(Error::Usage(why)) => {
+                assert!(why.contains("other.home or team.prod.home"), "{why}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            destination_id(&config, "team.home"),
+            Err(Error::Usage(_))
+        ));
+    }
 }

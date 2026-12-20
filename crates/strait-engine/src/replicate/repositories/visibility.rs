@@ -554,7 +554,7 @@ impl Run<'_> {
 
     /// Restores an archive a narrowing left undone, from what a read finds: one archived by
     /// now only needs the state to forget it.
-    async fn restore_archive(
+    pub(super) async fn restore_archive(
         &mut self,
         destination: &Destination,
         origin: &Origin,

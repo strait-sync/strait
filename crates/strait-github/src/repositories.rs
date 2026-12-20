@@ -11,7 +11,8 @@
 //! another repository, is read past by the id too.
 //!
 //! GitHub answers a deleted repository `404`, never `410`, by name and by id alike, as it
-//! answers one the credential lost. The access check reads the namespace the repository
+//! answers one the credential lost; a `403` by id, such as an organization's single
+//! sign-on refusing the credential, is `no_access` at once. The access check reads the namespace the repository
 //! was in, `GET /users/{login}`, which answers for an organization too: readable, the
 //! repository is `not_found`; unreadable, `no_access`. A namespace reads for any
 //! credential, so the check tells a deletion only from a namespace gone or out of reach: a
@@ -56,7 +57,8 @@ pub(crate) async fn read(
                 return Ok(Snapshot::Repository(repository));
             }
         }
-        Err(Outcome::NotFound | Outcome::NoAccess) => {}
+        // A `403` by id refuses the credential outright: lost access, never a deletion.
+        Err(Outcome::NotFound) => {}
         Err(outcome) => return Err(outcome),
     }
     let owner = url_with_segments(&endpoints.api, ["users", &path.owner]);

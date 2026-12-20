@@ -39,10 +39,12 @@ impl OrphanStore for Sqlite {
         reason: OrphanReason,
         location: Option<&str>,
         since: Timestamp,
+        archive: bool,
     ) -> Result<()> {
         self.connection.execute(
             "UPDATE authority
                 SET state = ?5, since = ?6, reason = ?7, location = ?8, halted_by = NULL,
+                    rearchive = CASE WHEN ?9 THEN 1 ELSE rearchive END,
                     source_visibility = (
                         SELECT visibility FROM objects
                          WHERE instance = ?1 AND kind = 'repository' AND key = ?2
@@ -56,10 +58,32 @@ impl OrphanStore for Sqlite {
                 Authority::Orphaned.as_str(),
                 time(since),
                 reason.as_str(),
-                location
+                location,
+                archive
             ],
         )?;
         Ok(())
+    }
+
+    fn replica_instance(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT copy_instance FROM copies
+                 WHERE instance = ?1 AND kind = 'repository' AND key = ?2
+                   AND sync = ?3 AND destination = ?4",
+                params![
+                    repository.instance,
+                    repository.key,
+                    destination.sync,
+                    destination.destination
+                ],
+                |row| row.get(0),
+            )
+            .optional()
     }
 
     fn orphan_of(
@@ -273,6 +297,7 @@ mod tests {
                 OrphanReason::Transferred,
                 Some("elsewhere/widgets"),
                 at(2),
+                false,
             )
             .unwrap();
         let replica = store
@@ -280,6 +305,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(replica.authority, Authority::Orphaned);
+        assert!(!replica.rearchive, "no archive asked for");
+        assert_eq!(
+            store
+                .replica_instance(&repository(), &destination())
+                .unwrap()
+                .as_deref(),
+            Some("beta"),
+        );
         assert_eq!(
             store.orphan_of(&repository(), &destination()).unwrap(),
             Some(Orphan {
@@ -301,6 +334,34 @@ mod tests {
         assert_eq!(
             store.stop_reason(&repository(), &destination()).unwrap(),
             Some(StopReason::Kept)
+        );
+    }
+
+    #[test]
+    fn an_orphan_entered_with_an_archive_owes_it_in_the_same_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        store
+            .record_repository(&repository(), "acme/widgets", Visibility::Public, at(1))
+            .unwrap();
+        replicate(&mut store, &destination(), "17");
+        store
+            .orphan(
+                &repository(),
+                &destination(),
+                OrphanReason::Deleted,
+                None,
+                at(2),
+                true,
+            )
+            .unwrap();
+        let replica = store
+            .replica(&repository(), &destination())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (replica.authority, replica.rearchive),
+            (Authority::Orphaned, true)
         );
     }
 

@@ -185,7 +185,7 @@ The repository is its last GitHub full name, or `id:<n>` for its GitHub id, whic
 - **`keep`** stops the replica and leaves it as it is: Strait writes nothing more to it, and doesn't make it public again. For an orphaned replica, it prints the visibility its source last had, for you to restore by hand. If its repository comes back into the selection, the replica resumes.
 - **`delete`** prints the replica it will delete, with its address and the issues Strait copied there, and asks first; `--yes` skips the question, and without a terminal and without `--yes` it deletes nothing and exits `1`. It deletes the repository on Forgejo, with its issues, comments, branches and tags, and forgets what Strait knew about it: a repository with that id coming back later is a new one. Forgejo lets only an Owner of the organization delete a repository there ([Credentials](credentials.md#a-forgejo-organization)): otherwise Forgejo refuses, the command exits `1`, and Strait keeps the replica and what it knows of it.
 
-A command on a replica that waits for no decision is refused with what state the replica is in, and exits `3`: one Strait is replicating, and one you kept, which waits for nothing more.
+A command on a replica that waits for no decision is refused with what state the replica is in, and exits `3`: one Strait is replicating, and one you kept, which waits for nothing more. So is a `delete` once the configuration points the destination at another Forgejo instance than the one the replica was created on: a repository's id on one instance may name another repository on the next.
 
 ## Removing a commit from the replicas
 

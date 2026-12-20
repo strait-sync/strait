@@ -53,7 +53,9 @@ pub(crate) trait OrphanStore {
     /// Every repository with a replica on a destination, whatever its state.
     fn replicas_on(&self, destination: &DestinationId) -> Result<Vec<Origin>>;
     /// Makes a replica `orphaned` from `since`, with why, a transfer's new location, and
-    /// the visibility the repository's last sweep reported.
+    /// the visibility the repository's last sweep reported; with `archive`, it is to be
+    /// archived too, in the same write, so that a stop can't keep the state and lose the
+    /// archive (ENG-63).
     fn orphan(
         &mut self,
         repository: &Origin,
@@ -61,6 +63,7 @@ pub(crate) trait OrphanStore {
         reason: OrphanReason,
         location: Option<&str>,
         since: Timestamp,
+        archive: bool,
     ) -> Result<()>;
     /// What the state records of a replica that is `orphaned`; `None` for any other.
     fn orphan_of(&self, repository: &Origin, destination: &DestinationId)
@@ -71,6 +74,13 @@ pub(crate) trait OrphanStore {
         repository: &Origin,
         destination: &DestinationId,
     ) -> Result<Option<StopReason>>;
+    /// The destination instance a repository's replica was created on, which its key is
+    /// a key of.
+    fn replica_instance(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<Option<String>>;
     /// How many issue copies the state records in a repository's replica on a destination.
     fn issue_copies(&self, repository: &Origin, destination: &DestinationId) -> Result<u64>;
     /// Forgets a deleted replica, in one transaction: its authority, its copy and its
