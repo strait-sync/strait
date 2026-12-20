@@ -14,11 +14,11 @@ use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     NamespaceKind, Outcome, ReplicaKey, ReplicaRepository, ReplicaSettings, RepositoryPath, Written,
 };
-use strait_sdk::transport::HttpService;
+use strait_sdk::transport::{HttpService, send};
 
 use crate::endpoints::{Endpoints, Route};
 use crate::write::json_request;
-use crate::{call, decode, missing};
+use crate::{call, decode, missing, outcome};
 
 /// Creates a repository of the destination namespace through REST, never
 /// `POST /repos/migrate`: empty, with the source's object format (FJ-14), private unless the
@@ -96,7 +96,15 @@ pub(crate) async fn create(
     repository: ReplicaRepository,
 ) -> Result<Written, Outcome> {
     let request = create_repository_request(endpoints, &repository)?;
-    let created: Repository = decode(call(transport, request).await?)?;
+    let response = send(transport, request).await?;
+    let status = response.status();
+    if outcome::namespace_full(status, response.body()) {
+        return Err(Outcome::NamespaceFull);
+    }
+    if !status.is_success() {
+        return Err(outcome::from_status(status, response.headers()));
+    }
+    let created: Repository = decode(response.into_body())?;
     let id = created.id.ok_or_else(|| missing("id"))?;
     let private = created.private.ok_or_else(|| missing("private"))?;
     let dropped = kept_other(&repository, private);

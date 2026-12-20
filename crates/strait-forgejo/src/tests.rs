@@ -210,6 +210,44 @@ async fn a_taken_path_is_path_taken() {
     assert_eq!(results, [Err(Outcome::PathTaken)]);
 }
 
+/// FJ-42: a create refused because the namespace holds as many repositories as it may,
+/// an organization's or a user's, is `namespace_full`; another refusal stays what its
+/// status says, whatever its message.
+#[tokio::test]
+async fn a_create_past_the_namespaces_repository_limit_is_namespace_full() {
+    let full = |status| {
+        respond(
+            status,
+            serde_json::json!({
+                "message": "user has reached maximum limit of repositories [limit: 100]",
+                "url": "https://forgejo.example/api/swagger"
+            }),
+        )
+    };
+    let replay = Replay::new([
+        full(StatusCode::FORBIDDEN),
+        full(StatusCode::UNPROCESSABLE_ENTITY),
+        respond(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({ "message": "user should be an owner or a member of the organization" }),
+        ),
+    ]);
+    let results = forgejo(&replay)
+        .write(vec![
+            create("replicas", "widgets"),
+            create_in(NamespaceKind::User, "strait-bot", "widgets"),
+            create("replicas", "gadgets"),
+        ])
+        .await;
+    assert_eq!(results[0], Err(Outcome::NamespaceFull));
+    assert_eq!(results[1], Err(Outcome::NamespaceFull));
+    assert!(
+        matches!(results[2], Err(Outcome::Refused { .. })),
+        "{:?}",
+        results[2]
+    );
+}
+
 #[tokio::test]
 async fn replica_settings_turn_every_feature_off_and_set_the_website() {
     let replay = Replay::new([respond(
