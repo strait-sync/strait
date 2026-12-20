@@ -1955,7 +1955,7 @@ pub mod types {
         ///The copy an update of an object inside the replica writes to.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub copy: ::std::option::Option<CopyKey>,
-        ///For an object inside the replica, its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. The engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). A repository and its settings set every field they carry.
+        ///Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, its `visibility` or its `archived` flag; a repository's create and its settings set every field they carry.
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
