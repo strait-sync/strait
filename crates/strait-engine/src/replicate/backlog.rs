@@ -129,6 +129,16 @@ impl Pending {
             .collect()
     }
 
+    /// Whether any of a repository's source reads waits: its refs, or one kind of its
+    /// objects. Its replica is widened only once none does (GIT-28), and a catch-up is done
+    /// once none does (ENG-59).
+    pub(super) fn waits_for(&self, repository: &str) -> bool {
+        self.backlog.keys().any(|work| match work {
+            Work::Refs(waiting) | Work::Read(waiting, _) => waiting == repository,
+            Work::Slot(..) => false,
+        })
+    }
+
     /// How many tasks wait.
     pub(crate) fn len(&self) -> usize {
         self.backlog.len()

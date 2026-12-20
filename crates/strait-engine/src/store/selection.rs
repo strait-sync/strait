@@ -19,7 +19,10 @@ pub(crate) trait SelectionStore {
     /// Records that no destination of `sync` selects `repository`, from `since` unless it
     /// was so already: the sync doesn't read it.
     fn set_unread(&mut self, sync: &str, repository: &Origin, since: Timestamp) -> Result<()>;
-    /// Forgets that no destination of `sync` selected `repository`; whether it was so, which
-    /// the sync's reads then catch up on.
+    /// Whether `sync` didn't read `repository` for a while: its reads then catch up on what
+    /// the source did meanwhile, until they landed.
+    fn is_unread(&self, sync: &str, repository: &Origin) -> Result<bool>;
+    /// Forgets that no destination of `sync` selected `repository`, once its catch-up
+    /// landed; whether it was so.
     fn clear_unread(&mut self, sync: &str, repository: &Origin) -> Result<bool>;
 }

@@ -39,6 +39,15 @@ impl SelectionStore for Sqlite {
         Ok(())
     }
 
+    fn is_unread(&self, sync: &str, repository: &Origin) -> Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM unread
+                            WHERE sync = ?1 AND instance = ?2 AND repository = ?3)",
+            params![sync, repository.instance, repository.key],
+            |row| row.get(0),
+        )
+    }
+
     fn clear_unread(&mut self, sync: &str, repository: &Origin) -> Result<bool> {
         let cleared = self.connection.execute(
             "DELETE FROM unread WHERE sync = ?1 AND instance = ?2 AND repository = ?3",
@@ -62,6 +71,8 @@ mod tests {
         assert!(!store.clear_unread("main", &repository()).unwrap());
         store.set_unread("main", &repository(), first).unwrap();
         store.set_unread("main", &repository(), later).unwrap();
+        assert!(store.is_unread("main", &repository()).unwrap());
+        assert!(!store.is_unread("other", &repository()).unwrap());
         // Another sync of the same source reads it all the while.
         assert!(!store.clear_unread("other", &repository()).unwrap());
         assert!(store.clear_unread("main", &repository()).unwrap());

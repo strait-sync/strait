@@ -39,7 +39,8 @@ pub(crate) struct Selected {
     /// The repositories some destination selects: the only ones read.
     pub(crate) read: BTreeSet<String>,
     /// Those whose reads catch up: the sync didn't read them for a while, so what the
-    /// source did meanwhile is read again, from each one's own cursors.
+    /// source did meanwhile is read again, from each one's own cursors, every cycle until
+    /// those reads landed.
     pub(crate) catch_up: BTreeSet<String>,
 }
 
@@ -126,7 +127,9 @@ impl Run<'_> {
         for swept in repositories {
             let origin = &swept.repository.origin;
             if selected.read.contains(&origin.key) {
-                if self.store.clear_unread(sync, origin)? {
+                // Forgotten only once the catch-up's reads landed: a restart before then
+                // reads them again (ENG-59).
+                if self.store.is_unread(sync, origin)? {
                     selected.catch_up.insert(origin.key.clone());
                 }
             } else {

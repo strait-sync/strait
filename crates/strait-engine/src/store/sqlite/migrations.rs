@@ -257,14 +257,17 @@ CREATE TABLE sweeps (
 ";
 
 /// Version 11: each replica's visibility as Strait last gave it, private for every replica
-/// before it since none was widened (ENG-60); why a replica is `stopped`, and the sync-log
-/// entry that `halted` it (ST-12); when each destination first swept, which `auto_join`
+/// before it since none was widened (ENG-60), with a widening whose outcome isn't known
+/// and an archive a narrowing has yet to restore (ENG-61); why a replica is `stopped`, and
+/// the sync-log entry that `halted` it (ST-12); when each destination first swept, which `auto_join`
 /// measures a new repository from; the repositories no destination of a sync selects, which
 /// it doesn't read (ENG-58); and capability rows (ST-16).
 pub(super) const V11: &str = "
 ALTER TABLE authority ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';
 ALTER TABLE authority ADD COLUMN reason TEXT;
 ALTER TABLE authority ADD COLUMN halted_by INTEGER;
+ALTER TABLE authority ADD COLUMN rearchive INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE authority ADD COLUMN widening TEXT;
 CREATE TABLE joined (
     sync TEXT NOT NULL,
     destination TEXT NOT NULL,

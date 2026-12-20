@@ -396,3 +396,188 @@ async fn nothing_reaches_a_replica_whose_narrowing_waits() {
     assert_eq!(replica_visibility(&world), Visibility::Private);
     assert_eq!(support::refs(&world.replica())["refs/heads/main"], before);
 }
+
+/// Every edit of the replica from the `n`th on, counted from one, meets a `503` instead of
+/// being applied, after `before` ran on the destination: what a lost answer or a failed
+/// edit looks like.
+fn fail_edit(
+    world: &World,
+    n: usize,
+    before: impl Fn(&Forge) + Send + Sync + 'static,
+) -> Arc<std::sync::atomic::AtomicUsize> {
+    let (forge, count) = (
+        world.destination.clone(),
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    );
+    let counted = count.clone();
+    world.destination.on_api_request(move |method, path| {
+        if method == "PATCH" && path == "/api/repositories/replicas/widgets" {
+            let seen = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if seen >= n {
+                before(&forge);
+                forge.answer_api([strait_fake_forge::Answer::Unavailable(503)]);
+            }
+        }
+    });
+    count
+}
+
+/// A private create the destination made public gets nothing of its source's before a
+/// narrowing makes it private (ENG-61, FJ-18).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_create_made_public_gets_nothing_before_it_is_narrowed() {
+    let world = World::new().await;
+    world.destination.force_public(true);
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "One", Some("text"));
+    let report = world.run_once().await;
+    assert_eq!(report.provisioned, 1);
+    assert_eq!(replica_visibility(&world), Visibility::Public);
+    let created = row(&world);
+    assert_eq!(
+        (created.state.as_str(), created.visibility.as_str()),
+        ("provisioning", "public")
+    );
+    assert!(
+        support::refs(&world.replica()).is_empty(),
+        "nothing is pushed"
+    );
+    assert_eq!(report.issues_created, 0);
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.narrowed, report.issues_created), (1, 1));
+    assert_eq!(replica_visibility(&world), Visibility::Private);
+    assert_eq!(row(&world).state, "replicating");
+}
+
+/// A widening whose answer was lost may have landed: the replica is taken as public until
+/// a read says otherwise, so a source gone private meanwhile narrows it before anything
+/// else reaches it (ENG-61).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_widening_whose_answer_was_lost_is_narrowed_when_the_source_goes_private() {
+    let world = World::with("ceiling = \"public\"").await;
+    // The settings are the first edit, the widening the second: it lands, and its answer
+    // is lost.
+    fail_edit(&world, 2, |forge| {
+        forge.update_repository("replicas", "widgets", |replica| {
+            replica.visibility = Visibility::Public;
+        });
+    });
+    let report = world.run_once().await;
+    assert_eq!(report.widened, 0);
+    assert!(report.failures > 0);
+    assert_eq!(replica_visibility(&world), Visibility::Public);
+
+    world.destination.on_api_request(|_, _| {});
+    narrow_source(&world);
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Private now", Some("secret"));
+    world.clock.advance(SignedDuration::from_mins(5));
+    let seen = watch(&world.destination);
+    let report = world.run_once().await;
+    assert_eq!(report.narrowed, 1);
+    assert_eq!(replica_visibility(&world), Visibility::Private);
+    // The issue came after the narrowing.
+    let seen = seen.lock().unwrap().clone();
+    let narrowing = seen
+        .iter()
+        .position(|(method, ..)| method == "PATCH")
+        .unwrap();
+    assert!(
+        seen[..narrowing]
+            .iter()
+            .all(|(_, path, ..)| !path.ends_with("/issues")),
+        "{seen:#?}"
+    );
+    assert_eq!(report.issues_created, 1);
+}
+
+/// ENG-61: an archive the narrowing couldn't restore is restored on the next cycle, even
+/// though the replica's visibility is right by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_the_narrowing_couldnt_restore_is_restored_next_cycle() {
+    let world = World::with("ceiling = \"public\"").await;
+    world.run_once().await;
+    world
+        .destination
+        .update_repository("replicas", "widgets", |replica| replica.archived = true);
+    narrow_source(&world);
+    // Unarchived and narrowed; archiving it again fails.
+    fail_edit(&world, 3, |_| {});
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(report.narrowed, 1);
+    assert!(report.failures > 0);
+    let replica = || world.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(
+        (replica().archived, replica().visibility),
+        (false, Visibility::Private)
+    );
+
+    world.destination.on_api_request(|_, _| {});
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    assert_eq!(
+        (replica().archived, replica().visibility),
+        (true, Visibility::Private)
+    );
+}
+
+/// ENG-61: a replica Strait lost access to, whose source went private and left the
+/// selection meanwhile, is narrowed once it can be read again, then stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnected_replica_is_narrowed_once_readable_again() {
+    let world = World::with("ceiling = \"public\"\ninclude = [{ visibility = \"public\" }]").await;
+    world.run_once().await;
+    assert_eq!(replica_visibility(&world), Visibility::Public);
+    // Strait lost access to it: its state says so, as an access check left it (ENG-32).
+    world.destination.set_access("replicas", "widgets", false);
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute("UPDATE authority SET state = 'disconnected'", [])
+        .unwrap();
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    assert_eq!(row(&world).state, "disconnected");
+
+    narrow_source(&world);
+    world.destination.set_access("replicas", "widgets", true);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.narrowed, report.stopped), (1, 1));
+    assert_eq!(replica_visibility(&world), Visibility::Private);
+    assert_eq!(row(&world).state, "stopped");
+}
+
+/// GIT-28: a replica is widened only once its source's reads landed, its labels' among
+/// them: one whose read failed holds the widening back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_is_widened_only_once_its_sources_reads_landed() {
+    let world = World::with("ceiling = \"public\"").await;
+    world
+        .source
+        .create_label("acme", "widgets", "bug", "ff0000");
+    let (source, failed) = (
+        world.source.clone(),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    world.source.on_api_request(move |method, path| {
+        if method == "GET"
+            && path == "/api/repositories/acme/widgets/labels"
+            && !failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            source.answer_api([strait_fake_forge::Answer::Unavailable(503)]);
+        }
+    });
+    let report = world.run_once().await;
+    assert_eq!((report.widened, report.labels_created), (0, 0));
+    assert_eq!(replica_visibility(&world), Visibility::Private);
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.labels_created, report.widened), (1, 1));
+    assert_eq!(replica_visibility(&world), Visibility::Public);
+}

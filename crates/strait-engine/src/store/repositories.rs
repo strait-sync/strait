@@ -95,6 +95,10 @@ pub(crate) struct Replica {
     pub(crate) authority: Authority,
     /// The visibility Strait last gave the replica, or found it at (ENG-60).
     pub(crate) visibility: Visibility,
+    /// A widening asked for whose outcome isn't known: the replica may be at it.
+    pub(crate) widening: Option<Visibility>,
+    /// Whether a narrowing unarchived the replica and has yet to archive it again.
+    pub(crate) rearchive: bool,
 }
 
 /// The source's branches and tags as Strait last fetched them, when it first saw each tip,
@@ -191,6 +195,20 @@ pub(crate) trait RepositoryStore {
         destination: &DestinationId,
         entry: i64,
         since: Timestamp,
+    ) -> Result<()>;
+    /// Records a widening about to be asked for, or that its outcome is known (ENG-61).
+    fn set_widening(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        widening: Option<Visibility>,
+    ) -> Result<()>;
+    /// Records that a narrowing is about to unarchive a replica, or archived it again.
+    fn set_rearchive(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        rearchive: bool,
     ) -> Result<()>;
     /// Records the visibility a replica was given, or found at.
     fn set_visibility(

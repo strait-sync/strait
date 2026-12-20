@@ -303,3 +303,44 @@ async fn a_replica_stopped_while_provisioning_finishes_its_provisioning_on_resum
     assert_eq!(state_of(&world), "replicating");
     assert!(website(&world).is_some_and(|website| website.ends_with("/acme/widgets")));
 }
+
+/// ENG-59: a catch-up a restart interrupted is read again: what the source did while the
+/// repository was out of the selection still reaches the replica.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_a_restart_interrupted_is_read_again() {
+    let mut world = World::new().await;
+    world.run_once().await;
+    home(&mut world).exclude = Some(vec![Rule {
+        name: Some("widgets".into()),
+        ..Rule::default()
+    }]);
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Meanwhile", Some("text"));
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+
+    // Selected again, and the catch-up's issue read fails: each run is a restart.
+    home(&mut world).exclude = None;
+    let (source, failed) = (
+        world.source.clone(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    world.source.on_api_request(move |method, path| {
+        if method == "GET"
+            && path == "/api/repositories/acme/widgets/issues"
+            && !failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            source.answer_api([strait_fake_forge::Answer::Unavailable(503)]);
+        }
+    });
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.resumed, report.issues_created), (1, 0));
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(report.issues_created, 1);
+}

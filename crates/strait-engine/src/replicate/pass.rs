@@ -21,7 +21,9 @@ use super::milestones::MilestonesRead;
 use super::repositories::Standing;
 use super::{Connected, Destination, Run, outcome_error};
 use crate::schedule::{Costs, PassKind, Slot};
-use crate::store::{Authority, NamespaceOf, ObjectStore, RepositoryStore, ScheduleStore};
+use crate::store::{
+    Authority, NamespaceOf, ObjectStore, RepositoryStore, ScheduleStore, SelectionStore,
+};
 use crate::{ConfiguredNamespace, ConnectorOperation, Error, NamespaceError};
 
 /// What a sync's sweep leaves for its reads and its drain.
@@ -38,6 +40,8 @@ pub(crate) struct Sweep {
     /// back for the sweeps to come (ENG-9).
     keep: Costs,
     reads: Reads,
+    /// The repositories whose reads catch up this cycle (ENG-59).
+    catch_up: BTreeSet<String>,
 }
 
 impl Run<'_> {
@@ -306,6 +310,7 @@ impl Run<'_> {
             listing: collections_due.then_some(Listing { due, started }),
             keep,
             reads,
+            catch_up: selected.catch_up,
         })
     }
 
@@ -333,6 +338,16 @@ impl Run<'_> {
         let spent = self
             .work(source, &repositories, pending, reads, keep, until)
             .await?;
+        // A catch-up whose reads all landed is done; one with reads left is queued again by
+        // the next sweep, after a restart too (ENG-59).
+        for key in &sweep.catch_up {
+            if !pending.waits_for(key)
+                && let Some(swept) = repositories.get(key.as_str())
+            {
+                self.store
+                    .clear_unread(&sweep.key, &swept.repository.origin)?;
+            }
+        }
 
         // The state's detection cursor advances to the newest one whose changes were all
         // read (ENG-19). A collection listing falls due an interval on once the reads it
@@ -487,10 +502,15 @@ impl Run<'_> {
                 .drain_comments(&source, destination, swept, &issues)
                 .await;
             done &= self.drained("comments", destination, swept, drained);
-            // A replica is widened last, once everything else landed (GIT-28).
+            // A replica is widened last, once everything else landed, its source's reads
+            // included; its provisioning ends with that widening (GIT-28).
             if done {
-                let widened = self.widen(destination, swept).await;
-                done &= self.drained("visibility", destination, swept, widened);
+                if pending.waits_for(&swept.repository.origin.key) {
+                    done &= self.widened(destination, swept)?;
+                } else {
+                    let widened = self.widen(destination, swept).await;
+                    done &= self.drained("visibility", destination, swept, widened);
+                }
             }
             if done {
                 self.provisioned(destination, swept)?;

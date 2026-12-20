@@ -176,7 +176,8 @@ impl RepositoryStore for Sqlite {
     fn replica(&self, repository: &Origin, destination: &DestinationId) -> Result<Option<Replica>> {
         self.connection
             .query_row(
-                "SELECT c.copy_key, c.copy_owner, c.copy_name, a.state, a.visibility
+                "SELECT c.copy_key, c.copy_owner, c.copy_name, a.state, a.visibility,
+                        a.widening, a.rearchive
                  FROM copies c JOIN authority a
                    ON a.instance = c.instance AND a.repository = c.key
                   AND a.sync = c.sync AND a.destination = c.destination
@@ -192,6 +193,7 @@ impl RepositoryStore for Sqlite {
                 |row| {
                     let state: String = row.get(3)?;
                     let visibility: String = row.get(4)?;
+                    let widening: Option<String> = row.get(5)?;
                     Ok(Replica {
                         key: ReplicaKey {
                             key: row.get(0)?,
@@ -207,13 +209,11 @@ impl RepositoryStore for Sqlite {
                                 rusqlite::types::Type::Text,
                             )
                         })?,
-                        visibility: visibility.parse().map_err(|_| {
-                            rusqlite::Error::InvalidColumnType(
-                                4,
-                                "visibility".into(),
-                                rusqlite::types::Type::Text,
-                            )
-                        })?,
+                        visibility: parse_visibility(4, &visibility)?,
+                        widening: widening
+                            .map(|widening| parse_visibility(5, &widening))
+                            .transpose()?,
+                        rearchive: row.get(6)?,
                     })
                 },
             )
@@ -350,6 +350,46 @@ impl RepositoryStore for Sqlite {
         since: Timestamp,
     ) -> Result<()> {
         self.hold(repository, destination, Held::Halted(entry), since)
+    }
+
+    fn set_widening(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        widening: Option<Visibility>,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET widening = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                widening.map(|widening| widening.to_string())
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_rearchive(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        rearchive: bool,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET rearchive = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                rearchive
+            ],
+        )?;
+        Ok(())
     }
 
     fn set_visibility(
@@ -559,6 +599,13 @@ impl RepositoryStore for Sqlite {
     }
 }
 
+/// A visibility as `authority` stores it, in column `column`.
+fn parse_visibility(column: usize, text: &str) -> rusqlite::Result<Visibility> {
+    text.parse().map_err(|_| {
+        rusqlite::Error::InvalidColumnType(column, "visibility".into(), rusqlite::types::Type::Text)
+    })
+}
+
 /// A state that waits, with what it records: why a replica is stopped, or the entry that
 /// halted it (ST-12).
 enum Held {
@@ -674,12 +721,33 @@ mod tests {
         store
             .set_visibility(&repository(), &destination(), Visibility::Public)
             .unwrap();
+        store
+            .set_widening(&repository(), &destination(), Some(Visibility::Public))
+            .unwrap();
+        store
+            .set_rearchive(&repository(), &destination(), true)
+            .unwrap();
         let replica = store
             .replica(&repository(), &destination())
             .unwrap()
             .unwrap();
         assert_eq!(replica.authority, Authority::Replicating);
         assert_eq!(replica.visibility, Visibility::Public);
+        assert_eq!(
+            (replica.widening, replica.rearchive),
+            (Some(Visibility::Public), true)
+        );
+        store
+            .set_widening(&repository(), &destination(), None)
+            .unwrap();
+        store
+            .set_rearchive(&repository(), &destination(), false)
+            .unwrap();
+        let replica = store
+            .replica(&repository(), &destination())
+            .unwrap()
+            .unwrap();
+        assert_eq!((replica.widening, replica.rearchive), (None, false));
     }
 
     /// The authority row as SQLite holds it: state, since, reason and the halting entry.

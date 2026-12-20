@@ -113,6 +113,9 @@ impl Run<'_> {
         let replica = match self.store.replica(origin, &destination.id)? {
             Some(replica) => replica,
             None => match self.create(destination, swept).await? {
+                // A replica created looser than asked gets nothing before the next
+                // narrowing phase makes it private (ENG-61).
+                Some(_) if self.narrowing_waits(destination, swept)? => return Ok(false),
                 Some(replica) => replica,
                 None => return Ok(false),
             },
@@ -231,6 +234,8 @@ impl Run<'_> {
             key: written.key,
             authority: Authority::Provisioning,
             visibility: created,
+            widening: None,
+            rearchive: false,
         };
         // Once, as it is created: no forge takes a fork relation through its API.
         if repository.fork_of.is_some() {
