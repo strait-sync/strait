@@ -127,10 +127,45 @@ Strait checks each namespace's kind: a `user` that is an organization, or the re
 | `syncs.<name>.destinations.<name>.credential` | required | The credential that writes the destination. |
 | `syncs.<name>.destinations.<name>.org` | none | The destination organization's login. |
 | `syncs.<name>.destinations.<name>.user` | none | The destination user's login. |
+| `syncs.<name>.destinations.<name>.ceiling` | `"private"` | The loosest visibility a replica takes: `"private"`, `"internal"` or `"public"`. A replica takes its source repository's visibility, lowered to this ceiling; Strait never opens a replica past it ([Replicas](replicas.md#visibility)). A Codeberg destination must set it, to `"public"`: Strait refuses to load one that doesn't. |
+| `syncs.<name>.destinations.<name>.auto_join` | `true` | Provision a repository that appears in the source after the destination's first cycle, when the selection matches it. Off, such a repository waits, and is provisioned once `auto_join` is on. |
+| `syncs.<name>.destinations.<name>.include[].name` | none | An `include` rule's glob on the repository's name, case ignored: `*` stands for any run of characters, `?` for one. |
+| `syncs.<name>.destinations.<name>.include[].visibility` | none | The source repository's visibility: `"private"`, `"internal"` or `"public"`. |
+| `syncs.<name>.destinations.<name>.include[].fork` | none | Whether the repository is a fork. |
+| `syncs.<name>.destinations.<name>.include[].archived` | none | Whether the repository is archived. |
+| `syncs.<name>.destinations.<name>.include[].template` | none | Whether the repository is a template. |
+| `syncs.<name>.destinations.<name>.include[].topics` | none | Topics the repository has, every one of them, case ignored. |
+| `syncs.<name>.destinations.<name>.exclude[].name` | none | The same fields for an `exclude` rule. |
+| `syncs.<name>.destinations.<name>.exclude[].visibility` | none | |
+| `syncs.<name>.destinations.<name>.exclude[].fork` | none | |
+| `syncs.<name>.destinations.<name>.exclude[].archived` | none | |
+| `syncs.<name>.destinations.<name>.exclude[].template` | none | |
+| `syncs.<name>.destinations.<name>.exclude[].topics` | none | |
 | `syncs.<name>.destinations.<name>.keep_overwritten_tips` | `"90d"` | How long a commit that Strait overwrote on a replica, when it put a branch or tag back to the source's, stays reachable there, under `refs/strait/overwritten/`. A duration, `true` for 90 days, or `0` or `false` for none. |
 | `syncs.<name>.destinations.<name>.keep_rewritten_tips` | none | The same for a commit the source itself dropped, by a force push or a deleted branch, under `refs/strait/rewritten/`. |
 | `syncs.<name>.destinations.<name>.protections.signposting` | `true` | Set the replica's website field to the source repository's URL. |
 | `syncs.<name>.destinations.<name>.protections.features_off` | `true` | Turn the replica's Actions, packages, wiki and pull requests off. |
 | `syncs.<name>.destinations.<name>.protections.lock_issues` | `true` | Lock every copied issue, so that discussion happens on the source. Off, a copy is locked only when its source is. |
+| `syncs.<name>.destinations.<name>.protections.create_private` | `true`, `false` on Codeberg | Create each replica private, and open it to its visibility only once everything is copied. Off, a replica is created at its final visibility, and its website field points to the source before anything is pushed to it. |
+
+#### Selection
+
+A destination replicates the source repositories its rules select. `include` and `exclude` are lists of rules; a rule matches a repository when every field it names matches, and a repository is selected when it matches an `include` rule and no `exclude` rule. Strait applies them on every cycle, so a repository that changes, or a rule you change, joins or leaves the selection on the next one.
+
+By default `include` holds one rule that matches every repository, on Codeberg every public one, and `exclude` one that matches forks. Private, archived, empty and template repositories are included. Setting a list replaces only that list's default: this destination takes the public repositories whose name doesn't start with `tmp-`, forks included.
+
+```toml
+[syncs.acme]
+source = { credential = "github-acme", org = "acme" }
+
+[syncs.acme.destinations.forgejo]
+credential = "forgejo"
+org = "acme-replicas"
+ceiling = "public"
+include = [{ visibility = "public" }]
+exclude = [{ name = "tmp-*" }]
+```
+
+A fork that is included becomes a plain repository: the replica doesn't record what it was forked from. A repository that leaves the selection keeps its replica, which Strait stops updating: see [Replicas](replicas.md#leaving-the-selection).
 
 `strait refs purge` deletes kept tips before they expire: see [Running Strait](running.md#removing-a-commit-from-the-replicas).

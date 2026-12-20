@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
 use serde::Deserialize;
+use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{Namespace, NamespaceKind};
 use url::Url;
 
@@ -25,8 +26,10 @@ use crate::secret::Secret;
 use crate::{ConfigError, ConfigRule, Error};
 
 pub mod deployment;
+pub mod selection;
 
 pub use deployment::LogFormat;
+pub use selection::{Rule, Selection};
 
 /// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).
 const GITLAB: &str = "gitlab";
@@ -187,6 +190,17 @@ pub struct Destination {
     pub org: Option<String>,
     /// A user's login, for their personal namespace.
     pub user: Option<String>,
+    /// The loosest visibility the replicas take, `private` unless set; a Codeberg
+    /// destination must set it, to `public` (ENG-60). See [`Destination::ceiling`].
+    pub ceiling: Option<Visibility>,
+    /// The repositories it selects: by default every repository but forks, and on Codeberg
+    /// public repositories only (ENG-58). See [`Destination::selection`].
+    pub include: Option<Vec<Rule>>,
+    pub exclude: Option<Vec<Rule>>,
+    /// Whether a new repository the selection matches is provisioned without being asked
+    /// (ENG-58).
+    #[serde(default = "on")]
+    pub auto_join: bool,
     #[serde(default)]
     pub protections: Protections,
     /// How long a tip a drift correction overwrote stays on a replica: 90 days by default,
@@ -197,6 +211,11 @@ pub struct Destination {
     /// default, `true` for 90 days, or a duration (GIT-17).
     #[serde(default)]
     pub keep_rewritten_tips: KeepTips,
+}
+
+/// A switch on unless set off.
+fn on() -> bool {
+    true
 }
 
 /// How long kept tips of one kind stay on a replica; `None` keeps none (GIT-16, GIT-17).
@@ -297,8 +316,7 @@ fn namespace(org: &Option<String>, user: &Option<String>) -> Option<Namespace> {
 
 /// The protections of the replicas Strait creates, each on unless switched off for the
 /// destination (ENG-67, ENG-68, CLI-9). These are the ones a Forgejo replica gets;
-/// `forking_off`, `branch_protection` and `create_private` come with the destinations they
-/// protect.
+/// `forking_off` and `branch_protection` come with the destinations they protect.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Protections {
@@ -309,6 +327,9 @@ pub struct Protections {
     /// Every synced issue locked, with the fixed signposting reason where the destination
     /// takes one; switched off, a copy is locked only as its source is (ENG-68, FJ-22).
     pub lock_issues: bool,
+    /// Whether a replica is created private and widened last: on unless set, but on
+    /// Codeberg (GIT-30). See [`Destination::create_private`].
+    pub create_private: Option<bool>,
 }
 
 impl Default for Protections {
@@ -317,6 +338,7 @@ impl Default for Protections {
             signposting: true,
             features_off: true,
             lock_issues: true,
+            create_private: None,
         }
     }
 }
@@ -418,6 +440,14 @@ impl Config {
                     return Err(Error::Config(ConfigError::key(
                         format!("syncs.{key}.destinations.{name}"),
                         ConfigRule::GitLabUser,
+                    )));
+                }
+                // Publishing on Codeberg is a person's explicit act, never a default
+                // (ENG-60, SCOPE-2).
+                if instance.is_codeberg() && destination.ceiling != Some(Visibility::Public) {
+                    return Err(Error::Config(ConfigError::key(
+                        format!("syncs.{key}.destinations.{name}"),
+                        ConfigRule::CodebergCeiling,
                     )));
                 }
             }
@@ -714,6 +744,7 @@ mod tests {
                 signposting: true,
                 features_off: true,
                 lock_issues: true,
+                create_private: None,
             },
             "every protection is on by default"
         );
@@ -928,7 +959,9 @@ mod tests {
             ("https://codeberg.org/", false),
             ("https://gitlab.example", true),
         ] {
-            let text = VALID.replace("https://forgejo.example:3000/", url);
+            // A Codeberg destination must state its ceiling; any other may.
+            let text =
+                VALID.replace("https://forgejo.example:3000/", url) + "ceiling = \"public\"\n";
             let config = Config::parse(&text).unwrap();
             assert_eq!(
                 config.instances["home"].repeated_listings(),
@@ -950,7 +983,7 @@ mod tests {
             budgets.git = { serial = true }
             backoff = { initial = \"5s\" }
             settings = { anything = [1, \"two\"] }",
-        );
+        ) + "ceiling = \"public\"\n";
         let config = Config::parse(&text).unwrap();
         let home = &config.instances["home"];
         assert!(home.repeated_listings());

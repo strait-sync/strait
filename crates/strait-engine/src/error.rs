@@ -293,6 +293,11 @@ pub enum ConfigRule {
     OneNamespace,
     #[error("a user namespace on a GitLab destination isn't supported yet; use a group with org")]
     GitLabUser,
+    #[error(
+        "a Codeberg destination must set ceiling = \"public\": Strait publishes there only \
+         when told to"
+    )]
+    CodebergCeiling,
     #[error("the environment variable {0} isn't set")]
     TokenEnvUnset(String),
     #[error("the token is empty")]
