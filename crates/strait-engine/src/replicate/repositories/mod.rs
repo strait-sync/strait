@@ -20,7 +20,7 @@ use strait_sdk::protocol::{
 
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::config::Protections;
-use crate::store::{Authority, Replica, RepositoryStore};
+use crate::store::{Authority, RefStore, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 

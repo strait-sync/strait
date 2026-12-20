@@ -25,7 +25,7 @@ use crate::Error;
 use crate::schedule::cadence::{self, LS_REMOTE_INTERVAL};
 use crate::schedule::ledger::costs;
 use crate::schedule::{Backlog, Class, Costs, PassCost, PassKind, Slot};
-use crate::store::{ObjectStore, RepositoryStore, ScheduleStore};
+use crate::store::{ObjectStore, RefStore, ScheduleStore};
 
 /// One object's work on a source.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

@@ -15,7 +15,7 @@ use strait_sdk::protocol::{Action, Outcome, ReplicaObject, ReplicaRepository, Sw
 use super::copy_of;
 use crate::Error;
 use crate::replicate::{Destination, Run, write_one};
-use crate::store::{Replica, RepositoryStore};
+use crate::store::{RefStore, Replica, RepositoryStore};
 
 impl Run<'_> {
     /// Writes the replica's repository fields if they differ from those last written.

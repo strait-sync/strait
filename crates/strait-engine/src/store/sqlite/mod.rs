@@ -9,6 +9,7 @@ mod config;
 mod migrations;
 mod objects;
 mod pacing;
+mod refs;
 mod repositories;
 mod schedule;
 mod selection;

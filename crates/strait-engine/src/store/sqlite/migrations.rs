@@ -319,7 +319,7 @@ mod tests {
     use super::*;
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
-    use crate::store::{NamespaceOf, Refs, RepositoryStore};
+    use crate::store::{NamespaceOf, RefStore, Refs};
 
     #[test]
     fn a_version_2_state_keeps_its_pushed_refs() {
