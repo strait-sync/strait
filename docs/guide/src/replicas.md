@@ -49,10 +49,11 @@ Issues and comments copied before a rename still link to the old GitHub URL in t
 
 ## Repositories Forgejo can't host
 
-A repository Forgejo can't host isn't provisioned there, and the end of a run counts it as `not_provisioned`. Its log line names the reason, `path_colliding` or `path_taken` for [a path](#paths), and `since`: when Strait first saw it, which a restart keeps. Strait checks again every cycle, and provisions the repository once the reason is gone, such as once you set its path.
+A repository Forgejo can't host isn't provisioned there, and the end of a run counts it as `not_provisioned`. Its log line names the reason, `path_colliding` or `path_taken` for [a path](#paths) and `namespace_full` for a full namespace, and `since`: when Strait first saw it, which a restart keeps. Strait checks again every cycle, and provisions the repository once the reason is gone, such as once you set its path.
 
 - **Object format.** Strait counts on Forgejo creating SHA-256 repositories, as it does with Git 2.42 or later. On one that can't, creating a SHA-256 replica fails, and the run counts a failure each cycle.
 - **Size.** Forgejo states no repository size limit, so Strait checks none there.
+- **A full namespace.** A Forgejo instance can cap how many repositories a user or an organization holds, and Codeberg caps each at 100. A new repository Forgejo refuses for that isn't provisioned, and Strait tries no other create there until the next cycle. Free a slot or have the cap raised, and the next cycle provisions what waited.
 - **A push too big for one go.** A push Forgejo refuses with Git's `pack exceeds maximum allowed size`, as one whose administrator set Git's `receive.maxInputSize` does, goes again in chunks: each branch's commits in turn, in a smaller step after each refusal. A single commit too big for it can't be cut: its branch stays at the commit before, counted in `refs_refused`, and is tried again next cycle.
 
 ## Following the source repository
@@ -108,7 +109,7 @@ Two risks come with it:
 - **Codeberg may remove what looks inactive.** Its terms let it remove repositories with no contributions of their own, which a replica is, and organizations with none. Put the replicas in a namespace with real activity on Codeberg, such as your project's own organization or a personal account, rather than one that holds only replicas. A replica Codeberg removes is `missing` for Strait, which never creates it again by itself.
 - **Members are notified.** Every member of that organization watches each new repository, so they get one notification thread per issue Strait copies, once per repository. For a large organization, ask Codeberg first.
 
-Codeberg also caps a namespace at 100 repositories. Strait doesn't recognise the cap yet ([#17](https://github.com/strait-sync/strait/issues/17)): past it, creating a replica fails, and the run counts a failure each time.
+Codeberg also caps a namespace at 100 repositories, and raises the cap on request. Past it, a new repository isn't provisioned, `namespace_full`, until the namespace has room: see [above](#repositories-forgejo-cant-host).
 
 ## How a copy reads
 
