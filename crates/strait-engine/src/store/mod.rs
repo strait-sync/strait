@@ -8,6 +8,7 @@
 mod capabilities;
 mod config;
 mod objects;
+mod orphans;
 mod pacing;
 mod refs;
 mod repositories;
@@ -20,6 +21,7 @@ use std::collections::BTreeMap;
 pub(crate) use capabilities::CapabilityStore;
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
+pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
 pub(crate) use pacing::PacingStore;
 pub(crate) use refs::{Intent, RefStore, SourceRefs};
 pub(crate) use repositories::{Authority, Lookup, Replica, RepositoryStore, StopReason};
@@ -44,6 +46,7 @@ pub(crate) trait Store:
     ConfigStore
     + RepositoryStore
     + RefStore
+    + OrphanStore
     + ObjectStore
     + PacingStore
     + ScheduleStore
@@ -56,6 +59,7 @@ impl<T> Store for T where
     T: ConfigStore
         + RepositoryStore
         + RefStore
+        + OrphanStore
         + ObjectStore
         + PacingStore
         + ScheduleStore

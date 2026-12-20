@@ -475,7 +475,7 @@ impl Run<'_> {
     }
 
     /// Reads the replica, as the destination holds it.
-    async fn read_replica(
+    pub(super) async fn read_replica(
         &mut self,
         destination: &Destination,
         replica: &Replica,
@@ -504,7 +504,7 @@ impl Run<'_> {
 
     /// Archives a replica a narrowing unarchived again; until it is, the state keeps that
     /// it is to be, and each cycle tries.
-    async fn archive_again(
+    pub(super) async fn archive_again(
         &mut self,
         destination: &Destination,
         origin: &Origin,
@@ -564,7 +564,7 @@ impl Run<'_> {
     }
 
     /// One update of the replica: its visibility, or with `archived`, only that.
-    async fn update_replica(
+    pub(super) async fn update_replica(
         &mut self,
         destination: &Destination,
         replica: &Replica,

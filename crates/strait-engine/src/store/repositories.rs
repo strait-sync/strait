@@ -31,19 +31,24 @@ pub(crate) enum Authority {
     /// A narrowing failed: the replica is looser than its source, and only a person
     /// resolves it (ENG-61).
     Halted,
+    /// The source repository is gone from the namespace, deleted or transferred out: the
+    /// replica is kept as it is, nothing written to it but signposting, until the same id
+    /// comes back within 90 days or, after them, a person decides (ENG-63).
+    Orphaned,
 }
 
-const AUTHORITIES: [Authority; 6] = [
+const AUTHORITIES: [Authority; 7] = [
     Authority::Provisioning,
     Authority::Replicating,
     Authority::Disconnected,
     Authority::Missing,
     Authority::Stopped,
     Authority::Halted,
+    Authority::Orphaned,
 ];
 
 impl Authority {
-    pub(super) fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Authority::Provisioning => "provisioning",
             Authority::Replicating => "replicating",
@@ -51,6 +56,7 @@ impl Authority {
             Authority::Missing => "missing",
             Authority::Stopped => "stopped",
             Authority::Halted => "halted",
+            Authority::Orphaned => "orphaned",
         }
     }
 
@@ -74,7 +80,17 @@ pub(crate) enum StopReason {
     CannotHold,
     /// Its destination, or its whole sync, was removed from the configuration (ADR 0010).
     Removed,
+    /// A person kept it with `strait replica keep`: an orphaned replica, or one its
+    /// destination can't hold (ENG-63, ADR 0010).
+    Kept,
 }
+
+const STOP_REASONS: [StopReason; 4] = [
+    StopReason::Deselected,
+    StopReason::CannotHold,
+    StopReason::Removed,
+    StopReason::Kept,
+];
 
 impl StopReason {
     pub(crate) fn as_str(self) -> &'static str {
@@ -82,7 +98,14 @@ impl StopReason {
             StopReason::Deselected => "deselected",
             StopReason::CannotHold => "cannot_hold",
             StopReason::Removed => "removed",
+            StopReason::Kept => "kept",
         }
+    }
+
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        STOP_REASONS
+            .into_iter()
+            .find(|reason| reason.as_str() == text)
     }
 }
 
@@ -123,11 +146,12 @@ pub(crate) enum Lookup<'a> {
 
 pub(crate) trait RepositoryStore {
     /// Records a repository the source reported, if the state doesn't know it yet, and its
-    /// full name as the source last reported it (CLI-23).
+    /// full name and visibility as the source last reported them (CLI-23, ENG-63).
     fn record_repository(
         &mut self,
         origin: &Origin,
         name: &str,
+        visibility: Visibility,
         detected_at: Timestamp,
     ) -> Result<()>;
     /// The repositories a lookup finds, with their last-known source full names.

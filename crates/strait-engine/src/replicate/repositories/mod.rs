@@ -6,6 +6,7 @@
 
 mod fields;
 pub(crate) mod kept_tips;
+mod orphans;
 mod paths;
 mod refs;
 mod selection;
@@ -35,7 +36,7 @@ impl Run<'_> {
             let repository = &swept.repository;
             let name = format!("{}/{}", repository.owner, repository.name);
             self.store
-                .record_repository(&repository.origin, &name, now)?;
+                .record_repository(&repository.origin, &name, repository.visibility, now)?;
         }
         Ok(())
     }

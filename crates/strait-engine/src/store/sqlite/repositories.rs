@@ -20,18 +20,21 @@ impl RepositoryStore for Sqlite {
         &mut self,
         origin: &Origin,
         name: &str,
+        visibility: Visibility,
         detected_at: Timestamp,
     ) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO objects (instance, kind, key, detected_at, name)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (instance, kind, key) DO UPDATE SET name = excluded.name",
+            "INSERT INTO objects (instance, kind, key, detected_at, name, visibility)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (instance, kind, key) DO UPDATE SET
+                 name = excluded.name, visibility = excluded.visibility",
             params![
                 origin.instance,
                 origin.kind.as_str(),
                 origin.key,
                 time(detected_at),
-                name
+                name,
+                visibility.to_string()
             ],
         )?;
         Ok(())
@@ -184,7 +187,8 @@ impl RepositoryStore for Sqlite {
         since: Timestamp,
     ) -> Result<()> {
         self.connection.execute(
-            "UPDATE authority SET state = ?5, since = ?6, reason = NULL, halted_by = NULL
+            "UPDATE authority
+                SET state = ?5, since = ?6, reason = NULL, halted_by = NULL, location = NULL
              WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4
                AND state <> ?5",
             params![
@@ -453,7 +457,7 @@ impl RepositoryStore for Sqlite {
 }
 
 /// A visibility as `authority` stores it, in column `column`.
-fn parse_visibility(column: usize, text: &str) -> rusqlite::Result<Visibility> {
+pub(super) fn parse_visibility(column: usize, text: &str) -> rusqlite::Result<Visibility> {
     text.parse().map_err(|_| {
         rusqlite::Error::InvalidColumnType(column, "visibility".into(), rusqlite::types::Type::Text)
     })

@@ -6,7 +6,8 @@
 //! A destination's rules are evaluated on every sweep. A repository they select is
 //! replicated, unless it is new since the destination's first sweep and `auto_join` is
 //! off: it then waits, reported. A stopped replica whose repository matches again resumes,
-//! provisioned again from what it holds.
+//! provisioned again from what it holds, and so does an orphaned one whose repository is
+//! back within its window.
 //! A sync reads only the repositories one of its destinations selects; one it didn't read
 //! for a while is read again from where its own cursors stand once it does, which catches
 //! up on what the source did meanwhile.
@@ -90,6 +91,14 @@ impl Run<'_> {
                     }
                     Standing::Selected => {
                         selected.read.insert(origin.key.clone());
+                        // The same id back within its window recovers an orphaned replica
+                        // (ENG-63, ENG-64).
+                        if replica
+                            .as_ref()
+                            .is_some_and(|replica| replica.authority == Authority::Orphaned)
+                        {
+                            self.recover(destination, origin, now)?;
+                        }
                         // A resumed replica is provisioned again, from what it holds: its
                         // marker stays, its settings are written again, which corrects their
                         // drift, and a provisioning it stopped in the middle of finishes

@@ -216,6 +216,10 @@ pub struct Destination {
     /// [`Destination::path_for`].
     #[serde(default)]
     pub paths: BTreeMap<String, String>,
+    /// Whether a replica whose source repository was deleted or transferred out is archived
+    /// as it goes `orphaned` (ENG-63).
+    #[serde(default)]
+    pub archive_orphaned: bool,
 }
 
 impl Destination {

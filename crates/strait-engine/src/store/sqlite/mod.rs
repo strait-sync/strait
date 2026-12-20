@@ -8,6 +8,7 @@ mod capabilities;
 mod config;
 mod migrations;
 mod objects;
+mod orphans;
 mod pacing;
 mod refs;
 mod repositories;
