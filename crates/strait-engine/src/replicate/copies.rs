@@ -146,6 +146,10 @@ impl Run<'_> {
             mask: write.mask.to_vec(),
         };
         let kind = write.origin.kind;
+        // An archived replica is unarchived first, once a batch (ENG-25).
+        if !self.ready(destination).await? {
+            return Ok(Wrote::Failed);
+        }
         let written = write_one(&destination.connected, item).await;
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,

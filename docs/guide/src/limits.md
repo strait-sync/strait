@@ -17,8 +17,7 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 - Pull requests, releases and their assets, issue attachments, Git LFS objects, and wikis.
 - Deletions: an issue, comment, label or milestone deleted on GitHub stays on the replica, and a deleted or transferred repository's replica stays as it was.
-- Renames of a repository on GitHub.
-- Archiving: a repository archived on GitHub stays unarchived on its replica, and Strait keeps copying it.
+- A repository's new URL in what was copied before its rename: an issue's or comment's header keeps the old GitHub URL, which GitHub redirects, until the issue or comment next changes ([#34](https://github.com/strait-sync/strait/issues/34)).
 
 ## What isn't chosen yet
 

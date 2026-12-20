@@ -384,18 +384,24 @@ impl Forge {
 
     /// Whether an API path is under a repository whose access was taken away.
     fn revoked(&self, path: &str) -> bool {
-        let mut segments = path.trim_start_matches('/').split('/');
-        let (Some("api"), Some("repositories"), Some(owner), Some(name)) = (
-            segments.next(),
-            segments.next(),
-            segments.next(),
-            segments.next(),
-        ) else {
+        let Some((owner, name, _)) = under_repository(path) else {
             return false;
         };
         self.state()
             .revoked
             .contains(&(owner.to_string(), name.to_string()))
+    }
+
+    /// Whether a request writes inside an archived repository, to one of its issues,
+    /// comments, labels or milestones, which Forgejo answers `423`.
+    fn writes_archived(&self, method: &Method, path: &str) -> bool {
+        let Some((owner, name, true)) = under_repository(path) else {
+            return false;
+        };
+        method != Method::GET
+            && self
+                .get(owner, name)
+                .is_some_and(|repository| repository.archived)
     }
 
     /// The time on the forge's clock, which dates the repositories it creates and the
@@ -439,6 +445,7 @@ impl Forge {
                 "/api/namespaces/{login}/repositories",
                 get(repositories::repositories).post(repositories::create),
             )
+            .route("/api/repository-ids/{id}", get(repositories::by_id))
             .route(
                 "/api/repositories/{owner}/{name}",
                 get(repositories::get_repository).patch(repositories::edit),
@@ -554,8 +561,10 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
         }
     };
     let revoked = api && forge.revoked(request.uri().path());
+    let locked = api && forge.writes_archived(request.method(), request.uri().path());
     let mut response = match answer {
         None | Some(Answer::Serve) if revoked => unauthorized(),
+        None | Some(Answer::Serve) if locked => StatusCode::LOCKED.into_response(),
         None | Some(Answer::Serve) => next.run(request).await,
         Some(Answer::Hang) => std::future::pending().await,
         Some(Answer::RateLimited { retry_after }) => (
@@ -577,6 +586,21 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
             .expect("an HTTP date is a header value"),
     );
     response
+}
+
+/// The repository an API path is under, `/api/repositories/{owner}/{name}…`, and whether
+/// the path goes further, inside it.
+fn under_repository(path: &str) -> Option<(&str, &str, bool)> {
+    let mut segments = path.trim_start_matches('/').split('/');
+    let (Some("api"), Some("repositories"), Some(owner), Some(name)) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return None;
+    };
+    Some((owner, name, segments.next().is_some()))
 }
 
 /// The account the request's token is, or `401`.

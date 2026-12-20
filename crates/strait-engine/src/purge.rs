@@ -245,7 +245,12 @@ pub async fn purge(
                         lease: Some(target.value.clone()),
                     })
                     .collect();
-                let results = run.push(destination, &cache, replica, &deletions).await?;
+                // An archived replica is unarchived for the deletion, and archived again
+                // after it, landed or not (ENG-25).
+                run.open_write(destination, origin);
+                let pushed = run.push(destination, &cache, replica, &deletions).await;
+                run.close_write(destination).await?;
+                let results = pushed?;
                 for target in targets {
                     if results.get(&target.name) == Some(&Pushed::Done) {
                         purged.deleted += 1;

@@ -115,6 +115,7 @@ pub enum ConnectorOperation {
     Compose,
     UrlOf,
     GitRemote,
+    DerivePath,
 }
 
 impl fmt::Display for ConnectorOperation {
@@ -129,6 +130,7 @@ impl fmt::Display for ConnectorOperation {
             ConnectorOperation::Compose => "compose",
             ConnectorOperation::UrlOf => "url_of",
             ConnectorOperation::GitRemote => "git_remote",
+            ConnectorOperation::DerivePath => "derive_path",
         })
     }
 }
@@ -271,6 +273,13 @@ impl ConfigError {
 pub enum ConfigRule {
     #[error("no instance {0:?}")]
     NoInstance(String),
+    #[error(
+        "{0:?} names no repository: a full name, such as \"acme/widgets\", or \"id:\" and a \
+         repository id"
+    )]
+    PathRepository(String),
+    #[error("{0:?} isn't a path: a repository name, without a \"/\"")]
+    PathName(String),
     #[error("set exactly one of token_file and token_env")]
     OneTokenSource,
     #[error("{0}")]

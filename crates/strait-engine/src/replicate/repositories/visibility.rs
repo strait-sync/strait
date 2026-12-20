@@ -264,6 +264,40 @@ impl Run<'_> {
                     );
                 }
             }
+            self.restore_unswept(destination, repositories).await?;
+        }
+        Ok(())
+    }
+
+    /// Restores the archives owed on `destination` for repositories its sweep no longer
+    /// reports, deleted or transferred out of the source (ENG-25): an archive Strait lifted
+    /// doesn't wait for its source to be seen again. A replica Strait can't reach, or that
+    /// is gone, is left as it is.
+    async fn restore_unswept(
+        &mut self,
+        destination: &Destination,
+        repositories: &[Swept],
+    ) -> Result<(), Error> {
+        for origin in self.store.rearchives(&destination.id)? {
+            if self.stop.is_stopped() {
+                return Ok(());
+            }
+            if repositories
+                .iter()
+                .any(|swept| swept.repository.origin == origin)
+            {
+                continue;
+            }
+            let Some(replica) = self.store.replica(&origin, &destination.id)? else {
+                continue;
+            };
+            if matches!(
+                replica.authority,
+                Authority::Disconnected | Authority::Missing
+            ) {
+                continue;
+            }
+            self.restore_archive(destination, &origin, &replica).await?;
         }
         Ok(())
     }
@@ -399,6 +433,7 @@ impl Run<'_> {
             return Ok(Change::Unchanged);
         }
         let archived = current.archived == Some(true);
+        self.store.set_archived(origin, &destination.id, archived)?;
         if archived {
             self.store.set_rearchive(origin, &destination.id, true)?;
             let unarchived = self
@@ -409,6 +444,7 @@ impl Run<'_> {
                     .failed_change(destination, swept, replica, outcome)
                     .await;
             }
+            self.store.set_archived(origin, &destination.id, false)?;
         }
         if !narrowing {
             self.store
@@ -479,7 +515,12 @@ impl Run<'_> {
             .update_replica(destination, replica, visibility, Some(true))
             .await?;
         match rearchived {
-            Ok(_) => self.store.set_rearchive(origin, &destination.id, false)?,
+            // Archived first: until the archive is owed no more, a stop between the two
+            // leaves a state the next cycle reads the replica again from.
+            Ok(_) => {
+                self.store.set_archived(origin, &destination.id, true)?;
+                self.store.set_rearchive(origin, &destination.id, false)?;
+            }
             Err(outcome) => {
                 tracing::warn!(
                     replica = %replica.key.key,
@@ -502,6 +543,7 @@ impl Run<'_> {
     ) -> Result<(), Error> {
         match self.read_replica(destination, replica).await? {
             Ok(current) if current.archived == Some(true) => {
+                self.store.set_archived(origin, &destination.id, true)?;
                 self.store.set_rearchive(origin, &destination.id, false)?;
                 Ok(())
             }
@@ -547,6 +589,8 @@ impl Run<'_> {
                 archived,
                 object_format: None,
                 default_branch: None,
+                description: None,
+                topics: Vec::new(),
             }),
         };
         let written = write_one(&destination.connected, item).await;

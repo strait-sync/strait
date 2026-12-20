@@ -177,7 +177,8 @@ impl RepositoryStore for Sqlite {
         self.connection
             .query_row(
                 "SELECT c.copy_key, c.copy_owner, c.copy_name, a.state, a.visibility,
-                        a.widening, a.rearchive
+                        a.widening, a.rearchive, a.archived, a.named_for, a.fields,
+                        a.signposted_for
                  FROM copies c JOIN authority a
                    ON a.instance = c.instance AND a.repository = c.key
                   AND a.sync = c.sync AND a.destination = c.destination
@@ -214,6 +215,10 @@ impl RepositoryStore for Sqlite {
                             .map(|widening| parse_visibility(5, &widening))
                             .transpose()?,
                         rearchive: row.get(6)?,
+                        archived: row.get(7)?,
+                        named_for: row.get(8)?,
+                        signposted_for: row.get(10)?,
+                        fields: row.get(9)?,
                     })
                 },
             )
@@ -226,6 +231,7 @@ impl RepositoryStore for Sqlite {
         destination: &DestinationId,
         instance: &str,
         key: &ReplicaKey,
+        named_for: &str,
         visibility: Visibility,
         since: Timestamp,
     ) -> Result<()> {
@@ -248,8 +254,8 @@ impl RepositoryStore for Sqlite {
         )?;
         transaction.execute(
             "INSERT INTO authority (instance, repository, sync, destination, state, since,
-                                    visibility)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                    visibility, named_for)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 repository.instance,
                 repository.key,
@@ -257,7 +263,8 @@ impl RepositoryStore for Sqlite {
                 destination.destination,
                 Authority::Provisioning.as_str(),
                 time(since),
-                visibility.to_string()
+                visibility.to_string(),
+                named_for
             ],
         )?;
         transaction.commit()
@@ -372,6 +379,24 @@ impl RepositoryStore for Sqlite {
         Ok(())
     }
 
+    fn rearchives(&self, destination: &DestinationId) -> Result<Vec<Origin>> {
+        let mut statement = self.connection.prepare(
+            "SELECT instance, repository FROM authority
+             WHERE sync = ?1 AND destination = ?2 AND rearchive = 1
+             ORDER BY instance, repository",
+        )?;
+        let origins = statement
+            .query_map(params![destination.sync, destination.destination], |row| {
+                Ok(Origin {
+                    instance: row.get(0)?,
+                    kind: ObjectKind::Repository,
+                    key: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(origins)
+    }
+
     fn set_rearchive(
         &mut self,
         repository: &Origin,
@@ -387,6 +412,114 @@ impl RepositoryStore for Sqlite {
                 destination.sync,
                 destination.destination,
                 rearchive
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_path(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        path: &RepositoryPath,
+        named_for: &str,
+    ) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        let (instance, owner, name): (String, String, String) = transaction.query_row(
+            "SELECT copy_instance, copy_owner, copy_name FROM copies
+             WHERE instance = ?1 AND kind = 'repository' AND key = ?2
+               AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        transaction.execute(
+            "UPDATE copies SET copy_owner = ?6, copy_name = ?7
+             WHERE sync = ?1 AND destination = ?2 AND copy_instance = ?3
+               AND copy_owner = ?4 AND copy_name = ?5",
+            params![
+                destination.sync,
+                destination.destination,
+                instance,
+                owner,
+                name,
+                path.owner,
+                path.name
+            ],
+        )?;
+        transaction.execute(
+            "UPDATE authority SET named_for = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                named_for
+            ],
+        )?;
+        transaction.commit()
+    }
+
+    fn set_archived(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        archived: bool,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET archived = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                archived
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_signposted(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET signposted_for = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                name
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_fields(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        fingerprint: &str,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET fields = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                fingerprint
             ],
         )?;
         Ok(())
@@ -703,6 +836,7 @@ mod tests {
                 &destination(),
                 "home",
                 &key,
+                "widgets",
                 Visibility::Private,
                 now,
             )
@@ -714,6 +848,72 @@ mod tests {
         assert_eq!(replica.key, key);
         assert_eq!(replica.authority, Authority::Provisioning);
         assert_eq!(replica.visibility, Visibility::Private);
+        assert_eq!(
+            (
+                replica.archived,
+                replica.named_for.as_deref(),
+                replica.fields
+            ),
+            (false, Some("widgets"), None)
+        );
+
+        // A rename moves the path of the replica and of its objects' copies.
+        use crate::store::ObjectStore;
+        let issue = issue("31");
+        store
+            .record_copy(
+                &issue,
+                &destination(),
+                &crate::store::CopyRecord {
+                    instance: "home",
+                    replica: &key,
+                    copy: &strait_sdk::protocol::CopyKey {
+                        key: "5".into(),
+                        number: Some(1),
+                    },
+                    written_fingerprint: None,
+                    field_mask: String::new(),
+                    source_fingerprint: "source",
+                    rendering_version: 1,
+                },
+            )
+            .unwrap();
+        let renamed = RepositoryPath {
+            owner: "replicas".into(),
+            name: "sprockets".into(),
+        };
+        store
+            .set_path(&repository(), &destination(), &renamed, "sprockets")
+            .unwrap();
+        store
+            .set_archived(&repository(), &destination(), true)
+            .unwrap();
+        store
+            .set_fields(&repository(), &destination(), "fingerprint")
+            .unwrap();
+        let replica = store
+            .replica(&repository(), &destination())
+            .unwrap()
+            .unwrap();
+        assert_eq!(replica.key.key, "17");
+        assert_eq!(replica.key.path, renamed);
+        assert_eq!(
+            (
+                replica.archived,
+                replica.named_for.as_deref(),
+                replica.fields.as_deref()
+            ),
+            (true, Some("sprockets"), Some("fingerprint"))
+        );
+        let copy_name: String = store
+            .connection
+            .query_row(
+                "SELECT copy_name FROM copies WHERE kind = 'issue' AND key = '31'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(copy_name, "sprockets");
 
         store
             .set_authority(&repository(), &destination(), Authority::Replicating, now)
@@ -781,6 +981,7 @@ mod tests {
                 &destination,
                 "home",
                 &key,
+                "widgets",
                 Visibility::Private,
                 at(1),
             )
@@ -871,7 +1072,15 @@ mod tests {
             (&other, &removed, "3"),
         ] {
             store
-                .record_replica(origin, id, "home", &key(copy), Visibility::Private, at(1))
+                .record_replica(
+                    origin,
+                    id,
+                    "home",
+                    &key(copy),
+                    "widgets",
+                    Visibility::Private,
+                    at(1),
+                )
                 .unwrap();
         }
         store

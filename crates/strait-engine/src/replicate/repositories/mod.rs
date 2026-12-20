@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Repositories and their refs: provisioning a replica, and replicating its branches and
-//! tags.
+//! Repositories and their refs: provisioning a replica, following its source's name and
+//! fields, and replicating its branches and tags.
 
+mod fields;
 pub(crate) mod kept_tips;
+mod paths;
 mod refs;
 mod selection;
 mod visibility;
@@ -93,16 +95,18 @@ impl Run<'_> {
     }
 
     /// Brings one repository's replica on one destination up to date: provisions it if it
-    /// has none, resumes provisioning (GIT-28 step 1), then pushes the refs that differ,
+    /// has none, at the path an override names or its destination derives, never the
+    /// name of another repository of `sweep`; follows a source rename (ENG-62,
+    /// ENG-66); resumes provisioning (GIT-28 step 1), then pushes the refs that differ,
     /// unless `refs_current` says the sweep saw the source's refs move since they were
-    /// read: what the cache holds may then be what the source rewrote or deleted. Whether
-    /// the replica's repository is up to date. Provisioning completes once the issues are
-    /// written too.
+    /// read: what the cache holds may then be what the source rewrote or deleted; and
+    /// writes its description, topics and default branch, refs pushed or not. Whether the replica's repository
+    /// is up to date. Provisioning completes once the issues are written too.
     pub(super) async fn drain_repository(
         &mut self,
         source: &Connected,
         destination: &Destination,
-        swept: &Swept,
+        (swept, sweep): (&Swept, &[Swept]),
         refs_current: bool,
     ) -> Result<bool, Error> {
         let origin = &swept.repository.origin;
@@ -112,7 +116,7 @@ impl Run<'_> {
         }
         let replica = match self.store.replica(origin, &destination.id)? {
             Some(replica) => replica,
-            None => match self.create(destination, swept).await? {
+            None => match self.create(destination, (swept, sweep)).await? {
                 // A replica created looser than asked gets nothing before the next
                 // narrowing phase makes it private (ENG-61).
                 Some(_) if self.narrowing_waits(destination, swept)? => return Ok(false),
@@ -120,19 +124,33 @@ impl Run<'_> {
                 None => return Ok(false),
             },
         };
+        let replica = self
+            .follow_path(destination, (swept, sweep), replica)
+            .await?;
         let interrupted = self.settle_intents(destination, origin, &replica).await?;
         if replica.authority == Authority::Provisioning {
             self.push_marker(destination, swept, &replica).await?;
-            self.write_settings(source, destination, swept, &replica)
+        }
+        // Signposting names the source's path, which a rename moved.
+        let signposted = replica.signposted_for.as_deref() == Some(&swept.repository.name);
+        if replica.authority == Authority::Provisioning || !signposted {
+            let written = self
+                .write_settings(source, destination, swept, &replica)
                 .await?;
+            if written && !signposted {
+                self.store
+                    .set_signposted(origin, &destination.id, &swept.repository.name)?;
+            }
         }
-        if !refs_current {
-            return Ok(false);
+        if refs_current {
+            self.push_refs(destination, origin, &replica, &interrupted)
+                .await?;
+            self.expire_tips(destination, origin, &replica).await?;
         }
-        self.push_refs(destination, origin, &replica, &interrupted)
-            .await?;
-        self.expire_tips(destination, origin, &replica).await?;
-        Ok(true)
+        // Within the cycle whether or not the refs were: a default branch is set only once
+        // the replica holds it.
+        let fields = self.write_fields(destination, swept, &replica).await?;
+        Ok(refs_current && fields)
     }
 
     /// Completes a replica's provisioning once every step did (GIT-28): it is then
@@ -160,13 +178,26 @@ impl Run<'_> {
     /// widened last (GIT-28), or with `create_private` off, at its final visibility
     /// (GIT-30). A visibility the destination drops is recorded as it kept it, and
     /// downgrades the instance's widening capability (FJ-18). An included fork is created
-    /// a plain repository, its `fork_of` degraded (ENG-58).
+    /// a plain repository, its `fork_of` degraded (ENG-58). Its path is an override's or a
+    /// derived one, degraded; with none, or a path taken, it is not provisioned (ENG-66).
     async fn create(
         &mut self,
         destination: &Destination,
-        swept: &Swept,
+        (swept, sweep): (&Swept, &[Swept]),
     ) -> Result<Option<Replica>, Error> {
         let repository = &swept.repository;
+        let path = match self.choose_path(destination, (swept, sweep))? {
+            Ok(path) => path,
+            Err(outcome) => {
+                tracing::warn!(
+                    repository = %repository.origin.key,
+                    destination = %destination.id.destination,
+                    "not provisioned: the destination has no path for it: {outcome}"
+                );
+                self.report.not_provisioned += 1;
+                return Ok(None);
+            }
+        };
         let visibility = if destination.create_private {
             Visibility::Private
         } else {
@@ -180,11 +211,13 @@ impl Run<'_> {
             mask: Vec::new(),
             object: ReplicaObject::Repository(ReplicaRepository {
                 namespace: Some(destination.namespace.clone()),
-                name: repository.name.clone(),
+                name: path.name.clone(),
                 visibility,
                 archived: None,
                 object_format: Some(repository.object_format),
                 default_branch: repository.default_branch.clone(),
+                description: None,
+                topics: Vec::new(),
             }),
         };
         let written = write_one(&destination.connected, item).await;
@@ -216,9 +249,13 @@ impl Run<'_> {
             &destination.id,
             &destination.connected.instance,
             &written.key,
+            &repository.name,
             created,
             self.clock.now(),
         )?;
+        let fields = fields::created(repository.default_branch.as_ref());
+        self.store
+            .set_fields(&repository.origin, &destination.id, &fields)?;
         if dropped {
             self.downgrade_widening(destination)?;
             self.report.capped += 1;
@@ -236,24 +273,35 @@ impl Run<'_> {
             visibility: created,
             widening: None,
             rearchive: false,
+            archived: false,
+            named_for: Some(repository.name.clone()),
+            signposted_for: None,
+            fields: Some(fields),
         };
-        // Once, as it is created: no forge takes a fork relation through its API.
+        // Once, as it is created: no forge takes a fork relation through its API, and a
+        // derived path is the one it keeps.
+        let mut degraded = Vec::new();
         if repository.fork_of.is_some() {
-            let copy = copy_of(destination, &replica);
-            self.log_degraded(&repository.origin, destination, copy, &["fork_of".into()])?;
+            degraded.push("fork_of".to_string());
         }
+        if path.derived {
+            degraded.push("path".to_string());
+        }
+        let copy = copy_of(destination, &replica);
+        self.log_degraded(&repository.origin, destination, copy, &degraded)?;
         Ok(Some(replica))
     }
 
     /// Replica settings, computed from policy (ENG-67): every feature off, and the source's
-    /// URL as signposting.
+    /// URL as signposting. Whether they were written, or there are none to write: not when
+    /// an archived replica couldn't be unarchived for them.
     async fn write_settings(
         &mut self,
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
         replica: &Replica,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let Some(settings) = replica_settings(&destination.protections, || {
             source
                 .connector
@@ -261,7 +309,7 @@ impl Run<'_> {
                 .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
         })?
         else {
-            return Ok(());
+            return Ok(true);
         };
         let item = WriteItem {
             action: Action::Update,
@@ -271,6 +319,9 @@ impl Run<'_> {
             mask: Vec::new(),
             object: ReplicaObject::ReplicaSettings(settings),
         };
+        if !self.ready(destination).await? {
+            return Ok(false);
+        }
         let written = write_one(&destination.connected, item).await;
         let written = self
             .settle(&destination.connected, written)?
@@ -281,7 +332,8 @@ impl Run<'_> {
             destination,
             copy,
             &written.degraded,
-        )
+        )?;
+        Ok(true)
     }
 }
 

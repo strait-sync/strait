@@ -8,9 +8,9 @@ use url::Url;
 
 use crate::model::Snapshot;
 use crate::protocol::{
-    Compose, Composed, Cursor, CursorNow, Detection, Estimate, GitRemote, Known, List, Listed,
-    Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe, Read, ReadCopy,
-    ReplicaObject, RepositoryPath, Side, WriteItem, Written,
+    Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote,
+    Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
+    Read, ReadCopy, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -95,9 +95,20 @@ pub trait Connector: Send + Sync {
     }
 
     /// Destination: writes one repository's batch, one result per item, in order. A
-    /// replayed batch converges on the same end state.
+    /// replayed batch converges on the same end state. An item after a rename names the
+    /// replica by its old path: [`crate::batch::Moves`] writes it at the new one.
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         batch.iter().map(|_| Err(not_in_role("write"))).collect()
+    }
+
+    /// Destination: a replica path for a source repository's name, by a deterministic rule:
+    /// the name itself when the forge takes it, and otherwise a derived one; `validation`
+    /// when no path can be hosted (ADR 0009, ADR 0011, FJ-16). The engine calls it at
+    /// provisioning and on a source rename only, and checks that a derived path takes no
+    /// other source repository's name (ENG-66).
+    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("derive_path"))
     }
 
     /// The Git remote of a repository on this forge (GIT-3).

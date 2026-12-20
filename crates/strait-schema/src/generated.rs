@@ -358,6 +358,19 @@ pub mod types {
         ///The repository's origin.
         pub repository: Origin,
     }
+    ///The arguments of `derive_path`: a source repository's name, for a replica path at provisioning and on a source rename only, never recomputed otherwise (ADR 0009, ENG-66).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct DerivePath {
+        ///The source repository's name.
+        pub name: ::std::string::String,
+    }
+    ///What `derive_path` answers: a name the destination takes, by a deterministic rule the conformance kit pins, which the engine reports degraded when it isn't the source's (FJ-16). When no valid path exists, the outcome is `validation`. That a derived path never takes another source repository's name is the engine's to check (ENG-66).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct DerivedPath {
+        pub name: ::std::string::String,
+    }
     ///What `detect` found in one source namespace: the repositories it owns (ENG-58).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -371,6 +384,13 @@ pub mod types {
         pub changed: ::std::vec::Vec<Changed>,
         ///The cursor to pass to the next `detect`, once the engine has recorded what this one reported.
         pub cursor: Cursor,
+        ///What happened to the namespace's repositories since the cursor, one event each (GH-12, ENG-62). A detect without a cursor has nothing to compare against and reports none. A moved `pushedAt` is a swept repository's `refs_moved`.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub events: ::std::vec::Vec<RepositoryEvent>,
         ///The namespace's numeric id, as the sweep read it (GH-10).
         pub namespace_id: u64,
         ///Every repository the sweep read, with its snapshot.
@@ -1413,15 +1433,20 @@ pub mod types {
             Self::Milestone(value)
         }
     }
-    ///A replica repository: as Strait creates it (FJ-14, GIT-25); as an update, which sets the fields its mask names, `visibility` or `archived`, and leaves the rest alone (ENG-60, ENG-61); and as a destination `read` with no copy answers it.
+    ///A replica repository: as Strait creates it (FJ-14, GIT-25); as an update, which sets the fields its mask names, among `name`, `description`, `topics`, `default_branch`, `visibility` and `archived`, and leaves the rest alone (ENG-60, ENG-61, ENG-62); and as a destination `read` with no copy answers it.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReplicaRepository {
         ///Whether the replica is archived. An update whose mask names it archives or unarchives the replica, and does nothing else: the engine unarchives an archived replica before any other write to it (ENG-25, ENG-61, FJ-18). A create makes the replica unarchived.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub archived: ::std::option::Option<bool>,
+        ///The replica's default branch. An update sets it only to a branch the replica holds: the engine pushes the branch first (GIT-15).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub default_branch: ::std::option::Option<::std::string::String>,
+        ///The source's description. In a mask with no value, it clears the replica's (FJ-19).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub description: ::std::option::Option<::std::string::String>,
+        ///The replica's name in its namespace, its path. An update whose mask names it renames the replica, found by its key, never by its path, and answers the replica's key with its new path; a name another repository holds there is `path_taken` (FJ-17, ENG-62).
         pub name: ::std::string::String,
         ///The destination namespace, which a create needs.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -1429,6 +1454,13 @@ pub mod types {
         ///The object format, which a create needs (GIT-25).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub object_format: ::std::option::Option<ObjectFormat>,
+        ///The source's topics. A topic the destination refuses by its own rules is left out, and the item reports `topics` degraded, the others written (FJ-19).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub topics: ::std::vec::Vec<::std::string::String>,
         ///One of the visibilities the destination's probe orders: what a create makes the replica, an update sets it to, or a read found (ENG-60, GIT-30).
         pub visibility: Visibility,
     }
@@ -1470,6 +1502,85 @@ pub mod types {
         )]
         pub topics: ::std::vec::Vec<::std::string::String>,
         pub visibility: Visibility,
+    }
+    ///One repository event `detect` reports (GH-12, ENG-62). The engine acts on the sweep's snapshots and its own state, so that an event a crash lost is never a change lost; the events are what it reports.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct RepositoryEvent {
+        pub kind: RepositoryEventKind,
+        ///The repository's native key.
+        pub repository: ::std::string::String,
+    }
+    ///What happened to a repository since the cursor: it appeared in the namespace, created or transferred in; its name changed; it was archived or unarchived; its visibility changed, a narrowing or a widening; or it is no longer among the namespace's repositories, deleted, transferred out or out of the credential's reach, which the swept repositories then leave out (ADR 0008, ADR 0009).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum RepositoryEventKind {
+        #[serde(rename = "created")]
+        Created,
+        #[serde(rename = "renamed")]
+        Renamed,
+        #[serde(rename = "archived")]
+        Archived,
+        #[serde(rename = "unarchived")]
+        Unarchived,
+        #[serde(rename = "visibility_changed")]
+        VisibilityChanged,
+        #[serde(rename = "vanished")]
+        Vanished,
+    }
+    impl ::std::fmt::Display for RepositoryEventKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Created => f.write_str("created"),
+                Self::Renamed => f.write_str("renamed"),
+                Self::Archived => f.write_str("archived"),
+                Self::Unarchived => f.write_str("unarchived"),
+                Self::VisibilityChanged => f.write_str("visibility_changed"),
+                Self::Vanished => f.write_str("vanished"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for RepositoryEventKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "created" => Ok(Self::Created),
+                "renamed" => Ok(Self::Renamed),
+                "archived" => Ok(Self::Archived),
+                "unarchived" => Ok(Self::Unarchived),
+                "visibility_changed" => Ok(Self::VisibilityChanged),
+                "vanished" => Ok(Self::Vanished),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for RepositoryEventKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for RepositoryEventKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///A repository by its path on its forge, for Git remotes.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1955,7 +2066,7 @@ pub mod types {
         ///The copy an update of an object inside the replica writes to.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub copy: ::std::option::Option<CopyKey>,
-        ///Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, its `visibility` or its `archived` flag; a repository's create and its settings set every field they carry.
+        ///Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, and one that names `archived` names nothing else; a repository's create and its settings set every field they carry.
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -2055,19 +2166,20 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 9,
+        minor: 10,
         patch: 0,
     };
     pub use super::types::{
         Account, Action, BucketCost, ByteRange, Changed, Compose, ComposeText, Composed,
-        CopyKey, CredentialKind, Cursor, CursorNow, Detection, Estimate, Fallback,
-        GitRemote, IncompleteObject, KindFields, Known, KnownCount, List, Listed,
-        Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
-        Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable, Rendering,
-        ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone,
-        ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, ResolvedSpan,
-        Role, Side, SourceText, Span, Swept, Syntax, Target, Technique, TextKind,
-        Unreadable, WriteItem, Written,
+        CopyKey, CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath, Detection,
+        Estimate, Fallback, GitRemote, IncompleteObject, KindFields, Known, KnownCount,
+        List, Listed, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
+        Parsed, Pass, Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable,
+        Rendering, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
+        ReplicaMilestone, ReplicaObject, ReplicaRepository, ReplicaSettings,
+        RepositoryEvent, RepositoryEventKind, RepositoryPath, ResolvedSpan, Role, Side,
+        SourceText, Span, Swept, Syntax, Target, Technique, TextKind, Unreadable,
+        WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -2114,6 +2226,8 @@ pub fn round_trip(
             "CredentialKind" => through::<types::CredentialKind>(value),
             "Cursor" => through::<types::Cursor>(value),
             "CursorNow" => through::<types::CursorNow>(value),
+            "DerivePath" => through::<types::DerivePath>(value),
+            "DerivedPath" => through::<types::DerivedPath>(value),
             "Detection" => through::<types::Detection>(value),
             "Dialect" => through::<types::Dialect>(value),
             "Estimate" => through::<types::Estimate>(value),
@@ -2162,6 +2276,8 @@ pub fn round_trip(
             "ReplicaRepository" => through::<types::ReplicaRepository>(value),
             "ReplicaSettings" => through::<types::ReplicaSettings>(value),
             "Repository" => through::<types::Repository>(value),
+            "RepositoryEvent" => through::<types::RepositoryEvent>(value),
+            "RepositoryEventKind" => through::<types::RepositoryEventKind>(value),
             "RepositoryPath" => through::<types::RepositoryPath>(value),
             "ResolvedSpan" => through::<types::ResolvedSpan>(value),
             "Role" => through::<types::Role>(value),

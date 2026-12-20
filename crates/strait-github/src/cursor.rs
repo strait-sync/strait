@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{Changed, Cursor, Detection, Known, Outcome, Swept};
+use strait_sdk::model::{ObjectKind, Repository, Visibility};
+use strait_sdk::protocol::{
+    Changed, Cursor, Detection, Known, Outcome, RepositoryEvent, RepositoryEventKind, Swept,
+};
 
 use crate::collections::Collections;
 use crate::sweep::{Newest, PageSize, Swept as SweptNamespace};
@@ -35,6 +37,10 @@ pub(crate) struct GitHubCursor {
     page: Option<u32>,
     /// Per repository `databaseId`, the marks the sweep compares against.
     repositories: BTreeMap<String, Marks>,
+    /// Whether the engine handed this cursor in: a sweep without one is the first, and has
+    /// nothing to report an event against (GH-12). Never encoded.
+    #[serde(skip)]
+    received: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +80,47 @@ struct Marks {
     releases: Option<Timestamp>,
     #[serde(default)]
     release_count: Option<u64>,
+    /// What the repository was as the last sweep read it, which its events are reported
+    /// against (GH-12). A cursor from before it was kept has none, and reports no rename,
+    /// archiving or visibility change.
+    #[serde(default)]
+    standing: Option<Standing>,
+}
+
+/// A repository's name, as a fingerprint and never as itself (ST-14), whether it was
+/// archived, and its visibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Standing {
+    name: String,
+    archived: bool,
+    visibility: Visibility,
+}
+
+impl Standing {
+    fn of(repository: &Repository) -> Standing {
+        Standing {
+            name: strait_sdk::fingerprint::of(&repository.name),
+            archived: repository.archived,
+            visibility: repository.visibility,
+        }
+    }
+
+    /// The events a repository's standing moving from `self` to `now` reports.
+    fn events(&self, now: &Standing) -> Vec<RepositoryEventKind> {
+        let mut events = Vec::new();
+        if self.name != now.name {
+            events.push(RepositoryEventKind::Renamed);
+        }
+        match (self.archived, now.archived) {
+            (false, true) => events.push(RepositoryEventKind::Archived),
+            (true, false) => events.push(RepositoryEventKind::Unarchived),
+            _ => {}
+        }
+        if self.visibility != now.visibility {
+            events.push(RepositoryEventKind::VisibilityChanged);
+        }
+        events
+    }
 }
 
 impl GitHubCursor {
@@ -87,7 +134,10 @@ impl GitHubCursor {
             });
         };
         match serde_json::from_str::<GitHubCursor>(text) {
-            Ok(cursor) if cursor.version == VERSION => Ok(cursor),
+            Ok(cursor) if cursor.version == VERSION => Ok(GitHubCursor {
+                received: true,
+                ..cursor
+            }),
             _ => Err(Outcome::CursorUnusable),
         }
     }
@@ -108,7 +158,9 @@ impl GitHubCursor {
     /// whose issue count isn't the count the engine knows, has its issues reported changed
     /// (GH-13, GH-41), unless the cursor's count, which a complete read explained, is the
     /// sweep's. Pull requests count on neither side. Milestones and labels are flagged by
-    /// [`milestones_changed`] and [`labels_changed`].
+    /// [`milestones_changed`] and [`labels_changed`]. Against a cursor, a repository it
+    /// doesn't know was created, one it knows that the sweep didn't find vanished, and one
+    /// whose name, archived flag or visibility moved reports that event (GH-12).
     pub(crate) fn detection(
         &self,
         swept: SweptNamespace,
@@ -129,14 +181,50 @@ impl GitHubCursor {
             },
             page: Some(swept.page.get()),
             repositories: BTreeMap::new(),
+            received: false,
         };
         let mut changed = Vec::new();
+        // A first sweep has nothing to report an event against; a cursor of a namespace
+        // that held no repository, written before the window start was kept, is no first.
+        let first = !self.received;
+        let mut events = Vec::new();
+        if !first {
+            let present: std::collections::BTreeSet<&str> = swept
+                .repositories
+                .iter()
+                .map(|swept| swept.repository.origin.key.as_str())
+                .collect();
+            events.extend(
+                self.repositories
+                    .keys()
+                    .filter(|key| !present.contains(key.as_str()))
+                    .map(|key| RepositoryEvent {
+                        repository: key.clone(),
+                        kind: RepositoryEventKind::Vanished,
+                    }),
+            );
+        }
         let repositories = swept
             .repositories
             .into_iter()
             .map(|swept| {
                 let key = swept.repository.origin.key.clone();
                 let previous = self.repositories.get(&key);
+                let standing = Standing::of(&swept.repository);
+                if !first {
+                    let kinds = match previous {
+                        None => vec![RepositoryEventKind::Created],
+                        Some(marks) => marks
+                            .standing
+                            .as_ref()
+                            .map(|then| then.events(&standing))
+                            .unwrap_or_default(),
+                    };
+                    events.extend(kinds.into_iter().map(|kind| RepositoryEvent {
+                        repository: key.clone(),
+                        kind,
+                    }));
+                }
                 let refs_moved = previous.is_none_or(|marks| marks.pushed_at != swept.pushed_at);
                 let mark = previous.and_then(|marks| marks.issues);
                 let explained = previous.and_then(|marks| marks.issue_count);
@@ -195,6 +283,7 @@ impl GitHubCursor {
                             Some(listed) => Some(listed.releases.count),
                             None => previous.release_count,
                         },
+                        standing: Some(standing),
                     },
                 );
                 Swept {
@@ -208,6 +297,7 @@ impl GitHubCursor {
             namespace_id: swept.namespace_id,
             repositories,
             changed,
+            events,
             cursor: next.encode(),
         }
     }

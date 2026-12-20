@@ -15,14 +15,17 @@ mod milestones;
 mod outcome;
 mod probe;
 mod read;
+mod repositories;
 mod write;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::Request;
+use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
-    Compose, Composed, CredentialKind, GitRemote, Manifest, Namespace, Outcome, Presentation,
-    Probe, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace,
+    Outcome, Presentation, Probe, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable,
+    WriteItem, Written,
 };
 use strait_sdk::transport::{Bucket, HttpService, send};
 use strait_sdk::{Connector, ConnectorContext};
@@ -86,8 +89,11 @@ impl Connector for Forgejo {
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         let mut results = Vec::with_capacity(batch.len());
+        let mut moves = Moves::default();
         for item in batch {
-            results.push(write::item(&self.transport, &self.endpoints, item).await);
+            let result = write::item(&self.transport, &self.endpoints, moves.follow(item)).await;
+            moves.record(&result);
+            results.push(result);
         }
         results
     }
@@ -113,6 +119,13 @@ impl Connector for Forgejo {
             url: self.endpoints.git_remote(repository).to_string(),
             presentation: Presentation::Basic("strait".into()),
         })
+    }
+
+    /// The path a source repository takes on Forgejo: its name, or one derived by the
+    /// pinned rule when Forgejo refuses it (FJ-16).
+    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+        let name = repositories::derive_path(&arguments.name)?;
+        Ok(DerivedPath { name })
     }
 }
 

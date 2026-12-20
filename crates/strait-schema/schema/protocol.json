@@ -270,11 +270,36 @@
             { "type": "null" }
           ]
         },
+        "events": {
+          "description": "What happened to the namespace's repositories since the cursor, one event each (GH-12, ENG-62). A detect without a cursor has nothing to compare against and reports none. A moved `pushedAt` is a swept repository's `refs_moved`.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/RepositoryEvent" } },
+            { "type": "null" }
+          ]
+        },
         "cursor": {
           "description": "The cursor to pass to the next `detect`, once the engine has recorded what this one reported.",
           "$ref": "protocol.json#/$defs/Cursor"
         }
       }
+    },
+    "RepositoryEvent": {
+      "description": "One repository event `detect` reports (GH-12, ENG-62). The engine acts on the sweep's snapshots and its own state, so that an event a crash lost is never a change lost; the events are what it reports.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "kind"],
+      "properties": {
+        "repository": {
+          "description": "The repository's native key.",
+          "type": "string"
+        },
+        "kind": { "$ref": "protocol.json#/$defs/RepositoryEventKind" }
+      }
+    },
+    "RepositoryEventKind": {
+      "description": "What happened to a repository since the cursor: it appeared in the namespace, created or transferred in; its name changed; it was archived or unarchived; its visibility changed, a narrowing or a widening; or it is no longer among the namespace's repositories, deleted, transferred out or out of the credential's reach, which the swept repositories then leave out (ADR 0008, ADR 0009).",
+      "type": "string",
+      "enum": ["created", "renamed", "archived", "unarchived", "visibility_changed", "vanished"]
     },
     "Changed": {
       "description": "One repository whose objects of one kind changed since the cursor.",
@@ -541,7 +566,7 @@
       "enum": ["create", "update"]
     },
     "ReplicaRepository": {
-      "description": "A replica repository: as Strait creates it (FJ-14, GIT-25); as an update, which sets the fields its mask names, `visibility` or `archived`, and leaves the rest alone (ENG-60, ENG-61); and as a destination `read` with no copy answers it.",
+      "description": "A replica repository: as Strait creates it (FJ-14, GIT-25); as an update, which sets the fields its mask names, among `name`, `description`, `topics`, `default_branch`, `visibility` and `archived`, and leaves the rest alone (ENG-60, ENG-61, ENG-62); and as a destination `read` with no copy answers it.",
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "visibility"],
@@ -550,7 +575,21 @@
           "description": "The destination namespace, which a create needs.",
           "$ref": "protocol.json#/$defs/Namespace"
         },
-        "name": { "type": "string" },
+        "name": {
+          "description": "The replica's name in its namespace, its path. An update whose mask names it renames the replica, found by its key, never by its path, and answers the replica's key with its new path; a name another repository holds there is `path_taken` (FJ-17, ENG-62).",
+          "type": "string"
+        },
+        "description": {
+          "description": "The source's description. In a mask with no value, it clears the replica's (FJ-19).",
+          "type": "string"
+        },
+        "topics": {
+          "description": "The source's topics. A topic the destination refuses by its own rules is left out, and the item reports `topics` degraded, the others written (FJ-19).",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
+        },
         "visibility": {
           "description": "One of the visibilities the destination's probe orders: what a create makes the replica, an update sets it to, or a read found (ENG-60, GIT-30).",
           "$ref": "model.json#/$defs/Visibility"
@@ -563,7 +602,31 @@
           "description": "The object format, which a create needs (GIT-25).",
           "$ref": "model.json#/$defs/ObjectFormat"
         },
-        "default_branch": { "type": "string" }
+        "default_branch": {
+          "description": "The replica's default branch. An update sets it only to a branch the replica holds: the engine pushes the branch first (GIT-15).",
+          "type": "string"
+        }
+      }
+    },
+    "DerivePath": {
+      "description": "The arguments of `derive_path`: a source repository's name, for a replica path at provisioning and on a source rename only, never recomputed otherwise (ADR 0009, ENG-66).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "description": "The source repository's name.",
+          "type": "string"
+        }
+      }
+    },
+    "DerivedPath": {
+      "description": "What `derive_path` answers: a name the destination takes, by a deterministic rule the conformance kit pins, which the engine reports degraded when it isn't the source's (FJ-16). When no valid path exists, the outcome is `validation`. That a derived path never takes another source repository's name is the engine's to check (ENG-66).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" }
       }
     },
     "ReplicaSettings": {
@@ -757,7 +820,7 @@
         },
         "object": { "$ref": "protocol.json#/$defs/ReplicaObject" },
         "mask": {
-          "description": "Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, its `visibility` or its `archived` flag; a repository's create and its settings set every field they carry.",
+          "description": "Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, and one that names `archived` names nothing else; a repository's create and its settings set every field they carry.",
           "anyOf": [
             { "type": "array", "items": { "type": "string" } },
             { "type": "null" }

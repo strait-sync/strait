@@ -5,7 +5,7 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 11] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+pub(super) const MIGRATIONS: [&str; 12] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 pub(super) const V1: &str = "
 CREATE TABLE config_instances (
@@ -290,6 +290,26 @@ CREATE TABLE capabilities (
     reason TEXT NOT NULL,
     PRIMARY KEY (scope, capability)
 );
+";
+
+/// Version 12: whether each replica is archived, as Strait last left it or a read found it,
+/// unarchived for every replica before it since Strait archived none (ENG-62); the source
+/// name its path was chosen for, which a source rename moves away from, its path for every
+/// replica before it since each was created under its source's name (ENG-66); the source
+/// name its signposting names, that same name (ENG-62); and the fingerprint of the
+/// repository fields last written to it, none yet (FJ-19).
+pub(super) const V12: &str = "
+ALTER TABLE authority ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE authority ADD COLUMN named_for TEXT;
+ALTER TABLE authority ADD COLUMN signposted_for TEXT;
+ALTER TABLE authority ADD COLUMN fields TEXT;
+UPDATE authority SET named_for = (
+    SELECT c.copy_name FROM copies c
+     WHERE c.instance = authority.instance AND c.kind = 'repository'
+       AND c.key = authority.repository AND c.sync = authority.sync
+       AND c.destination = authority.destination
+);
+UPDATE authority SET signposted_for = named_for;
 ";
 
 #[cfg(test)]

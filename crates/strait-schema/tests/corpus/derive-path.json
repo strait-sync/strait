@@ -1,0 +1,9 @@
+{
+  "type": "DerivePath",
+  "about": "a source name the destination may refuse",
+  "value": {
+    "name": "docs.wiki"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

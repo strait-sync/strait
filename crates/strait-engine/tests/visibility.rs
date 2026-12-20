@@ -174,7 +174,8 @@ async fn without_create_private_a_replica_is_created_at_its_final_visibility_sig
     assert_eq!((report.failures, report.widened), (0, 0));
     assert_eq!(replica_visibility(&world), Visibility::Public);
 
-    // Created public: the settings found it so.
+    // Created public: the settings found it so. Its source has no description and no
+    // topics, and the create gave it its default branch: no other edit.
     assert_eq!(edits(&seen), [(false, Some(Visibility::Public))]);
     // The marker is pushed first, as ever (GIT-20), and carries none of the source's
     // content; the settings, the website among them, land before the refs.
@@ -208,6 +209,22 @@ async fn without_create_private_a_replica_is_created_at_its_final_visibility_sig
     assert!(website.is_some_and(|website| website.ends_with("/acme/widgets")));
 }
 
+/// The source archives acme's widgets, and the next cycle archives its replica (ENG-62).
+async fn archive(world: &World) {
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| widgets.archived = true);
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    assert!(
+        world
+            .destination
+            .get("replicas", "widgets")
+            .unwrap()
+            .archived
+    );
+}
+
 /// ENG-A16 (part): the source goes private; the archived public replica is unarchived,
 /// narrowed and archived again, before anything else is written to the destination.
 #[tokio::test(flavor = "multi_thread")]
@@ -216,9 +233,7 @@ async fn an_archived_replica_is_unarchived_narrowed_and_archived_again_first() {
     world.run_once().await;
     assert_eq!(replica_visibility(&world), Visibility::Public);
 
-    world
-        .destination
-        .update_repository("replicas", "widgets", |replica| replica.archived = true);
+    archive(&world).await;
     narrow_source(&world);
     world
         .source
@@ -501,9 +516,7 @@ async fn a_widening_whose_answer_was_lost_is_narrowed_when_the_source_goes_priva
 async fn an_archive_the_narrowing_couldnt_restore_is_restored_next_cycle() {
     let world = World::with("ceiling = \"public\"").await;
     world.run_once().await;
-    world
-        .destination
-        .update_repository("replicas", "widgets", |replica| replica.archived = true);
+    archive(&world).await;
     narrow_source(&world);
     world
         .source

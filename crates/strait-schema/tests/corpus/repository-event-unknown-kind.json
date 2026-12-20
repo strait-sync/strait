@@ -1,0 +1,10 @@
+{
+  "type": "RepositoryEvent",
+  "about": "an event kind the protocol doesn't name is refused",
+  "value": {
+    "repository": "123456",
+    "kind": "starred"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

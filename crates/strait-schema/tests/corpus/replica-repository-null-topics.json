@@ -1,0 +1,11 @@
+{
+  "type": "ReplicaRepository",
+  "about": "null for the topics, which reads as none",
+  "value": {
+    "name": "widgets",
+    "visibility": "private",
+    "topics": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

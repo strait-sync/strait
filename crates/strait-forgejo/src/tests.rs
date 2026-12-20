@@ -83,6 +83,11 @@ fn repository_json(id: i64, owner: &str, name: &str) -> serde_json::Value {
     })
 }
 
+/// Forgejo's answer to the replica's lookup by its id: `replicas/widgets`, id 17.
+fn located() -> Response<Bytes> {
+    respond(StatusCode::OK, repository_json(17, "replicas", "widgets"))
+}
+
 fn forgejo(replay: &Replay) -> Forgejo {
     Forgejo::new(ConnectorContext {
         instance: "home".into(),
@@ -111,6 +116,8 @@ fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
             archived: None,
             object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
+            description: None,
+            topics: Vec::new(),
         }),
         mask: Vec::new(),
     }
@@ -358,7 +365,7 @@ fn with_features_left_on_only_the_website_is_written() {
     let endpoints = crate::endpoints::Endpoints::for_instance(
         &url::Url::parse("https://forgejo.example").unwrap(),
     );
-    let request = crate::write::settings_request(
+    let request = crate::repositories::settings_request(
         &endpoints,
         &RepositoryPath {
             owner: "replicas".into(),
@@ -390,6 +397,8 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::CreateOrganizationRepository("replicas"),
         Route::Repository(repository),
         Route::EditRepository(repository),
+        Route::RepositoryById("17"),
+        Route::ReplaceTopics(repository),
         Route::CreateIssue(repository),
         Route::Issue(repository, 4),
         Route::EditIssue(repository, 4),
@@ -727,4 +736,5 @@ mod issues;
 mod labels;
 mod milestones;
 mod read;
+mod repositories;
 mod visibility;

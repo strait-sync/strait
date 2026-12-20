@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use strait_sdk::model::{Origin, Visibility};
-use strait_sdk::protocol::ReplicaKey;
+use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
 use super::{DestinationId, Refs, Result};
 use crate::address::Repository;
@@ -97,8 +97,20 @@ pub(crate) struct Replica {
     pub(crate) visibility: Visibility,
     /// A widening asked for whose outcome isn't known: the replica may be at it.
     pub(crate) widening: Option<Visibility>,
-    /// Whether a narrowing unarchived the replica and has yet to archive it again.
+    /// Whether a narrowing or a batch unarchived the replica and has yet to archive it
+    /// again.
     pub(crate) rearchive: bool,
+    /// Whether the replica is archived, as Strait last left it or a read found it (ENG-62).
+    pub(crate) archived: bool,
+    /// The source name the replica's path was chosen for, or kept for when the new one
+    /// couldn't be taken: a source rename moves away from it, and derivation runs again
+    /// (ENG-66).
+    pub(crate) named_for: Option<String>,
+    /// The source name the replica's signposting names, once written: a source rename
+    /// moves away from it, and the settings are written again (ENG-62).
+    pub(crate) signposted_for: Option<String>,
+    /// The fingerprint of the repository fields last written to the replica (FJ-19).
+    pub(crate) fields: Option<String>,
 }
 
 /// The source's branches and tags as Strait last fetched them, when it first saw each tip,
@@ -155,15 +167,51 @@ pub(crate) trait RepositoryStore {
     fn mark_source_checked(&mut self, repository: &Origin, checked_at: Timestamp) -> Result<()>;
 
     fn replica(&self, repository: &Origin, destination: &DestinationId) -> Result<Option<Replica>>;
-    /// Records a replica just created, `provisioning`, at the visibility it was created at.
+    /// The repositories whose replica on `destination` has an archive owed: unarchived by a
+    /// narrowing or a batch, or archived with that not yet recorded (ENG-25).
+    fn rearchives(&self, destination: &DestinationId) -> Result<Vec<Origin>>;
+    /// Records a replica just created, `provisioning`, at the visibility it was created at,
+    /// its path chosen for the source name `named_for`.
+    #[allow(clippy::too_many_arguments)]
     fn record_replica(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         instance: &str,
         key: &ReplicaKey,
+        named_for: &str,
         visibility: Visibility,
         since: Timestamp,
+    ) -> Result<()>;
+    /// Records a replica's path, which a rename moved it to or kept, and the source name it
+    /// was chosen for. The copies of its objects name the new path too.
+    fn set_path(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        path: &RepositoryPath,
+        named_for: &str,
+    ) -> Result<()>;
+    /// Records whether a replica is archived.
+    fn set_archived(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        archived: bool,
+    ) -> Result<()>;
+    /// Records that a replica's signposting names the source name `name`.
+    fn set_signposted(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<()>;
+    /// Records the fingerprint of the repository fields written to a replica.
+    fn set_fields(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        fingerprint: &str,
     ) -> Result<()>;
     /// Moves a replica to `authority`, from `since` if that is a change: a state set again
     /// keeps its `since` (ST-12). A reason it was stopped for, or the entry that halted it,
@@ -203,7 +251,8 @@ pub(crate) trait RepositoryStore {
         destination: &DestinationId,
         widening: Option<Visibility>,
     ) -> Result<()>;
-    /// Records that a narrowing is about to unarchive a replica, or archived it again.
+    /// Records that a narrowing or a batch is about to unarchive a replica, or archived it
+    /// again.
     fn set_rearchive(
         &mut self,
         repository: &Origin,

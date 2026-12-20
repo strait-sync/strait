@@ -196,6 +196,14 @@ _Avoid_: Checkpoint (one moment a cursor is saved), offset, bookmark
 A signal, such as a webhook, that a scope should be polled before its turn. It shortens latency; correctness never depends on it.
 _Avoid_: Event, trigger, notification
 
+**Repository event**:
+A change to a source repository itself that its sweep reports: created, renamed, archived, unarchived, a visibility change, or vanished. Each reaches its replicas within one cycle.
+_Avoid_: Event alone (a hint is not one), webhook
+
+**Write batch**:
+What one drain writes to one replica, with the choreography it needs around it: an archived replica is unarchived once, written to, and archived again. A replayed batch converges on its end state.
+_Avoid_: Transaction (a batch isn't atomic)
+
 **Reconciliation pass**:
 A periodic listing of the keys that exist on a source, without their content, compared with the sync state to find what was deleted.
 _Avoid_: Full sync, rescan, crawl

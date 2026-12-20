@@ -572,6 +572,34 @@ async fn a_purge_by_ref_deletes_that_refs_kept_tips_and_logs_it() {
     assert_eq!(entry.origin, Some(world.origin("widgets")));
 }
 
+/// `refs purge` on an archived replica unarchives it for the deletion and archives it
+/// again (ENG-25).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_on_an_archived_replica_unarchives_it_and_archives_it_again() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.drift("main", "native");
+    world.commit_on_source("two");
+    world.run_once().await;
+    assert_eq!(kept(&world).len(), 1);
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| widgets.archived = true);
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    let replica = || world.destination.get("replicas", "widgets").unwrap();
+    assert!(replica().archived);
+
+    let plan = world
+        .plan_purge("acme/widgets", &Selector::Ref("main".into()))
+        .await
+        .unwrap();
+    let purged = world.purge(&plan).await;
+    assert_eq!((purged.deleted, purged.kept.len()), (1, 0));
+    assert!(kept(&world).is_empty());
+    assert!(replica().archived, "archived again after the purge");
+}
+
 /// `refs purge --commit` reaches a tip kept in the cache, never the marker, and takes the
 /// repository by `id:<n>` (GIT-19, CLI-23).
 #[tokio::test(flavor = "multi_thread")]

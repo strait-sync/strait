@@ -1,0 +1,7 @@
+{
+  "type": "RepositoryEventKind",
+  "about": "a repository that appeared in the namespace",
+  "value": "created",
+  "validator": "accept",
+  "serde": "accept"
+}

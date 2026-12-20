@@ -30,6 +30,8 @@ fn update(visibility: Visibility, archived: Option<bool>, mask: &[&str]) -> Writ
             archived,
             object_format: None,
             default_branch: None,
+            description: None,
+            topics: Vec::new(),
         }),
         mask: mask.iter().map(|field| field.to_string()).collect(),
     }
@@ -53,8 +55,13 @@ fn force_private() -> Response<Bytes> {
     )
 }
 
+/// The `index`th edit sent, each after the replica's lookup by its id.
 fn edit_option(replay: &Replay, index: usize) -> EditRepoOption {
-    let request = replay.request(index);
+    assert_eq!(
+        replay.request(2 * index).uri(),
+        "https://forgejo.example/api/v1/repositories/17"
+    );
+    let request = replay.request(2 * index + 1);
     assert_eq!(request.method(), "PATCH");
     assert_eq!(
         request.uri(),
@@ -65,7 +72,14 @@ fn edit_option(replay: &Replay, index: usize) -> EditRepoOption {
 
 #[tokio::test]
 async fn an_update_sets_the_visibility_or_the_archived_flag_its_mask_names_and_nothing_else() {
-    let replay = Replay::new([answered(true), answered(true), answered(false)]);
+    let replay = Replay::new([
+        located(),
+        answered(true),
+        located(),
+        answered(true),
+        located(),
+        answered(false),
+    ]);
     let results = forgejo(&replay)
         .write(vec![
             update(Visibility::Private, None, &["visibility"]),
@@ -96,7 +110,7 @@ async fn an_update_sets_the_visibility_or_the_archived_flag_its_mask_names_and_n
 
 #[tokio::test]
 async fn a_widening_force_private_refuses_leaves_the_replica_private_and_drops_its_visibility() {
-    let replay = Replay::new([force_private()]);
+    let replay = Replay::new([located(), force_private()]);
     let results = forgejo(&replay)
         .write(vec![update(Visibility::Public, None, &["visibility"])])
         .await;
@@ -108,7 +122,7 @@ async fn a_widening_force_private_refuses_leaves_the_replica_private_and_drops_i
 
 #[tokio::test]
 async fn a_widening_read_back_as_private_drops_its_visibility() {
-    let replay = Replay::new([answered(true)]);
+    let replay = Replay::new([located(), answered(true)]);
     let written = forgejo(&replay)
         .write(vec![update(Visibility::Public, None, &["visibility"])])
         .await
@@ -120,7 +134,7 @@ async fn a_widening_read_back_as_private_drops_its_visibility() {
 #[tokio::test]
 async fn a_narrowing_read_back_as_public_drops_its_visibility() {
     // Fail-closed: a replica still public after a narrowing is never taken as narrowed.
-    let replay = Replay::new([answered(false), answered(true)]);
+    let replay = Replay::new([located(), answered(false), located(), answered(true)]);
     let results = forgejo(&replay)
         .write(vec![
             update(Visibility::Private, None, &["visibility"]),
@@ -137,7 +151,7 @@ async fn a_narrowing_read_back_as_public_drops_its_visibility() {
 #[tokio::test]
 async fn another_422_is_never_taken_for_force_private() {
     // A narrowing, and an update that also archives: neither is a widening alone.
-    let replay = Replay::new([force_private(), force_private()]);
+    let replay = Replay::new([located(), force_private(), located(), force_private()]);
     let results = forgejo(&replay)
         .write(vec![
             update(Visibility::Private, None, &["visibility"]),
@@ -203,9 +217,11 @@ async fn an_answer_that_doesnt_state_the_visibility_is_unreadable_never_taken_as
     let mut silent = repository_json(17, "replicas", "widgets");
     silent.as_object_mut().unwrap().remove("private");
     let replay = Replay::new([
+        located(),
         respond(StatusCode::OK, silent.clone()),
         respond(StatusCode::CREATED, silent.clone()),
         // An update the mask keeps off the visibility needs none.
+        located(),
         respond(StatusCode::OK, silent),
     ]);
     let results = forgejo(&replay)
@@ -229,12 +245,33 @@ async fn an_answer_that_doesnt_state_the_visibility_is_unreadable_never_taken_as
 
 #[tokio::test]
 async fn an_edit_another_repository_answers_is_not_found() {
-    // Another repository took the replica's path between the read and the edit.
+    // Another repository took the replica's path between the lookup and the edit.
     let mut other = repository_json(18, "replicas", "widgets");
     other["private"] = true.into();
-    let replay = Replay::new([respond(StatusCode::OK, other)]);
+    let replay = Replay::new([located(), respond(StatusCode::OK, other)]);
     let results = forgejo(&replay)
         .write(vec![update(Visibility::Private, None, &["visibility"])])
         .await;
     assert_eq!(results, [Err(Outcome::NotFound)]);
+}
+
+#[tokio::test]
+async fn an_edit_is_sent_where_the_replicas_id_finds_it() {
+    // Renamed meanwhile: the old path now redirects, or holds another repository.
+    let mut moved = repository_json(17, "replicas", "sprockets");
+    moved["private"] = true.into();
+    let replay = Replay::new([
+        respond(StatusCode::OK, moved.clone()),
+        respond(StatusCode::OK, moved),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![update(Visibility::Private, None, &["visibility"])])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(written.key.path.name, "sprockets");
+    assert_eq!(
+        replay.request(1).uri(),
+        "https://forgejo.example/api/v1/repos/replicas/sprockets"
+    );
 }

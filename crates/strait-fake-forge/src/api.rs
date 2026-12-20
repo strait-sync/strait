@@ -21,8 +21,9 @@
 //! | `GET /api/namespaces/{login}/role` | the token's account's [`Role`] there, or `404` |
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
+//! | `GET /api/repository-ids/{id}` | the [`Repository`] with that id, wherever its path is now, or `404` |
 //! | `GET /api/repositories/{owner}/{name}` | the [`Repository`], or `404` |
-//! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] is dropped |
+//! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] and a topic [`valid_topic`] refuses are dropped; `409` a name another repository holds, `422` a name it refuses, a default branch the repository doesn't hold, or any change but its unarchiving to an archived repository |
 //! | `GET /api/repositories/{owner}/{name}/issues?since=…&page=…` | an [`IssuePage`]: the issues updated at or after `since`, oldest update first, a page at a time |
 //! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |
 //! | `GET /api/repositories/{owner}/{name}/issues/{number}` | the [`Issue`], or `404` |
@@ -41,7 +42,11 @@
 //! | `POST /api/repositories/{owner}/{name}/milestones` | [`CreateMilestone`] → `201` [`Milestone`] |
 //! | `GET /api/repositories/{owner}/{name}/milestones/{id}` | the [`Milestone`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/milestones/{id}` | [`EditMilestone`] → `200` [`Milestone`]; a milestone closed takes the forge's time as its `closed_at`, as on Forgejo |
-//! | `/git/{owner}/{name}.git/…` | Git's smart HTTP |
+//! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository |
+//!
+//! Every other write under `/api/repositories/{owner}/{name}/…`, to an issue, a comment, a
+//! label or a milestone, answers `423 Locked` while the repository is archived, as Forgejo
+//! answers it.
 //! | `/{owner}/{name}` | a repository's page, never served |
 
 use jiff::Timestamp;
@@ -53,6 +58,35 @@ use strait_sdk::protocol::NamespaceKind;
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
 /// repository keeps none.
 pub const WEBSITE_LIMIT: usize = 64;
+
+/// A name the forge takes: letters, digits, `.`, `-` and `_`, never `.` or `..` alone, and
+/// not ending in `.git`.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.ends_with(".git")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// The longest topic a repository keeps, in characters, as on Forgejo.
+pub const TOPIC_LIMIT: usize = 35;
+
+/// Whether the forge keeps a topic: lowercase letters, digits and `-`, starting with a
+/// letter or a digit, at most [`TOPIC_LIMIT`] characters. Another is dropped, and the
+/// repository keeps the rest.
+pub fn valid_topic(topic: &str) -> bool {
+    topic.len() <= TOPIC_LIMIT
+        && topic
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && topic
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
 
 /// An account's role in a namespace: whether it owns it, as its personal namespace or as an
 /// owner of the organization.
@@ -209,6 +243,18 @@ pub struct CreateRepository {
 /// nothing but its `archived`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditRepository {
+    /// A new name: the repository moves there, its id and its Git side with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A new description; an empty one clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Its topics, all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topics: Option<Vec<String>>,
+    /// A branch the repository holds, made its default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features_off: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
