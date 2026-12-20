@@ -140,13 +140,15 @@ impl Run<'_> {
                 self.followed(destination, swept, &replica)?;
             }
         }
-        if !refs_current {
-            return Ok(false);
+        if refs_current {
+            self.push_refs(destination, origin, &replica, &interrupted)
+                .await?;
+            self.expire_tips(destination, origin, &replica).await?;
         }
-        self.push_refs(destination, origin, &replica, &interrupted)
-            .await?;
-        self.expire_tips(destination, origin, &replica).await?;
-        self.write_fields(destination, swept, &replica).await
+        // Within the cycle whether or not the refs were: a default branch is set only once
+        // the replica holds it.
+        let fields = self.write_fields(destination, swept, &replica).await?;
+        Ok(refs_current && fields)
     }
 
     /// Completes a replica's provisioning once every step did (GIT-28): it is then

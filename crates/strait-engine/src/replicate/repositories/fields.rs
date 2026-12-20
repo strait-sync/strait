@@ -65,10 +65,16 @@ impl Run<'_> {
                 self.log_degraded(origin, destination, copy, &written.degraded)?;
                 Ok(true)
             }
-            Err(Outcome::Validation { .. }) => {
+            // The field the destination refused, when it names one of the mask: the others
+            // landed. Otherwise none did.
+            Err(Outcome::Validation { field }) => {
                 self.store
                     .set_fields(origin, &destination.id, &fingerprint)?;
-                self.log_degraded(origin, destination, copy, &mask)?;
+                let refused = match field {
+                    Some(field) if mask.contains(&field) => vec![field],
+                    _ => mask,
+                };
+                self.log_degraded(origin, destination, copy, &refused)?;
                 Ok(true)
             }
             Err(outcome) => {

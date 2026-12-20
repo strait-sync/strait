@@ -11,8 +11,9 @@
 //! archived again as the batch closes; that it is to be archived again is recorded before
 //! the unarchive, so that a crash after it leaves a state the next cycle's narrowing phase
 //! restores the archive from, and the batch is replayed from there. A replica whose source
-//! was archived is archived as the batch closes, once everything that was pending is
-//! written. The narrowing phase writes outside any batch, with a choreography of its own.
+//! was archived is archived as the batch closes, once nothing is pending for it: until a
+//! drain finishes, it stays unarchived. The narrowing phase writes outside any batch, with
+//! a choreography of its own.
 
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{
@@ -129,14 +130,16 @@ impl Run<'_> {
         }
     }
 
-    /// Closes the open batch: the replica of an archived source is archived, whether the
-    /// batch unarchived it or its source was archived since the last cycle (ENG-25,
-    /// ENG-62). An archive that fails is tried again by the next cycle: the narrowing phase
-    /// restores one the batch lifted, and the next batch archives one it never had.
+    /// Closes the open batch: the replica of an archived source is archived again when the
+    /// batch unarchived it (ENG-25), and archived for the first time once its source's
+    /// archiving finds nothing `finished` left pending: everything written, no read waiting
+    /// (ENG-62). An archive that fails is tried again by the next cycle: the narrowing
+    /// phase restores one the batch lifted, and the next batch archives one it never had.
     pub(super) async fn close_batch(
         &mut self,
         destination: &Destination,
         swept: &Swept,
+        finished: bool,
     ) -> Result<(), Error> {
         let Some(batch) = self.batch.take() else {
             return Ok(());
@@ -147,9 +150,8 @@ impl Run<'_> {
         };
         // A replica still provisioning is archived once it is replicating: its pending
         // writes come first.
-        let archive = swept.repository.archived
-            && !replica.archived
-            && (batch.unarchived || replica.authority == crate::store::Authority::Replicating);
+        let first = finished && replica.authority == crate::store::Authority::Replicating;
+        let archive = swept.repository.archived && !replica.archived && (batch.unarchived || first);
         if !archive {
             return Ok(());
         }

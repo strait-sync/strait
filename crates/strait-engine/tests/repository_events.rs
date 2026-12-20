@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
 use strait_engine::sync_log::Kind;
-use strait_fake_forge::Forge;
+use strait_fake_forge::{Forge, PushFault};
 use support::World;
 
 /// Each API request the destination received: its method and path, and whether the replica
@@ -249,6 +249,35 @@ async fn archiving_finishes_the_pending_writes_then_archives() {
     let report = next_cycle(&world).await;
     assert_eq!((report.failures, report.archived), (0, 0));
     assert!(edits(&seen, "widgets").is_empty(), "{seen:#?}");
+}
+
+/// ENG-62: a replica isn't archived while a write it is owed failed: the next cycle
+/// finishes it, then archives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_is_archived_only_once_nothing_is_pending() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.commit_on_source("last");
+    archive_source(&world, true);
+    world
+        .destination
+        .fail_pushes("replicas", "widgets", [PushFault::Before]);
+
+    let report = next_cycle(&world).await;
+    assert_eq!((report.failures, report.archived), (1, 0), "{report:?}");
+    let replica = || world.destination.get("replicas", "widgets").unwrap();
+    assert!(!replica().archived, "a push is still owed");
+
+    let seen = watch(&world.destination, "widgets");
+    let report = next_cycle(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!((report.refs_pushed, report.archived), (1, 1), "{report:?}");
+    assert!(replica().archived);
+    assert_eq!(
+        edits(&seen, "widgets"),
+        [false],
+        "archived once, after the push"
+    );
 }
 
 /// ENG-62: an unarchived source has its replica unarchived first, then the writes.

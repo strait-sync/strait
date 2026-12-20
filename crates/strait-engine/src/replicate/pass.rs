@@ -497,7 +497,8 @@ impl Run<'_> {
                     collections,
                 )
                 .await;
-            let closed = self.close_batch(destination, swept).await;
+            let finished = drained.as_ref().is_ok_and(|finished| *finished);
+            let closed = self.close_batch(destination, swept, finished).await;
             self.drained("archive", destination, swept, closed.map(|()| true));
             drained?;
         }
@@ -522,7 +523,8 @@ impl Run<'_> {
     /// replica is provisioned in (GIT-28): the repository, then its labels and milestones,
     /// its issues and their comments, then its widening.
     /// `swept` comes with every repository its sweep reported, whose names a derived path
-    /// never takes (ENG-66).
+    /// never takes (ENG-66). Whether nothing is left pending for it: everything written,
+    /// and no read of its source waiting.
     async fn drain_replica(
         &mut self,
         source: &Connected,
@@ -531,7 +533,7 @@ impl Run<'_> {
         refs_current: bool,
         pending: &Pending,
         collections: Collections<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let drained = self
             .drain_repository(source, destination, (swept, sweep), refs_current)
             .await;
@@ -553,7 +555,7 @@ impl Run<'_> {
                 .replica(&swept.repository.origin, &destination.id)?
                 .is_none_or(|replica| replica.authority == Authority::Provisioning)
             {
-                return Ok(());
+                return Ok(false);
             }
         }
         let mut done = done;
@@ -586,7 +588,7 @@ impl Run<'_> {
         if done {
             self.provisioned(destination, swept)?;
         }
-        Ok(())
+        Ok(done && !pending.waits_for(&swept.repository.origin.key))
     }
 
     /// Whether one kind's drain brought a replica up to date; a failure is logged and

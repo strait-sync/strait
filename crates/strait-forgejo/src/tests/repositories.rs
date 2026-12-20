@@ -250,6 +250,31 @@ async fn a_cleared_description_is_sent_empty_and_topics_held_exactly_arent_degra
 }
 
 #[tokio::test]
+async fn topics_forgejo_refuses_after_the_edit_landed_name_the_topics() {
+    let replay = Replay::new([
+        respond(StatusCode::OK, repository_json(17, "replicas", "widgets")),
+        respond(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::json!({ "message": "invalid topics" }),
+        ),
+    ]);
+    let fields = ReplicaRepository {
+        description: Some("Widgets, synced.".into()),
+        topics: vec!["rust".into()],
+        ..named("widgets")
+    };
+    let results = forgejo(&replay)
+        .write(vec![update(fields, &["description", "topics"])])
+        .await;
+    assert_eq!(
+        results,
+        [Err(Outcome::Validation {
+            field: Some("topics".into())
+        })]
+    );
+}
+
+#[tokio::test]
 async fn the_replica_reads_with_its_description_and_topics() {
     let mut stored = repository_json(17, "replicas", "widgets");
     stored["description"] = "Widgets, synced.".into();

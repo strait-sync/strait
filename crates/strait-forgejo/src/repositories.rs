@@ -182,7 +182,16 @@ pub(crate) async fn update(
             topics: Some(topics),
         };
         let request = json_request(endpoints, &Route::ReplaceTopics(&replica.path), &option);
-        call(transport, request).await?;
+        // The edit before it landed: only the topics were refused.
+        match call(transport, request).await {
+            Ok(_) => {}
+            Err(Outcome::Validation { .. }) => {
+                return Err(Outcome::Validation {
+                    field: Some("topics".into()),
+                });
+            }
+            Err(outcome) => return Err(outcome),
+        }
     }
     Ok(Written {
         dropped,
