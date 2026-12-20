@@ -15,7 +15,7 @@ pub mod types {
         pub id: u64,
         pub login: ::std::string::String,
     }
-    ///What a write does to its object.
+    ///What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`.
     #[derive(
         ::serde::Deserialize,
         ::serde::Serialize,
@@ -33,12 +33,15 @@ pub mod types {
         Create,
         #[serde(rename = "update")]
         Update,
+        #[serde(rename = "delete")]
+        Delete,
     }
     impl ::std::fmt::Display for Action {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
             match *self {
                 Self::Create => f.write_str("create"),
                 Self::Update => f.write_str("update"),
+                Self::Delete => f.write_str("delete"),
             }
         }
     }
@@ -50,6 +53,7 @@ pub mod types {
             match value {
                 "create" => Ok(Self::Create),
                 "update" => Ok(Self::Update),
+                "delete" => Ok(Self::Delete),
                 _ => Err("invalid value".into()),
             }
         }
@@ -1262,7 +1266,7 @@ pub mod types {
         pub count: ::std::num::NonZeroU64,
         pub emoji: ::std::string::String,
     }
-    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number.
+    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Read {
@@ -1707,10 +1711,12 @@ pub mod types {
             value.parse()
         }
     }
-    ///One source object as a canonical snapshot, tagged by its kind.
+    ///One source object as a canonical snapshot, tagged by its kind. A repository is one only as a source `read` answers it, wherever it is now (GH-23); the sweep reports repositories on their own.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "tag", content = "data")]
     pub enum Snapshot {
+        #[serde(rename = "repository")]
+        Repository(Repository),
         #[serde(rename = "issue")]
         Issue(Issue),
         #[serde(rename = "comment")]
@@ -1719,6 +1725,11 @@ pub mod types {
         Label(Label),
         #[serde(rename = "milestone")]
         Milestone(Milestone),
+    }
+    impl ::std::convert::From<Repository> for Snapshot {
+        fn from(value: Repository) -> Self {
+            Self::Repository(value)
+        }
     }
     impl ::std::convert::From<Issue> for Snapshot {
         fn from(value: Issue) -> Self {
@@ -2150,7 +2161,7 @@ pub mod model {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 4,
+        minor: 5,
         patch: 0,
     };
     pub use super::types::{
@@ -2166,7 +2177,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 10,
+        minor: 11,
         patch: 0,
     };
     pub use super::types::{

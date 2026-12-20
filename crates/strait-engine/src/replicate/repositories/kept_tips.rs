@@ -18,7 +18,7 @@ use crate::config::KeepTips;
 use crate::git::{Pushed, RefUpdate};
 use crate::replicate::{Destination, Run};
 use crate::schedule::cadence::LS_REMOTE_INTERVAL;
-use crate::store::{DestinationId, Refs, Replica, RepositoryStore};
+use crate::store::{DestinationId, RefStore, Refs, Replica};
 use crate::{Error, GitError};
 
 impl Destination {

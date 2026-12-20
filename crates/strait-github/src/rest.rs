@@ -5,7 +5,7 @@
 //! (GH-1). The engine's transport resolves a relative one against the API root.
 
 use bytes::Bytes;
-use http::{HeaderMap, Method, Request};
+use http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
@@ -30,6 +30,19 @@ pub(crate) struct Listing<T> {
 
 /// Sends a GET in the REST bucket; a non-success status is its outcome.
 pub(crate) async fn get(client: &Client, uri: &str) -> Result<Answer, Outcome> {
+    let (status, headers, answer) = send(client, uri).await?;
+    if !status.is_success() {
+        return Err(outcome::from_response(status, &headers, &answer.body));
+    }
+    Ok(answer)
+}
+
+/// Sends a GET in the REST bucket and returns its answer whatever its status, with its
+/// status and headers, for a caller that reads a `3xx` itself (GH-23).
+pub(crate) async fn send(
+    client: &Client,
+    uri: &str,
+) -> Result<(StatusCode, HeaderMap, Answer), Outcome> {
     let mut request = Request::builder()
         .method(Method::GET)
         .uri(uri)
@@ -49,14 +62,12 @@ pub(crate) async fn get(client: &Client, uri: &str) -> Result<Answer, Outcome> {
         .await
         .map_err(|_| Outcome::from(Unreadable::Truncated))?
         .to_bytes();
-    if !parts.status.is_success() {
-        return Err(outcome::from_response(parts.status, &parts.headers, &body));
-    }
-    Ok(Answer {
+    let answer = Answer {
         body,
         next: next_page(&parts.headers),
         date: strait_sdk::date::server_date(&parts.headers),
-    })
+    };
+    Ok((parts.status, parts.headers, answer))
 }
 
 /// The server's time an answer gave, which a cursor keeps in place of the local clock

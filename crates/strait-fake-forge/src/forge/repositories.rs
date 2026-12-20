@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Repositories: what a test adds, renames, deletes and pushes to, and the API's
-//! repository routes.
+//! Repositories: what a test adds, renames, transfers, deletes, restores and pushes to,
+//! and the API's repository routes.
 
 use std::path::PathBuf;
 
@@ -73,6 +73,7 @@ impl Forge {
             .remove(&old_key)
             .expect("checked above, under the lock");
         repository.name = new_name.to_string();
+        state.redirects.remove(&new_key);
         state.repositories.insert(new_key, repository);
         Ok(())
     }
@@ -121,13 +122,90 @@ impl Forge {
         Ok(())
     }
 
-    /// Deletes `owner/name` and its bare repository.
+    /// Deletes `owner/name`. The forge keeps it aside, with its id, its issues and its bare
+    /// repository, for [`Forge::restore`], as GitHub keeps a deleted repository for 90 days.
     pub fn delete(&self, owner: &str, name: &str) {
-        self.state()
-            .repositories
-            .remove(&(owner.to_string(), name.to_string()))
-            .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
-        std::fs::remove_dir_all(self.path(owner, name)).expect("the bare repository goes");
+        let mut state = self.state();
+        self.remove(&mut state, owner, name)
+            .unwrap_or_else(|status| panic!("{owner}/{name} wasn't deleted: {status}"));
+    }
+
+    /// Brings back the repository last deleted from `owner/name`, at that path, with its id,
+    /// its issues and its bare repository.
+    pub fn restore(&self, owner: &str, name: &str) {
+        let mut state = self.state();
+        let id = state
+            .deleted
+            .values()
+            .filter(|repository| repository.owner == owner && repository.name == name)
+            .map(|repository| repository.id)
+            .max()
+            .unwrap_or_else(|| panic!("nothing was deleted from {owner}/{name}"));
+        let key = (owner.to_string(), name.to_string());
+        assert!(
+            !state.repositories.contains_key(&key),
+            "{owner}/{name} is taken"
+        );
+        std::fs::rename(self.deleted_path(id), self.path(owner, name))
+            .expect("the bare repository comes back");
+        let repository = state.deleted.remove(&id).expect("found above");
+        state.redirects.remove(&key);
+        state.repositories.insert(key, repository);
+    }
+
+    /// Transfers `owner/name` to the namespace `new_owner`, its bare repository with it,
+    /// keeping its id and its issues. The old path answers a redirect to the repository's
+    /// id, as GitHub's does, until a repository takes the path.
+    pub fn transfer(&self, owner: &str, name: &str, new_owner: &str) {
+        let mut state = self.state();
+        assert!(
+            state.namespaces.contains_key(new_owner),
+            "no namespace {new_owner:?}"
+        );
+        let (old_key, new_key) = (
+            (owner.to_string(), name.to_string()),
+            (new_owner.to_string(), name.to_string()),
+        );
+        assert!(
+            !state.repositories.contains_key(&new_key),
+            "{new_owner}/{name} is taken"
+        );
+        assert!(
+            state.repositories.contains_key(&old_key),
+            "no repository {owner}/{name}"
+        );
+        std::fs::create_dir_all(self.shared.root.join(new_owner))
+            .expect("the new namespace's directory is made");
+        std::fs::rename(self.path(owner, name), self.path(new_owner, name))
+            .expect("the bare repository moves");
+        let mut repository = state.repositories.remove(&old_key).expect("checked above");
+        repository.owner = new_owner.to_string();
+        state.redirects.remove(&new_key);
+        state.redirects.insert(old_key, repository.id);
+        state.repositories.insert(new_key, repository);
+    }
+
+    /// Deletes `owner/name`, its bare repository set aside for a restore: `404` for no such
+    /// repository.
+    fn remove(&self, state: &mut ForgeState, owner: &str, name: &str) -> Result<(), StatusCode> {
+        let key = (owner.to_string(), name.to_string());
+        let Some(repository) = state.repositories.get(&key) else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let aside = self.deleted_path(repository.id);
+        std::fs::create_dir_all(aside.parent().expect("a deleted path has a parent"))
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        std::fs::rename(self.path(owner, name), &aside)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let repository = state.repositories.remove(&key).expect("checked above");
+        state.deleted.insert(repository.id, repository);
+        Ok(())
+    }
+
+    /// Where a deleted repository's bare repository waits for a restore: under a directory
+    /// no namespace can be named, since a login never starts with a dot.
+    fn deleted_path(&self, id: u64) -> PathBuf {
+        self.shared.root.join(".deleted").join(format!("{id}.git"))
     }
 
     /// Records a push to `owner/name` at the clock's time, as a test that changed the bare
@@ -242,6 +320,7 @@ impl Forge {
             milestone_count: 0,
             milestones_updated_at: None,
         };
+        state.redirects.remove(&key);
         state.repositories.insert(key, repository.clone());
         Ok(repository)
     }
@@ -334,9 +413,56 @@ pub(super) async fn get_repository(
         return response;
     }
     let state = forge.state();
-    match state.repositories.get(&(owner, name)) {
-        Some(repository) => Json(state.listed(repository)).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    let key = (owner, name);
+    match (state.repositories.get(&key), state.redirects.get(&key)) {
+        (Some(repository), _) => Json(state.listed(repository)).into_response(),
+        // The old path of a transferred repository, as GitHub answers it.
+        (None, Some(id)) => {
+            let location = forge
+                .url()
+                .join(&format!("api/repository-ids/{id}"))
+                .expect("an id makes a path");
+            (
+                StatusCode::MOVED_PERMANENTLY,
+                [(http::header::LOCATION, location.to_string())],
+            )
+                .into_response()
+        }
+        (None, None) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Deletes a repository, which only an owner of its namespace may: `403` for anyone else,
+/// as Forgejo refuses an account without `is_owner`.
+pub(super) async fn delete_repository(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let account = match authenticated(&forge, &headers) {
+        Ok(account) => account,
+        Err(response) => return response,
+    };
+    let mut state = forge.state();
+    let Some(namespace) = state.namespace(&owner) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !state
+        .repositories
+        .contains_key(&(owner.clone(), name.clone()))
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let owns = match namespace.kind {
+        NamespaceKind::User => namespace.login == account.login,
+        NamespaceKind::Organization => state.owners.contains(&(owner.clone(), account.login)),
+    };
+    if !owns {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match forge.remove(&mut state, &owner, &name) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(status) => status.into_response(),
     }
 }
 

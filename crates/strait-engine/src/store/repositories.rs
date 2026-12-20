@@ -4,13 +4,11 @@
 //! Repositories: what the source reported of each, its source refs, and its replica on each
 //! destination with the refs Strait pushed there (ST-15, CLI-23).
 
-use std::collections::BTreeMap;
-
 use jiff::Timestamp;
 use strait_sdk::model::{Origin, Visibility};
 use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
-use super::{DestinationId, Refs, Result};
+use super::{DestinationId, Result};
 use crate::address::Repository;
 
 /// Who holds authority over a repository on a destination (ADR 0002). Only the states the
@@ -33,19 +31,24 @@ pub(crate) enum Authority {
     /// A narrowing failed: the replica is looser than its source, and only a person
     /// resolves it (ENG-61).
     Halted,
+    /// The source repository is gone from the namespace, deleted or transferred out: the
+    /// replica is kept as it is, nothing written to it but signposting, until the same id
+    /// comes back within 90 days or, after them, a person decides (ENG-63).
+    Orphaned,
 }
 
-const AUTHORITIES: [Authority; 6] = [
+const AUTHORITIES: [Authority; 7] = [
     Authority::Provisioning,
     Authority::Replicating,
     Authority::Disconnected,
     Authority::Missing,
     Authority::Stopped,
     Authority::Halted,
+    Authority::Orphaned,
 ];
 
 impl Authority {
-    pub(super) fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Authority::Provisioning => "provisioning",
             Authority::Replicating => "replicating",
@@ -53,6 +56,7 @@ impl Authority {
             Authority::Missing => "missing",
             Authority::Stopped => "stopped",
             Authority::Halted => "halted",
+            Authority::Orphaned => "orphaned",
         }
     }
 
@@ -76,7 +80,17 @@ pub(crate) enum StopReason {
     CannotHold,
     /// Its destination, or its whole sync, was removed from the configuration (ADR 0010).
     Removed,
+    /// A person kept it with `strait replica keep`: an orphaned replica, or one its
+    /// destination can't hold (ENG-63, ADR 0010).
+    Kept,
 }
+
+const STOP_REASONS: [StopReason; 4] = [
+    StopReason::Deselected,
+    StopReason::CannotHold,
+    StopReason::Removed,
+    StopReason::Kept,
+];
 
 impl StopReason {
     pub(crate) fn as_str(self) -> &'static str {
@@ -84,7 +98,14 @@ impl StopReason {
             StopReason::Deselected => "deselected",
             StopReason::CannotHold => "cannot_hold",
             StopReason::Removed => "removed",
+            StopReason::Kept => "kept",
         }
+    }
+
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        STOP_REASONS
+            .into_iter()
+            .find(|reason| reason.as_str() == text)
     }
 }
 
@@ -113,15 +134,6 @@ pub(crate) struct Replica {
     pub(crate) fields: Option<String>,
 }
 
-/// The source's branches and tags as Strait last fetched them, when it first saw each tip,
-/// and when it last listed them (ST-15).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SourceRefs {
-    pub(crate) refs: Refs,
-    pub(crate) seen: BTreeMap<String, Timestamp>,
-    pub(crate) checked_at: Timestamp,
-}
-
 /// How a command looks a repository up (CLI-23).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lookup<'a> {
@@ -132,39 +144,20 @@ pub(crate) enum Lookup<'a> {
     Id(&'a str),
 }
 
-/// A push to one ref that Strait recorded it intended and never saw land (GIT-12): the
-/// value it intended, `None` for a deletion, beside the value it last pushed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Intent {
-    pub(crate) pushed: Option<String>,
-    pub(crate) intended: Option<String>,
-}
-
 pub(crate) trait RepositoryStore {
     /// Records a repository the source reported, if the state doesn't know it yet, and its
-    /// full name as the source last reported it (CLI-23).
+    /// full name and visibility as the source last reported them (CLI-23, ENG-63).
     fn record_repository(
         &mut self,
         origin: &Origin,
         name: &str,
+        visibility: Visibility,
         detected_at: Timestamp,
     ) -> Result<()>;
     /// The repositories a lookup finds, with their last-known source full names.
     fn repositories(&self, lookup: Lookup<'_>) -> Result<Vec<Repository>>;
     /// When the source first reported a repository, `None` for one it never did.
     fn detected_at(&self, repository: &Origin) -> Result<Option<Timestamp>>;
-
-    /// The source refs of a repository, `None` if they were never fetched.
-    fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>>;
-    /// Replaces a repository's source refs with what the cache holds after a fetch.
-    fn set_source_refs(
-        &mut self,
-        repository: &Origin,
-        refs: &Refs,
-        checked_at: Timestamp,
-    ) -> Result<()>;
-    /// Records an `ls-remote` that found the refs unchanged.
-    fn mark_source_checked(&mut self, repository: &Origin, checked_at: Timestamp) -> Result<()>;
 
     fn replica(&self, repository: &Origin, destination: &DestinationId) -> Result<Option<Replica>>;
     /// The repositories whose replica on `destination` has an archive owed: unarchived by a
@@ -265,51 +258,5 @@ pub(crate) trait RepositoryStore {
         repository: &Origin,
         destination: &DestinationId,
         visibility: Visibility,
-    ) -> Result<()>;
-
-    /// The value of each ref Strait last pushed to a replica, which its lease names.
-    fn pushed_refs(&self, repository: &Origin, destination: &DestinationId) -> Result<Refs>;
-    /// The refs of a replica whose intended push was recorded and never settled (GIT-12).
-    fn intents(
-        &self,
-        repository: &Origin,
-        destination: &DestinationId,
-    ) -> Result<BTreeMap<String, Intent>>;
-    /// Records, in one transaction before a push, the value each ref is about to get, or
-    /// `None` for a deletion (GIT-12, ST-15).
-    fn record_intents(
-        &mut self,
-        repository: &Origin,
-        destination: &DestinationId,
-        intents: &[(&str, Option<&str>)],
-    ) -> Result<()>;
-    /// Records a push that landed: the ref's new value, or `None` for a deletion. Its intent
-    /// is settled.
-    fn record_push(
-        &mut self,
-        repository: &Origin,
-        destination: &DestinationId,
-        name: &str,
-        value: Option<&str>,
-    ) -> Result<()>;
-    /// Settles an intent whose push didn't land: the ref keeps the value last pushed.
-    fn clear_intent(
-        &mut self,
-        repository: &Origin,
-        destination: &DestinationId,
-        name: &str,
-    ) -> Result<()>;
-
-    /// When a replica's kept tips were last listed for expiry (GIT-18).
-    fn tips_checked(
-        &self,
-        repository: &Origin,
-        destination: &DestinationId,
-    ) -> Result<Option<Timestamp>>;
-    fn mark_tips_checked(
-        &mut self,
-        repository: &Origin,
-        destination: &DestinationId,
-        at: Timestamp,
     ) -> Result<()>;
 }

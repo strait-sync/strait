@@ -1,0 +1,11 @@
+{
+  "login": "acme",
+  "id": 5150,
+  "node_id": "O_kgDOAAAUHg",
+  "type": "Organization",
+  "site_admin": false,
+  "name": "Acme",
+  "public_repos": 12,
+  "created_at": "2020-01-02T03:04:05Z",
+  "updated_at": "2026-10-01T00:00:00Z"
+}

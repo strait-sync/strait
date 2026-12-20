@@ -345,8 +345,17 @@
       }
     },
     "Snapshot": {
-      "description": "One source object as a canonical snapshot, tagged by its kind.",
+      "description": "One source object as a canonical snapshot, tagged by its kind. A repository is one only as a source `read` answers it, wherever it is now (GH-23); the sweep reports repositories on their own.",
       "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "repository" },
+            "data": { "$ref": "model.json#/$defs/Repository" }
+          }
+        },
         {
           "type": "object",
           "additionalProperties": false,

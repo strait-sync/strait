@@ -19,10 +19,11 @@
       "type": "object"
     },
     "Action": {
-      "description": "What a write does to its object.",
+      "description": "What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`.",
       "enum": [
         "create",
-        "update"
+        "update",
+        "delete"
       ],
       "type": "string"
     },
@@ -1612,7 +1613,7 @@
     },
     "Read": {
       "additionalProperties": false,
-      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number.",
+      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63).",
       "properties": {
         "number": {
           "description": "For an issue, its number; for a comment, its issue's.",
@@ -2255,8 +2256,24 @@
       "type": "string"
     },
     "Snapshot": {
-      "description": "One source object as a canonical snapshot, tagged by its kind.",
+      "description": "One source object as a canonical snapshot, tagged by its kind. A repository is one only as a source `read` answers it, wherever it is now (GH-23); the sweep reports repositories on their own.",
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Repository"
+            },
+            "tag": {
+              "const": "repository"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {

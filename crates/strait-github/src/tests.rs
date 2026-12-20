@@ -857,3 +857,4 @@ mod collections;
 mod events;
 mod issues;
 mod pages;
+mod repositories;

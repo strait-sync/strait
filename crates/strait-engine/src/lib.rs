@@ -18,6 +18,7 @@ pub mod paths;
 pub mod purge;
 mod registry;
 mod render;
+pub mod replica;
 mod replicate;
 mod schedule;
 mod secret;

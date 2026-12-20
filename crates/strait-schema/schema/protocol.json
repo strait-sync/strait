@@ -460,7 +460,7 @@
       }
     },
     "Read": {
-      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number.",
+      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63).",
       "type": "object",
       "additionalProperties": false,
       "required": ["origin", "path"],
@@ -561,9 +561,9 @@
       }
     },
     "Action": {
-      "description": "What a write does to its object.",
+      "description": "What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`.",
       "type": "string",
-      "enum": ["create", "update"]
+      "enum": ["create", "update", "delete"]
     },
     "ReplicaRepository": {
       "description": "A replica repository: as Strait creates it (FJ-14, GIT-25); as an update, which sets the fields its mask names, among `name`, `description`, `topics`, `default_branch`, `visibility` and `archived`, and leaves the rest alone (ENG-60, ENG-61, ENG-62); and as a destination `read` with no copy answers it.",

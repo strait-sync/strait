@@ -133,6 +133,8 @@ pub(crate) struct Destination {
     pub(crate) standings: BTreeMap<String, Standing>,
     /// The paths its configuration names, by repository (ENG-66).
     pub(crate) paths: BTreeMap<String, String>,
+    /// Whether a replica is archived as it goes `orphaned` (ENG-63).
+    pub(crate) archive_orphaned: bool,
     pub(crate) connected: Connected,
 }
 
@@ -182,6 +184,7 @@ impl Run<'_> {
             visibilities: Vec::new(),
             standings: BTreeMap::new(),
             paths: destination.paths.clone(),
+            archive_orphaned: destination.archive_orphaned,
             connected: self.connect(&destination.credential)?,
         })
     }

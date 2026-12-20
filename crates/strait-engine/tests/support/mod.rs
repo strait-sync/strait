@@ -14,7 +14,7 @@ use strait_engine::clock::{Clock, FakeClock};
 use strait_engine::config::Config;
 use strait_engine::pacing::Pacing;
 use strait_engine::sync_log::{Logged, SyncLog};
-use strait_engine::{DataDir, Registry, Report, purge, run_once};
+use strait_engine::{DataDir, Registry, Report, purge, replica, run_once};
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{ObjectKind, Origin};
 
@@ -170,6 +170,45 @@ impl World {
         purge::purge(&self.config, &self.data, &registry(), &self.pacing, plan)
             .await
             .unwrap()
+    }
+
+    /// `strait replica keep <address> --destination <destination>`.
+    pub async fn keep(
+        &self,
+        address: &str,
+        destination: &str,
+    ) -> Result<replica::Decided, strait_engine::Error> {
+        replica::keep(
+            &self.config,
+            &self.data,
+            &registry(),
+            &self.pacing,
+            address,
+            destination,
+        )
+        .await
+    }
+
+    /// What `strait replica delete <address> --destination <destination>` would delete.
+    pub async fn plan_delete(
+        &self,
+        address: &str,
+        destination: &str,
+    ) -> Result<replica::Deletion, strait_engine::Error> {
+        replica::plan_delete(
+            &self.config,
+            &self.data,
+            &registry(),
+            &self.pacing,
+            address,
+            destination,
+        )
+        .await
+    }
+
+    /// Deletes the replica a plan names.
+    pub async fn delete(&self, plan: &replica::Deletion) -> Result<(), strait_engine::Error> {
+        replica::delete(&self.config, &self.data, &registry(), &self.pacing, plan).await
     }
 
     /// The bare cache of acme's `widgets`.

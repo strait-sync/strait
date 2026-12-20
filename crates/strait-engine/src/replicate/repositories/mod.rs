@@ -6,6 +6,7 @@
 
 mod fields;
 pub(crate) mod kept_tips;
+mod orphans;
 mod paths;
 mod refs;
 mod selection;
@@ -20,7 +21,7 @@ use strait_sdk::protocol::{
 
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::config::Protections;
-use crate::store::{Authority, Replica, RepositoryStore};
+use crate::store::{Authority, RefStore, Replica, RepositoryStore};
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
@@ -35,7 +36,7 @@ impl Run<'_> {
             let repository = &swept.repository;
             let name = format!("{}/{}", repository.owner, repository.name);
             self.store
-                .record_repository(&repository.origin, &name, now)?;
+                .record_repository(&repository.origin, &name, repository.visibility, now)?;
         }
         Ok(())
     }

@@ -89,6 +89,11 @@ impl Run<'_> {
             if let Err(error) = narrowed {
                 self.failed(&sweep.key, &error);
             }
+            // An orphaned replica's writes come after every narrowing (ENG-61).
+            let tended = self.tend_orphans(&sweep.source, &sweep.destinations).await;
+            if let Err(error) = tended {
+                self.failed(&sweep.key, &error);
+            }
             self.record_pacing()?;
         }
 
@@ -293,6 +298,16 @@ impl Run<'_> {
             );
         }
         self.record_repositories(&detection.repositories)?;
+        // A replica whose repository the sweep no longer reports goes `orphaned` once a
+        // read confirms it gone, before the selection reads the sweep (ENG-63).
+        self.confirm_vanished(
+            key,
+            &source,
+            &namespace,
+            &destinations,
+            &detection.repositories,
+        )
+        .await?;
         let swept_at = self.clock.now();
         self.store.record_sweep(key, swept_at)?;
         // Each destination's rules, evaluated on every sweep (ENG-58).

@@ -154,6 +154,8 @@ pub fn log(report: &Report, message: &str) {
         archived = report.archived,
         unarchived = report.unarchived,
         halted = report.halted,
+        orphaned = report.orphaned,
+        recovered = report.recovered,
         backlog = report.backlog,
         failures = report.failures,
         "{message}"

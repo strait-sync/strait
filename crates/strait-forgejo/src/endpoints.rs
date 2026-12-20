@@ -40,6 +40,7 @@ const CREATE_ORGANIZATION_REPOSITORY: Template = template("POST", "/orgs/{org}/r
 const REPOSITORY: Template = template("GET", "/repos/{owner}/{repo}");
 const REPOSITORY_BY_ID: Template = template("GET", "/repositories/{id}");
 const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
+const DELETE_REPOSITORY: Template = template("DELETE", "/repos/{owner}/{repo}");
 const REPLACE_TOPICS: Template = template("PUT", "/repos/{owner}/{repo}/topics");
 const CREATE_ISSUE: Template = template("POST", "/repos/{owner}/{repo}/issues");
 const ISSUE: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}");
@@ -59,7 +60,7 @@ const MILESTONE: Template = template("GET", "/repos/{owner}/{repo}/milestones/{i
 const EDIT_MILESTONE: Template = template("PATCH", "/repos/{owner}/{repo}/milestones/{id}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 25] = [
+pub const ROUTES: [Template; 26] = [
     CURRENT_USER,
     CREATE_USER_REPOSITORY,
     USER,
@@ -69,6 +70,7 @@ pub const ROUTES: [Template; 25] = [
     REPOSITORY,
     REPOSITORY_BY_ID,
     EDIT_REPOSITORY,
+    DELETE_REPOSITORY,
     REPLACE_TOPICS,
     CREATE_ISSUE,
     ISSUE,
@@ -126,6 +128,9 @@ pub(crate) enum Route<'a> {
     RepositoryById(&'a str),
     /// `PATCH /repos/{owner}/{repo}`.
     EditRepository(&'a RepositoryPath),
+    /// `DELETE /repos/{owner}/{repo}`: a replica a person decided to delete, which only an
+    /// Owner of its organization may (CLI-22, FJ-6).
+    DeleteRepository(&'a RepositoryPath),
     /// `PUT /repos/{owner}/{repo}/topics`: a replica's topics, all of them (FJ-19).
     ReplaceTopics(&'a RepositoryPath),
     /// `POST /repos/{owner}/{repo}/issues`.
@@ -177,6 +182,7 @@ impl Route<'_> {
             Route::Repository(_) => REPOSITORY,
             Route::RepositoryById(_) => REPOSITORY_BY_ID,
             Route::EditRepository(_) => EDIT_REPOSITORY,
+            Route::DeleteRepository(_) => DELETE_REPOSITORY,
             Route::ReplaceTopics(_) => REPLACE_TOPICS,
             Route::CreateIssue(_) => CREATE_ISSUE,
             Route::Issue(..) => ISSUE,
@@ -215,7 +221,9 @@ impl Route<'_> {
                 strings(&["users", username, "orgs", org, "permissions"])
             }
             Route::CreateOrganizationRepository(org) => strings(&["orgs", org, "repos"]),
-            Route::Repository(path) | Route::EditRepository(path) => repository(path),
+            Route::Repository(path)
+            | Route::EditRepository(path)
+            | Route::DeleteRepository(path) => repository(path),
             Route::RepositoryById(id) => strings(&["repositories", id]),
             Route::ReplaceTopics(path) => {
                 let mut segments = repository(path);

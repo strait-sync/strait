@@ -68,7 +68,7 @@ pub(crate) fn resolve(store: &impl Store, address: &str) -> Result<Repository, E
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use strait_sdk::model::ObjectKind;
+    use strait_sdk::model::{ObjectKind, Visibility};
 
     use super::*;
     use crate::store::{RepositoryStore, Sqlite};
@@ -87,10 +87,10 @@ mod tests {
         let mut store = Sqlite::open(&dir.path().join("state.sqlite")).unwrap();
         let at = Timestamp::from_second(1_000).unwrap();
         store
-            .record_repository(&origin("3"), "acme/api", at)
+            .record_repository(&origin("3"), "acme/api", Visibility::Private, at)
             .unwrap();
         store
-            .record_repository(&origin("5"), "acme/web", at)
+            .record_repository(&origin("5"), "acme/web", Visibility::Private, at)
             .unwrap();
 
         let found = resolve(&store, "Acme/API").unwrap();
@@ -99,7 +99,7 @@ mod tests {
 
         // Renamed at the source: the new name resolves, the old one names nothing.
         store
-            .record_repository(&origin("3"), "acme/core", at)
+            .record_repository(&origin("3"), "acme/core", Visibility::Private, at)
             .unwrap();
         assert_eq!(resolve(&store, "acme/core").unwrap().origin, origin("3"));
         let error = resolve(&store, "acme/api").unwrap_err();
@@ -119,10 +119,10 @@ mod tests {
         let mut store = Sqlite::open(&dir.path().join("state.sqlite")).unwrap();
         let at = Timestamp::from_second(1_000).unwrap();
         store
-            .record_repository(&origin("3"), "acme/api", at)
+            .record_repository(&origin("3"), "acme/api", Visibility::Private, at)
             .unwrap();
         store
-            .record_repository(&origin("8"), "acme/api", at)
+            .record_repository(&origin("8"), "acme/api", Visibility::Private, at)
             .unwrap();
 
         let error = resolve(&store, "acme/api").unwrap_err();

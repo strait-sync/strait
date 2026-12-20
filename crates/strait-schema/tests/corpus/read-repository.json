@@ -1,0 +1,17 @@
+{
+  "type": "Read",
+  "about": "a repository the sweep no longer finds, by its last-known path",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

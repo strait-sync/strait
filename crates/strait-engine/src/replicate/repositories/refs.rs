@@ -14,7 +14,7 @@ use super::copy_of;
 use crate::git::{MARKER_REF, Pushed, RefUpdate};
 use crate::render::marker;
 use crate::replicate::{Destination, Run, outcome_error};
-use crate::store::{Refs, Replica, RepositoryStore};
+use crate::store::{RefStore, Refs, Replica};
 use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error, GitError};
 

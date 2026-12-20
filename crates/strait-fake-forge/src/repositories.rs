@@ -4,14 +4,15 @@
 //! Repositories: swept from the fake forge as a source, with what changed in them since the
 //! cursor, and created, updated and read as replicas on it as a destination.
 
-use http::Method;
+use http::{Method, StatusCode};
 use std::collections::BTreeSet;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Visibility};
 
 use strait_sdk::protocol::{
     Changed, Cursor, Detection, Known, Namespace, Outcome, ReplicaKey, ReplicaRepository,
-    ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath, Swept, Written,
+    ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath, Swept, Unreadable,
+    Written,
 };
 
 use crate::{FakeForge, api, cursor};
@@ -324,6 +325,75 @@ impl FakeForge {
         })
     }
 
+    /// A source repository the sweep no longer finds, by its id and the path it last had,
+    /// wherever it is now: the old path's redirect followed, or the repository looked up by
+    /// its id. One that can't be read either way is `not_found` while its namespace can be,
+    /// deleted or out of the token's reach, and `no_access` when the namespace can't be read
+    /// either (ENG-63).
+    pub(crate) async fn read_repository(
+        &self,
+        key: &str,
+        path: &RepositoryPath,
+    ) -> Result<Repository, Outcome> {
+        let url = self.api(["repositories", &path.owner, &path.name]);
+        let response = self.exchange(Method::GET, url.clone(), None::<&()>).await?;
+        let found: Option<api::Repository> = match response.status() {
+            status if status.is_success() => Some(crate::decode(response.body())?),
+            StatusCode::MOVED_PERMANENTLY => {
+                let location = response
+                    .headers()
+                    .get(http::header::LOCATION)
+                    .and_then(|location| location.to_str().ok())
+                    .and_then(|location| url.join(location).ok())
+                    .ok_or_else(|| {
+                        Outcome::from(Unreadable::MissingField {
+                            field: "Location".into(),
+                        })
+                    })?;
+                present(self.get(location).await)?
+            }
+            status => present(Err(crate::outcome_of(status, response.headers())))?,
+        };
+        let found = match found {
+            Some(found) if found.id.to_string() == key => Some(found),
+            // Another repository holds the path now: the one asked for is looked up by id.
+            _ => present(self.get(self.api(["repository-ids", key])).await)?,
+        };
+        match found {
+            Some(found) if found.id.to_string() == key => Ok(self.canonical(found)),
+            _ => {
+                let namespace = self.api(["namespaces", &path.owner]);
+                match self.get::<api::Namespace>(namespace).await {
+                    Ok(_) => Err(Outcome::NotFound),
+                    Err(Outcome::NotFound | Outcome::NoAccess) => Err(Outcome::NoAccess),
+                    Err(outcome) => Err(outcome),
+                }
+            }
+        }
+    }
+
+    /// Deletes the replica, found by its key wherever its path is now: one already gone is
+    /// `not_found`, and the forge refuses an account that doesn't own its namespace.
+    pub(crate) async fn delete_repository(&self, replica: ReplicaKey) -> Result<Written, Outcome> {
+        let current: api::Repository = self.get(self.api(["repository-ids", &replica.key])).await?;
+        let url = self.api(["repositories", &current.owner, &current.name]);
+        self.send(Method::DELETE, url, None::<&()>).await?;
+        Ok(Written {
+            dropped: Vec::new(),
+            unfinished: None,
+            key: ReplicaKey {
+                key: replica.key,
+                path: RepositoryPath {
+                    owner: current.owner,
+                    name: current.name,
+                },
+            },
+            degraded: Vec::new(),
+            copy: None,
+            fingerprint: None,
+        })
+    }
+
     /// The replica itself, as the forge stores it, its fields the engine writes: another
     /// repository at its path is `not_found`.
     pub(crate) async fn read_replica(
@@ -346,5 +416,14 @@ impl FakeForge {
             description: stored.description,
             topics: stored.topics,
         })
+    }
+}
+
+/// A read's repository, `None` when the forge answers it isn't there.
+fn present(read: Result<api::Repository, Outcome>) -> Result<Option<api::Repository>, Outcome> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(Outcome::NotFound) => Ok(None),
+        Err(outcome) => Err(outcome),
     }
 }

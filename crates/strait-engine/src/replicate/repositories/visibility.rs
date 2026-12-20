@@ -434,17 +434,14 @@ impl Run<'_> {
         }
         let archived = current.archived == Some(true);
         self.store.set_archived(origin, &destination.id, archived)?;
-        if archived {
-            self.store.set_rearchive(origin, &destination.id, true)?;
-            let unarchived = self
-                .update_replica(destination, replica, current.visibility, Some(false))
-                .await?;
-            if let Err(outcome) = unarchived {
-                return self
-                    .failed_change(destination, swept, replica, outcome)
-                    .await;
-            }
-            self.store.set_archived(origin, &destination.id, false)?;
+        if archived
+            && let Err(outcome) = self
+                .unarchive_first(destination, origin, replica, current.visibility)
+                .await?
+        {
+            return self
+                .failed_change(destination, swept, replica, outcome)
+                .await;
         }
         if !narrowing {
             self.store
@@ -475,7 +472,7 @@ impl Run<'_> {
     }
 
     /// Reads the replica, as the destination holds it.
-    async fn read_replica(
+    pub(super) async fn read_replica(
         &mut self,
         destination: &Destination,
         replica: &Replica,
@@ -502,9 +499,31 @@ impl Run<'_> {
         }
     }
 
+    /// Unarchives a replica for a write its destination refuses on an archived repository,
+    /// at `visibility`, its visibility now. The state first keeps that it is to be archived
+    /// again, so that a stop in between archives it again on the next cycle (ENG-25). The
+    /// destination's refusal is the inner error.
+    pub(super) async fn unarchive_first(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        replica: &Replica,
+        visibility: Visibility,
+    ) -> Result<Result<(), Outcome>, Error> {
+        self.store.set_rearchive(origin, &destination.id, true)?;
+        if let Err(outcome) = self
+            .update_replica(destination, replica, visibility, Some(false))
+            .await?
+        {
+            return Ok(Err(outcome));
+        }
+        self.store.set_archived(origin, &destination.id, false)?;
+        Ok(Ok(()))
+    }
+
     /// Archives a replica a narrowing unarchived again; until it is, the state keeps that
     /// it is to be, and each cycle tries.
-    async fn archive_again(
+    pub(super) async fn archive_again(
         &mut self,
         destination: &Destination,
         origin: &Origin,
@@ -535,7 +554,7 @@ impl Run<'_> {
 
     /// Restores an archive a narrowing left undone, from what a read finds: one archived by
     /// now only needs the state to forget it.
-    async fn restore_archive(
+    pub(super) async fn restore_archive(
         &mut self,
         destination: &Destination,
         origin: &Origin,
@@ -564,7 +583,7 @@ impl Run<'_> {
     }
 
     /// One update of the replica: its visibility, or with `archived`, only that.
-    async fn update_replica(
+    pub(super) async fn update_replica(
         &mut self,
         destination: &Destination,
         replica: &Replica,

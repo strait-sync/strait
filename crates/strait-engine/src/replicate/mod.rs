@@ -122,6 +122,10 @@ pub struct Report {
     /// Repositories halted because a narrowing failed, each logged: an action-needed
     /// condition for a person to resolve (ENG-61, ADR 0016).
     pub halted: usize,
+    /// Replicas whose source repository was deleted or transferred out, `orphaned`, and
+    /// those that recovered when the same id came back within 90 days (ENG-63, ENG-64).
+    pub orphaned: usize,
+    pub recovered: usize,
     /// Repositories or syncs that failed, each logged.
     pub failures: usize,
     /// Each pass, with what it was estimated to cost and what it cost (ENG-6).

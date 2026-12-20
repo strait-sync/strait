@@ -5,7 +5,7 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 12] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+pub(super) const MIGRATIONS: [&str; 13] = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 
 pub(super) const V1: &str = "
 CREATE TABLE config_instances (
@@ -312,6 +312,16 @@ UPDATE authority SET named_for = (
 UPDATE authority SET signposted_for = named_for;
 ";
 
+/// Version 13: an `orphaned` replica's new location, for a transfer, and the visibility its
+/// source last had (ST-12, ENG-63); and each repository's visibility as its last sweep
+/// reported it, which an orphaning records, unknown for a repository before it until the
+/// next sweep reports it.
+pub(super) const V13: &str = "
+ALTER TABLE authority ADD COLUMN location TEXT;
+ALTER TABLE authority ADD COLUMN source_visibility TEXT;
+ALTER TABLE objects ADD COLUMN visibility TEXT;
+";
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -319,7 +329,7 @@ mod tests {
     use super::*;
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
-    use crate::store::{NamespaceOf, Refs, RepositoryStore};
+    use crate::store::{NamespaceOf, RefStore, Refs};
 
     #[test]
     fn a_version_2_state_keeps_its_pushed_refs() {

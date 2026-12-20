@@ -8,7 +8,9 @@
 mod capabilities;
 mod config;
 mod objects;
+mod orphans;
 mod pacing;
+mod refs;
 mod repositories;
 mod schedule;
 mod selection;
@@ -19,10 +21,10 @@ use std::collections::BTreeMap;
 pub(crate) use capabilities::CapabilityStore;
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
+pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
 pub(crate) use pacing::PacingStore;
-pub(crate) use repositories::{
-    Authority, Intent, Lookup, Replica, RepositoryStore, SourceRefs, StopReason,
-};
+pub(crate) use refs::{Intent, RefStore, SourceRefs};
+pub(crate) use repositories::{Authority, Lookup, Replica, RepositoryStore, StopReason};
 pub(crate) use schedule::ScheduleStore;
 pub(crate) use selection::SelectionStore;
 pub(crate) use sqlite::Sqlite;
@@ -43,6 +45,8 @@ pub(crate) struct DestinationId {
 pub(crate) trait Store:
     ConfigStore
     + RepositoryStore
+    + RefStore
+    + OrphanStore
     + ObjectStore
     + PacingStore
     + ScheduleStore
@@ -54,6 +58,8 @@ pub(crate) trait Store:
 impl<T> Store for T where
     T: ConfigStore
         + RepositoryStore
+        + RefStore
+        + OrphanStore
         + ObjectStore
         + PacingStore
         + ScheduleStore
