@@ -1,0 +1,25 @@
+{
+  "type": "Probe",
+  "about": "a destination whose probe read its object formats, its push limit, its LFS server and its attachment limits",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "namespace": {
+      "kind": "organization",
+      "login": "replicas",
+      "id": 3
+    },
+    "object_formats": ["sha1", "sha256"],
+    "push_size_limit": 5368709120,
+    "lfs": false,
+    "attachments": {
+      "enabled": true,
+      "max_size": 2147483648,
+      "allowed_types": [".zip"]
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

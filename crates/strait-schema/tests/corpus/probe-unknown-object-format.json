@@ -1,0 +1,13 @@
+{
+  "type": "Probe",
+  "about": "an object format outside the model's",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "object_formats": ["sha1", "md5"]
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

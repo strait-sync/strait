@@ -1,0 +1,11 @@
+{
+  "type": "AttachmentLimits",
+  "about": "Forgejo's default: attachments on, 2 GiB at most, its default list of types",
+  "value": {
+    "enabled": true,
+    "max_size": 2147483648,
+    "allowed_types": [".avif", ".zip", "image/*"]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

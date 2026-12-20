@@ -1,0 +1,13 @@
+{
+  "type": "Probe",
+  "about": "a push limit is at least one byte: no limit is an absent one",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "push_size_limit": 0
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

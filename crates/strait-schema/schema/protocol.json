@@ -137,6 +137,26 @@
           "type": "integer",
           "minimum": 0
         },
+        "push_size_limit": {
+          "description": "On a destination, the largest push it takes, in bytes; absent when the probe read no limit. A push bigger than it is cut into chunks of successive commits (GIT-27).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "object_formats": {
+          "description": "On a destination, the object formats a replica can be created in there. Absent or empty, SHA-1 only. A repository in another format is not provisioned there, and never converted (GIT-25, ENG-65).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "model.json#/$defs/ObjectFormat" } },
+            { "type": "null" }
+          ]
+        },
+        "lfs": {
+          "description": "On a destination, whether it takes LFS objects: false on a Forgejo without an LFS server (`lfs_disabled`, FJ-10, GIT-24). Absent when the probe read nothing on it.",
+          "type": "boolean"
+        },
+        "attachments": {
+          "description": "On a destination, what it takes as issue and comment attachments (FJ-10); absent when the probe read nothing on them.",
+          "$ref": "protocol.json#/$defs/AttachmentLimits"
+        },
         "title_limit": {
           "description": "On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).",
           "type": "integer",
@@ -160,6 +180,27 @@
           "description": "On a destination, the visibilities a replica can take there, narrowest first: Forgejo's `private` and `public` (FJ-9). The engine lowers a replica's visibility to the destination's ceiling in this order, and keeps every replica of a destination that reports none `private` (ENG-60, ADR 0011).",
           "anyOf": [
             { "type": "array", "items": { "$ref": "model.json#/$defs/Visibility" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "AttachmentLimits": {
+      "description": "What a destination takes as issue and comment attachments: whether it takes any, the largest, and the types it allows (FJ-10).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "max_size": {
+          "description": "The largest attachment, in bytes; absent for no limit.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "allowed_types": {
+          "description": "The types it allows, each as the destination states it: a file extension such as `.zip`, a MIME type such as `application/zip`, or a family such as `image/*`. Absent or empty, any type.",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
             { "type": "null" }
           ]
         }
@@ -239,6 +280,11 @@
       "properties": {
         "repository": { "$ref": "model.json#/$defs/Repository" },
         "pushed_at": { "$ref": "model.json#/$defs/Timestamp" },
+        "size": {
+          "description": "The repository's size as the source reports it, in bytes: GitHub's `size`, which leaves LFS objects out and so can be smaller than what a replica takes. The engine checks it against each destination's repository limit before fetching (GH-12, GIT-26). Absent when the source reports none.",
+          "type": "integer",
+          "minimum": 0
+        },
         "refs_moved": {
           "description": "Whether the repository's refs may have moved since the cursor: a moved `pushedAt`, or a repository the cursor doesn't know (GH-17, GIT-6).",
           "type": "boolean"

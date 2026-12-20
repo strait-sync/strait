@@ -289,6 +289,7 @@ impl GitHubCursor {
                 Swept {
                     repository: swept.repository,
                     pushed_at: swept.pushed_at,
+                    size: None,
                     refs_moved,
                 }
             })

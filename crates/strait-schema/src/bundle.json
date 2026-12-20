@@ -69,6 +69,38 @@
       ],
       "type": "string"
     },
+    "AttachmentLimits": {
+      "additionalProperties": false,
+      "description": "What a destination takes as issue and comment attachments: whether it takes any, the largest, and the types it allows (FJ-10).",
+      "properties": {
+        "allowed_types": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The types it allows, each as the destination states it: a file extension such as `.zip`, a MIME type such as `application/zip`, or a family such as `image/*`. Absent or empty, any type."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_size": {
+          "description": "The largest attachment, in bytes; absent for no limit.",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "type": "object"
+    },
     "BucketCost": {
       "additionalProperties": false,
       "description": "A cost on one bucket of the manifest: requests, or the points a forge counts in their place.",
@@ -1501,6 +1533,10 @@
         "account": {
           "$ref": "#/$defs/Account"
         },
+        "attachments": {
+          "$ref": "#/$defs/AttachmentLimits",
+          "description": "On a destination, what it takes as issue and comment attachments (FJ-10); absent when the probe read nothing on them."
+        },
         "degraded": {
           "anyOf": [
             {
@@ -1515,6 +1551,10 @@
           ],
           "description": "On a destination, the fields of each object kind it can't hold exactly on this instance, whatever their value, by their names in the model: a capability's loss, which the engine records once per capability scope, never per object (ADR 0014, FJ-33)."
         },
+        "lfs": {
+          "description": "On a destination, whether it takes LFS objects: false on a Forgejo without an LFS server (`lfs_disabled`, FJ-10, GIT-24). Absent when the probe read nothing on it.",
+          "type": "boolean"
+        },
         "namespace": {
           "$ref": "#/$defs/ProbedNamespace",
           "description": "The namespace that answers to the configured login, of either kind; absent when none does."
@@ -1522,6 +1562,25 @@
         "namespace_owner": {
           "description": "On a destination, whether the account owns the namespace: it is the personal namespace, or an Owner of the organization (FJ-6). Such an account can't lose access to a repository there, so one its forge answers `not_found` for is deleted (ENG-32). Absent when the probe read no role.",
           "type": "boolean"
+        },
+        "object_formats": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ObjectFormat"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "On a destination, the object formats a replica can be created in there. Absent or empty, SHA-1 only. A repository in another format is not provisioned there, and never converted (GIT-25, ENG-65)."
+        },
+        "push_size_limit": {
+          "description": "On a destination, the largest push it takes, in bytes; absent when the probe read no limit. A push bigger than it is cut into chunks of successive commits (GIT-27).",
+          "minimum": 1,
+          "type": "integer"
         },
         "readable": {
           "anyOf": [
@@ -2393,6 +2452,11 @@
         },
         "repository": {
           "$ref": "#/$defs/Repository"
+        },
+        "size": {
+          "description": "The repository's size as the source reports it, in bytes: GitHub's `size`, which leaves LFS objects out and so can be smaller than what a replica takes. The engine checks it against each destination's repository limit before fetching (GH-12, GIT-26). Absent when the source reports none.",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [

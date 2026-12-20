@@ -312,6 +312,7 @@ impl FakeForge {
                 Swept {
                     repository: self.canonical(repository),
                     pushed_at,
+                    size: None,
                     refs_moved,
                 }
             })

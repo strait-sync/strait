@@ -55,6 +55,10 @@ pub(crate) async fn probe(
         // A Forgejo repository is private or public (FJ-9).
         visibilities: vec![Visibility::Private, Visibility::Public],
         repository_size_limit: None,
+        push_size_limit: None,
+        object_formats: Vec::new(),
+        lfs: None,
+        attachments: None,
         title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.
         readable: Vec::new(),

@@ -265,6 +265,10 @@ impl Connector for FakeForge {
             namespace: found,
             namespace_owner: owner,
             repository_size_limit: limits.repository_size,
+            push_size_limit: None,
+            object_formats: Vec::new(),
+            lfs: None,
+            attachments: None,
             // A replica is private or public, as on Forgejo (FJ-9).
             visibilities: vec![Visibility::Private, Visibility::Public],
             title_limit: limits.title.and_then(std::num::NonZeroU64::new),
