@@ -104,6 +104,9 @@ pub struct Mock {
     /// serves them.
     pub labels: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
     pub milestones: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    /// Forgejo: each repository created, as `owner/name`, its id 17 for the first and one
+    /// more for each after it.
+    pub created: Mutex<Vec<String>>,
 }
 
 impl Mock {
@@ -150,8 +153,28 @@ impl Mock {
             date: Mutex::new("Wed, 02 Dec 2026 13:00:00 GMT".into()),
             labels: Mutex::default(),
             milestones: Mutex::default(),
+            created: Mutex::default(),
         }
     }
+
+    /// Forgejo: the id of the repository created as `full_name`.
+    fn created_id(&self, full_name: &str) -> Option<usize> {
+        let created = self.created.lock().unwrap();
+        created
+            .iter()
+            .position(|created| created == full_name)
+            .map(|index| 17 + index)
+    }
+}
+
+/// Forgejo's answer for the repository with `id`, at `owner/name`.
+fn forgejo_repository(id: usize, owner: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "name": name,
+        "full_name": format!("{owner}/{name}"),
+        "owner": { "id": 3, "login": owner },
+    })
 }
 
 /// Serves `app` on a local port and returns its base URL.
@@ -516,18 +539,27 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
         (&Method::POST, ["api", "v1", "user", "repos"]) => {
             forgejo_create(&mock, &account, &recorded.body)
         }
+        (&Method::GET, ["api", "v1", "repositories", id]) => {
+            let created = mock.created.lock().unwrap();
+            let full_name = id
+                .parse::<usize>()
+                .ok()
+                .and_then(|id| created.get(id.checked_sub(17)?));
+            match full_name.and_then(|full_name| full_name.split_once('/')) {
+                Some((owner, name)) => json(
+                    StatusCode::OK,
+                    forgejo_repository(id.parse().unwrap(), owner, name),
+                ),
+                None => status(StatusCode::NOT_FOUND),
+            }
+        }
         (&Method::PATCH, ["api", "v1", "repos", owner, name]) => {
+            let Some(id) = mock.created_id(&format!("{owner}/{name}")) else {
+                return status(StatusCode::NOT_FOUND);
+            };
             mock.event(&format!("api edit {owner}/{name}"));
             // Forgejo answers some PATCHes with 201: any 2xx is success.
-            json(
-                StatusCode::CREATED,
-                serde_json::json!({
-                    "id": 17,
-                    "name": name,
-                    "full_name": format!("{owner}/{name}"),
-                    "owner": { "id": 3, "login": owner },
-                }),
-            )
+            json(StatusCode::CREATED, forgejo_repository(id, owner, name))
         }
         (&Method::PUT, ["api", "v1", "repos", owner, name, "topics"]) => {
             mock.event(&format!("api topics {owner}/{name}"));
@@ -608,6 +640,11 @@ fn forgejo_create(mock: &Mock, owner: &str, body: &[u8]) -> Response {
         );
     }
     mock.event(&format!("api create {owner}/{name}"));
+    let id = {
+        let mut created = mock.created.lock().unwrap();
+        created.push(format!("{owner}/{name}"));
+        16 + created.len()
+    };
     let format = option["object_format_name"].as_str().unwrap_or("sha1");
     sh(
         &mock.root,
@@ -635,7 +672,7 @@ HOOK
     json(
         StatusCode::CREATED,
         serde_json::json!({
-            "id": 17,
+            "id": id,
             "name": name,
             "full_name": format!("{owner}/{name}"),
             "owner": { "id": 3, "login": owner },

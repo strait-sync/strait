@@ -179,6 +179,7 @@ async fn description_and_default_branch_are_edited_and_the_topics_replaced() {
     stored["description"] = "Widgets, synced.".into();
     stored["default_branch"] = "trunk".into();
     let replay = Replay::new([
+        located(),
         respond(StatusCode::OK, stored),
         Response::builder()
             .status(StatusCode::NO_CONTENT)
@@ -209,11 +210,11 @@ async fn description_and_default_branch_are_edited_and_the_topics_replaced() {
     assert_eq!(written.key, widgets());
     assert_eq!(written.degraded, ["topics"]);
 
-    let option: EditRepoOption = serde_json::from_slice(replay.request(0).body()).unwrap();
+    let option: EditRepoOption = serde_json::from_slice(replay.request(1).body()).unwrap();
     assert_eq!(option.description.as_deref(), Some("Widgets, synced."));
     assert_eq!(option.default_branch.as_deref(), Some("trunk"));
     assert_eq!(option.name, None);
-    let request = replay.request(1);
+    let request = replay.request(2);
     assert_eq!(
         (request.method().as_str(), request.uri().path()),
         ("PUT", "/api/v1/repos/replicas/widgets/topics")
@@ -226,8 +227,27 @@ async fn description_and_default_branch_are_edited_and_the_topics_replaced() {
 }
 
 #[tokio::test]
+async fn a_default_branch_forgejo_ignores_is_degraded() {
+    // Forgejo keeps the old default without a word when the replica lacks the branch.
+    let mut stored = repository_json(17, "replicas", "widgets");
+    stored["default_branch"] = "main".into();
+    let replay = Replay::new([located(), respond(StatusCode::OK, stored)]);
+    let fields = ReplicaRepository {
+        default_branch: Some("trunk".into()),
+        ..named("widgets")
+    };
+    let written = forgejo(&replay)
+        .write(vec![update(fields, &["default_branch"])])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(written.degraded, ["default_branch"]);
+}
+
+#[tokio::test]
 async fn a_cleared_description_is_sent_empty_and_topics_held_exactly_arent_degraded() {
     let replay = Replay::new([
+        located(),
         respond(StatusCode::OK, repository_json(17, "replicas", "widgets")),
         Response::builder()
             .status(StatusCode::NO_CONTENT)
@@ -244,7 +264,7 @@ async fn a_cleared_description_is_sent_empty_and_topics_held_exactly_arent_degra
         .remove(0)
         .unwrap();
     assert!(written.degraded.is_empty());
-    let option: EditRepoOption = serde_json::from_slice(replay.request(0).body()).unwrap();
+    let option: EditRepoOption = serde_json::from_slice(replay.request(1).body()).unwrap();
     assert_eq!(option.description.as_deref(), Some(""));
     assert_eq!(option.default_branch, None, "a field the mask doesn't name");
 }
@@ -252,6 +272,7 @@ async fn a_cleared_description_is_sent_empty_and_topics_held_exactly_arent_degra
 #[tokio::test]
 async fn topics_forgejo_refuses_after_the_edit_landed_name_the_topics() {
     let replay = Replay::new([
+        located(),
         respond(StatusCode::OK, repository_json(17, "replicas", "widgets")),
         respond(
             StatusCode::UNPROCESSABLE_ENTITY,

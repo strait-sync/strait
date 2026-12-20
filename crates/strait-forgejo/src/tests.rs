@@ -83,6 +83,11 @@ fn repository_json(id: i64, owner: &str, name: &str) -> serde_json::Value {
     })
 }
 
+/// Forgejo's answer to the replica's lookup by its id: `replicas/widgets`, id 17.
+fn located() -> Response<Bytes> {
+    respond(StatusCode::OK, repository_json(17, "replicas", "widgets"))
+}
+
 fn forgejo(replay: &Replay) -> Forgejo {
     Forgejo::new(ConnectorContext {
         instance: "home".into(),

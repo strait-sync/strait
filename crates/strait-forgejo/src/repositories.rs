@@ -119,9 +119,12 @@ pub(crate) async fn create(
     })
 }
 
-/// Sets the replica's fields the mask names (FJ-9, FJ-17, FJ-18, FJ-19). A rename comes
-/// first, by the replica's id ([`rename`]); then one edit of its visibility, whether it is
-/// archived, its description and its default branch; then its topics, all of them.
+/// Sets the replica's fields the mask names (FJ-9, FJ-17, FJ-18, FJ-19). The replica is
+/// found by its id first, so that a repository that took its path is never written
+/// (ENG-32); a rename then comes first ([`rename`]); then one edit of its visibility,
+/// whether it is archived, its description and its default branch; then its topics, all
+/// of them. A default branch the answer doesn't hold, which Forgejo ignores without a
+/// word when the replica lacks the branch, is degraded.
 ///
 /// An instance with `FORCE_PRIVATE` answers a widening `422`, and Forgejo answers no other
 /// `422` to an edit that only widens: the replica stays private, which is fail-closed, and
@@ -140,7 +143,7 @@ pub(crate) async fn update(
     let replica = if mask.has("name") {
         rename(transport, endpoints, replica, &repository.name).await?
     } else {
-        replica
+        locate(transport, endpoints, replica).await?
     };
     let mut degraded = Vec::new();
     let mut option = json!({});
@@ -169,7 +172,13 @@ pub(crate) async fn update(
         option["default_branch"] = json!(branch);
     }
     let dropped = if option.as_object().is_some_and(|fields| !fields.is_empty()) {
-        edit(transport, endpoints, &replica, &repository, mask, option).await?
+        let edit = Edit {
+            replica: &replica,
+            repository: &repository,
+            mask,
+            option,
+        };
+        edit.send(transport, endpoints, &mut degraded).await?
     } else {
         Vec::new()
     };
@@ -234,41 +243,74 @@ fn topics(topics: &[String]) -> Vec<String> {
     kept
 }
 
-/// One edit of the replica, at its path: the fields of `option`. Returns the fields
-/// Forgejo dropped.
-async fn edit(
+/// One edit of the replica, at its path: the fields of `option`, as `mask` names them.
+struct Edit<'a> {
+    replica: &'a ReplicaKey,
+    repository: &'a ReplicaRepository,
+    mask: FieldMask<'a>,
+    option: serde_json::Value,
+}
+
+impl Edit<'_> {
+    /// Sends the edit. Returns the fields Forgejo dropped, and adds to `degraded` a
+    /// default branch it didn't set.
+    async fn send(
+        self,
+        transport: &HttpService,
+        endpoints: &Endpoints,
+        degraded: &mut Vec<String>,
+    ) -> Result<Vec<String>, Outcome> {
+        let Edit {
+            replica,
+            repository,
+            mask,
+            option,
+        } = self;
+        let option: EditRepoOption =
+            serde_json::from_value(option).expect("every field of EditRepoOption is optional");
+        let widens_alone = repository.visibility == Visibility::Public
+            && mask.has("visibility")
+            && !mask.has("archived");
+        let request = json_request(endpoints, &Route::EditRepository(&replica.path), &option);
+        match call(transport, request).await {
+            Ok(body) => {
+                let edited: Repository = decode(body)?;
+                // Another repository at the replica's path is never taken for it (ENG-32).
+                if edited.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
+                    return Err(Outcome::NotFound);
+                }
+                if let Some(branch) = &option.default_branch
+                    && edited.default_branch.as_ref() != Some(branch)
+                {
+                    degraded.push("default_branch".to_string());
+                }
+                if mask.has("visibility") {
+                    let private = edited.private.ok_or_else(|| missing("private"))?;
+                    Ok(kept_other(repository, private))
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            Err(Outcome::Validation { field: None }) if widens_alone => {
+                Ok(vec!["visibility".to_string()])
+            }
+            Err(outcome) => Err(outcome),
+        }
+    }
+}
+
+/// The replica, found by its id at its path now (ENG-32).
+async fn locate(
     transport: &HttpService,
     endpoints: &Endpoints,
-    replica: &ReplicaKey,
-    repository: &ReplicaRepository,
-    mask: FieldMask<'_>,
-    option: serde_json::Value,
-) -> Result<Vec<String>, Outcome> {
-    let option: EditRepoOption =
-        serde_json::from_value(option).expect("every field of EditRepoOption is optional");
-    let widens_alone = repository.visibility == Visibility::Public
-        && mask.has("visibility")
-        && !mask.has("archived");
-    let request = json_request(endpoints, &Route::EditRepository(&replica.path), &option);
-    match call(transport, request).await {
-        Ok(body) => {
-            let edited: Repository = decode(body)?;
-            // Another repository at the replica's path is never taken for it (ENG-32).
-            if edited.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
-                return Err(Outcome::NotFound);
-            }
-            if mask.has("visibility") {
-                let private = edited.private.ok_or_else(|| missing("private"))?;
-                Ok(kept_other(repository, private))
-            } else {
-                Ok(Vec::new())
-            }
-        }
-        Err(Outcome::Validation { field: None }) if widens_alone => {
-            Ok(vec!["visibility".to_string()])
-        }
-        Err(outcome) => Err(outcome),
-    }
+    replica: ReplicaKey,
+) -> Result<ReplicaKey, Outcome> {
+    let by_id = endpoints.request(&Route::RepositoryById(&replica.key), None);
+    let path = path_of(decode(call(transport, by_id).await?)?)?;
+    Ok(ReplicaKey {
+        key: replica.key,
+        path,
+    })
 }
 
 /// Renames the replica to `name` by its id (FJ-17): it is found at its path now, so a
@@ -282,13 +324,10 @@ async fn rename(
     replica: ReplicaKey,
     name: &str,
 ) -> Result<ReplicaKey, Outcome> {
-    let by_id = endpoints.request(&Route::RepositoryById(&replica.key), None);
-    let current = path_of(decode(call(transport, by_id).await?)?)?;
+    let replica = locate(transport, endpoints, replica).await?;
+    let current = replica.path.clone();
     if current.name == name {
-        return Ok(ReplicaKey {
-            key: replica.key,
-            path: current,
-        });
+        return Ok(replica);
     }
     let new_path = RepositoryPath {
         owner: current.owner.clone(),
