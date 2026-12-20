@@ -261,3 +261,45 @@ async fn a_removed_sync_stops_its_replicas_and_resumes_them_when_put_back() {
     assert_eq!(state_of(&world), "replicating");
     assert_eq!(replica_main(&world), tip);
 }
+
+/// ENG-59, GIT-28: a replica stopped before its provisioning finished resumes it: its
+/// settings, which hadn't landed, are written when it matches again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_stopped_while_provisioning_finishes_its_provisioning_on_resume() {
+    let mut world = World::new().await;
+    let failing = world.destination.clone();
+    let once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    world.destination.on_api_request(move |method, path| {
+        if method == "PATCH"
+            && path == "/api/repositories/replicas/widgets"
+            && !once.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            failing.answer_api([strait_fake_forge::Answer::Unavailable(503)]);
+        }
+    });
+    world.run_once().await;
+    assert_eq!(state_of(&world), "provisioning");
+    let website = |world: &World| {
+        world
+            .destination
+            .get("replicas", "widgets")
+            .unwrap()
+            .website
+    };
+    assert_eq!(website(&world), None);
+
+    home(&mut world).exclude = Some(vec![Rule {
+        name: Some("widgets".into()),
+        ..Rule::default()
+    }]);
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    assert_eq!(state_of(&world), "stopped");
+
+    home(&mut world).exclude = None;
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.resumed, report.failures), (1, 0));
+    assert_eq!(state_of(&world), "replicating");
+    assert!(website(&world).is_some_and(|website| website.ends_with("/acme/widgets")));
+}

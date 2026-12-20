@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{
     Action, ObjectPath, Outcome, ReplicaObject, ReplicaRepository, ReplicaSettings, Side, Swept,
-    WriteItem,
+    WriteItem, Written,
 };
 
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
@@ -167,7 +167,7 @@ impl Run<'_> {
         let visibility = if destination.create_private {
             Visibility::Private
         } else {
-            self.final_visibility(destination, repository)?.0
+            self.visibility_now(destination, repository)?.visibility
         };
         let item = WriteItem {
             action: Action::Create,
@@ -198,12 +198,16 @@ impl Run<'_> {
             }
             Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
         };
-        let dropped = written.dropped.iter().any(|field| field == "visibility");
-        let created = if dropped {
-            Visibility::Private
-        } else {
-            visibility
+        // A public create the destination kept private downgrades its widening; a private
+        // one it made public is recorded public, which the next narrowing phase narrows or
+        // halts on, fail-closed.
+        let dropped = visibility_dropped(&written);
+        let created = match (dropped, visibility) {
+            (false, visibility) => visibility,
+            (true, Visibility::Public) => Visibility::Private,
+            (true, _) => Visibility::Public,
         };
+        let dropped = dropped && visibility == Visibility::Public;
         self.store.record_replica(
             &repository.origin,
             &destination.id,
@@ -274,6 +278,11 @@ impl Run<'_> {
             &written.degraded,
         )
     }
+}
+
+/// Whether the destination kept a replica at another visibility than the one written.
+pub(crate) fn visibility_dropped(written: &Written) -> bool {
+    written.dropped.iter().any(|field| field == "visibility")
 }
 
 /// A replica, as a sync-log entry names its copy.

@@ -427,6 +427,23 @@ impl Run<'_> {
                     continue;
                 }
             }
+            // A replica looser than its source gets nothing before its narrowing lands, which
+            // the next cycle writes again (ENG-61).
+            match self.narrowing_waits(destination, swept) {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::warn!(
+                        repository = %swept.repository.origin.key,
+                        destination = %destination.id.destination,
+                        "nothing is written to the replica before its narrowing lands"
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    self.failed(&destination.id.sync, &error);
+                    continue;
+                }
+            }
             // Refs the sweep saw move are pushed once they are read again.
             let refs_current = !refs_waiting.contains(&swept.repository.origin.key);
             let drained = self

@@ -28,7 +28,7 @@ pub(crate) enum Authority {
     Missing,
     /// The repository left the destination's selection: its replica and its state are
     /// kept as they are, and nothing is written to it but a narrowing, until it matches
-    /// again (ENG-59).
+    /// again and its provisioning runs again (ENG-59).
     Stopped,
     /// A narrowing failed: the replica is looser than its source, and only a person
     /// resolves it (ENG-61).

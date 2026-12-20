@@ -5,7 +5,8 @@
 //!
 //! A destination's rules are evaluated on every sweep. A repository they select is
 //! replicated, unless it is new since the destination's first sweep and `auto_join` is
-//! off: it then waits, reported. A stopped replica whose repository matches again resumes.
+//! off: it then waits, reported. A stopped replica whose repository matches again resumes,
+//! provisioned again from what it holds.
 //! A sync reads only the repositories one of its destinations selects; one it didn't read
 //! for a while is read again from where its own cursors stand once it does, which catches
 //! up on what the source did meanwhile.
@@ -88,11 +89,15 @@ impl Run<'_> {
                     }
                     Standing::Selected => {
                         selected.read.insert(origin.key.clone());
+                        // A resumed replica is provisioned again, from what it holds: its
+                        // marker stays, its settings are written again, which corrects their
+                        // drift, and a provisioning it stopped in the middle of finishes
+                        // (ENG-59, GIT-28).
                         if replica.is_some_and(|replica| replica.authority == Authority::Stopped) {
                             self.store.set_authority(
                                 origin,
                                 &destination.id,
-                                Authority::Replicating,
+                                Authority::Provisioning,
                                 now,
                             )?;
                             self.report.resumed += 1;
@@ -102,8 +107,16 @@ impl Run<'_> {
                                 "resumed: the repository matches the selection again"
                             );
                         }
-                        if self.final_visibility(destination, repository)?.1 {
+                        let held = self.visibility_now(destination, repository)?;
+                        if held.capped {
                             self.report.capped += 1;
+                            tracing::debug!(
+                                repository = %origin.key,
+                                destination = %destination.id.destination,
+                                visibility = %held.visibility,
+                                source = %repository.visibility,
+                                "capped: the replica stays below its source's visibility"
+                            );
                         }
                     }
                 }

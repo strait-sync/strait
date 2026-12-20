@@ -356,3 +356,43 @@ async fn a_public_create_the_destination_keeps_private_downgrades_the_capability
     assert_eq!(row(&world).visibility, "private");
     assert_eq!(capabilities(&world).len(), 1);
 }
+
+/// ENG-61, ENG-7: a narrowing the destination failed to take, here a `503`, is written
+/// again next cycle, and until it lands nothing else of its repository reaches the replica,
+/// which is looser than its source meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_reaches_a_replica_whose_narrowing_waits() {
+    let world = World::with("ceiling = \"public\"").await;
+    world.run_once().await;
+
+    narrow_source(&world);
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Private now", Some("secret"));
+    let before = world.commit_on_source("private-now");
+    let failing = world.destination.clone();
+    world.destination.on_api_request(move |method, path| {
+        if method == "PATCH" && path == "/api/repositories/replicas/widgets" {
+            failing.answer_api([strait_fake_forge::Answer::Unavailable(503)]);
+        }
+    });
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.narrowed, report.halted), (0, 0));
+    assert!(report.failures > 0);
+    assert_eq!(replica_visibility(&world), Visibility::Public);
+    assert_eq!(
+        report.issues_created, 0,
+        "no issue reaches the public replica"
+    );
+    let main = support::refs(&world.replica())["refs/heads/main"].clone();
+    assert_ne!(main, before, "no commit reaches the public replica");
+    assert_eq!(row(&world).state, "replicating");
+
+    world.destination.on_api_request(|_, _| {});
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.narrowed, report.issues_created), (1, 1));
+    assert_eq!(replica_visibility(&world), Visibility::Private);
+    assert_eq!(support::refs(&world.replica())["refs/heads/main"], before);
+}

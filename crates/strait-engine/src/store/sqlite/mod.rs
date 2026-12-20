@@ -4,6 +4,7 @@
 //! The sync state in SQLite: `state.sqlite`, in WAL mode so readers never block the writer
 //! (ST-2).
 
+mod capabilities;
 mod config;
 mod migrations;
 mod objects;

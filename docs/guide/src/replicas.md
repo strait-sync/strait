@@ -30,9 +30,9 @@ A replica takes its source repository's visibility, as far as its destination's 
 
 ## Leaving the selection
 
-A destination copies the repositories its [selection](configuration.md#selection) takes. When a repository leaves it, because the repository changed or the rules did, its replica is **stopped**: Strait no longer reads that repository's source for this destination or writes to its replica, and keeps the replica and what it knows about it as they are. A source that went private is made private on the replica first, as above, even when that is what took it out of the selection; the replica is then stopped all the same, and you decide whether to keep it or delete it. Strait deletes nothing.
+A destination copies the repositories its [selection](configuration.md#selection) takes. When a repository leaves it, because the repository changed or the rules did, its replica is **stopped**: Strait no longer reads that repository's source for this destination, and keeps the replica and what it knows about it as they are. The one thing it still writes to a stopped replica is a narrowing: a source that goes private is made private on its replica first, as above, stopped or not, even when going private is what took it out of the selection. You then decide whether to keep the replica or delete it. Strait deletes nothing.
 
-When the repository matches the selection again, its replica resumes: Strait reads what the source did meanwhile and copies it. Removing a destination or a whole sync from the file stops its replicas the same way, and putting it back resumes them ([Stopping a sync](stopping.md)).
+When the repository matches the selection again, its replica resumes: Strait sets its settings again, reads what the source did meanwhile and copies it. Removing a destination or a whole sync from the file stops its replicas the same way, and putting it back resumes them ([Stopping a sync](stopping.md)).
 
 With [`auto_join`](configuration.md#destinations) off, a repository that appears in the source after the destination's first cycle isn't copied, even when the selection matches it: the end of each run counts it as `waiting`, until you turn `auto_join` on.
 

@@ -17,11 +17,10 @@ use strait_sdk::protocol::{
     Action, Outcome, ReadCopy, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
 };
 
-use super::Standing;
-use super::copy_of;
+use super::{Standing, copy_of, visibility_dropped};
 use crate::replicate::drift::Access;
 use crate::replicate::{Destination, Run, outcome_error, write_one};
-use crate::store::{Authority, Replica, RepositoryStore, SelectionStore, StopReason};
+use crate::store::{Authority, CapabilityStore, Replica, RepositoryStore, StopReason};
 use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error};
 
@@ -38,15 +37,23 @@ fn rank(visibility: Visibility) -> u8 {
     }
 }
 
-/// A replica's visibility: the source's, mapped onto the destination (`public` to public,
-/// `internal` and `private` to private), lowered to the ceiling, then to the loosest value
-/// the destination's order holds; private when its probe reports none. And whether the
-/// ceiling or the order lowered it: a capped replica (ENG-60).
-pub(crate) fn target(
+/// The visibility a replica takes, and whether it is lower than its source's: a replica
+/// its destination's ceiling or forge caps (ENG-60).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FinalVisibility {
+    pub(crate) visibility: Visibility,
+    pub(crate) capped: bool,
+}
+
+/// A replica's final visibility: the source's, mapped onto the destination (`public` to
+/// public, `internal` and `private` to private), lowered to the ceiling, then to the
+/// loosest value the destination's order holds; private when its probe reports none
+/// (ENG-60).
+pub(crate) fn final_visibility(
     source: Visibility,
     ceiling: Visibility,
     order: &[Visibility],
-) -> (Visibility, bool) {
+) -> FinalVisibility {
     let mapped = match source {
         Visibility::Public => Visibility::Public,
         Visibility::Internal | Visibility::Private => Visibility::Private,
@@ -56,19 +63,23 @@ pub(crate) fn target(
     } else {
         mapped
     };
-    let target = order
+    let visibility = order
         .iter()
         .copied()
         .filter(|held| rank(*held) <= rank(limit))
         .max_by_key(|held| rank(*held))
         .unwrap_or(Visibility::Private);
-    (target, rank(target) < rank(mapped))
+    FinalVisibility {
+        visibility,
+        capped: rank(visibility) < rank(mapped),
+    }
 }
 
 impl Destination {
-    /// The visibility of a replica of `repository` here, and whether it is capped.
-    pub(crate) fn target(&self, repository: &Repository) -> (Visibility, bool) {
-        target(repository.visibility, self.ceiling, &self.visibilities)
+    /// The final visibility of a replica of `repository` here, by this destination's
+    /// ceiling and its probe's order.
+    pub(crate) fn final_visibility(&self, repository: &Repository) -> FinalVisibility {
+        final_visibility(repository.visibility, self.ceiling, &self.visibilities)
     }
 }
 
@@ -92,25 +103,46 @@ fn transient(outcome: &Outcome) -> bool {
 }
 
 impl Run<'_> {
-    /// The visibility to give a replica of `repository` now, and whether it is capped: its
-    /// target, private while the instance's widening capability is downgraded (FJ-18).
-    pub(super) fn final_visibility(
+    /// The visibility to give a replica of `repository` now: its final visibility, private
+    /// while the instance's widening capability is downgraded (FJ-18).
+    pub(super) fn visibility_now(
         &self,
         destination: &Destination,
         repository: &Repository,
-    ) -> Result<(Visibility, bool), Error> {
-        let (target, capped) = destination.target(repository);
-        if target != Visibility::Private
+    ) -> Result<FinalVisibility, Error> {
+        let wanted = destination.final_visibility(repository);
+        if wanted.visibility != Visibility::Private
             && self
                 .store
                 .downgraded(&destination.connected.instance, WIDENING)?
         {
-            return Ok((Visibility::Private, true));
+            return Ok(FinalVisibility {
+                visibility: Visibility::Private,
+                capped: true,
+            });
         }
-        Ok((target, capped))
+        Ok(wanted)
     }
 
-    /// A sync's narrowing phase (ENG-61, ENG-7): every replica looser than its target is
+    /// Whether a replica is looser than it may be: a narrowing of it waits, and nothing else
+    /// of its repository is written to it before that lands, so that no content its source
+    /// made private reaches it (ENG-7, ENG-61).
+    pub(crate) fn narrowing_waits(
+        &self,
+        destination: &Destination,
+        swept: &Swept,
+    ) -> Result<bool, Error> {
+        let Some(replica) = self
+            .store
+            .replica(&swept.repository.origin, &destination.id)?
+        else {
+            return Ok(false);
+        };
+        let wanted = destination.final_visibility(&swept.repository).visibility;
+        Ok(rank(replica.visibility) > rank(wanted))
+    }
+
+    /// A sync's narrowing phase (ENG-61, ENG-7): every replica looser than its final visibility is
     /// narrowed, a `stopped` one included, since fail-closed wins over leaving a replica as
     /// is; then each replica whose repository left the selection is stopped. A narrowing
     /// that fails for good halts the repository; one the forge failing kept from landing
@@ -132,11 +164,11 @@ impl Run<'_> {
                 if !(replica.authority.writes() || replica.authority == Authority::Stopped) {
                     continue;
                 }
-                let (target, _) = destination.target(&swept.repository);
+                let wanted = destination.final_visibility(&swept.repository).visibility;
                 let mut narrowed = false;
-                if rank(replica.visibility) > rank(target) {
+                if rank(replica.visibility) > rank(wanted) {
                     match self
-                        .change_visibility(destination, swept, &replica, target)
+                        .change_visibility(destination, swept, &replica, wanted)
                         .await?
                     {
                         Change::Done => {
@@ -145,7 +177,7 @@ impl Run<'_> {
                             tracing::warn!(
                                 repository = %origin.key,
                                 destination = %destination.id.destination,
-                                visibility = %target,
+                                visibility = %wanted,
                                 "narrowed: the source's visibility narrowed"
                             );
                         }
@@ -209,12 +241,14 @@ impl Run<'_> {
         let Some(replica) = self.store.replica(origin, &destination.id)? else {
             return Ok(false);
         };
-        let (target, _) = self.final_visibility(destination, &swept.repository)?;
-        if rank(target) <= rank(replica.visibility) {
+        let wanted = self
+            .visibility_now(destination, &swept.repository)?
+            .visibility;
+        if rank(wanted) <= rank(replica.visibility) {
             return Ok(true);
         }
         match self
-            .change_visibility(destination, swept, &replica, target)
+            .change_visibility(destination, swept, &replica, wanted)
             .await?
         {
             Change::Done => {
@@ -222,7 +256,7 @@ impl Run<'_> {
                 tracing::info!(
                     repository = %origin.key,
                     destination = %destination.id.destination,
-                    visibility = %target,
+                    visibility = %wanted,
                     "widened to its final visibility"
                 );
                 Ok(true)
@@ -274,7 +308,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Gives a replica `target`, from what a read of it finds (ENG-29): an archived replica
+    /// Gives a replica `wanted`, from what a read of it finds (ENG-29): an archived replica
     /// is unarchived first and archived again after, whatever the change came to, since an
     /// archived repository takes no visibility change on some forges (ENG-61, FJ-18).
     async fn change_visibility(
@@ -282,7 +316,7 @@ impl Run<'_> {
         destination: &Destination,
         swept: &Swept,
         replica: &Replica,
-        target: Visibility,
+        wanted: Visibility,
     ) -> Result<Change, Error> {
         let origin = &swept.repository.origin;
         let read = destination
@@ -308,11 +342,11 @@ impl Run<'_> {
             }
             Err(outcome) => return Ok(Change::Transient(outcome)),
         };
-        let narrowing = rank(target) < rank(replica.visibility);
+        let narrowing = rank(wanted) < rank(replica.visibility);
         let there = if narrowing {
-            rank(current.visibility) <= rank(target)
+            rank(current.visibility) <= rank(wanted)
         } else {
-            rank(current.visibility) >= rank(target)
+            rank(current.visibility) >= rank(wanted)
         };
         if there {
             self.store
@@ -331,11 +365,11 @@ impl Run<'_> {
             }
         }
         let changed = self
-            .update_replica(destination, replica, target, None)
+            .update_replica(destination, replica, wanted, None)
             .await?;
         if archived {
             let rearchived = self
-                .update_replica(destination, replica, target, Some(true))
+                .update_replica(destination, replica, wanted, Some(true))
                 .await?;
             if let Err(outcome) = rearchived {
                 tracing::warn!(
@@ -347,11 +381,9 @@ impl Run<'_> {
             }
         }
         match changed {
-            Ok(written) if written.dropped.iter().any(|field| field == "visibility") => {
-                Ok(Change::Dropped)
-            }
+            Ok(written) if visibility_dropped(&written) => Ok(Change::Dropped),
             Ok(_) => {
-                self.store.set_visibility(origin, &destination.id, target)?;
+                self.store.set_visibility(origin, &destination.id, wanted)?;
                 Ok(Change::Done)
             }
             Err(outcome) => {
@@ -469,23 +501,28 @@ mod tests {
         Visibility::Public,
     ];
 
+    fn held(source: Visibility, ceiling: Visibility, order: &[Visibility]) -> (Visibility, bool) {
+        let held = final_visibility(source, ceiling, order);
+        (held.visibility, held.capped)
+    }
+
     #[test]
     fn a_replica_takes_the_sources_visibility_mapped_and_lowered_to_the_ceiling() {
         use Visibility::{Internal, Private, Public};
         // Under a `public` ceiling, public stays public; internal is private everywhere,
         // never GitLab's `internal`, which is any signed-in user (ADR 0009).
         for order in [&FORGEJO[..], &GITLAB[..]] {
-            assert_eq!(target(Public, Public, order), (Public, false));
-            assert_eq!(target(Internal, Public, order), (Private, false));
-            assert_eq!(target(Private, Public, order), (Private, false));
+            assert_eq!(held(Public, Public, order), (Public, false));
+            assert_eq!(held(Internal, Public, order), (Private, false));
+            assert_eq!(held(Private, Public, order), (Private, false));
         }
         // The default ceiling caps a public source.
-        assert_eq!(target(Public, Private, &FORGEJO), (Private, true));
-        assert_eq!(target(Private, Private, &FORGEJO), (Private, false));
+        assert_eq!(held(Public, Private, &FORGEJO), (Private, true));
+        assert_eq!(held(Private, Private, &FORGEJO), (Private, false));
         // An `internal` ceiling: GitLab holds it; Forgejo lowers it to private.
-        assert_eq!(target(Public, Internal, &GITLAB), (Internal, true));
-        assert_eq!(target(Public, Internal, &FORGEJO), (Private, true));
+        assert_eq!(held(Public, Internal, &GITLAB), (Internal, true));
+        assert_eq!(held(Public, Internal, &FORGEJO), (Private, true));
         // A destination whose probe reports no order takes private only.
-        assert_eq!(target(Public, Public, &[]), (Private, true));
+        assert_eq!(held(Public, Public, &[]), (Private, true));
     }
 }

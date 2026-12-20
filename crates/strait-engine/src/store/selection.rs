@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What selection and visibility keep across runs: when each destination first swept,
-//! which `auto_join` measures a new repository from; the repositories no destination of a
-//! sync selects, which it doesn't read (ENG-58); and capability rows (ST-16).
+//! What selection keeps across runs: when each destination first swept, which `auto_join`
+//! measures a new repository from, and the repositories no destination of a sync selects,
+//! which it doesn't read (ENG-58).
 
 use jiff::Timestamp;
 use strait_sdk::model::Origin;
@@ -22,16 +22,4 @@ pub(crate) trait SelectionStore {
     /// Forgets that no destination of `sync` selected `repository`; whether it was so, which
     /// the sync's reads then catch up on.
     fn clear_unread(&mut self, sync: &str, repository: &Origin) -> Result<bool>;
-
-    /// Whether a capability of a scope is downgraded (ST-16).
-    fn downgraded(&self, scope: &str, capability: &str) -> Result<bool>;
-    /// Downgrades a capability of a scope for an outcome's `reason`, from `since`; whether
-    /// it was not downgraded already, which is when the loss is recorded (ADR 0014).
-    fn downgrade(
-        &mut self,
-        scope: &str,
-        capability: &str,
-        reason: &str,
-        since: Timestamp,
-    ) -> Result<bool>;
 }
