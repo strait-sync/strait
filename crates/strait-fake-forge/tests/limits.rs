@@ -181,7 +181,8 @@ fn sh(dir: &Path, script: &str) -> std::process::Output {
 }
 
 /// GIT-27: a push bigger than the forge's push limit is refused with Git's own
-/// `pack exceeds maximum allowed size`, as GitLab refuses it; a smaller one lands.
+/// `pack exceeds maximum allowed size`, as GitLab refuses it, and moves nothing, the
+/// repository's last push included; a smaller one lands.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_push_over_the_push_limit_is_refused_for_its_size() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,6 +203,7 @@ async fn a_push_over_the_push_limit_is_refused_for_its_size() {
          head -c 300000 /dev/urandom > big && git add big && git commit -qm big",
     );
     assert!(setup.status.success(), "{setup:?}");
+    let before = forge.get("acme", "widgets").unwrap().pushed_at;
 
     let refused = sh(&work, &format!("git push --porcelain {remote} main"));
     assert!(!refused.status.success());
@@ -214,7 +216,16 @@ async fn a_push_over_the_push_limit_is_refused_for_its_size() {
         String::from_utf8_lossy(&refused.stdout).contains("[remote rejected]"),
         "{refused:?}"
     );
+    assert_eq!(
+        forge.get("acme", "widgets").unwrap().pushed_at,
+        before,
+        "a refused push isn't a push"
+    );
 
     let landed = sh(&work, &format!("git push --porcelain {remote} small:main"));
     assert!(landed.status.success(), "{landed:?}");
+    assert_eq!(
+        forge.get("acme", "widgets").unwrap().pushed_at,
+        Some(jiff::Timestamp::UNIX_EPOCH)
+    );
 }

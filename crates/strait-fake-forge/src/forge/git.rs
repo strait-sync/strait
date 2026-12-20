@@ -43,7 +43,7 @@ impl Forge {
 
 /// Git's smart HTTP under `/git/`, through `git http-backend`. A push into a user's
 /// personal namespace takes only that user's own token, an archived repository takes none,
-/// and one that lands moves the repository's last push to the forge's time.
+/// and one that moves a ref moves the repository's last push to the forge's time.
 pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Response {
     let Some(path) = request.uri().path().strip_prefix("/git/") else {
         return StatusCode::NOT_FOUND.into_response();
@@ -82,14 +82,36 @@ pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Respons
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let push_limit = forge.state().limits.push_size;
+    // Git answers `200` to a push it refused, a pack too big included: a push that moves
+    // no ref isn't one.
+    let before = if receive {
+        refs(&forge.path(&owner, &name)).await
+    } else {
+        Vec::new()
+    };
     let response = http_backend(&forge.shared.root, &path, &query, request, push_limit).await;
-    if receive && response.status().is_success() {
+    if receive && response.status().is_success() && refs(&forge.path(&owner, &name)).await != before
+    {
         forge.pushed(&owner, &name);
     }
     if fault == PushFault::After {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     response
+}
+
+/// Every ref of the bare repository at `repository`, with its value.
+async fn refs(repository: &Path) -> Vec<u8> {
+    tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["for-each-ref", "--format=%(refname) %(objectname)"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map(|output| output.stdout)
+        .unwrap_or_default()
 }
 
 /// `/<owner>/<name>.git/…` → `(owner, name)`.
