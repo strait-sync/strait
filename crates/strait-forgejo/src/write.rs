@@ -208,8 +208,9 @@ async fn create_repository(
 ) -> Result<Written, Outcome> {
     let request = create_repository_request(endpoints, &repository)?;
     let created: Repository = decode(call(transport, request).await?)?;
-    let dropped = kept_other(&repository, created.private);
     let id = created.id.ok_or_else(|| missing("id"))?;
+    let private = created.private.ok_or_else(|| missing("private"))?;
+    let dropped = kept_other(&repository, private);
     let name = created.name.ok_or_else(|| missing("name"))?;
     let owner = created
         .owner
@@ -233,7 +234,8 @@ async fn create_repository(
 /// FJ-18). An instance with `FORCE_PRIVATE` answers a widening `422`, and Forgejo answers
 /// no other `422` to an edit that only widens: the replica stays private, which is
 /// fail-closed, and its visibility is reported dropped. A widening read back as private
-/// is the same loss.
+/// is the same loss, and a narrowing read back as public too. An answer for another
+/// repository than the replica, which took its path meanwhile, is `not_found`.
 async fn update_repository(
     transport: &HttpService,
     endpoints: &Endpoints,
@@ -263,8 +265,13 @@ async fn update_repository(
     let dropped = match call(transport, request).await {
         Ok(body) => {
             let edited: Repository = decode(body)?;
+            // Another repository at the replica's path is never taken for it (ENG-32).
+            if edited.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
+                return Err(Outcome::NotFound);
+            }
             if mask.has("visibility") {
-                kept_other(&repository, edited.private)
+                let private = edited.private.ok_or_else(|| missing("private"))?;
+                kept_other(&repository, private)
             } else {
                 Vec::new()
             }
@@ -285,13 +292,13 @@ async fn update_repository(
 }
 
 /// `visibility`, dropped, when Forgejo answered another visibility than the one asked
-/// for: a public repository answered private, which an answer that says neither is read
-/// as, or a private one answered public (FJ-18). Fail-closed either way: a widening is
-/// never taken as landed unless the answer says public, nor a narrowing when it does.
-fn kept_other(repository: &ReplicaRepository, private: Option<bool>) -> Vec<String> {
+/// for: a public repository answered private, or a private one answered public (FJ-18).
+/// An answer must state it, as a read must: one that doesn't is unreadable, and neither a
+/// widening nor a narrowing is ever taken as landed on a guess.
+fn kept_other(repository: &ReplicaRepository, private: bool) -> Vec<String> {
     let kept = match repository.visibility {
-        Visibility::Public => private != Some(false),
-        Visibility::Internal | Visibility::Private => private == Some(false),
+        Visibility::Public => private,
+        Visibility::Internal | Visibility::Private => !private,
     };
     if kept {
         vec!["visibility".to_string()]

@@ -197,3 +197,44 @@ async fn a_public_create_is_created_public_and_one_read_back_as_private_drops_it
         .unwrap();
     assert!(written.dropped.is_empty());
 }
+
+#[tokio::test]
+async fn an_answer_that_doesnt_state_the_visibility_is_unreadable_never_taken_as_landed() {
+    let mut silent = repository_json(17, "replicas", "widgets");
+    silent.as_object_mut().unwrap().remove("private");
+    let replay = Replay::new([
+        respond(StatusCode::OK, silent.clone()),
+        respond(StatusCode::CREATED, silent.clone()),
+        // An update the mask keeps off the visibility needs none.
+        respond(StatusCode::OK, silent),
+    ]);
+    let results = forgejo(&replay)
+        .write(vec![
+            update(Visibility::Private, None, &["visibility"]),
+            create("replicas", "widgets"),
+            update(Visibility::Private, Some(true), &["archived"]),
+        ])
+        .await;
+    let unreadable = Err(Outcome::from(Unreadable::MissingField {
+        field: "private".into(),
+    }));
+    assert_eq!(results[0], unreadable);
+    assert_eq!(results[1], unreadable);
+    assert!(
+        results[2]
+            .as_ref()
+            .is_ok_and(|written| written.dropped.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn an_edit_another_repository_answers_is_not_found() {
+    // Another repository took the replica's path between the read and the edit.
+    let mut other = repository_json(18, "replicas", "widgets");
+    other["private"] = true.into();
+    let replay = Replay::new([respond(StatusCode::OK, other)]);
+    let results = forgejo(&replay)
+        .write(vec![update(Visibility::Private, None, &["visibility"])])
+        .await;
+    assert_eq!(results, [Err(Outcome::NotFound)]);
+}
