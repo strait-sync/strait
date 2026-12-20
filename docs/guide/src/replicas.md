@@ -1,6 +1,6 @@
 # What a replica holds
 
-A replica is a Forgejo repository Strait created from a GitHub repository and keeps in step with it. In the preview, it is created **private**, under the source repository's name, and holds:
+A replica is a Forgejo repository Strait created from a GitHub repository and keeps in step with it. It is created under the source repository's name, at the visibility [below](#visibility), and holds:
 
 - **Branches and tags**, as on GitHub, through Git. Strait also pushes refs of its own under `refs/strait/`: `refs/strait/replica`, the marker that tells it this repository is its replica, and the kept tips below.
 - **Issues and their comments.** Strait creates issues in the order of their GitHub numbers. Forgejo numbers them itself, so a number differs from GitHub's where a pull request took a number there.
@@ -17,6 +17,35 @@ Unless a destination's [`protections`](configuration.md#destinations) switch one
 - **Locked issues:** every copied issue is locked, with the reason "Replica: comment on the source". Discussion happens on GitHub.
 
 Strait sets these when it creates the replica and doesn't check them again in the preview. Someone with Admin on a replica can turn Actions back on, and the replica then runs the source's workflows on Strait's next push. Keep Admin on replicas to Strait's account.
+
+## Visibility
+
+A replica takes its source repository's visibility, as far as its destination's [`ceiling`](configuration.md#destinations) allows. A public GitHub repository is public on Forgejo; an internal or private one is private, since Forgejo has nothing in between. The ceiling is `"private"` unless you set it, so by default every replica is private, and the end of a run counts those it holds below their source as `capped`. Strait never opens a replica past its ceiling.
+
+**A replica opens last.** Strait creates it private and makes it public only once its branches, tags, labels, milestones, issues and comments are all copied, so nobody sees a half-built replica. With [`protections.create_private`](configuration.md#destinations) off, the default on Codeberg, a replica is created at its final visibility instead; its website field points to the source before any of the source's content is pushed. Strait's marker ref, which holds no content of the source's, is pushed first either way.
+
+**A source that goes private is followed first.** On the next cycle, before it reads anything or writes anything else, Strait makes the replica private. An archived replica is unarchived, made private and archived again, since Forgejo changes nothing else on an archived repository. When Forgejo refuses, the repository is **halted**: its replica is now more open than its source, Strait writes nothing more to it, and the sync log holds a `halted` entry that says which replica it is. Make the replica private yourself. Strait doesn't resume a halted repository by itself, and a command that does comes later ([#50](https://github.com/strait-sync/strait/issues/50)).
+
+**An instance that keeps repositories private,** such as a Forgejo with `FORCE_PRIVATE` set, keeps every replica private whatever Strait asks. Strait notices it the first time, writes one `capability` entry to the sync log for the instance, and doesn't ask again; those replicas count as `capped`.
+
+## Leaving the selection
+
+A destination copies the repositories its [selection](configuration.md#selection) takes. When a repository leaves it, because the repository changed or the rules did, its replica is **stopped**: Strait no longer reads that repository's source for this destination or writes to its replica, and keeps the replica and what it knows about it as they are. A source that went private is made private on the replica first, as above, even when that is what took it out of the selection; the replica is then stopped all the same, and you decide whether to keep it or delete it. Strait deletes nothing.
+
+When the repository matches the selection again, its replica resumes: Strait reads what the source did meanwhile and copies it. Removing a destination or a whole sync from the file stops its replicas the same way, and putting it back resumes them ([Stopping a sync](stopping.md)).
+
+With [`auto_join`](configuration.md#destinations) off, a repository that appears in the source after the destination's first cycle isn't copied, even when the selection matches it: the end of each run counts it as `waiting`, until you turn `auto_join` on.
+
+## On Codeberg
+
+A Forgejo instance whose `url` host is `codeberg.org` is Codeberg, and Strait treats it as its terms ask. Codeberg takes public free-software projects, so its destination must set `ceiling = "public"`: Strait refuses to start otherwise. Its default selection is the source's public repositories, and its replicas are created at their final visibility, so a large repository never counts against Codeberg's allowance for private content while it is copied.
+
+Two risks come with it:
+
+- **Codeberg may remove what looks inactive.** Its terms let it remove repositories with no contributions of their own, which a replica is, and organizations with none. Put the replicas in a namespace with real activity on Codeberg, such as your project's own organization or a personal account, rather than one that holds only replicas. A replica Codeberg removes is `missing` for Strait, which never creates it again by itself.
+- **Members are notified.** Every member of that organization watches each new repository, so they get one notification thread per issue Strait copies, once per repository. For a large organization, ask Codeberg first.
+
+Codeberg also caps a namespace at 100 repositories. Strait doesn't recognise the cap yet ([#17](https://github.com/strait-sync/strait/issues/17)): past it, creating a replica fails, and the run counts a failure each time.
 
 ## How a copy reads
 

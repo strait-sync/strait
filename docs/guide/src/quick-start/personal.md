@@ -12,7 +12,7 @@ If you don't want such a token on a server, sync into a **Forgejo organization y
 
 Two more things change in a personal namespace:
 
-- **Every copy is posted as you.** Each issue and comment Strait copies, other people's included, is created by your account, credited to its GitHub author by its header. In the preview, every replica is private, so that activity shows only to you and to people you give access. Once public replicas land, turn on *Hide activity from profile page* in your Forgejo settings, under *Profile*, to keep it out of your public activity. Strait never changes account settings itself.
+- **Every copy is posted as you.** Each issue and comment Strait copies, other people's included, is created by your account, credited to its GitHub author by its header. By default every replica is private, so that activity shows only to you and to people you give access. If you set a [`ceiling`](../replicas.md#visibility) that lets replicas be public, turn on *Hide activity from profile page* in your Forgejo settings, under *Profile*, to keep it out of your public activity. Strait never changes account settings itself.
 - **Replicas aren't yours to edit either.** You own them, so Forgejo lets you push, comment on locked issues or turn Actions back on, and nothing stops you. But Strait treats your edits like anyone's: it puts the source's version back the next time that branch, tag, issue or comment changes on GitHub. Work on GitHub, the source.
 
 ## 1. Create the two tokens
@@ -85,6 +85,6 @@ If the run finds fewer private repositories than you expected, check the GitHub 
 
 ## 5. Look at the replicas, then run again
 
-Your Forgejo account now holds one private repository per repository you own on GitHub, under the same name, with its branches, tags, issues, comments, labels and milestones ([What a replica holds](../replicas.md)). Change something on GitHub, run the same command again, and the change is carried.
+Your Forgejo account now holds one private repository per repository you own on GitHub, forks aside, under the same name, with its branches, tags, issues, comments, labels and milestones ([What a replica holds](../replicas.md)). Change something on GitHub, run the same command again, and the change is carried.
 
 Next: [keep it running](../running.md). To stop syncing, or before deleting your GitHub account, read [Stopping a sync](../stopping.md).

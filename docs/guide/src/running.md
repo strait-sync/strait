@@ -6,7 +6,7 @@ Only one Strait at a time uses a data directory: a second one exits at once and 
 
 ## The cycle
 
-Each cycle starts with a sweep of every sync: a few requests that list every repository of each source and say which changed since the last one. Strait then reads what changed, for every sync, and only then writes it to the replicas, so one sync's writes never hold another's reads.
+Each cycle starts with a sweep of every sync: a few requests that list every repository of each source and say which changed since the last one. Strait first makes private any replica whose source went private ([Visibility](replicas.md#visibility)), then reads what changed, for every sync, and only then writes the rest to the replicas, so one sync's writes never hold another's reads.
 
 **Reading never stretches a cycle.** Strait starts a read only before the cycle's end, and only if the forge's rate limits have room for it past what they keep for the sweeps to come. When more changes than that, what doesn't fit waits for the next cycle, oldest change first, and the next sweep still starts on time: a change made meanwhile to an issue that waits is read with it, once. A first sync of a large namespace takes many cycles this way. A few things still run past the cycle's end, and the next cycle then starts at once:
 
@@ -169,7 +169,7 @@ Strait logs to standard error: one line per event, a `cycle done` line at the en
 | `1` | Something failed: the configuration, a credential, a forge, or some objects (`N failures during the run`). The log says what. The daemon goes on through a sync's failures, counting them in its `cycle done` line, and exits `1` only when it can't go on, such as when its data directory fails. |
 | `3` | A usage error: an unknown flag or command, or a malformed argument. |
 
-For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run.
+For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run. A repository that [halts](replicas.md#visibility) doesn't fail the run: alert on a `halted` count above zero in those lines too.
 
 ## Removing a commit from the replicas
 
