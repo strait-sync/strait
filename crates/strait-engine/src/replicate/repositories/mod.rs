@@ -124,7 +124,11 @@ impl Run<'_> {
             return Ok(false);
         }
         let replica = match self.store.replica(origin, &destination.id)? {
-            Some(replica) => replica,
+            Some(replica) => {
+                // A stop between creating the replica and forgetting the record left one.
+                self.forget_not_provisioned(destination, origin)?;
+                replica
+            }
             None => match self.create(destination, (swept, sweep)).await? {
                 // A replica created looser than asked gets nothing before the next
                 // narrowing phase makes it private (ENG-61).

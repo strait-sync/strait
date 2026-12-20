@@ -257,6 +257,50 @@ async fn a_replica_that_grows_past_the_size_limit_stays_replicating_with_its_ref
     );
 }
 
+/// ENG-65: a record left beside a replica that exists, as a stop between creating the
+/// replica and forgetting the record leaves one, is forgotten the next cycle.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_that_exists_is_never_left_not_provisioned() {
+    let world = World::new().await;
+    world.run_once().await;
+    let key = world.origin("widgets").key;
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute(
+            "INSERT INTO not_provisioned (instance, repository, sync, destination, reason, since)
+             SELECT instance, repository, 'main', 'home', 'path_taken', ?2
+             FROM authority WHERE repository = ?1",
+            rusqlite::params![key, T0.to_string()],
+        )
+        .unwrap();
+    assert!(not_provisioned(&world, "widgets").is_some());
+
+    world.commit_on_source("two");
+    next_cycle(&world).await;
+    assert_eq!(not_provisioned(&world, "widgets"), None);
+}
+
+/// GIT-26: past the limit, a cycle that only deletes a branch pushes the deletion, and
+/// leaves no ref behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn past_the_size_limit_a_deletion_alone_leaves_no_ref_behind() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.destination.set_repository_size_limit(Some(1));
+    world.push(&format!(
+        "git push -q {widgets} :feature",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.refs_behind, report.refs_deleted, report.failures),
+        (0, 1, 0),
+        "{report:?}"
+    );
+    assert!(!refs(&world.replica()).contains_key("refs/heads/feature"));
+}
+
 /// ENG-65, ST-13: a path a native repository holds is recorded as the reason, and a
 /// repository the selection leaves out is no longer one a destination can't host.
 #[tokio::test(flavor = "multi_thread")]

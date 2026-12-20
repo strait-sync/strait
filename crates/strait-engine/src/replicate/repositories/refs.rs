@@ -144,8 +144,10 @@ impl Run<'_> {
                 "the replica's refs fall behind: pushing them would take it past the \
                  destination's size limit"
             );
-            self.report.refs_behind += 1;
-            self.left_owed();
+            if held > 0 {
+                self.report.refs_behind += 1;
+                self.left_owed();
+            }
             updates.retain(|update| update.new.is_none());
             if updates.is_empty() {
                 return Ok(());
@@ -260,6 +262,12 @@ impl Run<'_> {
                 new: update.new.clone(),
                 lease: holds,
             };
+            // The intent is the restore's own: a chunk refused as stale left its own value.
+            self.store.record_intents(
+                origin,
+                &destination.id,
+                &[(&restore.name, restore.new.as_deref())],
+            )?;
             let results = self
                 .push(destination, &cache, replica, std::slice::from_ref(&restore))
                 .await?;

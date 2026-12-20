@@ -146,7 +146,13 @@ impl Run<'_> {
     /// they reach, on disk, and the LFS objects they name (GIT-18, GIT-26).
     pub(crate) async fn replica_size(&self, cache: &Path, tips: &[&str]) -> Result<u64, Error> {
         let git = self.git.disk_usage(cache, tips, &[]).await?;
-        let lfs: u64 = self.git.lfs_objects(cache, tips).await?.values().sum();
+        // Pointer files state their own sizes: a sum past `u64` is over any limit.
+        let lfs = self
+            .git
+            .lfs_objects(cache, tips)
+            .await?
+            .values()
+            .fold(0u64, |sum, size| sum.saturating_add(*size));
         Ok(git.saturating_add(lfs))
     }
 }
