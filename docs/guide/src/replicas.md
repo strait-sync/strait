@@ -36,7 +36,7 @@ source = { credential = "github-acme", org = "acme" }
 [syncs.acme.destinations.forgejo]
 credential = "forgejo"
 org = "acme-replicas"
-paths = { "acme/tools.git" = "tools-mirror", "id:123456" = "widgets-replica" }
+paths = { "acme/tools.git" = "tools", "id:123456" = "widgets-replica" }
 ```
 
 A key names the repository on GitHub by its full name, case ignored, or by `id:` and its numeric id, which survives a rename. An override always wins: a replica already at another path is renamed to it.

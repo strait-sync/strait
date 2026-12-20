@@ -290,12 +290,12 @@ async fn rename(
             path: current,
         });
     }
-    let target = RepositoryPath {
+    let new_path = RepositoryPath {
         owner: current.owner.clone(),
         name: name.to_string(),
     };
-    let at_target = endpoints.request(&Route::Repository(&target), None);
-    match call(transport, at_target).await {
+    let at_new_path = endpoints.request(&Route::Repository(&new_path), None);
+    match call(transport, at_new_path).await {
         // Another repository holds the name. The replica itself may, by a name that
         // differs only in case; and an answer under another name came through the
         // redirect a rename left, which a rename onto that name takes over.
