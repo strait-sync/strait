@@ -265,7 +265,10 @@ impl Connector for FakeForge {
             namespace: found,
             namespace_owner: owner,
             repository_size_limit: limits.repository_size,
-            push_size_limit: limits.push_size.and_then(std::num::NonZeroU64::new),
+            push_size_limit: limits
+                .push_size
+                .filter(|_| !limits.push_size_hidden)
+                .and_then(std::num::NonZeroU64::new),
             object_formats: if limits.sha1_only {
                 vec![ObjectFormat::Sha1]
             } else {

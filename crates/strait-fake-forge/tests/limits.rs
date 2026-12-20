@@ -78,6 +78,10 @@ async fn the_probe_reports_the_object_formats_and_the_push_limit() {
         probe.push_size_limit.map(|limit| limit.get()),
         Some(1 << 20)
     );
+    // A limit its probe leaves out, as GitHub's.
+    forge.hide_push_size_limit(true);
+    let probe = connector(&forge).probe(&acme()).await.unwrap();
+    assert_eq!(probe.push_size_limit, None);
 }
 
 /// GIT-25: a forge that creates SHA-1 repositories only refuses a SHA-256 one, as GitLab

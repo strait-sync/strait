@@ -108,6 +108,10 @@ pub struct Limits {
     /// Git's `pack exceeds maximum allowed size`, as GitLab refuses it.
     #[serde(default)]
     pub push_size: Option<u64>,
+    /// Whether its probe leaves the push limit out, as GitHub's leaves its own: a push is
+    /// then found too big only from its refusal.
+    #[serde(default)]
+    pub push_size_hidden: bool,
     /// Whether it creates SHA-1 repositories only, as GitLab without its SHA-256 feature
     /// flag: a SHA-256 create is refused with `422`.
     #[serde(default)]

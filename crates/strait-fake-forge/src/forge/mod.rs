@@ -372,6 +372,11 @@ impl Forge {
         self.state().limits.push_size = bytes;
     }
 
+    /// Makes the forge's probe leave its push limit out, or report it again (GIT-27).
+    pub fn hide_push_size_limit(&self, hidden: bool) {
+        self.state().limits.push_size_hidden = hidden;
+    }
+
     /// Makes the forge create SHA-1 repositories only, or both formats again (GIT-25).
     pub fn set_sha1_only(&self, sha1_only: bool) {
         self.state().limits.sha1_only = sha1_only;
