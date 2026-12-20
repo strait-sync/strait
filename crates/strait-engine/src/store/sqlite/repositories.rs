@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
-use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::model::{ObjectKind, Origin, Visibility};
 use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
 use super::{Sqlite, parse_time, time};
 use crate::address::Repository;
 use crate::store::{
     Authority, DestinationId, Intent, Lookup, Refs, Replica, RepositoryStore, Result, SourceRefs,
+    StopReason,
 };
 
 impl RepositoryStore for Sqlite {
@@ -37,6 +38,22 @@ impl RepositoryStore for Sqlite {
             ],
         )?;
         Ok(())
+    }
+
+    fn detected_at(&self, repository: &Origin) -> Result<Option<Timestamp>> {
+        let detected: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT detected_at FROM objects WHERE instance = ?1 AND kind = ?2 AND key = ?3",
+                params![
+                    repository.instance,
+                    repository.kind.as_str(),
+                    repository.key
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        detected.map(parse_time).transpose()
     }
 
     fn repositories(&self, lookup: Lookup<'_>) -> Result<Vec<Repository>> {
@@ -159,7 +176,7 @@ impl RepositoryStore for Sqlite {
     fn replica(&self, repository: &Origin, destination: &DestinationId) -> Result<Option<Replica>> {
         self.connection
             .query_row(
-                "SELECT c.copy_key, c.copy_owner, c.copy_name, a.state
+                "SELECT c.copy_key, c.copy_owner, c.copy_name, a.state, a.visibility
                  FROM copies c JOIN authority a
                    ON a.instance = c.instance AND a.repository = c.key
                   AND a.sync = c.sync AND a.destination = c.destination
@@ -174,6 +191,7 @@ impl RepositoryStore for Sqlite {
                 ],
                 |row| {
                     let state: String = row.get(3)?;
+                    let visibility: String = row.get(4)?;
                     Ok(Replica {
                         key: ReplicaKey {
                             key: row.get(0)?,
@@ -189,6 +207,13 @@ impl RepositoryStore for Sqlite {
                                 rusqlite::types::Type::Text,
                             )
                         })?,
+                        visibility: visibility.parse().map_err(|_| {
+                            rusqlite::Error::InvalidColumnType(
+                                4,
+                                "visibility".into(),
+                                rusqlite::types::Type::Text,
+                            )
+                        })?,
                     })
                 },
             )
@@ -201,6 +226,7 @@ impl RepositoryStore for Sqlite {
         destination: &DestinationId,
         instance: &str,
         key: &ReplicaKey,
+        visibility: Visibility,
         since: Timestamp,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
@@ -221,15 +247,17 @@ impl RepositoryStore for Sqlite {
             ],
         )?;
         transaction.execute(
-            "INSERT INTO authority (instance, repository, sync, destination, state, since)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO authority (instance, repository, sync, destination, state, since,
+                                    visibility)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 repository.instance,
                 repository.key,
                 destination.sync,
                 destination.destination,
                 Authority::Provisioning.as_str(),
-                time(since)
+                time(since),
+                visibility.to_string()
             ],
         )?;
         transaction.commit()
@@ -243,7 +271,7 @@ impl RepositoryStore for Sqlite {
         since: Timestamp,
     ) -> Result<()> {
         self.connection.execute(
-            "UPDATE authority SET state = ?5, since = ?6
+            "UPDATE authority SET state = ?5, since = ?6, reason = NULL, halted_by = NULL
              WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4
                AND state <> ?5",
             params![
@@ -253,6 +281,104 @@ impl RepositoryStore for Sqlite {
                 destination.destination,
                 authority.as_str(),
                 time(since)
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn stop(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        reason: StopReason,
+        since: Timestamp,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority
+                SET since = CASE WHEN state = 'stopped' THEN since ELSE ?6 END,
+                    state = 'stopped', reason = ?5, halted_by = NULL
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                reason.as_str(),
+                time(since)
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn stop_removed(&mut self, configured: &[DestinationId], since: Timestamp) -> Result<usize> {
+        let transaction = self.connection.transaction()?;
+        let known: Vec<(String, String)> = {
+            let mut statement = transaction.prepare(
+                "SELECT DISTINCT sync, destination FROM authority
+                 WHERE state IN ('provisioning', 'replicating', 'disconnected')",
+            )?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut stopped = 0;
+        for (sync, destination) in known {
+            let removed = !configured
+                .iter()
+                .any(|id| id.sync == sync && id.destination == destination);
+            if removed {
+                stopped += transaction.execute(
+                    "UPDATE authority SET state = 'stopped', reason = ?3, since = ?4,
+                                          halted_by = NULL
+                     WHERE sync = ?1 AND destination = ?2
+                       AND state IN ('provisioning', 'replicating', 'disconnected')",
+                    params![sync, destination, StopReason::Removed.as_str(), time(since)],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(stopped)
+    }
+
+    fn halt(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        entry: i64,
+        since: Timestamp,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority
+                SET since = CASE WHEN state = 'halted' THEN since ELSE ?6 END,
+                    state = 'halted', reason = NULL, halted_by = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                entry,
+                time(since)
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_visibility(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        visibility: Visibility,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET visibility = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                visibility.to_string()
             ],
         )?;
         Ok(())
@@ -496,7 +622,14 @@ mod tests {
         };
         let now = Timestamp::from_second(1_000).unwrap();
         store
-            .record_replica(&repository(), &destination(), "home", &key, now)
+            .record_replica(
+                &repository(),
+                &destination(),
+                "home",
+                &key,
+                Visibility::Private,
+                now,
+            )
             .unwrap();
         let replica = store
             .replica(&repository(), &destination())
@@ -504,15 +637,163 @@ mod tests {
             .unwrap();
         assert_eq!(replica.key, key);
         assert_eq!(replica.authority, Authority::Provisioning);
+        assert_eq!(replica.visibility, Visibility::Private);
 
         store
             .set_authority(&repository(), &destination(), Authority::Replicating, now)
+            .unwrap();
+        store
+            .set_visibility(&repository(), &destination(), Visibility::Public)
             .unwrap();
         let replica = store
             .replica(&repository(), &destination())
             .unwrap()
             .unwrap();
         assert_eq!(replica.authority, Authority::Replicating);
+        assert_eq!(replica.visibility, Visibility::Public);
+    }
+
+    /// The authority row as SQLite holds it: state, since, reason and the halting entry.
+    fn authority_row(store: &Sqlite) -> (String, String, Option<String>, Option<i64>) {
+        store
+            .connection
+            .query_row(
+                "SELECT state, since, reason, halted_by FROM authority",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_state_keeps_its_since_until_it_changes_and_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let (repository, destination) = (repository(), destination());
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let key = ReplicaKey {
+            key: "17".into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "widgets".into(),
+            },
+        };
+        store
+            .record_replica(
+                &repository,
+                &destination,
+                "home",
+                &key,
+                Visibility::Private,
+                at(1),
+            )
+            .unwrap();
+        store
+            .set_authority(&repository, &destination, Authority::Replicating, at(2))
+            .unwrap();
+        store
+            .set_authority(&repository, &destination, Authority::Replicating, at(3))
+            .unwrap();
+        assert_eq!(
+            authority_row(&store),
+            ("replicating".into(), time(at(2)), None, None)
+        );
+
+        // Stopped once, then again for another reason: from when it stopped.
+        store
+            .stop(&repository, &destination, StopReason::Deselected, at(4))
+            .unwrap();
+        store
+            .stop(&repository, &destination, StopReason::CannotHold, at(5))
+            .unwrap();
+        assert_eq!(
+            authority_row(&store),
+            (
+                "stopped".into(),
+                time(at(4)),
+                Some("cannot_hold".into()),
+                None
+            )
+        );
+
+        // Halted, naming its entry; a restart keeps it all (ST-A3).
+        store.halt(&repository, &destination, 41, at(6)).unwrap();
+        store.halt(&repository, &destination, 42, at(7)).unwrap();
+        drop(store);
+        let mut store = open(&dir);
+        assert_eq!(
+            authority_row(&store),
+            ("halted".into(), time(at(6)), None, Some(42))
+        );
+        assert_eq!(
+            store
+                .replica(&repository, &destination)
+                .unwrap()
+                .unwrap()
+                .authority,
+            Authority::Halted
+        );
+
+        // A state of its own clears the reason and the entry.
+        store
+            .set_authority(&repository, &destination, Authority::Replicating, at(8))
+            .unwrap();
+        assert_eq!(
+            authority_row(&store),
+            ("replicating".into(), time(at(8)), None, None)
+        );
+    }
+
+    #[test]
+    fn a_removed_destinations_replicas_are_stopped_and_a_missing_one_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let key = |key: &str| ReplicaKey {
+            key: key.into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: key.into(),
+            },
+        };
+        let (kept, removed) = (
+            destination(),
+            DestinationId {
+                sync: "main".into(),
+                destination: "gone".into(),
+            },
+        );
+        let other = issue("9");
+        let other = Origin {
+            kind: ObjectKind::Repository,
+            ..other
+        };
+        for (origin, id, copy) in [
+            (&repository(), &kept, "1"),
+            (&repository(), &removed, "2"),
+            (&other, &removed, "3"),
+        ] {
+            store
+                .record_replica(origin, id, "home", &key(copy), Visibility::Private, at(1))
+                .unwrap();
+        }
+        store
+            .set_authority(&other, &removed, Authority::Missing, at(2))
+            .unwrap();
+        assert_eq!(
+            store
+                .stop_removed(std::slice::from_ref(&kept), at(3))
+                .unwrap(),
+            1
+        );
+        let state = |origin: &Origin, id: &DestinationId| {
+            store.replica(origin, id).unwrap().unwrap().authority
+        };
+        assert_eq!(state(&repository(), &kept), Authority::Provisioning);
+        assert_eq!(state(&repository(), &removed), Authority::Stopped);
+        assert_eq!(state(&other, &removed), Authority::Missing);
+        // Stopped already: nothing more, and its `since` stays.
+        assert_eq!(store.stop_removed(&[kept], at(4)).unwrap(), 0);
     }
 
     #[test]

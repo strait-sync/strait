@@ -10,6 +10,7 @@ mod objects;
 mod pacing;
 mod repositories;
 mod schedule;
+mod selection;
 
 use std::path::Path;
 

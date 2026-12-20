@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A cycle of the syncs, in three phases: each sync's namespaces probed and its source
-//! swept, then each one's source backlog worked, then each one's destinations drained.
-//! Every sync's reads come before any write, so that one sync's writes never hold another
-//! sync's reads (ENG-7).
+//! A cycle of the syncs, in four phases: each sync's namespaces probed, its source swept and
+//! its selections evaluated, then each one's narrowings written, then each one's source
+//! backlog worked, then each one's destinations drained. Narrowing comes before everything
+//! else, and every sync's reads before any other write, so that one sync's writes never
+//! hold another sync's reads (ENG-7).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +18,7 @@ use super::backlog::{Listing, Pending, Reads, Until, Work, spent_since};
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
+use super::repositories::Standing;
 use super::{Connected, Destination, Run, outcome_error};
 use crate::schedule::{Costs, PassKind, Slot};
 use crate::store::{Authority, NamespaceOf, ObjectStore, RepositoryStore, ScheduleStore};
@@ -67,6 +69,21 @@ impl Run<'_> {
             match self.sweep(key, pending, &mut listed).await {
                 Ok(sweep) => sweeps.push(sweep),
                 Err(error) => self.failed(key, &error),
+            }
+            self.record_pacing()?;
+        }
+
+        // Narrowing comes first of all the work: within the cycle that detected it, before
+        // any read and any other write (ENG-7, ENG-61).
+        for sweep in &sweeps {
+            if self.stop.is_stopped() {
+                break;
+            }
+            let narrowed = self
+                .narrow(&sweep.destinations, &sweep.detection.repositories)
+                .await;
+            if let Err(error) = narrowed {
+                self.failed(&sweep.key, &error);
             }
             self.record_pacing()?;
         }
@@ -193,6 +210,7 @@ impl Run<'_> {
             destination.size_limit = declared.size;
             destination.title_limit = declared.title;
             destination.degraded = declared.degraded.clone();
+            destination.visibilities = declared.visibilities.clone();
             destinations.push(destination);
         }
 
@@ -263,11 +281,13 @@ impl Run<'_> {
         self.record_repositories(&detection.repositories)?;
         let swept_at = self.clock.now();
         self.store.record_sweep(key, swept_at)?;
+        // Each destination's rules, evaluated on every sweep (ENG-58).
+        let selected = self.select(key, &mut destinations, &detection.repositories, swept_at)?;
 
         // Queue what the sweep found and what fell due, then work the backlog: the
         // source's refs, the objects detection reported changed, for exactly the pairs it
         // reported (ENG-16), and the cadences' work.
-        self.queue(&source, scope, pending, &detection, swept_at)?;
+        self.queue(&source, scope, pending, &detection, &selected, swept_at)?;
         pending.detected(swept_at, detection.cursor.clone());
         let reads = Reads {
             issues: IssuesRead::new(
@@ -368,10 +388,14 @@ impl Run<'_> {
         // the state, and the next cycle's drain starts where this one stopped.
         let (mut labels, mut milestones, issues) = (reads.labels, reads.milestones, reads.issues);
         let refs_waiting = pending.refs_waiting();
+        // Only the repositories a destination selects are drained to it (ENG-58).
         let pairs: Vec<(&Destination, &Swept)> = destinations
             .iter()
             .flat_map(|destination| {
-                let repositories = detection.repositories.iter();
+                let repositories = detection.repositories.iter().filter(|swept| {
+                    destination.standings.get(&swept.repository.origin.key)
+                        == Some(&Standing::Selected)
+                });
                 repositories.map(move |swept| (destination, swept))
             })
             .collect();
@@ -446,6 +470,11 @@ impl Run<'_> {
                 .drain_comments(&source, destination, swept, &issues)
                 .await;
             done &= self.drained("comments", destination, swept, drained);
+            // A replica is widened last, once everything else landed (GIT-28).
+            if done {
+                let widened = self.widen(destination, swept).await;
+                done &= self.drained("visibility", destination, swept, widened);
+            }
             if done {
                 self.provisioned(destination, swept)?;
             }

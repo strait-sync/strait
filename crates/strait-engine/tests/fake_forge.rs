@@ -43,6 +43,8 @@ async fn an_organizations_repositories_and_refs_are_replicated_to_another_fake_f
             repositories: 1,
             provisioned: 1,
             refs_pushed: 4,
+            // Public on its source, held private by the default ceiling (ENG-60).
+            capped: 1,
             ..Report::default()
         }
     );

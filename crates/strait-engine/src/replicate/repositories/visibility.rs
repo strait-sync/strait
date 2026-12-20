@@ -1,0 +1,491 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A replica's visibility (ENG-60, ENG-61, GIT-28, GIT-30, FJ-18).
+//!
+//! A replica takes its source's visibility, mapped onto the destination and lowered to the
+//! destination's ceiling, in the order its probe reports. A narrowing is written first, in
+//! its own phase right after the sweeps and before any read or other write: an archived
+//! replica is unarchived, narrowed and archived again, and a narrowing that fails halts the
+//! repository. A repository the narrowing took out of the selection is then stopped. A
+//! widening is written last, once everything else landed. A widening the destination drops
+//! downgrades the instance's widening capability, once: its replicas stay private, which is
+//! fail-closed, and are reported capped.
+
+use strait_sdk::model::{Repository, Visibility};
+use strait_sdk::protocol::{
+    Action, Outcome, ReadCopy, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
+};
+
+use super::Standing;
+use super::copy_of;
+use crate::replicate::drift::Access;
+use crate::replicate::{Destination, Run, outcome_error, write_one};
+use crate::store::{Authority, Replica, RepositoryStore, SelectionStore, StopReason};
+use crate::sync_log::{Entry, Kind};
+use crate::{ConnectorOperation, Error};
+
+/// The capability an instance that keeps repositories private lacks: widening a replica,
+/// named as the field a written item drops (FJ-18).
+pub(crate) const WIDENING: &str = "repository.visibility";
+
+/// How open a visibility is: private, then internal, then public.
+fn rank(visibility: Visibility) -> u8 {
+    match visibility {
+        Visibility::Private => 0,
+        Visibility::Internal => 1,
+        Visibility::Public => 2,
+    }
+}
+
+/// A replica's visibility: the source's, mapped onto the destination (`public` to public,
+/// `internal` and `private` to private), lowered to the ceiling, then to the loosest value
+/// the destination's order holds; private when its probe reports none. And whether the
+/// ceiling or the order lowered it: a capped replica (ENG-60).
+pub(crate) fn target(
+    source: Visibility,
+    ceiling: Visibility,
+    order: &[Visibility],
+) -> (Visibility, bool) {
+    let mapped = match source {
+        Visibility::Public => Visibility::Public,
+        Visibility::Internal | Visibility::Private => Visibility::Private,
+    };
+    let limit = if rank(ceiling) < rank(mapped) {
+        ceiling
+    } else {
+        mapped
+    };
+    let target = order
+        .iter()
+        .copied()
+        .filter(|held| rank(*held) <= rank(limit))
+        .max_by_key(|held| rank(*held))
+        .unwrap_or(Visibility::Private);
+    (target, rank(target) < rank(mapped))
+}
+
+impl Destination {
+    /// The visibility of a replica of `repository` here, and whether it is capped.
+    pub(crate) fn target(&self, repository: &Repository) -> (Visibility, bool) {
+        target(repository.visibility, self.ceiling, &self.visibilities)
+    }
+}
+
+/// What a change of a replica's visibility came to.
+enum Change {
+    Done,
+    /// The destination kept the replica as it was: its visibility was dropped.
+    Dropped,
+    /// The replica was found at it already.
+    Unchanged,
+    /// The replica can't be read: it is `disconnected` or `missing` now.
+    Lost,
+    /// A failure the next cycle may not meet.
+    Transient(Outcome),
+    Refused(Outcome),
+}
+
+/// Whether a failure may pass by itself: the forge failing or limiting, never refusing.
+fn transient(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Unavailable | Outcome::RateLimited { .. })
+}
+
+impl Run<'_> {
+    /// The visibility to give a replica of `repository` now, and whether it is capped: its
+    /// target, private while the instance's widening capability is downgraded (FJ-18).
+    pub(super) fn final_visibility(
+        &self,
+        destination: &Destination,
+        repository: &Repository,
+    ) -> Result<(Visibility, bool), Error> {
+        let (target, capped) = destination.target(repository);
+        if target != Visibility::Private
+            && self
+                .store
+                .downgraded(&destination.connected.instance, WIDENING)?
+        {
+            return Ok((Visibility::Private, true));
+        }
+        Ok((target, capped))
+    }
+
+    /// A sync's narrowing phase (ENG-61, ENG-7): every replica looser than its target is
+    /// narrowed, a `stopped` one included, since fail-closed wins over leaving a replica as
+    /// is; then each replica whose repository left the selection is stopped. A narrowing
+    /// that fails for good halts the repository; one the forge failing kept from landing
+    /// is written next cycle, and its repository isn't stopped before it.
+    pub(crate) async fn narrow(
+        &mut self,
+        destinations: &[Destination],
+        repositories: &[Swept],
+    ) -> Result<(), Error> {
+        for destination in destinations {
+            for swept in repositories {
+                if self.stop.is_stopped() {
+                    return Ok(());
+                }
+                let origin = &swept.repository.origin;
+                let Some(replica) = self.store.replica(origin, &destination.id)? else {
+                    continue;
+                };
+                if !(replica.authority.writes() || replica.authority == Authority::Stopped) {
+                    continue;
+                }
+                let (target, _) = destination.target(&swept.repository);
+                let mut narrowed = false;
+                if rank(replica.visibility) > rank(target) {
+                    match self
+                        .change_visibility(destination, swept, &replica, target)
+                        .await?
+                    {
+                        Change::Done => {
+                            narrowed = true;
+                            self.report.narrowed += 1;
+                            tracing::warn!(
+                                repository = %origin.key,
+                                destination = %destination.id.destination,
+                                visibility = %target,
+                                "narrowed: the source's visibility narrowed"
+                            );
+                        }
+                        Change::Unchanged => {}
+                        Change::Lost => continue,
+                        Change::Transient(outcome) => {
+                            tracing::warn!(
+                                repository = %origin.key,
+                                destination = %destination.id.destination,
+                                "the narrowing is written next cycle: {outcome}"
+                            );
+                            self.report.failures += 1;
+                            continue;
+                        }
+                        Change::Refused(outcome) => {
+                            self.halt(destination, swept, &replica, &outcome)?;
+                            continue;
+                        }
+                        // A narrowing never asks for what a destination forces.
+                        Change::Dropped => {
+                            let outcome = Outcome::Refused {
+                                lacking: "a narrowing the destination kept".into(),
+                            };
+                            self.halt(destination, swept, &replica, &outcome)?;
+                            continue;
+                        }
+                    }
+                }
+                let left = destination.standings.get(&origin.key) == Some(&Standing::NotSelected);
+                if left && replica.authority.writes() {
+                    let reason = if narrowed {
+                        StopReason::CannotHold
+                    } else {
+                        StopReason::Deselected
+                    };
+                    self.store
+                        .stop(origin, &destination.id, reason, self.clock.now())?;
+                    self.report.stopped += 1;
+                    tracing::info!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        reason = reason.as_str(),
+                        "stopped: the repository left the selection, and its replica is kept"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Widens a replica to its final visibility, the last step of its provisioning, or once
+    /// its source widened (GIT-28). Whether it is at its final visibility now: a widening
+    /// the destination drops leaves it private, and downgrades the instance's widening
+    /// capability (FJ-18).
+    pub(crate) async fn widen(
+        &mut self,
+        destination: &Destination,
+        swept: &Swept,
+    ) -> Result<bool, Error> {
+        let origin = &swept.repository.origin;
+        let Some(replica) = self.store.replica(origin, &destination.id)? else {
+            return Ok(false);
+        };
+        let (target, _) = self.final_visibility(destination, &swept.repository)?;
+        if rank(target) <= rank(replica.visibility) {
+            return Ok(true);
+        }
+        match self
+            .change_visibility(destination, swept, &replica, target)
+            .await?
+        {
+            Change::Done => {
+                self.report.widened += 1;
+                tracing::info!(
+                    repository = %origin.key,
+                    destination = %destination.id.destination,
+                    visibility = %target,
+                    "widened to its final visibility"
+                );
+                Ok(true)
+            }
+            Change::Unchanged => Ok(true),
+            Change::Dropped => {
+                self.downgrade_widening(destination)?;
+                self.report.capped += 1;
+                Ok(true)
+            }
+            Change::Lost => Ok(false),
+            Change::Transient(outcome) => {
+                tracing::warn!(
+                    repository = %origin.key,
+                    destination = %destination.id.destination,
+                    "the widening is written next cycle: {outcome}"
+                );
+                self.report.failures += 1;
+                Ok(false)
+            }
+            Change::Refused(outcome) => Err(outcome_error(ConnectorOperation::Write, outcome)),
+        }
+    }
+
+    /// Records, once for the instance, that it keeps replicas private: its widening
+    /// capability is downgraded, and one `capability` entry says so (FJ-18, ADR 0014).
+    pub(super) fn downgrade_widening(&mut self, destination: &Destination) -> Result<(), Error> {
+        let scope = &destination.connected.instance;
+        let now = self.clock.now();
+        if !self.store.downgrade(scope, WIDENING, "dropped", now)? {
+            return Ok(());
+        }
+        if !self
+            .log
+            .has_scoped(Kind::Capability, scope, WIDENING)
+            .map_err(Error::Log)?
+        {
+            let entry = Entry {
+                scope: Some(scope.clone()),
+                field: Some(WIDENING.to_string()),
+                ..Entry::new(Kind::Capability, now)
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+        }
+        tracing::warn!(
+            instance = %scope,
+            "the destination keeps its repositories private: replicas stay private"
+        );
+        Ok(())
+    }
+
+    /// Gives a replica `target`, from what a read of it finds (ENG-29): an archived replica
+    /// is unarchived first and archived again after, whatever the change came to, since an
+    /// archived repository takes no visibility change on some forges (ENG-61, FJ-18).
+    async fn change_visibility(
+        &mut self,
+        destination: &Destination,
+        swept: &Swept,
+        replica: &Replica,
+        target: Visibility,
+    ) -> Result<Change, Error> {
+        let origin = &swept.repository.origin;
+        let read = destination
+            .connected
+            .connector
+            .read_copy(ReadCopy {
+                kind: origin.kind,
+                replica: replica.key.clone(),
+                copy: None,
+            })
+            .await;
+        let current = match self.settle(&destination.connected, read)? {
+            Ok(ReplicaObject::Repository(current)) => current,
+            Ok(_) => {
+                let detail = "a replica read answered another kind".to_string();
+                return Err(outcome_error(
+                    ConnectorOperation::Read,
+                    Outcome::ProtocolError { detail },
+                ));
+            }
+            Err(Outcome::NotFound | Outcome::NoAccess) => {
+                return self.lost_or_refused(destination, swept, replica).await;
+            }
+            Err(outcome) => return Ok(Change::Transient(outcome)),
+        };
+        let narrowing = rank(target) < rank(replica.visibility);
+        let there = if narrowing {
+            rank(current.visibility) <= rank(target)
+        } else {
+            rank(current.visibility) >= rank(target)
+        };
+        if there {
+            self.store
+                .set_visibility(origin, &destination.id, current.visibility)?;
+            return Ok(Change::Unchanged);
+        }
+        let archived = current.archived == Some(true);
+        if archived {
+            let unarchived = self
+                .update_replica(destination, replica, current.visibility, Some(false))
+                .await?;
+            if let Err(outcome) = unarchived {
+                return self
+                    .failed_change(destination, swept, replica, outcome)
+                    .await;
+            }
+        }
+        let changed = self
+            .update_replica(destination, replica, target, None)
+            .await?;
+        if archived {
+            let rearchived = self
+                .update_replica(destination, replica, target, Some(true))
+                .await?;
+            if let Err(outcome) = rearchived {
+                tracing::warn!(
+                    repository = %origin.key,
+                    destination = %destination.id.destination,
+                    "the replica wasn't archived again: {outcome}"
+                );
+                self.report.failures += 1;
+            }
+        }
+        match changed {
+            Ok(written) if written.dropped.iter().any(|field| field == "visibility") => {
+                Ok(Change::Dropped)
+            }
+            Ok(_) => {
+                self.store.set_visibility(origin, &destination.id, target)?;
+                Ok(Change::Done)
+            }
+            Err(outcome) => {
+                self.failed_change(destination, swept, replica, outcome)
+                    .await
+            }
+        }
+    }
+
+    /// One update of the replica: its visibility, or with `archived`, only that.
+    async fn update_replica(
+        &mut self,
+        destination: &Destination,
+        replica: &Replica,
+        visibility: Visibility,
+        archived: Option<bool>,
+    ) -> Result<Result<Written, Outcome>, Error> {
+        let mask = if archived.is_some() {
+            "archived"
+        } else {
+            "visibility"
+        };
+        let item = WriteItem {
+            action: Action::Update,
+            replica: Some(replica.key.clone()),
+            copy: None,
+            parent: None,
+            mask: vec![mask.to_string()],
+            object: ReplicaObject::Repository(ReplicaRepository {
+                namespace: None,
+                name: replica.key.path.name.clone(),
+                visibility,
+                archived,
+                object_format: None,
+                default_branch: None,
+            }),
+        };
+        let written = write_one(&destination.connected, item).await;
+        self.settle(&destination.connected, written)
+    }
+
+    /// What a failed update of the replica came to.
+    async fn failed_change(
+        &mut self,
+        destination: &Destination,
+        swept: &Swept,
+        replica: &Replica,
+        outcome: Outcome,
+    ) -> Result<Change, Error> {
+        match outcome {
+            outcome if transient(&outcome) => Ok(Change::Transient(outcome)),
+            Outcome::NotFound | Outcome::NoAccess => {
+                self.lost_or_refused(destination, swept, replica).await
+            }
+            outcome => Ok(Change::Refused(outcome)),
+        }
+    }
+
+    /// A replica that answered `not_found` or `no_access`: lost if an access check can't
+    /// read it either (ENG-32), and otherwise refusing the change.
+    async fn lost_or_refused(
+        &mut self,
+        destination: &Destination,
+        swept: &Swept,
+        replica: &Replica,
+    ) -> Result<Change, Error> {
+        let origin = &swept.repository.origin;
+        Ok(
+            match self.check_access(destination, origin, replica).await? {
+                Access::Readable => Change::Refused(Outcome::NoAccess),
+                Access::Lost => Change::Lost,
+                Access::Unknown => Change::Transient(Outcome::Unavailable),
+            },
+        )
+    }
+
+    /// Halts a repository whose narrowing failed: its replica is looser than its source.
+    /// The `halted` entry names the replica, and the state names the entry (ST-12).
+    fn halt(
+        &mut self,
+        destination: &Destination,
+        swept: &Swept,
+        replica: &Replica,
+        outcome: &Outcome,
+    ) -> Result<(), Error> {
+        let origin = &swept.repository.origin;
+        let now = self.clock.now();
+        let entry = Entry {
+            origin: Some(origin.clone()),
+            copy: Some(copy_of(destination, replica)),
+            field: Some("visibility".to_string()),
+            ..Entry::new(Kind::Halted, now)
+        };
+        let id = self.log.append(&entry).map_err(Error::Log)?;
+        self.store.halt(origin, &destination.id, id, now)?;
+        self.report.halted += 1;
+        tracing::error!(
+            repository = %origin.key,
+            destination = %destination.id.destination,
+            "halted: the replica couldn't be narrowed and is looser than its source; \
+             a person resolves it: {outcome}"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FORGEJO: [Visibility; 2] = [Visibility::Private, Visibility::Public];
+    const GITLAB: [Visibility; 3] = [
+        Visibility::Private,
+        Visibility::Internal,
+        Visibility::Public,
+    ];
+
+    #[test]
+    fn a_replica_takes_the_sources_visibility_mapped_and_lowered_to_the_ceiling() {
+        use Visibility::{Internal, Private, Public};
+        // Under a `public` ceiling, public stays public; internal is private everywhere,
+        // never GitLab's `internal`, which is any signed-in user (ADR 0009).
+        for order in [&FORGEJO[..], &GITLAB[..]] {
+            assert_eq!(target(Public, Public, order), (Public, false));
+            assert_eq!(target(Internal, Public, order), (Private, false));
+            assert_eq!(target(Private, Public, order), (Private, false));
+        }
+        // The default ceiling caps a public source.
+        assert_eq!(target(Public, Private, &FORGEJO), (Private, true));
+        assert_eq!(target(Private, Private, &FORGEJO), (Private, false));
+        // An `internal` ceiling: GitLab holds it; Forgejo lowers it to private.
+        assert_eq!(target(Public, Internal, &GITLAB), (Internal, true));
+        assert_eq!(target(Public, Internal, &FORGEJO), (Private, true));
+        // A destination whose probe reports no order takes private only.
+        assert_eq!(target(Public, Public, &[]), (Private, true));
+    }
+}

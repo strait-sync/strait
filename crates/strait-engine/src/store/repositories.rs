@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use strait_sdk::model::Origin;
+use strait_sdk::model::{Origin, Visibility};
 use strait_sdk::protocol::ReplicaKey;
 
 use super::{DestinationId, Refs, Result};
@@ -26,7 +26,23 @@ pub(crate) enum Authority {
     /// The replica was deleted on the destination. Never created again by itself: a person
     /// decides (ENG-32).
     Missing,
+    /// The repository left the destination's selection: its replica and its state are
+    /// kept as they are, and nothing is written to it but a narrowing, until it matches
+    /// again (ENG-59).
+    Stopped,
+    /// A narrowing failed: the replica is looser than its source, and only a person
+    /// resolves it (ENG-61).
+    Halted,
 }
+
+const AUTHORITIES: [Authority; 6] = [
+    Authority::Provisioning,
+    Authority::Replicating,
+    Authority::Disconnected,
+    Authority::Missing,
+    Authority::Stopped,
+    Authority::Halted,
+];
 
 impl Authority {
     pub(super) fn as_str(self) -> &'static str {
@@ -35,18 +51,13 @@ impl Authority {
             Authority::Replicating => "replicating",
             Authority::Disconnected => "disconnected",
             Authority::Missing => "missing",
+            Authority::Stopped => "stopped",
+            Authority::Halted => "halted",
         }
     }
 
     pub(super) fn parse(text: &str) -> Option<Self> {
-        [
-            Authority::Provisioning,
-            Authority::Replicating,
-            Authority::Disconnected,
-            Authority::Missing,
-        ]
-        .into_iter()
-        .find(|state| state.as_str() == text)
+        AUTHORITIES.into_iter().find(|state| state.as_str() == text)
     }
 
     /// Whether Strait writes to a replica in this state.
@@ -55,11 +66,35 @@ impl Authority {
     }
 }
 
+/// Why a replica is `stopped`, which the state records with it (ST-12, ENG-59, ENG-61).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    /// The repository left the selection: a rule, or an attribute a rule reads, changed.
+    Deselected,
+    /// It left because its source narrowed to a visibility the destination doesn't take:
+    /// the replica was narrowed, and a person decides whether to keep it (ENG-61).
+    CannotHold,
+    /// Its destination, or its whole sync, was removed from the configuration (ADR 0010).
+    Removed,
+}
+
+impl StopReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            StopReason::Deselected => "deselected",
+            StopReason::CannotHold => "cannot_hold",
+            StopReason::Removed => "removed",
+        }
+    }
+}
+
 /// A repository's replica on one destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Replica {
     pub(crate) key: ReplicaKey,
     pub(crate) authority: Authority,
+    /// The visibility Strait last gave the replica, or found it at (ENG-60).
+    pub(crate) visibility: Visibility,
 }
 
 /// The source's branches and tags as Strait last fetched them, when it first saw each tip,
@@ -100,6 +135,8 @@ pub(crate) trait RepositoryStore {
     ) -> Result<()>;
     /// The repositories a lookup finds, with their last-known source full names.
     fn repositories(&self, lookup: Lookup<'_>) -> Result<Vec<Repository>>;
+    /// When the source first reported a repository, `None` for one it never did.
+    fn detected_at(&self, repository: &Origin) -> Result<Option<Timestamp>>;
 
     /// The source refs of a repository, `None` if they were never fetched.
     fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>>;
@@ -114,21 +151,53 @@ pub(crate) trait RepositoryStore {
     fn mark_source_checked(&mut self, repository: &Origin, checked_at: Timestamp) -> Result<()>;
 
     fn replica(&self, repository: &Origin, destination: &DestinationId) -> Result<Option<Replica>>;
-    /// Records a replica just created, `provisioning`.
+    /// Records a replica just created, `provisioning`, at the visibility it was created at.
     fn record_replica(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         instance: &str,
         key: &ReplicaKey,
+        visibility: Visibility,
         since: Timestamp,
     ) -> Result<()>;
+    /// Moves a replica to `authority`, from `since` if that is a change: a state set again
+    /// keeps its `since` (ST-12). A reason it was stopped for, or the entry that halted it,
+    /// goes with the state it was recorded for.
     fn set_authority(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         authority: Authority,
         since: Timestamp,
+    ) -> Result<()>;
+    /// Stops a replica for `reason`, from `since` unless it is already stopped (ENG-59).
+    fn stop(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        reason: StopReason,
+        since: Timestamp,
+    ) -> Result<()>;
+    /// Stops, from `since`, every replica Strait still acts on whose destination isn't one
+    /// of `configured`: its destination or its sync was removed from the configuration
+    /// (ENG-59). A `missing` or `halted` one keeps its state, which a person resolves.
+    /// Returns how many were stopped.
+    fn stop_removed(&mut self, configured: &[DestinationId], since: Timestamp) -> Result<usize>;
+    /// Halts a replica, naming the sync-log entry that caused it (ST-12).
+    fn halt(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        entry: i64,
+        since: Timestamp,
+    ) -> Result<()>;
+    /// Records the visibility a replica was given, or found at.
+    fn set_visibility(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        visibility: Visibility,
     ) -> Result<()>;
 
     /// The value of each ref Strait last pushed to a replica, which its lease names.

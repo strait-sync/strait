@@ -6,6 +6,8 @@
 
 pub(crate) mod kept_tips;
 mod refs;
+mod selection;
+mod visibility;
 
 use jiff::Timestamp;
 use strait_sdk::model::Visibility;
@@ -21,6 +23,7 @@ use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
 pub(crate) use refs::tracked;
+pub(crate) use selection::{Selected, Standing};
 
 impl Run<'_> {
     /// Records each repository the sweep reported.
@@ -150,14 +153,22 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Creates the replica, private and empty, in the source's object format (FJ-14). With
-    /// the default `private` ceiling, private is also its final visibility (ENG-60).
+    /// Creates the replica, empty, in the source's object format (FJ-14): private, to be
+    /// widened last (GIT-28), or with `create_private` off, at its final visibility
+    /// (GIT-30). A visibility the destination drops is recorded as it kept it, and
+    /// downgrades the instance's widening capability (FJ-18). An included fork is created
+    /// a plain repository, its `fork_of` degraded (ENG-58).
     async fn create(
         &mut self,
         destination: &Destination,
         swept: &Swept,
     ) -> Result<Option<Replica>, Error> {
         let repository = &swept.repository;
+        let visibility = if destination.create_private {
+            Visibility::Private
+        } else {
+            self.final_visibility(destination, repository)?.0
+        };
         let item = WriteItem {
             action: Action::Create,
             replica: None,
@@ -167,7 +178,7 @@ impl Run<'_> {
             object: ReplicaObject::Repository(ReplicaRepository {
                 namespace: Some(destination.namespace.clone()),
                 name: repository.name.clone(),
-                visibility: Visibility::Private,
+                visibility,
                 archived: None,
                 object_format: Some(repository.object_format),
                 default_branch: repository.default_branch.clone(),
@@ -187,13 +198,24 @@ impl Run<'_> {
             }
             Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
         };
+        let dropped = written.dropped.iter().any(|field| field == "visibility");
+        let created = if dropped {
+            Visibility::Private
+        } else {
+            visibility
+        };
         self.store.record_replica(
             &repository.origin,
             &destination.id,
             &destination.connected.instance,
             &written.key,
+            created,
             self.clock.now(),
         )?;
+        if dropped {
+            self.downgrade_widening(destination)?;
+            self.report.capped += 1;
+        }
         self.report.provisioned += 1;
         tracing::info!(
             repository = %repository.origin.key,
@@ -201,10 +223,17 @@ impl Run<'_> {
             destination = %destination.id.destination,
             "replica created"
         );
-        Ok(Some(Replica {
+        let replica = Replica {
             key: written.key,
             authority: Authority::Provisioning,
-        }))
+            visibility: created,
+        };
+        // Once, as it is created: no forge takes a fork relation through its API.
+        if repository.fork_of.is_some() {
+            let copy = copy_of(destination, &replica);
+            self.log_degraded(&repository.origin, destination, copy, &["fork_of".into()])?;
+        }
+        Ok(Some(replica))
     }
 
     /// Replica settings, computed from policy (ENG-67): every feature off, and the source's

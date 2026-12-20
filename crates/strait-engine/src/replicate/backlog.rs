@@ -19,6 +19,7 @@ use super::connect::GIT_BUCKET;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
+use super::repositories::Selected;
 use super::{Connected, Run};
 use crate::Error;
 use crate::schedule::cadence::{self, LS_REMOTE_INTERVAL};
@@ -226,13 +227,17 @@ impl Run<'_> {
     /// them, they were never read or the cache is gone, as source changes, and where their
     /// daily `ls-remote` fell due, as bounded work; the reads detection reported (ENG-16),
     /// folded into the same objects' reads still waiting (ENG-9); and the cadences that
-    /// fell due (ENG-10). Work for a repository the sweep no longer reports is dropped.
+    /// fell due (ENG-10). Only the repositories a destination of the sync selects are read
+    /// (ENG-58): one it didn't read for a while has its refs and every kind of its objects
+    /// read again, catching up on what the source did meanwhile. Work for a repository the
+    /// sweep no longer reports, or that no destination selects, is dropped.
     pub(super) fn queue(
         &mut self,
         source: &Connected,
         scope: &str,
         pending: &mut Pending,
         detection: &Detection,
+        selected: &Selected,
         now: Timestamp,
     ) -> Result<(), Error> {
         let swept: BTreeSet<&str> = detection
@@ -243,7 +248,10 @@ impl Run<'_> {
         let gone: Vec<Work> = pending
             .backlog
             .keys()
-            .filter(|work| work.repository().is_some_and(|key| !swept.contains(key)))
+            .filter(|work| {
+                work.repository()
+                    .is_some_and(|key| !swept.contains(key) || !selected.read.contains(key))
+            })
             .cloned()
             .collect();
         for work in gone {
@@ -252,7 +260,18 @@ impl Run<'_> {
         }
         for swept in &detection.repositories {
             let origin = &swept.repository.origin;
+            if !selected.read.contains(&origin.key) {
+                continue;
+            }
             let work = Work::Refs(origin.key.clone());
+            if selected.catch_up.contains(&origin.key) {
+                pending.backlog.push(work, Class::SourceChange, now, None);
+                for kind in [ObjectKind::Issue, ObjectKind::Label, ObjectKind::Milestone] {
+                    let work = Work::Read(origin.key.clone(), kind);
+                    pending.backlog.push(work, Class::SourceChange, now, None);
+                }
+                continue;
+            }
             match self.store.source_refs(origin)? {
                 Some(recorded) if !swept.refs_moved && self.cached(origin) => {
                     let due = recorded.checked_at + LS_REMOTE_INTERVAL;
@@ -274,6 +293,10 @@ impl Run<'_> {
                 );
                 continue;
             }
+            // Read when a destination selects the repository again, by its catch-up.
+            if !selected.read.contains(&changed.repository) {
+                continue;
+            }
             if matches!(
                 changed.kind,
                 ObjectKind::Issue | ObjectKind::Label | ObjectKind::Milestone
@@ -287,7 +310,12 @@ impl Run<'_> {
             (Slot::ActorCheck, String::new()),
         ];
         let reconciled = Slot::Reconciliation(ObjectKind::Issue);
-        slots.extend(swept.iter().map(|key| (reconciled, key.to_string())));
+        slots.extend(
+            swept
+                .iter()
+                .filter(|key| selected.read.contains(**key))
+                .map(|key| (reconciled, key.to_string())),
+        );
         for (slot, slot_scope) in slots {
             let interval = slot.interval(self.config);
             let name = slot.name();
