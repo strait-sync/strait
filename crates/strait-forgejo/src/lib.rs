@@ -15,6 +15,7 @@ mod milestones;
 mod outcome;
 mod probe;
 mod read;
+mod repositories;
 mod write;
 
 use async_trait::async_trait;

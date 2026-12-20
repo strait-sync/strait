@@ -360,7 +360,7 @@ fn with_features_left_on_only_the_website_is_written() {
     let endpoints = crate::endpoints::Endpoints::for_instance(
         &url::Url::parse("https://forgejo.example").unwrap(),
     );
-    let request = crate::write::settings_request(
+    let request = crate::repositories::settings_request(
         &endpoints,
         &RepositoryPath {
             owner: "replicas".into(),
