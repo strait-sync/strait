@@ -8,9 +8,9 @@ use url::Url;
 
 use crate::model::Snapshot;
 use crate::protocol::{
-    Compose, Composed, Cursor, CursorNow, Detection, Estimate, GitRemote, Known, List, Listed,
-    Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe, Read, ReadCopy,
-    ReplicaObject, RepositoryPath, Side, WriteItem, Written,
+    Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote,
+    Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
+    Read, ReadCopy, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -98,6 +98,16 @@ pub trait Connector: Send + Sync {
     /// replayed batch converges on the same end state.
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         batch.iter().map(|_| Err(not_in_role("write"))).collect()
+    }
+
+    /// Destination: a replica path for a source repository's name, by a deterministic rule:
+    /// the name itself when the forge takes it, and otherwise a derived one that takes none
+    /// of `avoid`'s names, `path_taken` when the rule can't avoid them, `validation` when no
+    /// path can be hosted (ADR 0009, FJ-16). The engine calls it at provisioning and on a
+    /// source rename only.
+    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("derive_path"))
     }
 
     /// The Git remote of a repository on this forge (GIT-3).

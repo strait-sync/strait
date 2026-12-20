@@ -1,0 +1,10 @@
+{
+  "type": "RepositoryEvent",
+  "about": "a repository whose visibility changed since the cursor",
+  "value": {
+    "repository": "123456",
+    "kind": "visibility_changed"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

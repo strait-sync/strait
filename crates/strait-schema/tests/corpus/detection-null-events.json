@@ -1,0 +1,11 @@
+{
+  "type": "Detection",
+  "about": "null for the events, which reads as none",
+  "value": {
+    "events": null,
+    "namespace_id": 7,
+    "cursor": "opaque"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

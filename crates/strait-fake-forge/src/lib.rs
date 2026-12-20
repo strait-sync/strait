@@ -485,6 +485,7 @@ impl Connector for FakeForge {
             namespace_id: listed.namespace.id,
             repositories,
             changed,
+            events: Vec::new(),
             cursor: next.encode(),
         })
     }
@@ -560,6 +561,8 @@ impl Connector for FakeForge {
                     archived: Some(stored.archived),
                     object_format: Some(stored.object_format),
                     default_branch: stored.default_branch,
+                    description: None,
+                    topics: Vec::new(),
                 }))
             }
             (ObjectKind::Issue, Some(copy)) => self

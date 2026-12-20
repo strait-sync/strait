@@ -1,0 +1,13 @@
+{
+  "type": "ReplicaRepository",
+  "about": "an update of a replica's name, description, topics and default branch, as its mask names them",
+  "value": {
+    "name": "gadgets",
+    "visibility": "private",
+    "description": "Gadgets, synced.",
+    "topics": ["rust", "sync"],
+    "default_branch": "trunk"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,9 @@
+{
+  "type": "DerivePath",
+  "about": "a derivation needs the source's name",
+  "value": {
+    "avoid": ["widgets"]
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

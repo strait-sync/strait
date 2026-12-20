@@ -547,6 +547,8 @@ impl Run<'_> {
                 archived,
                 object_format: None,
                 default_branch: None,
+                description: None,
+                topics: Vec::new(),
             }),
         };
         let written = write_one(&destination.connected, item).await;

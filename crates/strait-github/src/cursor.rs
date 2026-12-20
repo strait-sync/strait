@@ -208,6 +208,7 @@ impl GitHubCursor {
             namespace_id: swept.namespace_id,
             repositories,
             changed,
+            events: Vec::new(),
             cursor: next.encode(),
         }
     }

@@ -1,0 +1,10 @@
+{
+  "type": "DerivePath",
+  "about": "null for the names to avoid, which reads as none",
+  "value": {
+    "name": "widgets",
+    "avoid": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

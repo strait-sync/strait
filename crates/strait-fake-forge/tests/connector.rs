@@ -287,6 +287,8 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
             archived: None,
             object_format: Some(format),
             default_branch: Some("main".into()),
+            description: None,
+            topics: Vec::new(),
         }),
         mask: Vec::new(),
     }
@@ -383,6 +385,8 @@ fn update(
             archived,
             object_format: None,
             default_branch: None,
+            description: None,
+            topics: Vec::new(),
         }),
         mask: mask.iter().map(|field| field.to_string()).collect(),
     }
@@ -1359,6 +1363,8 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             archived: Some(false),
             object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
+            description: None,
+            topics: Vec::new(),
         }))
     );
 

@@ -30,6 +30,8 @@ fn update(visibility: Visibility, archived: Option<bool>, mask: &[&str]) -> Writ
             archived,
             object_format: None,
             default_branch: None,
+            description: None,
+            topics: Vec::new(),
         }),
         mask: mask.iter().map(|field| field.to_string()).collect(),
     }

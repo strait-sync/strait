@@ -185,6 +185,8 @@ impl Run<'_> {
                 archived: None,
                 object_format: Some(repository.object_format),
                 default_branch: repository.default_branch.clone(),
+                description: None,
+                topics: Vec::new(),
             }),
         };
         let written = write_one(&destination.connected, item).await;

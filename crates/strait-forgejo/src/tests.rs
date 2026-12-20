@@ -111,6 +111,8 @@ fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
             archived: None,
             object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
+            description: None,
+            topics: Vec::new(),
         }),
         mask: Vec::new(),
     }
