@@ -232,6 +232,9 @@ async fn run(cli: Cli) -> Result<(), Error> {
                 kept.destination,
                 kept.state
             );
+            if let Some(visibility) = kept.source_visibility {
+                println!("Its source was last {visibility}: restore that by hand if you wish.");
+            }
             Ok(())
         }
         Command::Replica {
@@ -420,6 +423,9 @@ async fn replica_delete(
          and what Strait knew about it. It can't be undone.",
         plan.issues
     );
+    if let Some(visibility) = plan.source_visibility {
+        println!("Its source was last {visibility}.");
+    }
     if !yes && !confirm("Delete it?")? {
         return Err(Error::NotConfirmed);
     }

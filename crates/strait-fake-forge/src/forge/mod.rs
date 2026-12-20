@@ -117,7 +117,7 @@ struct ForgeState {
     /// Repositories deleted, by id, with where each was: a restore brings one back with
     /// its id, its issues and its bare repository, as GitHub restores one within 90 days.
     deleted: BTreeMap<u64, api::Repository>,
-    /// The old paths of repositories transferred to another owner, and the id each answers
+    /// The old paths of repositories transferred to another namespace, and the id each answers
     /// a redirect to, until a repository takes the path.
     redirects: BTreeMap<(String, String), u64>,
     /// Each repository's issues, by repository id and number.

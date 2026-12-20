@@ -16,7 +16,7 @@ pub(crate) enum OrphanReason {
     /// The source answers the repository isn't there, while its namespace reads: deleted,
     /// or out of the credential's reach, which GitHub can't tell apart (GH-23).
     Deleted,
-    /// The repository is under another owner now.
+    /// The repository is in another namespace now.
     Transferred,
 }
 

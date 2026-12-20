@@ -175,7 +175,7 @@ impl Forge {
             "no repository {owner}/{name}"
         );
         std::fs::create_dir_all(self.shared.root.join(new_owner))
-            .expect("the new owner's directory is made");
+            .expect("the new namespace's directory is made");
         std::fs::rename(self.path(owner, name), self.path(new_owner, name))
             .expect("the bare repository moves");
         let mut repository = state.repositories.remove(&old_key).expect("checked above");

@@ -4,8 +4,8 @@
 //! Orphaned replicas (ENG-63, ENG-64, GH-23).
 //!
 //! A replica Strait acts on whose repository the sweep no longer reports is confirmed gone
-//! by a read of the repository, by its id and the path the state last knew: answered under
-//! another owner, it was transferred out; `not_found`, it was deleted. Either makes the
+//! by a read of the repository, by its id and the path the state last knew: answered in
+//! another namespace, it was transferred out; `not_found`, it was deleted. Either makes the
 //! replica `orphaned` within the cycle that swept: it is kept as it is, and nothing more is
 //! written to it but signposting, which names a transfer's new location. With
 //! `archive_orphaned` it is archived as it enters, by the narrowing phase's archive
@@ -105,7 +105,7 @@ impl Run<'_> {
     }
 
     /// Whether a repository the sweep no longer reports is gone, read by its id and the
-    /// path the state last knew (GH-23): under another owner, transferred out; `not_found`,
+    /// path the state last knew (GH-23): in another namespace, transferred out; `not_found`,
     /// deleted. One still in the namespace, a rename the sweep raced, and one that can't
     /// be told, are not.
     async fn confirm_gone(
@@ -275,22 +275,19 @@ impl Run<'_> {
                 .set_signposted(origin, &destination.id, location)?;
             return Ok(());
         };
-        if replica.archived {
-            self.store.set_rearchive(origin, &destination.id, true)?;
-            let unarchived = self
-                .update_replica(destination, replica, replica.visibility, Some(false))
-                .await?;
-            if let Err(outcome) = unarchived {
-                tracing::warn!(
-                    repository = %origin.key,
-                    destination = %destination.id.destination,
-                    "the orphaned replica wasn't unarchived for its signposting, which the next \
-                     cycle tries: {outcome}"
-                );
-                self.report.failures += 1;
-                return Ok(());
-            }
-            self.store.set_archived(origin, &destination.id, false)?;
+        if replica.archived
+            && let Err(outcome) = self
+                .unarchive_first(destination, origin, replica, replica.visibility)
+                .await?
+        {
+            tracing::warn!(
+                repository = %origin.key,
+                destination = %destination.id.destination,
+                "the orphaned replica wasn't unarchived for its signposting, which the next \
+                 cycle tries: {outcome}"
+            );
+            self.report.failures += 1;
+            return Ok(());
         }
         let item = WriteItem {
             action: Action::Update,
@@ -363,16 +360,13 @@ impl Run<'_> {
         }
         let archived = current.archived == Some(true);
         self.store.set_archived(origin, &destination.id, archived)?;
-        if archived {
-            self.store.set_rearchive(origin, &destination.id, true)?;
-            let unarchived = self
-                .update_replica(destination, replica, current.visibility, Some(false))
-                .await?;
-            if let Err(outcome) = unarchived {
-                failed(self, &outcome);
-                return Ok(());
-            }
-            self.store.set_archived(origin, &destination.id, false)?;
+        if archived
+            && let Err(outcome) = self
+                .unarchive_first(destination, origin, replica, current.visibility)
+                .await?
+        {
+            failed(self, &outcome);
+            return Ok(());
         }
         let changed = self
             .update_replica(destination, replica, Visibility::Private, None)
@@ -426,7 +420,7 @@ impl Run<'_> {
     /// Deletes a replica on its destination, by its key, and forgets its state: one the
     /// destination says is gone already is forgotten all the same; one it refuses keeps
     /// both, and the refusal is the error (FJ-6). Once no destination holds a replica of
-    /// the repository, its cache goes too (CLI-22).
+    /// the repository, its cache goes too: a delete forgets its state (ADR 0010).
     pub(crate) async fn delete_replica(
         &mut self,
         destination: &Destination,

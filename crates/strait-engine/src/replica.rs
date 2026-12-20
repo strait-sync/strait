@@ -10,10 +10,13 @@
 //! deletion runs in two steps, so that the command prints exactly what it will delete
 //! before it deletes anything (CLI-21): [`plan_delete`] lists, and [`delete`] deletes the
 //! replica on its destination and forgets its state. A decision on a replica that waits
-//! for none, a replicating one among them, is refused, saying why.
+//! for none, a replicating one or one a person kept already among them, is refused, saying
+//! why (CLI-22).
 //!
 //! A destination is named by its key in the configuration, or `<sync>.<key>` where two
 //! syncs share one (CLI-23).
+
+use strait_sdk::model::Visibility;
 
 use crate::address::{self, Repository};
 use crate::config::Config;
@@ -32,6 +35,9 @@ pub struct Decided {
     pub replica: String,
     /// Its authority state before the decision: `orphaned` or `stopped`.
     pub state: String,
+    /// The visibility an orphaned replica's source last had, to restore it by hand
+    /// (ENG-63).
+    pub source_visibility: Option<Visibility>,
 }
 
 /// What `replica delete` deletes: one replica, everything it holds, and its state.
@@ -48,13 +54,8 @@ pub struct Deletion {
     pub state: String,
     /// The issue copies Strait wrote in it, which go with it, their comments too.
     pub issues: u64,
-}
-
-/// Which decision is asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Decision {
-    Keep,
-    Delete,
+    /// The visibility an orphaned replica's source last had (ENG-63).
+    pub source_visibility: Option<Visibility>,
 }
 
 /// Keeps the replica of the repository `address` names on `destination` as it is: an
@@ -68,8 +69,8 @@ pub async fn keep(
     destination: &str,
 ) -> Result<Decided, Error> {
     let mut run = Run::open(config, data, registry, pacing).await?;
-    let (repository, id, replica, state) =
-        decision(&run, config, address, destination, Decision::Keep)?;
+    let (repository, id, replica, state) = named(&run, config, address, destination)?;
+    let source_visibility = source_visibility(&run, &repository, &id)?;
     let now = run.clock.now();
     run.store
         .stop(&repository.origin, &id, StopReason::Kept, now)?;
@@ -84,6 +85,7 @@ pub async fn keep(
         destination: id.destination,
         replica: path(&replica),
         state,
+        source_visibility,
     })
 }
 
@@ -98,8 +100,8 @@ pub async fn plan_delete(
     destination: &str,
 ) -> Result<Deletion, Error> {
     let run = Run::open(config, data, registry, pacing).await?;
-    let (repository, id, replica, state) =
-        decision(&run, config, address, destination, Decision::Delete)?;
+    let (repository, id, replica, state) = named(&run, config, address, destination)?;
+    let source_visibility = source_visibility(&run, &repository, &id)?;
     let configured = run.destination(&id.sync, &id.destination)?;
     let url = run.replica_url(&configured, &replica)?;
     let issues = run.store.issue_copies(&repository.origin, &id)?;
@@ -112,6 +114,7 @@ pub async fn plan_delete(
         url,
         state,
         issues,
+        source_visibility,
     })
 }
 
@@ -130,7 +133,7 @@ pub async fn delete(
         sync: plan.sync.clone(),
         destination: plan.destination.clone(),
     };
-    let (replica, _) = decided(&run, &plan.repository, &id, Decision::Delete)?;
+    let (replica, _) = waiting(&run, &plan.repository, &id)?;
     if replica.key.key != plan.key {
         return Err(Error::Usage(format!(
             "the replica of {} on {} changed since it was listed: nothing was deleted",
@@ -142,29 +145,27 @@ pub async fn delete(
         .await
 }
 
-/// The repository, destination and replica a decision names, refused unless the replica
-/// waits for that decision.
-fn decision(
+/// The repository, destination and replica a command names, refused unless the replica
+/// waits for a decision.
+fn named(
     run: &Run<'_>,
     config: &Config,
     address: &str,
     destination: &str,
-    decision: Decision,
 ) -> Result<(Repository, DestinationId, Replica, String), Error> {
     let id = destination_id(config, destination)?;
     let repository = address::resolve(&run.store, address)?;
-    let (replica, state) = decided(run, &repository, &id, decision)?;
+    let (replica, state) = waiting(run, &repository, &id)?;
     Ok((repository, id, replica, state))
 }
 
 /// The replica of `repository` on `id`, and its state as the command shows it, refused
-/// unless it waits for `decision`: an orphaned replica, or one stopped because its
-/// destination can't hold it. A replica a person kept may still be deleted.
-fn decided(
+/// unless it waits for a decision: an orphaned replica, or one stopped because its
+/// destination can't hold it. Once a person kept it, none waits any more (CLI-22).
+fn waiting(
     run: &Run<'_>,
     repository: &Repository,
     id: &DestinationId,
-    decision: Decision,
 ) -> Result<(Replica, String), Error> {
     let named = format!("{} (id:{})", repository.name, repository.origin.key);
     let Some(replica) = run.store.replica(&repository.origin, id)? else {
@@ -184,9 +185,6 @@ fn decided(
         Authority::Orphaned => Ok((replica, "orphaned".to_string())),
         Authority::Stopped => match run.store.stop_reason(&repository.origin, id)? {
             Some(StopReason::CannotHold) => Ok((replica, "stopped (cannot_hold)".to_string())),
-            Some(StopReason::Kept) if decision == Decision::Delete => {
-                Ok((replica, "stopped (kept)".to_string()))
-            }
             Some(StopReason::Kept) => Err(Error::Usage(format!(
                 "{named} is kept on {} already: nothing waits for a decision",
                 id.destination
@@ -196,6 +194,18 @@ fn decided(
         },
         authority => Err(refused(authority.as_str())),
     }
+}
+
+/// The visibility an orphaned replica's source last had; none for any other replica.
+fn source_visibility(
+    run: &Run<'_>,
+    repository: &Repository,
+    id: &DestinationId,
+) -> Result<Option<Visibility>, Error> {
+    Ok(run
+        .store
+        .orphan_of(&repository.origin, id)?
+        .and_then(|orphan| orphan.source_visibility))
 }
 
 /// The destination a command names: its key, or `<sync>.<key>` where two syncs share one.

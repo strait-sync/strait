@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A vanished repository's read (GH-23), against recorded responses: a `301` to
-//! `/repositories/<id>` under another owner, and `404`s with the repository readable by
-//! its id, and with it unreadable, the owner readable or not; part of GH-A7.
+//! `/repositories/<id>` in another namespace, and `404`s with the repository readable by
+//! its id, and with it unreadable, its namespace readable or not; part of GH-A7.
 
 use strait_sdk::model::{Origin, Snapshot};
 use strait_sdk::protocol::Read;
@@ -78,7 +78,7 @@ async fn read_with(
 }
 
 #[tokio::test]
-async fn a_redirect_to_the_repositorys_id_under_another_owner_is_a_transfer() {
+async fn a_redirect_to_the_repositorys_id_in_another_namespace_is_a_transfer() {
     let (read, asked) = read_with([moved(), ok(ELSEWHERE)]).await;
     let Ok(Snapshot::Repository(repository)) = read else {
         panic!("{read:?}");
@@ -132,7 +132,7 @@ async fn another_repository_at_the_old_path_is_looked_past_by_id() {
 }
 
 #[tokio::test]
-async fn a_404_with_the_owner_readable_is_a_deletion() {
+async fn a_404_with_the_namespace_readable_is_a_deletion() {
     let (read, asked) = read_with([missing(), missing(), ok(ACME)]).await;
     assert_eq!(read, Err(Outcome::NotFound));
     assert_eq!(
@@ -146,7 +146,7 @@ async fn a_404_with_the_owner_readable_is_a_deletion() {
 }
 
 #[tokio::test]
-async fn a_404_with_the_owner_unreadable_is_lost_access() {
+async fn a_404_with_the_namespace_unreadable_is_lost_access() {
     let (read, _) = read_with([missing(), missing(), missing()]).await;
     assert_eq!(read, Err(Outcome::NoAccess));
     let (read, _) = read_with([

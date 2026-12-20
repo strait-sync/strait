@@ -90,15 +90,18 @@ impl Run<'_> {
                         );
                     }
                     Standing::Selected => {
-                        selected.read.insert(origin.key.clone());
-                        // The same id back within its window recovers an orphaned replica
-                        // (ENG-63, ENG-64).
-                        if replica
+                        // The same id back within its window recovers an orphaned replica;
+                        // past it, the replica waits for a person, and nothing is read for
+                        // it (ENG-63, ENG-64).
+                        let waits = replica
                             .as_ref()
                             .is_some_and(|replica| replica.authority == Authority::Orphaned)
-                        {
-                            self.recover(destination, origin, now)?;
+                            && !self.recover(destination, origin, now)?;
+                        if waits {
+                            destination.standings.insert(origin.key.clone(), standing);
+                            continue;
                         }
+                        selected.read.insert(origin.key.clone());
                         // A resumed replica is provisioned again, from what it holds: its
                         // marker stays, its settings are written again, which corrects their
                         // drift, and a provisioning it stopped in the middle of finishes

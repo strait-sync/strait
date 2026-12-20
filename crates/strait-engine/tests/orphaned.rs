@@ -259,12 +259,19 @@ async fn after_90_days_an_orphaned_replica_is_narrowed_and_waits_for_a_person() 
         ("orphaned", Some("public"))
     );
 
-    // Past the window, a restore waits for the person too.
+    // Past the window, a restore waits for the person too, and nothing is read for it.
     world.source.restore("acme", "widgets");
+    let asked = world.source.requests().len();
     let report = next_cycle(&world).await;
     assert_eq!((report.recovered, report.narrowed), (0, 0), "{report:?}");
     assert_eq!(held(&world, &origin).state, "orphaned");
     assert_eq!(visibility(), Visibility::Private);
+    let read: Vec<String> = world.source.requests()[asked..]
+        .iter()
+        .map(|request| request.path.clone())
+        .filter(|path| path.contains("/acme/widgets/"))
+        .collect();
+    assert!(read.is_empty(), "{read:?}");
 }
 
 /// ENG-A16 (part): a narrowing the destination refuses is reported, and tried again.
@@ -323,6 +330,8 @@ async fn replica_keep_moves_an_orphaned_replica_to_stopped() {
 
     let kept = world.keep("acme/widgets", "home").await.unwrap();
     assert_eq!(kept.replica, "replicas/widgets");
+    assert_eq!(kept.state, "orphaned");
+    assert_eq!(kept.source_visibility, Some(Visibility::Public));
     let state = held(&world, &origin);
     assert_eq!(
         (state.state.as_str(), state.reason.as_deref()),
@@ -339,11 +348,16 @@ async fn replica_keep_moves_an_orphaned_replica_to_stopped() {
             .visibility,
         Visibility::Private
     );
-    // Kept already: nobody waits for that decision any more.
-    assert!(matches!(
-        world.keep("acme/widgets", "home").await,
-        Err(Error::Usage(_))
-    ));
+    // Kept already: nobody waits for a decision any more, a deletion included.
+    for refused in [
+        world.keep("acme/widgets", "home").await.map(|_| ()),
+        world.plan_delete("acme/widgets", "home").await.map(|_| ()),
+    ] {
+        match refused {
+            Err(Error::Usage(why)) => assert!(why.contains("kept"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// CLI-A9 (part): `replica delete` lists what it would delete and deletes nothing by
@@ -363,6 +377,7 @@ async fn replica_delete_lists_the_replica_then_deletes_it_and_forgets_it() {
     assert!(plan.url.ends_with("/replicas/widgets"), "{}", plan.url);
     assert_eq!(plan.state, "orphaned");
     assert_eq!(plan.issues, 1);
+    assert_eq!(plan.source_visibility, Some(Visibility::Public)); // the source's, not the replica's
     assert!(world.destination.get("replicas", "widgets").is_some());
 
     world.delete(&plan).await.unwrap();

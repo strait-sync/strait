@@ -73,7 +73,7 @@ With [`auto_join`](configuration.md#destinations) off, a repository that appears
 
 ## When the source repository goes
 
-A repository deleted on GitHub, or transferred to another owner, no longer shows in the source's sweep. Strait then reads it where it was: a transferred repository answers at its new owner, through GitHub's redirect, and a deleted one answers "not found" while the organization or account still reads. Either makes its replicas **orphaned** on that cycle, and the end of the run counts them as `orphaned`. When Strait can read neither the repository nor its owner, it leaves the replicas as they are and checks again on the next cycle. GitHub answers alike for a repository it deleted and one your credential can no longer see, so a private repository your credential lost access to reads as deleted.
+A repository deleted on GitHub, or transferred to another organization or account, no longer shows in the source's sweep. Strait then reads it where it was: a transferred repository answers at its new place, through GitHub's redirect, and a deleted one answers "not found" while the organization or account still reads. Either makes its replicas **orphaned** on that cycle, and the end of the run counts them as `orphaned`. When Strait can read neither the repository nor its organization or account, it leaves the replicas as they are and checks again on the next cycle. GitHub answers alike for a repository it deleted and one your credential can no longer see, so a private repository your credential lost access to reads as deleted.
 
 An orphaned replica is kept as it is: Strait writes nothing more to it, except
 
@@ -84,9 +84,9 @@ An orphaned replica is kept as it is: Strait writes nothing more to it, except
 
 A new repository created under the old name has another id: it is a new repository, provisioned like any other, and the old replica stays orphaned. Until you decide on the old one, the new one would take its path on Forgejo, so it isn't provisioned; and both answer to the name, so a command that names it lists both, and `id:<n>` names each.
 
-**After 90 days**, Strait makes the orphaned replica private and records the visibility its source last had, so you can restore it by hand. The end of the run counts it as `narrowed`; when Forgejo refuses, the run counts a failure, and Strait tries again on each cycle. A repository that comes back after 90 days no longer recovers its replica. The replica waits for you to decide, with one of two commands ([Running Strait](running.md#deciding-on-a-replica)):
+**After 90 days**, Strait makes the orphaned replica private and records the visibility its source last had, which `strait replica keep` and `strait replica delete` print, so you can restore it by hand. The end of the run counts it as `narrowed`; when Forgejo refuses, the run counts a failure, and Strait tries again on each cycle. A repository that comes back after 90 days no longer recovers its replica. The replica waits for you to decide, with one of two commands ([Running Strait](running.md#deciding-on-a-replica)):
 
-- `strait replica keep` keeps it as it is: it is stopped, and Strait doesn't make it public again;
+- `strait replica keep` keeps it as it is: it is stopped, and Strait doesn't make it public again. Strait asks nothing more about it: to delete it later, delete it on Forgejo yourself;
 - `strait replica delete` deletes it on Forgejo, with everything it holds, and forgets what Strait knew about it.
 
 Both also work before the 90 days are up. **Keeping the replica of a deleted repository is your choice and your responsibility.** It keeps text people wrote on GitHub, and deleted there, readable to whoever can read the replica: making it private narrows who that is, and deletes nothing.

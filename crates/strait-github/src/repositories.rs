@@ -6,12 +6,17 @@
 //!
 //! The old path is read first. GitHub answers a repository transferred or renamed away
 //! with a `301` to `/repositories/<id>`, which the engine's transport may have followed
-//! already: either way the repository is then read by its id, and its owner says whether
-//! it left (a transfer) or stayed (a rename). A path that answers `404`, or holds another
-//! repository, is read past by the id too. GitHub answers a deleted repository `404`,
-//! never `410`, by name and by id alike, as it answers one the credential lost, so the
-//! access check on its owner tells the two apart as far as they can be: the owner readable,
-//! the repository is `not_found`, deleted; the owner unreadable, `no_access`.
+//! already: either way the repository is then read by its id, and its namespace says
+//! whether it left (a transfer) or stayed (a rename). A path that answers `404`, or holds
+//! another repository, is read past by the id too.
+//!
+//! GitHub answers a deleted repository `404`, never `410`, by name and by id alike, as it
+//! answers one the credential lost. The access check reads the namespace the repository
+//! was in, `GET /users/{login}`, which answers for an organization too: readable, the
+//! repository is `not_found`; unreadable, `no_access`. A namespace reads for any
+//! credential, so the check tells a deletion only from a namespace gone or out of reach: a
+//! repository the credential alone lost reads as deleted, which ADR 0009 records as
+//! "deleted or inaccessible".
 
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -36,9 +41,8 @@ pub(crate) async fn read(
     let by_path = url_with_segments(&endpoints.api, ["repos", &path.owner, &path.name]);
     let (status, headers, answer) = rest::send(client, by_path.as_str()).await?;
     if status.is_success() {
-        let found: RestRepository = rest::decode(&answer.body)?;
-        if found.id.to_string() == *key {
-            return found.into_repository(instance).map(Snapshot::Repository);
+        if let Some(repository) = the_one(&answer.body, key, instance)? {
+            return Ok(Snapshot::Repository(repository));
         }
     } else if !matches!(status.as_u16(), 301 | 404) {
         return Err(outcome::from_response(status, &headers, &answer.body));
@@ -48,9 +52,8 @@ pub(crate) async fn read(
     let by_id = url_with_segments(&endpoints.api, ["repositories", key]);
     match rest::get(client, by_id.as_str()).await {
         Ok(answer) => {
-            let found: RestRepository = rest::decode(&answer.body)?;
-            if found.id.to_string() == *key {
-                return found.into_repository(instance).map(Snapshot::Repository);
+            if let Some(repository) = the_one(&answer.body, key, instance)? {
+                return Ok(Snapshot::Repository(repository));
             }
         }
         Err(Outcome::NotFound | Outcome::NoAccess) => {}
@@ -62,6 +65,15 @@ pub(crate) async fn read(
         Err(Outcome::NotFound | Outcome::NoAccess) => Err(Outcome::NoAccess),
         Err(outcome) => Err(outcome),
     }
+}
+
+/// The repository an answer holds, if it is the one whose id is `key`.
+fn the_one(body: &[u8], key: &str, instance: &str) -> Result<Option<Repository>, Outcome> {
+    let found: RestRepository = rest::decode(body)?;
+    if found.id.to_string() != key {
+        return Ok(None);
+    }
+    found.into_repository(instance).map(Some)
 }
 
 /// A repository as `GET /repos/{owner}/{repo}` and `GET /repositories/{id}` answer it,
