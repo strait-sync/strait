@@ -91,6 +91,13 @@ impl Forge {
         self.state().force_private = force;
     }
 
+    /// Creates every repository public from now on, whatever was asked: a forge that drops
+    /// a private create, which no forge Strait knows does. The connector reads back what it
+    /// got.
+    pub fn force_public(&self, force: bool) {
+        self.state().force_public = force;
+    }
+
     /// Refuses every visibility change with `403`, as for an account without the role it
     /// takes, or lifts the refusal.
     pub fn refuse_visibility_changes(&self, refuse: bool) {
@@ -141,7 +148,7 @@ impl Forge {
             id: state.next_id(),
             owner: owner.to_string(),
             name: create.name.clone(),
-            visibility: if create.private || state.force_private {
+            visibility: if (create.private || state.force_private) && !state.force_public {
                 Visibility::Private
             } else {
                 Visibility::Public

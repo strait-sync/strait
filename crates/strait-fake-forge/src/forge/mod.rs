@@ -143,6 +143,8 @@ struct ForgeState {
     /// `FORCE_PRIVATE` keeps them: a public one is created private, and a widening is
     /// answered and not applied.
     force_private: bool,
+    /// Whether every repository is created public, whatever was asked.
+    force_public: bool,
     /// Whether a visibility change is refused, as for an account without the role it needs.
     refuse_visibility: bool,
     on_api_request: Option<Hook>,
@@ -215,6 +217,7 @@ impl Forge {
                     push_faults: BTreeMap::new(),
                     answers: Default::default(),
                     force_private: false,
+                    force_public: false,
                     refuse_visibility: false,
                     on_api_request: None,
                     down: false,
