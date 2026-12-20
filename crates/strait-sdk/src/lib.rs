@@ -10,6 +10,7 @@
 //! The model and protocol types are generated from the schema in `strait-schema`
 //! (PROTO-1 to PROTO-3) and re-exported here.
 
+pub mod batch;
 mod connector;
 pub mod date;
 pub mod dialect;

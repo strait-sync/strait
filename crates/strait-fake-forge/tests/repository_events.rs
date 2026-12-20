@@ -240,6 +240,29 @@ async fn a_rename_finds_the_replica_by_its_key_and_answers_its_new_path() {
     assert_eq!(missing[0], Err(Outcome::NotFound));
 }
 
+/// PROTO-28: an item after a rename in the same batch names the replica by its old path,
+/// and is written at the new one.
+#[tokio::test]
+async fn a_write_after_a_rename_in_its_batch_lands_at_the_new_path() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let widgets = world.replica("widgets");
+    let described = ReplicaRepository {
+        description: Some("Widgets, synced.".into()),
+        ..fields("sprockets")
+    };
+    let batch = vec![
+        update(&widgets, fields("sprockets"), &["name"]),
+        update(&widgets, described, &["description"]),
+    ];
+    for _ in 0..2 {
+        let results = connector.write(batch.clone()).await;
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        let sprockets = world.forge.get("acme", "sprockets").unwrap();
+        assert_eq!(sprockets.description.as_deref(), Some("Widgets, synced."));
+    }
+}
+
 #[tokio::test]
 async fn a_replicas_description_topics_and_default_branch_follow_the_mask() {
     let world = World::new();

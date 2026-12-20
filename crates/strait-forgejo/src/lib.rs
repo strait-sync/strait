@@ -21,6 +21,7 @@ mod write;
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::Request;
+use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
     Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace,
     Outcome, Presentation, Probe, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable,
@@ -88,8 +89,11 @@ impl Connector for Forgejo {
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         let mut results = Vec::with_capacity(batch.len());
+        let mut moves = Moves::default();
         for item in batch {
-            results.push(write::item(&self.transport, &self.endpoints, item).await);
+            let result = write::item(&self.transport, &self.endpoints, moves.follow(item)).await;
+            moves.record(&result);
+            results.push(result);
         }
         results
     }

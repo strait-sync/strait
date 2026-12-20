@@ -31,6 +31,7 @@ use http::{Method, Request, StatusCode};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
@@ -374,8 +375,11 @@ impl Connector for FakeForge {
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         let mut results = Vec::with_capacity(batch.len());
+        let mut moves = Moves::default();
         for item in batch {
-            results.push(self.write_item(item).await);
+            let result = self.write_item(moves.follow(item)).await;
+            moves.record(&result);
+            results.push(result);
         }
         results
     }

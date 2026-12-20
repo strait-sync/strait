@@ -95,7 +95,8 @@ pub trait Connector: Send + Sync {
     }
 
     /// Destination: writes one repository's batch, one result per item, in order. A
-    /// replayed batch converges on the same end state.
+    /// replayed batch converges on the same end state. An item after a rename names the
+    /// replica by its old path: [`crate::batch::Moves`] writes it at the new one.
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         batch.iter().map(|_| Err(not_in_role("write"))).collect()
     }
