@@ -13,8 +13,9 @@ mod support;
 use jiff::SignedDuration;
 use strait_engine::config::Rule;
 use strait_engine::sync_log::Kind;
+use strait_engine::{Daemon, Stop};
 use strait_sdk::model::Visibility;
-use support::World;
+use support::{World, registry};
 
 /// A replica's authority state, since when, and why it is stopped.
 fn authority(world: &World, name: &str) -> Option<(String, String, Option<String>)> {
@@ -343,4 +344,78 @@ async fn a_catch_up_a_restart_interrupted_is_read_again() {
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
     assert_eq!(report.issues_created, 1);
+}
+
+/// How many times the source listed `acme/widgets`' labels since `seen`.
+fn label_listings(world: &World, seen: usize) -> usize {
+    world.source.requests()[seen..]
+        .iter()
+        .filter(|request| {
+            request
+                .path
+                .starts_with("/api/repositories/acme/widgets/labels")
+        })
+        .count()
+}
+
+/// The repositories the state says a sync didn't read for a while.
+fn unread(world: &World) -> i64 {
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM unread", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// ENG-59: a catch-up's reads that landed aren't read again while the others wait, in one
+/// daemon's cycles, and the catch-up is done once the last one lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_reads_again_only_what_didnt_land() {
+    let mut world = World::new().await;
+    world.run_once().await;
+    home(&mut world).exclude = Some(vec![Rule {
+        name: Some("widgets".into()),
+        ..Rule::default()
+    }]);
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Meanwhile", Some("text"));
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    assert_eq!(unread(&world), 1);
+
+    // Selected again, and the catch-up's issue read fails in the first cycle.
+    home(&mut world).exclude = None;
+    let (source, failed) = (
+        world.source.clone(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    world.source.on_api_request(move |method, path| {
+        if method == "GET"
+            && path.starts_with("/api/repositories/acme/widgets/issues")
+            && !failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            source.answer_api([strait_fake_forge::Answer::Unavailable(503)]);
+        }
+    });
+    world.clock.advance(SignedDuration::from_mins(5));
+    let seen = world.source.requests().len();
+    let registry = registry();
+    let mut daemon = Daemon::open(
+        &world.config,
+        &world.data,
+        &registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap();
+    let report = daemon.next_cycle().await.unwrap();
+    assert_eq!((report.resumed, report.issues_created), (1, 0));
+    assert_eq!(unread(&world), 1, "the issues are still to read");
+    let report = daemon.next_cycle().await.unwrap();
+    assert_eq!(report.issues_created, 1);
+    assert_eq!(unread(&world), 0, "the catch-up is done");
+    assert_eq!(label_listings(&world, seen), 1, "the labels were read once");
 }

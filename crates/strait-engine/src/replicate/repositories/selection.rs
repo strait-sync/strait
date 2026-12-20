@@ -39,8 +39,8 @@ pub(crate) struct Selected {
     /// The repositories some destination selects: the only ones read.
     pub(crate) read: BTreeSet<String>,
     /// Those whose reads catch up: the sync didn't read them for a while, so what the
-    /// source did meanwhile is read again, from each one's own cursors, every cycle until
-    /// those reads landed.
+    /// source did meanwhile is read again, from each one's own cursors, until those reads
+    /// landed.
     pub(crate) catch_up: BTreeSet<String>,
 }
 

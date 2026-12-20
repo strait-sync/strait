@@ -68,6 +68,10 @@ pub(crate) struct Pending {
     /// Where the drain resumes: the destination and the repository the last cycle's end
     /// left undrained, so that each gets its turn.
     pub(super) drain_from: Option<(String, String)>,
+    /// The repositories whose catch-up this process queued: their reads wait in the
+    /// backlog until they land, and aren't queued again meanwhile. The state's `unread`
+    /// marker queues them again after a restart (ENG-59).
+    pub(super) catching_up: BTreeSet<String>,
 }
 
 /// A collection listing a sweep carried.
@@ -268,13 +272,19 @@ impl Run<'_> {
             pending.backlog.remove(&work);
             pending.estimates.remove(&work);
         }
+        pending
+            .catching_up
+            .retain(|key| swept.contains(key.as_str()) && selected.read.contains(key));
         for swept in &detection.repositories {
             let origin = &swept.repository.origin;
             if !selected.read.contains(&origin.key) {
                 continue;
             }
             let work = Work::Refs(origin.key.clone());
-            if selected.catch_up.contains(&origin.key) {
+            // Queued once: a read of it that landed isn't queued again while another waits.
+            if selected.catch_up.contains(&origin.key)
+                && pending.catching_up.insert(origin.key.clone())
+            {
                 pending.backlog.push(work, Class::SourceChange, now, None);
                 for kind in [ObjectKind::Issue, ObjectKind::Label, ObjectKind::Milestone] {
                     let work = Work::Read(origin.key.clone(), kind);

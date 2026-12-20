@@ -338,14 +338,15 @@ impl Run<'_> {
         let spent = self
             .work(source, &repositories, pending, reads, keep, until)
             .await?;
-        // A catch-up whose reads all landed is done; one with reads left is queued again by
-        // the next sweep, after a restart too (ENG-59).
+        // A catch-up whose reads all landed is done; one with reads left keeps them in the
+        // backlog, and a restart queues it again (ENG-59).
         for key in &sweep.catch_up {
             if !pending.waits_for(key)
                 && let Some(swept) = repositories.get(key.as_str())
             {
                 self.store
                     .clear_unread(&sweep.key, &swept.repository.origin)?;
+                pending.catching_up.remove(key);
             }
         }
 
