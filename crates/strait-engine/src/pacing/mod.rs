@@ -71,6 +71,16 @@ impl Pacing {
         &self.inner.backoff
     }
 
+    /// Until when a credential's requests on an instance wait whatever their budget holds:
+    /// for an origin's backoff, or a bucket held until a `Retry-After`. `None` when they
+    /// don't wait now.
+    pub(crate) fn held_until(&self, instance: &str, credential: &str) -> Option<jiff::Timestamp> {
+        let now = self.clock().now();
+        let backoff = self.backoff().until_of_instance(instance);
+        let blocked = self.budgets().blocked_until(instance, credential);
+        backoff.max(blocked).filter(|until| *until > now)
+    }
+
     /// Pacing for the requests of one credential on one instance.
     pub(crate) fn paced(
         &self,
@@ -128,15 +138,58 @@ impl Paced {
     /// A transient failure of `origin`: it backs off.
     pub(crate) fn fail(&self, origin: &str, failure: Failure, retry_after: Option<SignedDuration>) {
         let now = self.now();
-        let until = self
-            .pacing
-            .backoff()
-            .fail(origin, &self.schedule, now, failure, retry_after);
+        let backoff = self.pacing.backoff();
+        backoff.attribute(origin, &self.instance);
+        let until = backoff.fail(origin, &self.schedule, now, failure, retry_after);
         tracing::debug!(origin, %until, "transient failure, backing off");
     }
 
     /// A success on `origin`: its backoff resets.
     pub(crate) fn succeed(&self, origin: &str) {
         self.pacing.backoff().succeed(origin);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use jiff::{SignedDuration, Timestamp};
+
+    use super::backoff::{Failure, Schedule};
+    use super::budget::InstanceBudgets;
+    use super::clock::FakeClock;
+    use super::*;
+
+    #[tokio::test]
+    async fn an_instance_is_held_by_its_origins_backoff_and_its_buckets_retry_after() {
+        let start = Timestamp::from_second(1_000_000).unwrap();
+        let clock = FakeClock::at(start);
+        let pacing = Pacing::with_jitter(Arc::new(clock.clone()), Arc::new(|ceiling| ceiling));
+        let paced = |instance: &str| {
+            let budgets = InstanceBudgets::default();
+            pacing.paced(instance, "c", budgets, Schedule::default())
+        };
+        let (alpha, beta) = (paced("alpha"), paced("beta"));
+        assert_eq!(pacing.held_until("alpha", "c"), None);
+
+        // A `503` asking for an hour holds alpha, and not beta.
+        let hour = SignedDuration::from_hours(1);
+        alpha.fail("https://alpha.example", Failure::Unavailable, Some(hour));
+        assert_eq!(pacing.held_until("alpha", "c"), Some(start + hour));
+        assert_eq!(pacing.held_until("beta", "c"), None);
+
+        // A bucket held until a `Retry-After` holds its credential's requests too.
+        let ticket = beta.ticket("https://beta.example", "api").await;
+        ticket
+            .charge()
+            .block_until(start + SignedDuration::from_mins(10));
+        assert_eq!(
+            pacing.held_until("beta", "c"),
+            Some(start + SignedDuration::from_mins(10))
+        );
+        clock.advance(SignedDuration::from_mins(11));
+        assert_eq!(pacing.held_until("beta", "c"), None);
+        assert!(pacing.held_until("alpha", "c").is_some());
     }
 }

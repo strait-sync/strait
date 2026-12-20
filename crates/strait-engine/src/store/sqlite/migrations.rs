@@ -241,8 +241,8 @@ CREATE TABLE cadences (
 /// Version 10: scheduled work by when it is next due, per (instance, scope, slot), in place
 /// of when a cadence last ran; and when each sync last completed a sweep (ST-18). A
 /// collection listing's last run isn't carried over: it falls due once after the upgrade.
+/// `cadences` stays, unused, so that 0.0.3, which reads it, still runs on this state.
 pub(super) const V10: &str = "
-DROP TABLE cadences;
 CREATE TABLE schedule (
     instance TEXT NOT NULL,
     scope TEXT NOT NULL,
@@ -317,6 +317,32 @@ mod tests {
         assert_eq!(
             recorded(&store, &NamespaceOf::Destination(destination())),
             ("organization".into(), "replicas".into(), None, None)
+        );
+    }
+
+    #[test]
+    fn a_state_a_newer_release_migrated_is_refused_and_0_0_3_still_reads_this_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        drop(Sqlite::open(&path).unwrap());
+        {
+            let connection = Connection::open(&path).unwrap();
+            // 0.0.3's collection-listing cadence is still there to read.
+            connection
+                .execute_batch("SELECT instance, scope, cadence, at FROM cadences")
+                .unwrap();
+            connection
+                .pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
+                .unwrap();
+        }
+        let refused = Sqlite::open(&path).err().unwrap().to_string();
+        assert_eq!(
+            refused,
+            format!(
+                "the sync state is version {}, from a newer Strait: this one reads up to version {}",
+                MIGRATIONS.len() + 1,
+                MIGRATIONS.len()
+            )
         );
     }
 }

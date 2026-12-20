@@ -1,6 +1,6 @@
 # Running Strait
 
-`strait run` is the daemon: it keeps running, and every cycle, 5 minutes by default, it sweeps every source, reads what changed and brings every replica up to date. A SIGINT or a SIGTERM stops it. `strait run --once` does one cycle and exits, for a timer or cron to run again.
+`strait run` is the daemon: it keeps running, and every cycle, 5 minutes by default, it sweeps every source, reads what changed and brings every replica up to date. A SIGINT or a SIGTERM stops it once the write under way has landed; a second one stops it at once. `strait run --once` does one cycle and exits, for a timer or cron to run again.
 
 Only one Strait at a time uses a data directory: a second one exits at once and writes nothing, so a `--once` run that overruns its interval can't overlap the next. The configuration file is read when Strait starts: restart the daemon after editing it.
 
@@ -8,11 +8,17 @@ Only one Strait at a time uses a data directory: a second one exits at once and 
 
 Each cycle starts with a sweep of every sync: a few requests that list every repository of each source and say which changed since the last one. Strait then reads what changed, for every sync, and only then writes it to the replicas, so one sync's writes never hold another's reads.
 
-**Reading never stretches a cycle.** The forges' rate limits bound how much Strait may read in a cycle, past what it keeps for the sweeps to come. When more changes than that, what doesn't fit waits for the next cycle, oldest change first, and the next sweep still starts on time: a change made meanwhile to an issue that waits is read with it, once. A first sync of a large namespace takes many cycles this way. Two things can still hold a cycle past its end, and the next cycle then starts at once. One is a read larger than a cycle's share, such as the first read of a repository with thousands of issues: it runs once the rate limit is as free as it gets. The other is writing: at the cycle's end Strait stops between repositories, but it finishes the repository it is writing to, waiting on the destination's rate limit if it must. Each cycle's `sweep done` line says how much waits (`backlog`) and for how long (`backlog_age`).
+**Reading never stretches a cycle.** Strait starts a read only before the cycle's end, and only if the forge's rate limits have room for it past what they keep for the sweeps to come. When more changes than that, what doesn't fit waits for the next cycle, oldest change first, and the next sweep still starts on time: a change made meanwhile to an issue that waits is read with it, once. A first sync of a large namespace takes many cycles this way. A few things still run past the cycle's end, and the next cycle then starts at once:
+
+- a read under way, which finishes;
+- a read larger than a cycle's share, such as the first read of a repository with thousands of issues, which starts once the rate limit holds nothing but the sweeps;
+- writing: at the cycle's end Strait stops between repositories, but finishes the one it is writing to, waiting on the destination's rate limit if it must. The next cycle's writing starts with the destination and repository this one left.
+
+A sync whose forge asked Strait to wait past the cycle's end, after errors or with a `Retry-After`, sits the cycle out, so it holds no other sync back. Each cycle's `sweep done` line says how much waits (`backlog`) and for how long (`backlog_age`).
 
 `cycle` in the [configuration](configuration.md#top-level) sets the length, never below `"1m"`. Some work runs at a cadence of its own rather than every cycle: labels and milestones past a repository's first 100 are listed every `collection_listing_interval`, an hour by default, and each repository's branches and tags are listed once a day even when GitHub says nothing was pushed. Strait keeps when each is next due in its data directory, so `--once` runs honour them too.
 
-**`--once` carries no latency guarantee.** Each run works through everything its sweep found, waiting on the rate limits as long as that takes, then exits. A change on GitHub reaches the replicas on the first run after it, so how late it lands depends on your schedule and on how long a run takes. A first run on a large namespace can take hours.
+**`--once` carries no latency guarantee.** Each run works through everything its sweep found, waiting on the rate limits as long as that takes, then exits. A change on GitHub reaches the replicas on the first run after it, or, for a change the sweep doesn't show, on the first run once its cadence is due: an edit to a label or milestone past a repository's first 100 waits for the collection listing, and a ref changed without GitHub noting a push for the daily listing of branches and tags. How late a change lands depends on your schedule and on how long a run takes. A first run on a large namespace can take hours.
 
 Don't run Strait from GitHub Actions: a whole-namespace sync on GitHub-hosted runners is doubtful under GitHub's terms for Actions.
 
@@ -20,10 +26,10 @@ Don't run Strait from GitHub Actions: a whole-namespace sync on GitHub-hosted ru
 
 In the image, the configuration file is `/etc/strait/strait.toml` and the data directory `/var/lib/strait`. Strait runs as user `strait` (uid 10001), which must be able to read the file and the secrets. The image's default command is `strait run`, the daemon.
 
-Run it with a restart policy:
+Run it with a restart policy, and time to stop:
 
 ```sh
-docker run --detach --name strait --restart unless-stopped \
+docker run --detach --name strait --restart unless-stopped --stop-timeout 120 \
   --volume /srv/strait/strait.toml:/etc/strait/strait.toml:ro \
   --volume /srv/strait/secrets:/run/secrets:ro \
   --volume strait-data:/var/lib/strait \
@@ -40,9 +46,19 @@ kind = "github-pat"
 token_file = "/run/secrets/github-acme"
 ```
 
-`docker stop strait` stops it, and `docker restart strait` makes it read an edited configuration. Other commands run in a container of their own on the same volumes, with the daemon stopped: `docker run --rm --volumes-from strait ghcr.io/strait-sync/strait:latest <command>`.
+`docker stop strait` stops it once the write under way has landed, and `docker restart strait` makes it read an edited configuration. Docker kills a container that hasn't stopped by the stop timeout, 10 seconds unless set: a write waiting on a destination's rate limit can take longer, and one killed mid-way may be made twice on the next start, such as a duplicate issue. Other commands run in a container of their own on the same volumes, with the daemon stopped: `docker run --rm --volumes-from strait ghcr.io/strait-sync/strait:latest <command>`.
 
-To run it on a schedule instead, create the container with the command `run --once` after the image name, and start it from cron on the host, every 15 minutes here:
+To run it on a schedule instead, create the container with no restart policy, which would start each finished run again at once, and the command `run --once` after the image name:
+
+```sh
+docker create --name strait \
+  --volume /srv/strait/strait.toml:/etc/strait/strait.toml:ro \
+  --volume /srv/strait/secrets:/run/secrets:ro \
+  --volume strait-data:/var/lib/strait \
+  ghcr.io/strait-sync/strait:latest run --once
+```
+
+and start it from cron on the host, every 15 minutes here:
 
 ```cron
 */15 * * * * docker start --attach strait >> /var/log/strait.log 2>&1
@@ -71,6 +87,8 @@ Group=strait
 ExecStart=/usr/local/bin/strait run --config /etc/strait/strait.toml --data-dir /var/lib/strait
 Restart=on-failure
 RestartSec=1min
+# A stop waits for the write under way; past this, systemd kills it.
+TimeoutStopSec=120
 
 # The data directory, created and owned by the service's user.
 StateDirectory=strait
@@ -133,11 +151,17 @@ OnUnitInactiveSec=15min
 WantedBy=timers.target
 ```
 
-and enable the timer rather than the service: `sudo systemctl enable --now strait.timer`.
+and enable the timer rather than the service. If the daemon runs already, stop and disable it first, since a timer doesn't start a service that is still running:
+
+```sh
+sudo systemctl disable --now strait
+sudo systemctl daemon-reload
+sudo systemctl enable --now strait.timer
+```
 
 ## Logs and exit codes
 
-Strait logs to standard error: one line per event, a `cycle done` line at the end of each of the daemon's cycles and a `run done` line at the end of a `--once` run, each with what it did. `RUST_LOG=debug` shows more, each pass's estimated and actual cost among it; `RUST_LOG=warn` less. A log never holds a token.
+Strait logs to standard error: one line per event, a `cycle done` line at the end of each of the daemon's cycles and a `run done` line at the end of a `--once` run, each with what it did. On a SIGINT or a SIGTERM the daemon logs `daemon stopping`, lets the write under way land, logs `daemon stopped` and exits; a second signal stops it at once, and the next start resumes what it was writing. `RUST_LOG=debug` shows more, each pass's estimated and actual cost among it; `RUST_LOG=warn` less. A log never holds a token.
 
 | Exit code | Meaning |
 | --- | --- |

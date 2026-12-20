@@ -6,14 +6,14 @@
 //! Every sync's reads come before any write, so that one sync's writes never hold another
 //! sync's reads (ENG-7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{SignedDuration, Timestamp};
 
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Detection, Known, Outcome, Pass, Side, Swept};
 
-use super::backlog::{Pending, Reads, Until, Work, spent_since};
+use super::backlog::{Listing, Pending, Reads, Until, Work, spent_since};
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
@@ -30,9 +30,8 @@ pub(crate) struct Sweep {
     scope: String,
     destinations: Vec<Destination>,
     detection: Detection,
-    /// When the sweep started, which the collection-listing cadence counts from.
-    started: Timestamp,
-    collections_due: bool,
+    /// The collection listing the sweep carried, if it was due (ENG-10).
+    listing: Option<Listing>,
     /// What the sweep costs, as the ledger corrects its estimate: what each budget holds
     /// back for the sweeps to come (ENG-9).
     keep: Costs,
@@ -50,33 +49,46 @@ impl Run<'_> {
         until: Until,
     ) -> Result<(), Error> {
         let mut sweeps = Vec::new();
+        // The namespaces whose collections a sweep lists this cycle: one sweep does.
+        let mut listed = BTreeSet::new();
         for &key in order {
+            if self.stop.is_stopped() {
+                break;
+            }
+            // In the daemon, a sync whose requests would wait past the cycle's end, for a
+            // backoff or a `Retry-After`, waits for a later cycle: it holds no other sync.
+            if let Until::Deadline(end) = until
+                && let Some((instance, held)) = self.held_past(key, end)
+            {
+                tracing::warn!(sync = %key, %instance, until = %held, "the sync waits for its instance");
+                continue;
+            }
             let pending = pending.entry(key.to_string()).or_default();
-            match self.sweep(key, pending).await {
+            match self.sweep(key, pending, &mut listed).await {
                 Ok(sweep) => sweeps.push(sweep),
                 Err(error) => self.failed(key, &error),
             }
             self.record_pacing()?;
         }
 
-        // A budget holds back what every sweep drawing on it costs, and an instance's pace
-        // is what all its syncs' work spent (ENG-8, ENG-9).
+        // A budget holds back what every sweep drawing on it costs, whichever credential of
+        // its account they use, and an instance's pace is what all its syncs' work spent
+        // (ENG-8, ENG-9).
         let mut keep: BTreeMap<(String, String), Costs> = BTreeMap::new();
         for sweep in &sweeps {
-            let budget = (
-                sweep.source.instance.clone(),
-                sweep.source.credential_key.clone(),
+            add(
+                keep.entry(self.budget_of(&sweep.source)).or_default(),
+                &sweep.keep,
             );
-            add(keep.entry(budget).or_default(), &sweep.keep);
         }
         let mut spent: BTreeMap<String, Costs> = BTreeMap::new();
         let mut read = Vec::new();
         for mut sweep in sweeps {
+            if self.stop.is_stopped() {
+                break;
+            }
             let pending = pending.entry(sweep.key.clone()).or_default();
-            let budget = (
-                sweep.source.instance.clone(),
-                sweep.source.credential_key.clone(),
-            );
+            let budget = self.budget_of(&sweep.source);
             match self.read(&mut sweep, pending, &keep[&budget], until).await {
                 Ok(costs) => {
                     add(spent.entry(budget.0).or_default(), &costs);
@@ -91,6 +103,9 @@ impl Run<'_> {
         }
 
         for sweep in read {
+            if self.stop.is_stopped() {
+                break;
+            }
             let key = sweep.key.clone();
             let pending = pending.entry(key.clone()).or_default();
             if let Err(error) = self.drain(sweep, pending, until).await {
@@ -98,7 +113,35 @@ impl Run<'_> {
             }
             self.record_pacing()?;
         }
+        // What every sync keeps waiting, swept this cycle or not.
+        self.report.backlog = pending.values().map(Pending::len).sum();
         Ok(())
+    }
+
+    /// The instance a sync's requests would wait on past `end`, and until when.
+    fn held_past(&self, key: &str, end: Timestamp) -> Option<(String, Timestamp)> {
+        let sync = &self.config.syncs[key];
+        let destinations = sync
+            .destinations
+            .values()
+            .map(|destination| &destination.credential);
+        std::iter::once(&sync.source.credential)
+            .chain(destinations)
+            .filter_map(|credential| {
+                let instance = &self.config.credentials[credential].instance;
+                let held = self.pacing.held_until(instance, credential)?;
+                (held >= end).then(|| (instance.clone(), held))
+            })
+            .max_by_key(|(_, held)| *held)
+    }
+
+    /// The budgets a source's requests draw on: its instance's, its account's.
+    fn budget_of(&self, source: &Connected) -> (String, String) {
+        let holder = self
+            .pacing
+            .budgets()
+            .holder(&source.instance, &source.credential_key);
+        (source.instance.clone(), holder)
     }
 
     fn failed(&mut self, key: &str, error: &Error) {
@@ -108,7 +151,12 @@ impl Run<'_> {
 
     /// Probes a sync's namespaces, sweeps its source, and queues in its backlog what the
     /// sweep found and the scheduled work that fell due.
-    async fn sweep(&mut self, key: &str, pending: &mut Pending) -> Result<Sweep, Error> {
+    async fn sweep(
+        &mut self,
+        key: &str,
+        pending: &mut Pending,
+        listed: &mut BTreeSet<(String, String)>,
+    ) -> Result<Sweep, Error> {
         let sync = &self.config.syncs[key];
 
         // Every namespace of the sync is probed before anything is read or written: one
@@ -157,12 +205,15 @@ impl Run<'_> {
                 .store
                 .cursor(&source.instance, scope, ObjectKind::Repository)?,
         };
-        // Collections past their first 100 items are listed at their own cadence (ENG-10).
+        // Collections past their first 100 items are listed at their own cadence, by one
+        // sweep of the namespace, and not again while what a listing found waits (ENG-10).
         let started = self.clock.now();
-        let collections_due = self
+        let due = self
             .store
-            .due(&source.instance, scope, &Slot::CollectionListing.name())?
-            .is_none_or(|due| due <= started);
+            .due(&source.instance, scope, &Slot::CollectionListing.name())?;
+        let collections_due = due.is_none_or(|due| due <= started)
+            && pending.listing.is_none()
+            && listed.insert((source.instance.clone(), scope.clone()));
         let known = Known {
             counts: self.store.known(&source.instance)?,
             collections_due: Some(collections_due),
@@ -179,16 +230,18 @@ impl Run<'_> {
             .connector
             .detect(&namespace, cursor.as_ref(), &known)
             .await;
-        let detection = self
-            .settle(&source, detected)?
-            .map_err(|outcome| match outcome {
-                // Never read as every repository vanished (ENG-91).
-                Outcome::NotFound => Error::Namespace(NamespaceError::Vanished(named.clone())),
-                outcome => outcome_error(ConnectorOperation::Detect, outcome),
-            })?;
-        if detection.namespace_id != probed.id {
-            return Err(Error::Namespace(NamespaceError::SweptAnother(named)));
-        }
+        let detection = match self.settle(&source, detected) {
+            Ok(Ok(detection)) if detection.namespace_id != probed.id => Err(Error::Namespace(
+                NamespaceError::SweptAnother(named.clone()),
+            )),
+            Ok(Ok(detection)) => Ok(detection),
+            // Never read as every repository vanished (ENG-91).
+            Ok(Err(Outcome::NotFound)) => {
+                Err(Error::Namespace(NamespaceError::Vanished(named.clone())))
+            }
+            Ok(Err(outcome)) => Err(outcome_error(ConnectorOperation::Detect, outcome)),
+            Err(error) => Err(error),
+        };
         let mut actual = spent_since(&before, &self.spent(&source));
         for (bucket, cost) in probe_cost {
             *actual.entry(bucket).or_default() += cost;
@@ -196,7 +249,10 @@ impl Run<'_> {
         let keep = self
             .ledger
             .corrected(&source.instance, PassKind::Sweep, &estimated);
-        self.record_pass(&source, PassKind::Sweep, scope, estimated, actual);
+        // A sweep that failed is recorded with what it spent (ENG-6).
+        let failed = detection.is_err();
+        self.record_pass(&source, PassKind::Sweep, scope, (estimated, actual), failed);
+        let detection = detection?;
         self.report.repositories += detection.repositories.len();
         pending.repositories = detection.repositories.len() as u64;
         tracing::info!(
@@ -220,7 +276,6 @@ impl Run<'_> {
             ),
             labels: LabelsRead::new(declared.readable(ObjectKind::Label)),
             milestones: MilestonesRead::new(declared.readable(ObjectKind::Milestone)),
-            failed: false,
         };
         Ok(Sweep {
             key: key.to_string(),
@@ -228,8 +283,7 @@ impl Run<'_> {
             scope: scope.clone(),
             destinations,
             detection,
-            started,
-            collections_due,
+            listing: collections_due.then_some(Listing { due, started }),
             keep,
             reads,
         })
@@ -261,15 +315,25 @@ impl Run<'_> {
             .await?;
 
         // The state's detection cursor advances to the newest one whose changes were all
-        // read (ENG-19). The collection listing the sweep carried falls due an interval on
-        // unless a read failed: a listing whose changes wait in the backlog isn't run
-        // again (ENG-10).
+        // read (ENG-19). A collection listing falls due an interval on once the reads it
+        // found landed: until then the state keeps it due, so that a restart lists again
+        // what the backlog lost; and once only, when another sync of the namespace moved it
+        // on meanwhile (ENG-10).
         if let Some(cursor) = pending.settled() {
             self.store
                 .set_cursor(&source.instance, scope, ObjectKind::Repository, &cursor)?;
         }
-        if sweep.collections_due && !reads.failed {
-            self.ran(source, Slot::CollectionListing, scope, sweep.started)?;
+        if let Some(listing) = sweep.listing.take() {
+            pending.listing = Some(listing);
+        }
+        if let Some(listing) = pending.listing
+            && !pending.collections_wait()
+        {
+            pending.listing = None;
+            let name = Slot::CollectionListing.name();
+            if self.store.due(&source.instance, scope, &name)? == listing.due {
+                self.ran(source, Slot::CollectionListing, scope, listing.started)?;
+            }
         }
         // A repository whose issues still wait to be read gets no new copies before
         // them, so that copies keep the source's order (FJ-20).
@@ -278,12 +342,16 @@ impl Run<'_> {
                 reads.issues.held.insert(repository.clone());
             }
         }
-        self.report.backlog += pending.backlog.len();
         Ok(spent)
     }
 
     /// Drains a sync's destinations, as far as `until` lets them go.
-    async fn drain(&mut self, sweep: Sweep, pending: &Pending, until: Until) -> Result<(), Error> {
+    async fn drain(
+        &mut self,
+        sweep: Sweep,
+        pending: &mut Pending,
+        until: Until,
+    ) -> Result<(), Error> {
         let Sweep {
             key,
             source,
@@ -297,67 +365,89 @@ impl Run<'_> {
         // its refs, then its labels and milestones, then its issues, then their comments;
         // it is `replicating` once they all landed.
         // Until the cycle's end, the drain stops between repositories: what is left is in
-        // the state, and drained next cycle.
+        // the state, and the next cycle's drain starts where this one stopped.
         let (mut labels, mut milestones, issues) = (reads.labels, reads.milestones, reads.issues);
-        'drain: for destination in &destinations {
-            for swept in &detection.repositories {
-                if until.passed(self.clock.now()) {
-                    break 'drain;
-                }
-                // A replica Strait lost is written to only once it is readable again, and
-                // a deleted one never by itself (ENG-32).
-                match self.writable(destination, &swept.repository.origin).await {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(error) => {
-                        tracing::warn!(
-                            repository = %swept.repository.origin.key,
-                            destination = %destination.id.destination,
-                            "the replica's access wasn't checked: {error}"
-                        );
-                        self.report.failures += 1;
-                        continue;
-                    }
-                }
-                let mut done = true;
-                if let Err(error) = self.drain_repository(&source, destination, swept).await {
+        let refs_waiting = pending.refs_waiting();
+        let pairs: Vec<(&Destination, &Swept)> = destinations
+            .iter()
+            .flat_map(|destination| {
+                let repositories = detection.repositories.iter();
+                repositories.map(move |swept| (destination, swept))
+            })
+            .collect();
+        let from = pending.drain_from.take().and_then(|(name, key)| {
+            pairs.iter().position(|(destination, swept)| {
+                destination.id.destination == name && swept.repository.origin.key == key
+            })
+        });
+        let from = from.unwrap_or(0);
+        for turn in 0..pairs.len() {
+            let (destination, swept) = pairs[(from + turn) % pairs.len()];
+            if until.passed(self.clock.now()) || self.stop.is_stopped() {
+                let resume = destination.id.destination.clone();
+                pending.drain_from = Some((resume, swept.repository.origin.key.clone()));
+                break;
+            }
+            // A replica Strait lost is written to only once it is readable again, and
+            // a deleted one never by itself (ENG-32).
+            match self.writable(destination, &swept.repository.origin).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
                     tracing::warn!(
                         repository = %swept.repository.origin.key,
-                        sync = %destination.id.sync,
                         destination = %destination.id.destination,
-                        "the replica wasn't brought up to date: {error}"
+                        "the replica's access wasn't checked: {error}"
                     );
                     self.report.failures += 1;
-                    done = false;
-                    // A replica still provisioning gets no issue before its repository's
-                    // own steps landed (GIT-28).
-                    if self
-                        .store
-                        .replica(&swept.repository.origin, &destination.id)?
-                        .is_none_or(|replica| replica.authority == Authority::Provisioning)
-                    {
-                        continue;
-                    }
+                    continue;
                 }
-                let drained = self
-                    .drain_labels(&source, destination, swept, &mut labels)
-                    .await;
-                done &= self.drained("labels", destination, swept, drained);
-                let drained = self
-                    .drain_milestones(&source, destination, swept, &mut milestones)
-                    .await;
-                done &= self.drained("milestones", destination, swept, drained);
-                let drained = self
-                    .drain_issues(&source, destination, swept, &issues)
-                    .await;
-                done &= self.drained("issues", destination, swept, drained);
-                let drained = self
-                    .drain_comments(&source, destination, swept, &issues)
-                    .await;
-                done &= self.drained("comments", destination, swept, drained);
-                if done {
-                    self.provisioned(destination, swept)?;
+            }
+            // Refs the sweep saw move are pushed once they are read again.
+            let refs_current = !refs_waiting.contains(&swept.repository.origin.key);
+            let drained = self
+                .drain_repository(&source, destination, swept, refs_current)
+                .await;
+            let done = drained.as_ref().is_ok_and(|done| *done);
+            if let Err(error) = drained {
+                tracing::warn!(
+                    repository = %swept.repository.origin.key,
+                    sync = %destination.id.sync,
+                    destination = %destination.id.destination,
+                    "the replica wasn't brought up to date: {error}"
+                );
+                self.report.failures += 1;
+            }
+            if !done {
+                // A replica still provisioning gets no issue before its repository's
+                // own steps landed (GIT-28).
+                if self
+                    .store
+                    .replica(&swept.repository.origin, &destination.id)?
+                    .is_none_or(|replica| replica.authority == Authority::Provisioning)
+                {
+                    continue;
                 }
+            }
+            let mut done = done;
+            let drained = self
+                .drain_labels(&source, destination, swept, &mut labels)
+                .await;
+            done &= self.drained("labels", destination, swept, drained);
+            let drained = self
+                .drain_milestones(&source, destination, swept, &mut milestones)
+                .await;
+            done &= self.drained("milestones", destination, swept, drained);
+            let drained = self
+                .drain_issues(&source, destination, swept, &issues)
+                .await;
+            done &= self.drained("issues", destination, swept, drained);
+            let drained = self
+                .drain_comments(&source, destination, swept, &issues)
+                .await;
+            done &= self.drained("comments", destination, swept, drained);
+            if done {
+                self.provisioned(destination, swept)?;
             }
         }
         // How long the oldest waiting work has waited (ADR 0016).

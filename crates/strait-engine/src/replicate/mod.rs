@@ -42,6 +42,7 @@ use crate::pacing::clock::Clock;
 use crate::pacing::transport;
 use crate::registry::Registry;
 use crate::schedule::{Ledger, PassCost};
+use crate::stop::Stop;
 use crate::store::{ConfigKeys, ConfigStore, DestinationId, PacingStore, Sqlite, Store};
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::{ConnectorError, ConnectorOperation, DataDir, Error};
@@ -168,6 +169,8 @@ pub(crate) struct Run<'a> {
     pub(crate) report: Report,
     /// What passes cost against their estimates, for as long as the process runs.
     pub(crate) ledger: Ledger,
+    /// Asked to stop: the work ends at the next point between two writes.
+    pub(crate) stop: Stop,
 }
 
 impl<'a> Run<'a> {
@@ -199,6 +202,7 @@ impl<'a> Run<'a> {
             http: transport::client(),
             report: Report::default(),
             ledger: Ledger::default(),
+            stop: Stop::default(),
         })
     }
 }

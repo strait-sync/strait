@@ -41,6 +41,9 @@ impl Config {
     pub const EXPIRY_WARNING: SignedDuration = hours(30 * 24);
     pub const LOG_RETENTION: SignedDuration = hours(90 * 24);
     pub const LOG_CONTENT_RETENTION: SignedDuration = hours(30 * 24);
+    /// The longest duration a deployment key takes, which keeps every time Strait counts
+    /// from it within range.
+    pub const MAX_DURATION: SignedDuration = hours(3650 * 24);
 
     /// How often the sources are swept: a cycle never stretches (ENG-9).
     pub fn cycle(&self) -> SignedDuration {
@@ -105,9 +108,32 @@ impl Config {
             .unwrap_or_else(|| data_dir.join("control.sock"))
     }
 
-    /// The cycle is never below a minute, and a relation probe set below the cycle would
-    /// run more often than the sweep it follows (ENG-9, ENG-10).
+    /// Every duration is longer than 0 and at most [`Config::MAX_DURATION`]; the cycle is
+    /// never below a minute, and a relation probe set below the cycle would run more often
+    /// than the sweep it follows (ENG-9, ENG-10).
     pub(super) fn validate_deployment(&self) -> Result<(), Error> {
+        let durations = [
+            ("cycle", self.cycle),
+            ("attribution_bound", self.attribution_bound),
+            ("relation_probe_interval", self.relation_probe_interval),
+            ("collection_listing_interval", self.collection_listing),
+            ("rejected_retry_interval", self.rejected_retry_interval),
+            ("stale_after", self.stale_after),
+            ("escalate_after", self.escalate_after),
+            ("expiry_warning", self.expiry_warning),
+            ("log_retention", self.log_retention),
+            ("log_content_retention", self.log_content_retention),
+        ];
+        for (key, duration) in durations {
+            let rule = match duration {
+                Some(duration) if duration > Config::MAX_DURATION => ConfigRule::TooLong,
+                Some(duration) if duration <= SignedDuration::ZERO && key != "cycle" => {
+                    ConfigRule::Positive
+                }
+                _ => continue,
+            };
+            return Err(Error::Config(ConfigError::key(key, rule)));
+        }
         if self.cycle() < Config::MIN_CYCLE {
             return Err(Error::Config(ConfigError::key("cycle", ConfigRule::Cycle)));
         }
@@ -115,12 +141,6 @@ impl Config {
             return Err(Error::Config(ConfigError::key(
                 "relation_probe_interval",
                 ConfigRule::BelowCycle,
-            )));
-        }
-        if self.attribution_bound().is_zero() {
-            return Err(Error::Config(ConfigError::key(
-                "attribution_bound",
-                ConfigRule::Positive,
             )));
         }
         Ok(())
@@ -237,6 +257,24 @@ mod tests {
             refused(r#"attribution_bound = "0""#),
             "configuration: attribution_bound: a duration longer than 0"
         );
+        assert_eq!(
+            refused(r#"collection_listing_interval = "0""#),
+            "configuration: collection_listing_interval: a duration longer than 0"
+        );
+    }
+
+    #[test]
+    fn a_duration_past_ten_years_is_refused() {
+        assert_eq!(
+            refused(r#"cycle = "9223372036854775807s""#),
+            "configuration: cycle: a duration of at most 3650d"
+        );
+        assert_eq!(
+            refused(r#"relation_probe_interval = "3651d""#),
+            "configuration: relation_probe_interval: a duration of at most 3650d"
+        );
+        let config = parse(r#"log_retention = "3650d""#).unwrap();
+        assert_eq!(config.log_retention(), Config::MAX_DURATION);
     }
 
     #[test]

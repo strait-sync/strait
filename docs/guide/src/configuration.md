@@ -46,10 +46,12 @@ The names in brackets are yours to choose: an instance id (`github`), a credenti
 
 ## Top level
 
+Each duration here is longer than `0` and at most `"3650d"`: another is refused.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `cycle` | `"5m"` | How often `strait run` sweeps every source. Never below `"1m"`: `"30s"` is refused. Reading never stretches a cycle: what doesn't fit in one waits for the next ([Running Strait](running.md#the-cycle)). |
-| `attribution_bound` | `"1h"` | Parsed, and refused at zero; the preview doesn't act on it yet. |
+| `cycle` | `"5m"` | How often `strait run` sweeps every source. Never below `"1m"`: `"30s"` is refused. Strait starts no read the cycle's share of the rate limits can't hold: it waits for the next cycle ([Running Strait](running.md#the-cycle)). |
+| `attribution_bound` | `"1h"` | Parsed; the preview doesn't act on it yet. |
 | `relation_probe_interval` | `"1h"`, or `cycle` when longer | Parsed, and refused below `cycle`; the preview doesn't act on it yet. |
 | `collection_listing_interval` | `"1h"` | How often Strait lists a repository's labels and milestones in full. A change to one beyond the first 100 is seen only then. |
 | `rejected_retry_interval` | `"24h"` | Parsed; the preview doesn't act on it yet. |

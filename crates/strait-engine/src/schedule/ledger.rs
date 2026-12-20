@@ -54,6 +54,9 @@ pub struct PassCost {
     pub scope: String,
     pub estimated: Costs,
     pub actual: Costs,
+    /// Whether the pass failed: what it spent is recorded, and no estimate is corrected on
+    /// it.
+    pub failed: bool,
 }
 
 /// How much weight the latest pass has in a correction.

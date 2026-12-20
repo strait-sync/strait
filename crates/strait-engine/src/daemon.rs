@@ -10,7 +10,6 @@
 //! Polling only: nothing but the sweep tells the daemon what changed (SCOPE-7).
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 
 use jiff::Timestamp;
 
@@ -18,6 +17,7 @@ use crate::config::Config;
 use crate::pacing::Pacing;
 use crate::registry::Registry;
 use crate::replicate::{Pending, Report, Run, Until};
+use crate::stop::Stop;
 use crate::{DataDir, Error};
 
 /// The daemon: the open state, and each sync's backlog, which lasts as long as it runs.
@@ -31,15 +31,19 @@ pub struct Daemon<'a> {
 }
 
 impl<'a> Daemon<'a> {
-    /// Checks Git and opens the state and the sync log, as every run does.
+    /// Checks Git and opens the state and the sync log, as every run does. `stop` stops
+    /// the daemon between two writes.
     pub async fn open(
         config: &'a Config,
         data: &DataDir,
         registry: &'a Registry,
         pacing: &'a Pacing,
+        stop: &Stop,
     ) -> Result<Daemon<'a>, Error> {
+        let mut run = Run::open(config, data, registry, pacing).await?;
+        run.stop = stop.clone();
         Ok(Daemon {
-            run: Run::open(config, data, registry, pacing).await?,
+            run,
             pending: BTreeMap::new(),
             next: None,
             cycles: 0,
@@ -53,34 +57,50 @@ impl<'a> Daemon<'a> {
     /// once its budget is as free as it gets, and the drain of the repository being written
     /// to at the cycle's end, which runs to its end.
     pub async fn next_cycle(&mut self) -> Result<Report, Error> {
-        let clock = self.run.clock;
-        let cycle = self.run.config.cycle();
-        let start = match self.next {
-            Some(start) => {
-                clock.sleep_until(start).await;
-                // Woken late, as after the host slept, the cycles start again from now.
-                let now = clock.now();
-                if now.duration_since(start) > cycle / 2 {
-                    now
-                } else {
-                    start
-                }
-            }
-            None => clock.now(),
-        };
-        let end = start + cycle;
-        let report = self.cycle(Until::Deadline(end)).await?;
-        self.next = Some(end.max(clock.now()));
-        Ok(report)
+        let start = self.start().await;
+        self.cycle_from(start).await
     }
 
-    /// Runs cycles, each logged as it ends, until an error of the state stops it. A sync
-    /// that fails fails its cycle only. The caller stops the daemon by dropping it.
-    pub async fn run(&mut self) -> Result<Infallible, Error> {
+    /// Runs cycles, each logged as it ends, until a stop: the cycle under way ends between
+    /// two writes, and the wait for the next ends at once. A sync that fails fails its
+    /// cycle only; an error of the state stops the daemon.
+    pub async fn run(&mut self) -> Result<(), Error> {
+        let stop = self.run.stop.clone();
         loop {
-            let report = self.next_cycle().await?;
+            let start = tokio::select! {
+                () = stop.stopped() => return Ok(()),
+                start = self.start() => start,
+            };
+            let report = self.cycle_from(start).await?;
             log(&report, "cycle done");
+            if stop.is_stopped() {
+                return Ok(());
+            }
         }
+    }
+
+    /// Waits for the next cycle's start, and returns it.
+    async fn start(&self) -> Timestamp {
+        let clock = self.run.clock;
+        let Some(start) = self.next else {
+            return clock.now();
+        };
+        clock.sleep_until(start).await;
+        // Woken late, as after the host slept, the cycles start again from now.
+        let now = clock.now();
+        if now.duration_since(start) > self.run.config.cycle() / 2 {
+            now
+        } else {
+            start
+        }
+    }
+
+    /// Runs the cycle starting at `start` until its end.
+    async fn cycle_from(&mut self, start: Timestamp) -> Result<Report, Error> {
+        let end = start + self.run.config.cycle();
+        let report = self.cycle(Until::Deadline(end)).await?;
+        self.next = Some(end.max(self.run.clock.now()));
+        Ok(report)
     }
 
     /// One cycle: every sync swept, its backlog worked and its destinations drained as far
@@ -108,7 +128,7 @@ pub async fn run_once(
     registry: &Registry,
     pacing: &Pacing,
 ) -> Result<Report, Error> {
-    let mut daemon = Daemon::open(config, data, registry, pacing).await?;
+    let mut daemon = Daemon::open(config, data, registry, pacing, &Stop::default()).await?;
     daemon.cycle(Until::Done).await
 }
 

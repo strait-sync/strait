@@ -34,4 +34,4 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 ## The data directory
 
-The data directory holds what Strait has copied and where. **Don't lose it, and don't put back an older copy:** Strait would no longer know about the copies it made since, and would try to make them again: duplicate issues and comments, or runs that fail where a replica already exists. A backup command and a way to restore safely come later. Keep it on a local disk, and let one deployment use it.
+The data directory holds what Strait has copied and where. **Don't lose it, and don't put back an older copy:** Strait would no longer know about the copies it made since, and would try to make them again: duplicate issues and comments, or runs that fail where a replica already exists. A backup command and a way to restore safely come later. Keep it on a local disk, and let one deployment use it. Don't go back to an earlier release either: a release refuses a data directory a later one has used. 0.0.3, which came before that rule, still runs on one this release has used.

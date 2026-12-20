@@ -20,6 +20,11 @@ pub enum Error {
     AlreadyRunning(std::path::PathBuf),
     #[error("the sync state: {0}")]
     Store(#[from] rusqlite::Error),
+    /// A state a later release migrated, which this one can't read safely.
+    #[error(
+        "the sync state is version {found}, from a newer Strait: this one reads up to version {known}"
+    )]
+    NewerState { found: i64, known: usize },
     #[error("the sync log: {0}")]
     Log(rusqlite::Error),
     /// A command's arguments that name nothing it can act on.
@@ -282,6 +287,8 @@ pub enum ConfigRule {
     BelowCycle,
     #[error("a duration longer than 0")]
     Positive,
+    #[error("a duration of at most 3650d")]
+    TooLong,
     #[error("set exactly one of org and user")]
     OneNamespace,
     #[error("a user namespace on a GitLab destination isn't supported yet; use a group with org")]

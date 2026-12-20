@@ -89,24 +89,28 @@ impl Run<'_> {
     }
 
     /// Brings one repository's replica on one destination up to date: provisions it if it
-    /// has none, resumes provisioning (GIT-28 step 1), then pushes the refs that differ.
-    /// Provisioning completes once the issues are written too.
+    /// has none, resumes provisioning (GIT-28 step 1), then pushes the refs that differ,
+    /// unless `refs_current` says the sweep saw the source's refs move since they were
+    /// read: what the cache holds may then be what the source rewrote or deleted. Whether
+    /// the replica's repository is up to date. Provisioning completes once the issues are
+    /// written too.
     pub(super) async fn drain_repository(
         &mut self,
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
-    ) -> Result<(), Error> {
+        refs_current: bool,
+    ) -> Result<bool, Error> {
         let origin = &swept.repository.origin;
         if self.store.source_refs(origin)?.is_none() {
             // Nothing to replicate until the source's refs are read.
-            return Ok(());
+            return Ok(false);
         }
         let replica = match self.store.replica(origin, &destination.id)? {
             Some(replica) => replica,
             None => match self.create(destination, swept).await? {
                 Some(replica) => replica,
-                None => return Ok(()),
+                None => return Ok(false),
             },
         };
         let interrupted = self.settle_intents(destination, origin, &replica).await?;
@@ -115,10 +119,13 @@ impl Run<'_> {
             self.write_settings(source, destination, swept, &replica)
                 .await?;
         }
+        if !refs_current {
+            return Ok(false);
+        }
         self.push_refs(destination, origin, &replica, &interrupted)
             .await?;
         self.expire_tips(destination, origin, &replica).await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Completes a replica's provisioning once every step did (GIT-28): it is then

@@ -181,44 +181,54 @@ async fn run_once_replicates_a_fake_forge_organization_with_no_network() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_daemon_runs_until_a_sigterm_stops_it() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
     let deployment = Deployment::new().await;
-    let daemon = deployment
+    let mut daemon = deployment
         .command(&["run"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let replicated = || {
-        ["widgets", "gadgets"].iter().all(|name| {
-            let replica = deployment.destination.path("replicas", name);
-            replica.exists() && refs(&replica).contains_key("refs/strait/replica")
-        })
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !replicated() {
-        assert!(std::time::Instant::now() < deadline, "nothing replicated");
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // The daemon logs to stderr: read as it goes, until its first cycle is done.
+    let mut lines = BufReader::new(daemon.stderr.take().unwrap()).lines();
+    let mut logs = String::new();
+    let first_cycle = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            logs.push_str(&line);
+            logs.push('\n');
+            if line.contains("cycle done") {
+                return;
+            }
+        }
+        panic!("the daemon exited:\n{logs}");
+    })
+    .await;
+    assert!(first_cycle.is_ok(), "no cycle done:\n{logs}");
+    for name in ["widgets", "gadgets"] {
+        let replica = deployment.destination.path("replicas", name);
+        assert!(refs(&replica).contains_key("refs/strait/replica"), "{name}");
     }
-    // Its first cycle done, the daemon waits for the next.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
     let pid = daemon.id().expect("still running").to_string();
     let killed = std::process::Command::new("kill")
         .args(["-TERM", &pid])
         .status()
         .unwrap();
     assert!(killed.success());
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        daemon.wait_with_output(),
-    )
-    .await
-    .expect("the daemon stops on SIGTERM")
-    .unwrap();
-    let logs = logs(&output);
-    assert!(output.status.success(), "strait failed:\n{logs}");
+    let rest = async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            logs.push_str(&line);
+            logs.push('\n');
+        }
+        daemon.wait().await.unwrap()
+    };
+    let status = tokio::time::timeout(std::time::Duration::from_secs(30), rest)
+        .await
+        .expect("the daemon stops on SIGTERM");
+    assert!(status.success(), "strait failed:\n{logs}");
     assert!(logs.contains("daemon started"), "{logs}");
-    assert!(logs.contains("cycle done"), "{logs}");
     assert!(logs.contains("daemon stopped"), "{logs}");
     for token in [SOURCE_TOKEN, DESTINATION_TOKEN] {
         assert!(!logs.contains(token), "a log line holds a token");

@@ -9,22 +9,44 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::{Budgets, spendable};
 
-/// What a budget holds for work beyond the sweeps.
+/// What one window of a budget, or the forge's figures, holds for work beyond the sweeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Headroom {
+pub(crate) struct Bound {
     /// What may be spent now.
     pub(crate) left: u64,
-    /// What may be spent at best, with nothing spent in the windows yet: a pass costing
-    /// more than this never fits, and runs once its budget holds this much.
+    /// What may be spent at best, with nothing but the sweeps spent in the window: a pass
+    /// costing more than this never fits, and runs once the window holds this much.
     pub(crate) ceiling: u64,
 }
 
+impl Bound {
+    fn fits(&self, cost: u64) -> bool {
+        self.left > 0 && self.left >= cost.min(self.ceiling)
+    }
+}
+
+/// What a budget holds for work beyond the sweeps: one bound per window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Headroom {
+    pub(crate) bounds: Vec<Bound>,
+}
+
 impl Headroom {
-    /// Whether work costing `cost` may run now: it fits what is left, or it is larger than
-    /// any cycle could hold and the budget is as free as it gets. Nothing fits a budget
-    /// the sweeps take whole, but work that costs nothing.
+    /// Whether work costing `cost` may run now: in every window, it fits what is left, or it
+    /// is larger than any cycle could hold and the window is as free as it gets. Nothing
+    /// fits a budget the sweeps take whole, but work that costs nothing.
     pub(crate) fn fits(&self, cost: u64) -> bool {
-        cost == 0 || (self.left > 0 && self.left >= cost.min(self.ceiling))
+        cost == 0 || self.bounds.iter().all(|bound| bound.fits(cost))
+    }
+
+    /// What may be spent now, in the tightest window.
+    #[cfg(test)]
+    pub(crate) fn left(&self) -> u64 {
+        self.bounds
+            .iter()
+            .map(|bound| bound.left)
+            .min()
+            .unwrap_or(u64::MAX)
     }
 }
 
@@ -36,10 +58,11 @@ fn cycles(span: SignedDuration, cycle: SignedDuration) -> u64 {
 
 impl Budgets {
     /// What may still be planned on a bucket now: over each window, and over the forge's
-    /// figures until their reset, what is left of its spendable share less `keep`, a
-    /// sweep's cost, for each cycle starting before what is spent now leaves it; the least
-    /// of them. A bucket held until a `Retry-After` has none. `None` when no window bounds
-    /// the bucket.
+    /// figures until their reset, what is left of its spendable share less `keep`, the
+    /// sweeps' cost, for each cycle starting before what is spent now leaves it. A window
+    /// is as free as it gets when it holds only the sweeps of the cycles it spans, this
+    /// one's included; the forge's figures, only this cycle's. A bucket held until a
+    /// `Retry-After` has nothing left. `None` when no window bounds the bucket.
     pub(crate) fn headroom(
         &self,
         instance: &str,
@@ -51,18 +74,12 @@ impl Budgets {
         let (budget, limits, reserve) = self.budget(instance, credential, bucket);
         let now = self.clock.now();
         let state = budget.state.lock().unwrap();
-        let mut least: Option<Headroom> = None;
-        let mut bound = |spendable: u64, used: u64, until: Timestamp| {
+        let mut bounds = Vec::new();
+        let mut bound = |spendable: u64, used: u64, until: Timestamp, swept: u64| {
             let kept = keep.saturating_mul(cycles(until.duration_since(now), cycle));
-            let ceiling = spendable.saturating_sub(kept);
-            let left = spendable.saturating_sub(used).saturating_sub(kept);
-            let headroom = Headroom { left, ceiling };
-            least = Some(match least {
-                Some(least) => Headroom {
-                    left: least.left.min(headroom.left),
-                    ceiling: least.ceiling.min(headroom.ceiling),
-                },
-                None => headroom,
+            bounds.push(Bound {
+                left: spendable.saturating_sub(used).saturating_sub(kept),
+                ceiling: spendable.saturating_sub(kept).saturating_sub(swept),
             });
         };
         for window in &limits.windows {
@@ -72,7 +89,8 @@ impl Budgets {
                 .filter(|spend| spend.at > now - window.period)
                 .map(|spend| spend.cost)
                 .sum();
-            bound(window.spendable(reserve), used, now + window.period);
+            let swept = keep.saturating_mul(cycles(window.period, cycle));
+            bound(window.spendable(reserve), used, now + window.period, swept);
         }
         if let Some(reported) = state.reported.filter(|reported| reported.reset > now) {
             let since: u64 = state
@@ -82,18 +100,40 @@ impl Budgets {
                 .map(|spend| spend.cost)
                 .sum();
             let used = reported.limit.saturating_sub(reported.remaining) + since;
-            bound(spendable(reported.limit, reserve), used, reported.reset);
+            bound(
+                spendable(reported.limit, reserve),
+                used,
+                reported.reset,
+                keep,
+            );
         }
         if state.blocked_until.is_some_and(|until| until > now) {
-            return Some(Headroom {
+            bounds.push(Bound {
                 left: 0,
-                ..least.unwrap_or(Headroom {
-                    left: 0,
-                    ceiling: u64::MAX,
-                })
+                ceiling: u64::MAX,
             });
         }
-        least
+        (!bounds.is_empty()).then_some(Headroom { bounds })
+    }
+
+    /// Until when a bucket of a credential's account on an instance is held by a
+    /// `Retry-After`, the latest of them.
+    pub(crate) fn blocked_until(&self, instance: &str, credential: &str) -> Option<Timestamp> {
+        let inner = self.inner.lock().unwrap();
+        let holder = inner.key(instance, credential, "").holder;
+        inner
+            .budgets
+            .iter()
+            .filter(|(key, _)| key.instance == instance && key.holder == holder)
+            .filter_map(|(_, budget)| budget.state.lock().unwrap().blocked_until)
+            .max()
+    }
+
+    /// Who a credential's budgets belong to on an instance: its account once probed, so
+    /// that two credentials of one account share what they keep for their sweeps.
+    pub(crate) fn holder(&self, instance: &str, credential: &str) -> String {
+        let inner = self.inner.lock().unwrap();
+        inner.key(instance, credential, "").holder.to_string()
     }
 
     /// What was spent on an instance's bucket while the process runs, every account's
@@ -159,25 +199,28 @@ mod tests {
     async fn the_headroom_keeps_room_for_every_sweep_the_window_spans() {
         let clock = FakeClock::at(at(T0));
         // 100 an hour, 80 spendable; 12 sweeps of 2 in the hour keep 24.
+        // The window holds the sweeps of the 12 cycles it spans at best: 32 left then.
         let budgets = budgets(&clock, &[(100, 60)]);
         assert_eq!(
             headroom(&budgets, 2),
             Some(Headroom {
-                left: 56,
-                ceiling: 56
+                bounds: vec![Bound {
+                    left: 56,
+                    ceiling: 32
+                }]
             })
         );
         for _ in 0..50 {
             budgets.acquire("alpha", "c", "api").await;
         }
-        assert_eq!(headroom(&budgets, 2).unwrap().left, 6);
+        assert_eq!(headroom(&budgets, 2).unwrap().left(), 6);
         for _ in 0..10 {
             budgets.acquire("alpha", "c", "api").await;
         }
-        assert_eq!(headroom(&budgets, 2).unwrap().left, 0);
+        assert_eq!(headroom(&budgets, 2).unwrap().left(), 0);
         // The spends leave the window.
         clock.advance(SignedDuration::from_mins(61));
-        assert_eq!(headroom(&budgets, 2).unwrap().left, 56);
+        assert_eq!(headroom(&budgets, 2).unwrap().left(), 56);
     }
 
     #[tokio::test]
@@ -185,7 +228,7 @@ mod tests {
         let clock = FakeClock::at(at(T0));
         // 10 a minute (8 spendable) and 1,000 an hour (800).
         let budgets = budgets(&clock, &[(10, 1), (1_000, 60)]);
-        assert_eq!(headroom(&budgets, 0).unwrap().left, 8);
+        assert_eq!(headroom(&budgets, 0).unwrap().left(), 8);
         let ticket = budgets.acquire("alpha", "c", "api").await;
         // The forge says 100 left of 1,000 until its reset in 30 minutes: 800 spendable,
         // 900 used, nothing left.
@@ -198,9 +241,9 @@ mod tests {
             },
             clock.now(),
         );
-        assert_eq!(headroom(&budgets, 0).unwrap().left, 0);
+        assert_eq!(headroom(&budgets, 0).unwrap().left(), 0);
         clock.advance(SignedDuration::from_mins(31));
-        assert_eq!(headroom(&budgets, 0).unwrap().left, 8);
+        assert_eq!(headroom(&budgets, 0).unwrap().left(), 8);
     }
 
     #[tokio::test]
@@ -209,32 +252,67 @@ mod tests {
         let budgets = budgets(&clock, &[(100, 60)]);
         let ticket = budgets.acquire("alpha", "c", "api").await;
         ticket.charge().block_until(at(T0 + 60));
-        assert_eq!(headroom(&budgets, 0).unwrap().left, 0);
+        assert_eq!(headroom(&budgets, 0).unwrap().left(), 0);
         clock.advance(SignedDuration::from_mins(2));
-        assert_eq!(headroom(&budgets, 0).unwrap().left, 79);
+        assert_eq!(headroom(&budgets, 0).unwrap().left(), 79);
         assert_eq!(
             budgets.headroom("alpha", "c", "git", 0, SignedDuration::from_mins(5)),
             None
         );
     }
 
+    fn one(left: u64, ceiling: u64) -> Headroom {
+        Headroom {
+            bounds: vec![Bound { left, ceiling }],
+        }
+    }
+
     #[test]
     fn work_larger_than_any_cycle_fits_only_a_budget_as_free_as_it_gets() {
-        let free = Headroom {
-            left: 56,
-            ceiling: 56,
-        };
-        let busy = Headroom {
-            left: 30,
-            ceiling: 56,
-        };
+        let (free, busy) = (one(56, 56), one(30, 56));
         assert!(free.fits(56) && free.fits(5_000));
         assert!(busy.fits(30) && !busy.fits(31) && !busy.fits(5_000));
-        let swept_whole = Headroom {
-            left: 0,
-            ceiling: 0,
-        };
+        let swept_whole = one(0, 0);
         assert!(!swept_whole.fits(1) && swept_whole.fits(0));
+    }
+
+    #[tokio::test]
+    async fn work_larger_than_any_cycle_fits_once_the_window_holds_only_the_sweeps() {
+        let clock = FakeClock::at(at(T0));
+        // 20 per 5 minutes, 16 spendable; this cycle's sweep spent its 2.
+        let budgets = budgets(&clock, &[(20, 5)]);
+        for _ in 0..2 {
+            budgets.acquire("alpha", "c", "api").await;
+        }
+        let headroom = headroom(&budgets, 2).unwrap();
+        assert!(headroom.fits(17), "{headroom:?}");
+        // Anything else spent in the window keeps it waiting.
+        budgets.acquire("alpha", "c", "api").await;
+        assert!(!headroom_of(&budgets).fits(17));
+    }
+
+    fn headroom_of(budgets: &Budgets) -> Headroom {
+        headroom(budgets, 2).unwrap()
+    }
+
+    #[test]
+    fn every_window_must_fit_the_work() {
+        // A window of one a minute fits any pass at best; an hourly one, with one left of
+        // eight, doesn't fit two.
+        let headroom = Headroom {
+            bounds: vec![
+                Bound {
+                    left: 1,
+                    ceiling: 1,
+                },
+                Bound {
+                    left: 1,
+                    ceiling: 8,
+                },
+            ],
+        };
+        assert!(headroom.fits(1));
+        assert!(!headroom.fits(2));
     }
 
     #[tokio::test]

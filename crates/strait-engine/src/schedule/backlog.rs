@@ -92,7 +92,6 @@ impl<K: Ord + Clone> Backlog<K> {
         self.tasks.remove(key)
     }
 
-    #[cfg(test)]
     pub(crate) fn get(&self, key: &K) -> Option<&Task> {
         self.tasks.get(key)
     }
@@ -103,6 +102,10 @@ impl<K: Ord + Clone> Backlog<K> {
 
     pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
         self.tasks.keys()
+    }
+
+    pub(crate) fn tasks(&self) -> impl Iterator<Item = (&K, &Task)> {
+        self.tasks.iter()
     }
 
     /// When the oldest waiting work was detected: the backlog's age (ADR 0016).
@@ -121,11 +124,12 @@ impl<K: Ord + Clone> Backlog<K> {
     }
 
     /// The order to run the waiting work in at `now`, highest priority first (ENG-7):
-    /// narrowings, oldest first; then bounded work whose slack, the time left before its
-    /// deadline, is no longer than `finish` says it takes at the current pace, promoted
-    /// above source changes so that heavy change never starves it past its bound (ENG-8),
-    /// the least slack first; then source changes, oldest first; then the other bounded
-    /// work, earliest deadline first; then the gradual queue, oldest first.
+    /// narrowings, oldest first; then work whose slack, the time left before its deadline,
+    /// is no longer than `finish` says it takes at the current pace, promoted above source
+    /// changes so that heavy change never starves it past its bound (ENG-8), the least
+    /// slack first: bounded work, and a source change that bounded work for its object was
+    /// folded into, which keeps the deadline; then source changes, oldest first; then the
+    /// other bounded work, earliest deadline first; then the gradual queue, oldest first.
     pub(crate) fn order(
         &self,
         now: Timestamp,
@@ -135,19 +139,17 @@ impl<K: Ord + Clone> Backlog<K> {
             .tasks
             .iter()
             .map(|(key, task)| {
-                let rank = match (task.class, task.deadline) {
-                    (Class::Narrowing, _) => (0, task.detected),
-                    (Class::Bounded, Some(deadline)) => {
-                        let latest_start = deadline - finish(key, task);
-                        if latest_start <= now {
-                            (1, latest_start)
-                        } else {
-                            (3, deadline)
-                        }
+                let latest_start = task.deadline.map(|deadline| deadline - finish(key, task));
+                let promoted = latest_start.filter(|latest_start| *latest_start <= now);
+                let rank = match (task.class, task.deadline, promoted) {
+                    (Class::Narrowing, ..) => (0, task.detected),
+                    (Class::Bounded | Class::SourceChange, _, Some(latest_start)) => {
+                        (1, latest_start)
                     }
-                    (Class::SourceChange, _) => (2, task.detected),
-                    (Class::Bounded, None) => (3, Timestamp::MAX),
-                    (Class::Gradual, _) => (4, task.detected),
+                    (Class::SourceChange, ..) => (2, task.detected),
+                    (Class::Bounded, Some(deadline), None) => (3, deadline),
+                    (Class::Bounded, None, None) => (3, Timestamp::MAX),
+                    (Class::Gradual, ..) => (4, task.detected),
                 };
                 (rank, task.added, key)
             })
@@ -320,5 +322,18 @@ mod tests {
         assert_eq!(backlog.oldest_change(), Some(at(5)));
         backlog.remove(&"labels");
         assert_eq!(backlog.oldest_change(), Some(at(10)));
+    }
+
+    #[test]
+    fn a_source_change_folded_into_bounded_work_keeps_its_deadline() {
+        let mut backlog = Backlog::default();
+        backlog.push("older change", Class::SourceChange, at(0), None);
+        // A daily check due by minute 60, which a change then reaches.
+        backlog.push("refs", Class::Bounded, at(1), Some(at(60)));
+        backlog.push("refs", Class::SourceChange, at(2), None);
+        let finish = |_: &&str, _: &Task| minutes(10);
+        assert_eq!(backlog.order(at(5), finish), ["older change", "refs"]);
+        // Its slack ran out: it goes before the older change.
+        assert_eq!(backlog.order(at(50), finish), ["refs", "older change"]);
     }
 }

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
-use strait_engine::{Daemon, Report};
+use strait_engine::{Daemon, Report, Stop};
 use support::{T0, World, registry, sh};
 
 const CYCLE: SignedDuration = SignedDuration::from_mins(5);
@@ -102,9 +102,15 @@ async fn drain(daemon: &mut Daemon<'_>, cycles: usize) -> Vec<Report> {
 async fn over_24_hours_each_cadence_fires_at_its_default() {
     let world = World::new().await;
     let registry = registry();
-    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing)
-        .await
-        .unwrap();
+    let mut daemon = Daemon::open(
+        &world.config,
+        &world.data,
+        &registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap();
 
     let first = daemon.next_cycle().await.unwrap();
     assert_eq!(first.provisioned, 1, "{first:?}");
@@ -214,9 +220,15 @@ async fn under_more_change_than_the_budget_holds_the_cycle_keeps_its_length() {
     let (world, names) = overloaded().await;
     let last = names.last().unwrap();
     let registry = registry();
-    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing)
-        .await
-        .unwrap();
+    let mut daemon = Daemon::open(
+        &world.config,
+        &world.data,
+        &registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap();
 
     let mut edits = 0;
     let mut cycles = 0;
@@ -263,9 +275,15 @@ async fn under_more_change_than_the_budget_holds_the_cycle_keeps_its_length() {
 async fn a_backlog_larger_than_a_cycle_drains_and_reads_each_change_once() {
     let (world, names) = overloaded().await;
     let registry = registry();
-    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing)
-        .await
-        .unwrap();
+    let mut daemon = Daemon::open(
+        &world.config,
+        &world.data,
+        &registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap();
 
     let import = drain(&mut daemon, 12).await;
     assert!(import.len() > 1, "the import fit one cycle");
@@ -321,9 +339,15 @@ async fn a_sync_s_drain_never_holds_another_sync_s_reads() {
         .source
         .open_issue("globex", "gadgets", "ada", "a gadget", None);
     let registry = registry();
-    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing)
-        .await
-        .unwrap();
+    let mut daemon = Daemon::open(
+        &world.config,
+        &world.data,
+        &registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap();
 
     let report = daemon.next_cycle().await.unwrap();
     assert_eq!(report.failures, 0, "{report:?}");
@@ -340,4 +364,139 @@ async fn a_sync_s_drain_never_holds_another_sync_s_reads() {
         .map(|request| request.at)
         .collect();
     assert_eq!(read, [T0]);
+}
+
+/// A collection listing whose reads wait in the backlog stays due in the state until they
+/// landed, so that a restart lists again what the backlog lost; then its cadence moves on
+/// once (ENG-10).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_collection_listing_stays_due_until_its_reads_land() {
+    let (world, names) = overloaded().await;
+    let last = names.last().unwrap();
+    world.source.create_label("acme", last, "bug", "#d73a4a");
+    let registry = registry();
+    let mut daemon = Daemon::open(
+        &world.config,
+        &world.data,
+        &registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap();
+    let due = || -> Option<Timestamp> {
+        Connection::open(world.dir.join("data/state.sqlite"))
+            .unwrap()
+            .query_row(
+                "SELECT due FROM schedule WHERE slot = 'collection_listing'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .map(|due| due.parse().unwrap())
+    };
+    let key = world.origin(last).key;
+    let mut cycles = 0;
+    loop {
+        let report = daemon.next_cycle().await.unwrap();
+        cycles += 1;
+        assert_eq!(report.failures, 0, "{report:?}");
+        let read = report
+            .passes
+            .iter()
+            .any(|pass| pass.kind == "list label" && pass.scope == key);
+        if read {
+            break;
+        }
+        assert_eq!(due(), None, "the listing moved on before its reads landed");
+        assert!(cycles < 12, "the labels were never read");
+    }
+    assert!(cycles > 1, "the labels' read never waited");
+    assert_eq!(due(), Some(T0 + SignedDuration::from_hours(1)));
+    assert_eq!(world.destination.labels("replicas", last).len(), 1);
+}
+
+/// A stop ends the cycle between two writes: the create under way lands and is recorded,
+/// so that the next start creates no copy twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_lets_the_write_under_way_land_and_the_next_start_resumes() {
+    let world = World::new().await;
+    for n in 1..=3 {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", &format!("issue {n}"), None);
+    }
+    let stop = Stop::default();
+    let stopper = stop.clone();
+    world.destination.on_api_request(move |method, path| {
+        if method == "POST" && path.ends_with("/replicas/widgets/issues") {
+            stopper.stop();
+        }
+    });
+    let registry = registry();
+    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing, &stop)
+        .await
+        .unwrap();
+    daemon.run().await.unwrap();
+    assert_eq!(world.destination.issues("replicas", "widgets").len(), 1);
+    drop(daemon);
+
+    world.destination.on_api_request(|_, _| {});
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    let titles: Vec<String> = world
+        .destination
+        .issues("replicas", "widgets")
+        .into_iter()
+        .map(|issue| issue.title)
+        .collect();
+    assert_eq!(titles, ["issue 1", "issue 2", "issue 3"]);
+}
+
+/// A destination the cycle's end left undrained goes first in the next cycle, so that
+/// writes to another destination that fill every cycle never starve it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_drain_resumes_with_the_destination_the_cycle_s_end_left() {
+    let world = World::with(
+        r#"
+        [syncs.main.destinations.backup]
+        credential = "bot"
+        org = "backups""#,
+    )
+    .await;
+    world.destination.organization("backups");
+    world.destination.set_owner("backups", "strait-bot", true);
+    let number = world
+        .source
+        .open_issue("acme", "widgets", "ada", "busy", None);
+    // Every write to `backups`, drained first, is slow: it takes the rest of the cycle.
+    let clock = world.clock.clone();
+    world.destination.on_api_request(move |method, path| {
+        if method != "GET" && path.contains("/backups") {
+            clock.advance(CYCLE);
+        }
+    });
+    let registry = registry();
+    let mut daemon = Daemon::open(
+        &world.config,
+        &world.data,
+        &registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap();
+    for cycle in 1..=3 {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!(report.failures, 0, "{report:?}");
+        // `backups` has a write to make every cycle.
+        world.source.edit_issue("acme", "widgets", number, |issue| {
+            issue.title = format!("busy {cycle}");
+        });
+    }
+    assert!(world.destination.get("backups", "widgets").is_some());
+    assert!(
+        world.destination.get("replicas", "widgets").is_some(),
+        "home was never drained"
+    );
 }

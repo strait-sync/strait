@@ -91,6 +91,11 @@ impl Run<'_> {
         // Each issue's copy, looked up once.
         let mut issue_copies = BTreeMap::new();
         for queued in queue {
+            // Stopping: what is left stays queued in the state.
+            if self.stop.is_stopped() {
+                complete = false;
+                break;
+            }
             let copy = queued.copy.as_ref();
             let (Some(issue_key), Some(number)) = (queued.parent.clone(), queued.number) else {
                 return Err(outcome_error(

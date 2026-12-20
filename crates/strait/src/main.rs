@@ -186,47 +186,91 @@ async fn run(cli: Cli) -> Result<(), Error> {
     }
 }
 
-/// `strait run`: cycles until a SIGINT or a SIGTERM, which stops the daemon at once. What
-/// it was writing is resumed by the next start, as after a crash: the state never records
-/// a step before it landed (ENG-9, CLI-15).
+/// `strait run`: cycles until a SIGINT or a SIGTERM. The first stops the daemon between two
+/// writes, so that a create a destination accepted is always recorded; a second stops it
+/// at once, and the next start resumes what it was writing, as after a crash (ENG-9,
+/// CLI-15).
 async fn daemon(config: &Config, data: &DataDir) -> Result<(), Error> {
     let registry = registry();
     let pacing = pacing();
-    let mut daemon = strait_engine::Daemon::open(config, data, &registry, &pacing).await?;
-    tracing::info!(cycle = %format!("{:#}", config.cycle()), "daemon started");
-    tokio::select! {
-        result = daemon.run() => match result {
-            Ok(never) => match never {},
-            Err(error) => Err(error),
-        },
-        signal = stopped() => {
+    let stop = strait_engine::Stop::default();
+    // Listened to from the start, so that a signal while the daemon opens stops it too.
+    let mut signals = Signals::listen();
+    let mut daemon = tokio::select! {
+        opened = strait_engine::Daemon::open(config, data, &registry, &pacing, &stop) => opened?,
+        signal = signals.next() => {
             tracing::info!(signal, "daemon stopped");
-            Ok(())
+            return Ok(());
         }
-    }
-}
-
-/// Waits for the signal that stops the daemon, and names it.
-async fn stopped() -> &'static str {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut terminate) => tokio::select! {
-                _ = tokio::signal::ctrl_c() => "SIGINT",
-                _ = terminate.recv() => "SIGTERM",
-            },
-            Err(error) => {
-                tracing::warn!("SIGTERM can't be handled, only SIGINT: {error}");
-                let _ = tokio::signal::ctrl_c().await;
-                "SIGINT"
+    };
+    tracing::info!(cycle = %format!("{:#}", config.cycle()), "daemon started");
+    let run = daemon.run();
+    tokio::pin!(run);
+    tokio::select! {
+        result = &mut run => result?,
+        signal = signals.next() => {
+            tracing::info!(signal, "daemon stopping after the write under way");
+            stop.stop();
+            tokio::select! {
+                result = &mut run => result?,
+                signal = signals.next() => tracing::info!(signal, "daemon stopping at once"),
             }
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-        "interrupt"
+    tracing::info!("daemon stopped");
+    Ok(())
+}
+
+/// The signals that stop the daemon: SIGINT and SIGTERM.
+struct Signals {
+    #[cfg(unix)]
+    interrupt: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    terminate: Option<tokio::signal::unix::Signal>,
+}
+
+impl Signals {
+    /// Starts listening.
+    fn listen() -> Signals {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let listen = |kind, name: &str| {
+                signal(kind)
+                    .map_err(|error| tracing::warn!("{name} can't be handled: {error}"))
+                    .ok()
+            };
+            Signals {
+                interrupt: listen(SignalKind::interrupt(), "SIGINT"),
+                terminate: listen(SignalKind::terminate(), "SIGTERM"),
+            }
+        }
+        #[cfg(not(unix))]
+        Signals {}
+    }
+
+    /// Waits for the next signal, and names it.
+    async fn next(&mut self) -> &'static str {
+        #[cfg(unix)]
+        {
+            async fn received(signal: &mut Option<tokio::signal::unix::Signal>) {
+                match signal {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            }
+            tokio::select! {
+                () = received(&mut self.interrupt) => "SIGINT",
+                () = received(&mut self.terminate) => "SIGTERM",
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            "interrupt"
+        }
     }
 }
 

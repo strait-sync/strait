@@ -170,6 +170,11 @@ impl Run<'_> {
         let mask = mask(&LABEL_FIELDS, &read.readable);
         let (mut complete, mut relisted) = (true, false);
         for queued in queue {
+            // Stopping: what is left stays queued in the state.
+            if self.stop.is_stopped() {
+                complete = false;
+                break;
+            }
             if !read.labels.contains_key(&queued.origin.key)
                 && !read.listed.contains(&repository.key)
                 && !relisted

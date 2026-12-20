@@ -21,6 +21,7 @@ mod render;
 mod replicate;
 mod schedule;
 mod secret;
+mod stop;
 mod store;
 pub mod sync_log;
 
@@ -34,6 +35,7 @@ pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};
 pub use replicate::Report;
 pub use schedule::{Costs, PassCost};
+pub use stop::Stop;
 
 /// The User-Agent of every request Strait sends, which identifies no deployment (CLI-18).
 pub const USER_AGENT: &str = concat!(
