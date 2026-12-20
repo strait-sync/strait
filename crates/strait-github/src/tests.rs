@@ -87,6 +87,12 @@ impl Replay {
                     .unwrap()
                     .pop_front()
                     .ok_or(TransportError::Unavailable)?;
+                // A scripted answer takes as long as its `x-replay-delay-ms` says, on the
+                // test's clock.
+                if let Some(delay) = response.headers_mut().remove("x-replay-delay-ms") {
+                    let millis = delay.to_str().unwrap().parse().unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+                }
                 // The engine's transport answers a 5xx, a timed-out query's among them, as
                 // `unavailable` (PROTO-27).
                 if response.status().is_server_error() {

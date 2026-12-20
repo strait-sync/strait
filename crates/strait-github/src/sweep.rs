@@ -10,9 +10,7 @@
 //! [OWNER]`, ENG-58), and drops any whose owner isn't the namespace, so a repository the
 //! namespace only collaborates on is never read.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::Request;
@@ -21,6 +19,7 @@ use serde::Deserialize;
 use serde_json::json;
 use strait_sdk::model::{Features, ObjectFormat, ObjectKind, Origin, Repository, Visibility};
 use strait_sdk::protocol::{Namespace, NamespaceKind, Outcome};
+use tokio::time::Instant;
 
 use crate::client::Client;
 use crate::endpoints::Endpoints;
@@ -29,13 +28,13 @@ use crate::{graphql, rest};
 /// Repositories on a sweep's first page, and the most on any page (GH-11).
 const PAGE_SIZE: u32 = 25;
 
-/// How long a sweep call should take at most: a call under half of it grows the page
-/// (GH-11, ADR 0008).
+/// How long a sweep call should take at most: a call under half of it grows the page, and
+/// a `5xx` that took at least this long is a timeout (GH-11, ADR 0008).
 const AIM: Duration = Duration::from_secs(5);
 
 /// The repositories a namespace's sweep asks for a page. It starts at 25, halves after a
 /// timeout, and doubles back towards 25 after a call that took under half the 5-second aim
-/// (GH-11).
+/// (GH-11). The cursor keeps it from one sweep to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PageSize(u32);
 
@@ -46,6 +45,11 @@ impl Default for PageSize {
 }
 
 impl PageSize {
+    /// A page size a cursor kept, within 1 to 25 repositories.
+    pub(crate) fn new(size: u32) -> Self {
+        PageSize(size.clamp(1, PAGE_SIZE))
+    }
+
     pub(crate) fn get(self) -> u32 {
         self.0
     }
@@ -60,23 +64,6 @@ impl PageSize {
         if elapsed < AIM / 2 {
             self.0 = self.0.saturating_mul(2).min(PAGE_SIZE);
         }
-    }
-}
-
-/// Each namespace's page size, which the connector keeps from one sweep to the next: a
-/// large organization's timeouts never shrink another's pages.
-#[derive(Debug, Default)]
-pub(crate) struct PageSizes(Mutex<HashMap<String, PageSize>>);
-
-impl PageSizes {
-    fn of(&self, namespace: &Namespace) -> PageSize {
-        let sizes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        sizes.get(&namespace.login).copied().unwrap_or_default()
-    }
-
-    fn set(&self, namespace: &Namespace, size: PageSize) {
-        let mut sizes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        sizes.insert(namespace.login.clone(), size);
     }
 }
 
@@ -151,43 +138,46 @@ pub(crate) struct Newest {
     pub(crate) stamp: Option<Timestamp>,
 }
 
-/// What a sweep read: the namespace's `databaseId`, the repositories it owns, and the
-/// server's time when it answered the first page (GH-41).
+/// What a sweep read: the namespace's `databaseId`, the repositories it owns, the server's
+/// time when it answered the first page (GH-41), and the page size its last call left
+/// (GH-11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Swept {
     pub(crate) namespace_id: u64,
     pub(crate) repositories: Vec<SweptRepository>,
     pub(crate) started: Timestamp,
+    pub(crate) page: PageSize,
 }
 
-/// Sweeps every repository `namespace` owns, page by page, at the page size the namespace's
-/// last calls left (GH-11).
+/// Sweeps every repository `namespace` owns, page by page, from the page size `page` the
+/// last sweep left (GH-11).
 pub(crate) async fn sweep(
     client: &Client,
     endpoints: &Endpoints,
-    sizes: &PageSizes,
     instance: &str,
     namespace: &Namespace,
+    mut page: PageSize,
 ) -> Result<Swept, Outcome> {
     let mut repositories = Vec::new();
     let mut namespace_id = None;
     let mut after: Option<String> = None;
     let mut started = None;
     loop {
-        let (body, date) = page(client, endpoints, sizes, namespace, after.as_deref()).await?;
+        let (body, date) =
+            sweep_page(client, endpoints, namespace, &mut page, after.as_deref()).await?;
         if started.is_none() {
             started = Some(rest::require_server_date(date)?);
         }
-        let page = parse_page(&body)?;
-        if *namespace_id.get_or_insert(page.database_id) != page.database_id {
+        let data = parse_page(&body)?;
+        if *namespace_id.get_or_insert(data.database_id) != data.database_id {
             return Err(Outcome::Incomplete {
                 reason: "the namespace changed between two sweep pages".into(),
                 fields: Vec::new(),
             });
         }
-        let connection = page.repositories;
+        let connection = data.repositories;
         for node in connection.nodes.into_iter().flatten() {
-            if node.owner.id != page.id {
+            if node.owner.id != data.id {
                 tracing::warn!(
                     repository = node.database_id,
                     "a repository the namespace doesn't own isn't synced"
@@ -211,44 +201,40 @@ pub(crate) async fn sweep(
             }
             (false, _) => {
                 return Ok(Swept {
-                    namespace_id: page.database_id,
+                    namespace_id: data.database_id,
                     repositories,
                     started: started.expect("the first page answered"),
+                    page,
                 });
             }
         }
     }
 }
 
-/// One sweep page after `after`. A call that times out, which the engine answers
-/// `unavailable` as it does any `5xx`, is asked once more at half the page; a second
-/// timeout is the sweep's outcome, and the next sweep starts at the smaller page (GH-11).
-async fn page(
+/// One sweep page after `after`, at the page size `page`, which it leaves where the next
+/// page should start. A timeout, a `5xx` that came after at least the aim, is asked again
+/// after the same cursor at half the page, down to one repository; a `5xx` that came at
+/// once is the forge failing, never the page's size, and is the sweep's outcome (GH-11).
+async fn sweep_page(
     client: &Client,
     endpoints: &Endpoints,
-    sizes: &PageSizes,
     namespace: &Namespace,
+    page: &mut PageSize,
     after: Option<&str>,
 ) -> Result<(Bytes, Option<Timestamp>), Outcome> {
-    let mut size = sizes.of(namespace);
-    let mut retried = false;
     loop {
         let sent = Instant::now();
-        let request = request(endpoints, namespace, size, after);
-        match graphql::execute_dated(client, request).await {
+        let request = request(endpoints, namespace, *page, after);
+        let answer = graphql::execute_dated(client, request).await;
+        let elapsed = sent.elapsed();
+        match answer {
             Ok(answer) => {
-                size.answered(sent.elapsed());
-                sizes.set(namespace, size);
+                page.answered(elapsed);
                 return Ok(answer);
             }
-            Err(Outcome::Unavailable) if size.get() > 1 => {
-                size.timed_out();
-                sizes.set(namespace, size);
-                tracing::debug!(page = size.get(), "a sweep page timed out: asked at half");
-                if retried {
-                    return Err(Outcome::Unavailable);
-                }
-                retried = true;
+            Err(Outcome::Unavailable) if elapsed >= AIM && page.get() > 1 => {
+                page.timed_out();
+                tracing::debug!(page = page.get(), "a sweep page timed out: asked at half");
             }
             Err(outcome) => return Err(outcome),
         }

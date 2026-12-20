@@ -69,8 +69,6 @@ pub struct GitHub {
     instance: String,
     endpoints: Endpoints,
     client: client::Client,
-    /// Each namespace's sweep page size, kept from one sweep to the next (GH-11).
-    pages: sweep::PageSizes,
 }
 
 impl GitHub {
@@ -82,7 +80,6 @@ impl GitHub {
             instance: context.instance,
             endpoints,
             client,
-            pages: sweep::PageSizes::default(),
         }
     }
 }
@@ -107,9 +104,9 @@ impl Connector for GitHub {
         let swept = sweep::sweep(
             &self.client,
             &self.endpoints,
-            &self.pages,
             &self.instance,
             namespace,
+            previous.page(),
         )
         .await?;
         let beyond = known.collections_due.unwrap_or(false);
