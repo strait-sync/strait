@@ -150,36 +150,43 @@ async fn another_issue_at_the_copys_number_is_not_the_copy() {
 }
 
 #[tokio::test]
-async fn a_read_with_no_copy_is_the_replicas_settings_and_a_404_not_found() {
-    let mut json = repository_json(17, "replicas", "widgets");
-    for feature in ["has_packages", "has_wiki", "has_pull_requests"] {
-        json[feature] = false.into();
-    }
-    json["website"] = "https://github.com/acme/widgets".into();
-    let replay = Replay::new([respond(StatusCode::OK, json)]);
+async fn a_read_with_no_copy_is_the_replica_with_its_visibility_and_a_404_not_found() {
     let read = ReadCopy {
         kind: ObjectKind::Repository,
         replica: replica(),
         copy: None,
     };
-    assert_eq!(
-        forgejo(&replay).read_copy(read.clone()).await,
-        Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
-            features_off: true,
-            signpost: Some("https://github.com/acme/widgets".into()),
-        }))
-    );
-
-    // A feature left on, and no website.
     let replay = Replay::new([respond(
         StatusCode::OK,
         repository_json(17, "replicas", "widgets"),
     )]);
     assert_eq!(
         forgejo(&replay).read_copy(read.clone()).await,
-        Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
-            features_off: false,
-            signpost: None,
+        Ok(ReplicaObject::Repository(ReplicaRepository {
+            namespace: None,
+            name: "widgets".into(),
+            visibility: Visibility::Private,
+            archived: Some(false),
+            object_format: Some(ObjectFormat::Sha1),
+            default_branch: None,
+        }))
+    );
+
+    // Public, archived, with a default branch.
+    let mut json = repository_json(17, "replicas", "widgets");
+    json["private"] = false.into();
+    json["archived"] = true.into();
+    json["default_branch"] = "main".into();
+    let replay = Replay::new([respond(StatusCode::OK, json)]);
+    assert_eq!(
+        forgejo(&replay).read_copy(read.clone()).await,
+        Ok(ReplicaObject::Repository(ReplicaRepository {
+            namespace: None,
+            name: "widgets".into(),
+            visibility: Visibility::Public,
+            archived: Some(true),
+            object_format: Some(ObjectFormat::Sha1),
+            default_branch: Some("main".into()),
         }))
     );
 
@@ -192,6 +199,15 @@ async fn a_read_with_no_copy_is_the_replicas_settings_and_a_404_not_found() {
         forgejo(&replay).read_copy(read.clone()).await,
         Err(Outcome::NotFound)
     );
+
+    // A visibility Forgejo didn't say is never read as public or as private.
+    let mut json = repository_json(17, "replicas", "widgets");
+    json.as_object_mut().unwrap().remove("private");
+    let replay = Replay::new([respond(StatusCode::OK, json)]);
+    assert!(matches!(
+        forgejo(&replay).read_copy(read.clone()).await,
+        Err(Outcome::UnreadableResponse { .. })
+    ));
 
     // Forgejo answers `404` for a deleted replica and for one the token lost alike: the
     // engine tells them apart by the account's role (ENG-32).

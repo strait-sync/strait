@@ -155,6 +155,13 @@
             { "type": "array", "items": { "$ref": "protocol.json#/$defs/KindFields" } },
             { "type": "null" }
           ]
+        },
+        "visibilities": {
+          "description": "On a destination, the visibilities a replica can take there, narrowest first: Forgejo's `private` and `public` (FJ-9). The engine lowers a replica's visibility to the destination's ceiling in this order, and keeps every replica of a destination that reports none `private` (ENG-60, ADR 0011).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "model.json#/$defs/Visibility" } },
+            { "type": "null" }
+          ]
         }
       }
     },
@@ -454,7 +461,7 @@
       }
     },
     "ReadCopy": {
-      "description": "The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its settings: the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).",
+      "description": "The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its repository with its visibility and whether it is archived: read before a narrowing or a widening (ENG-61), and the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).",
       "type": "object",
       "additionalProperties": false,
       "required": ["kind", "replica"],
@@ -534,18 +541,28 @@
       "enum": ["create", "update"]
     },
     "ReplicaRepository": {
-      "description": "A replica repository, as Strait creates it (FJ-14, GIT-25).",
+      "description": "A replica repository: as Strait creates it (FJ-14, GIT-25); as an update, which sets the fields its mask names, `visibility` or `archived`, and leaves the rest alone (ENG-60, ENG-61); and as a destination `read` with no copy answers it.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["namespace", "name", "private", "object_format"],
+      "required": ["name", "visibility"],
       "properties": {
         "namespace": {
-          "description": "The destination namespace.",
+          "description": "The destination namespace, which a create needs.",
           "$ref": "protocol.json#/$defs/Namespace"
         },
         "name": { "type": "string" },
-        "private": { "type": "boolean" },
-        "object_format": { "$ref": "model.json#/$defs/ObjectFormat" },
+        "visibility": {
+          "description": "One of the visibilities the destination's probe orders: what a create makes the replica, an update sets it to, or a read found (ENG-60, GIT-30).",
+          "$ref": "model.json#/$defs/Visibility"
+        },
+        "archived": {
+          "description": "Whether the replica is archived. An update whose mask names it archives or unarchives the replica, and does nothing else: the engine unarchives an archived replica before any other write to it (ENG-25, ENG-61, FJ-18). A create makes the replica unarchived.",
+          "type": "boolean"
+        },
+        "object_format": {
+          "description": "The object format, which a create needs (GIT-25).",
+          "$ref": "model.json#/$defs/ObjectFormat"
+        },
         "default_branch": { "type": "string" }
       }
     },
@@ -769,6 +786,10 @@
         },
         "degraded": {
           "description": "The item's fields that its own value kept the destination from holding exactly, such as a value over a length the destination takes: the engine logs one `degraded` entry for the object, naming each (ENG-39). A loss every value would meet is a capability's, never listed here (ADR 0014).",
+          "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }]
+        },
+        "dropped": {
+          "description": "The item's fields the destination dropped or changed whatever their value, such as the `visibility` of a replica an instance forcing private repositories keeps private, whether it refused the widening or answered it as done (FJ-18): the engine downgrades each one's capability for its scope, recorded once, never per object (ADR 0014, PROTO-29).",
           "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }]
         }
       }

@@ -114,6 +114,7 @@ async fn reread(
     let request = endpoints.request(&Route::Label(&replica.path, id), None);
     let (copy, written) = stored_label(decode(call(transport, request).await?)?)?;
     Ok(Written {
+        dropped: Vec::new(),
         unfinished: None,
         key: replica,
         degraded: mask.differing(sent, &written),

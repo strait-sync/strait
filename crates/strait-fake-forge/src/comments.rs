@@ -90,6 +90,7 @@ impl FakeForge {
             .reread_comment(replica.clone(), &id, &comment, mask)
             .await
             .unwrap_or_else(|outcome| Written {
+                dropped: Vec::new(),
                 key: replica,
                 copy: Some(CopyKey {
                     key: id,
@@ -137,6 +138,7 @@ impl FakeForge {
     ) -> Result<Written, Outcome> {
         let written = self.read_comment_copy(&replica, id).await?;
         Ok(Written {
+            dropped: Vec::new(),
             unfinished: None,
             key: replica,
             degraded: mask.differing(sent, &written),

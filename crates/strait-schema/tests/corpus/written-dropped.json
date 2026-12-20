@@ -1,0 +1,16 @@
+{
+  "type": "Written",
+  "about": "a repository write whose visibility the destination kept private whatever the value: a capability's loss",
+  "value": {
+    "key": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "dropped": ["visibility"]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -8,6 +8,7 @@ pub(crate) mod kept_tips;
 mod refs;
 
 use jiff::Timestamp;
+use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{
     Action, ObjectPath, Outcome, ReplicaObject, ReplicaRepository, ReplicaSettings, Side, Swept,
     WriteItem,
@@ -164,10 +165,11 @@ impl Run<'_> {
             parent: None,
             mask: Vec::new(),
             object: ReplicaObject::Repository(ReplicaRepository {
-                namespace: destination.namespace.clone(),
+                namespace: Some(destination.namespace.clone()),
                 name: repository.name.clone(),
-                private: true,
-                object_format: repository.object_format,
+                visibility: Visibility::Private,
+                archived: None,
+                object_format: Some(repository.object_format),
                 default_branch: repository.default_branch.clone(),
             }),
         };

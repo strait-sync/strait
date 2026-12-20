@@ -12,7 +12,7 @@ use http::Request;
 use serde::Serialize;
 use serde_json::json;
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::{IssueState, LockReason, ObjectFormat};
+use strait_sdk::model::{IssueState, LockReason, ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     Action, CopyKey, LOCK_SIGNPOST, NamespaceKind, Outcome, ReplicaIssue, ReplicaKey,
     ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem, Written,
@@ -34,6 +34,7 @@ pub(crate) async fn item(
         (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
             write_settings(transport, endpoints, &replica.path, settings).await?;
             Ok(Written {
+                dropped: Vec::new(),
                 unfinished: None,
                 key: replica,
                 degraded: Vec::new(),
@@ -134,7 +135,13 @@ pub(crate) async fn item(
 pub(crate) fn create_repository_request(
     endpoints: &Endpoints,
     repository: &ReplicaRepository,
-) -> Request<Bytes> {
+) -> Result<Request<Bytes>, Outcome> {
+    let (Some(namespace), Some(object_format)) = (&repository.namespace, repository.object_format)
+    else {
+        return Err(Outcome::ProtocolError {
+            detail: "a repository create names no namespace or object format".into(),
+        });
+    };
     let option = CreateRepoOption {
         auto_init: Some(false),
         default_branch: repository.default_branch.clone(),
@@ -143,22 +150,20 @@ pub(crate) fn create_repository_request(
         issue_labels: None,
         license: None,
         name: repository.name.clone(),
-        object_format_name: Some(match repository.object_format {
+        object_format_name: Some(match object_format {
             ObjectFormat::Sha1 => ObjectFormatName::Sha1,
             ObjectFormat::Sha256 => ObjectFormatName::Sha256,
         }),
-        private: Some(repository.private),
+        private: Some(repository.visibility != Visibility::Public),
         readme: None,
         template: Some(false),
         trust_model: None,
     };
-    let route = match repository.namespace.kind {
-        NamespaceKind::Organization => {
-            Route::CreateOrganizationRepository(&repository.namespace.login)
-        }
+    let route = match namespace.kind {
+        NamespaceKind::Organization => Route::CreateOrganizationRepository(&namespace.login),
         NamespaceKind::User => Route::CreateUserRepository,
     };
-    json_request(endpoints, &route, &option)
+    Ok(json_request(endpoints, &route, &option))
 }
 
 /// The replica settings on Forgejo: Actions, packages, the wiki and pull requests off, and
@@ -193,15 +198,17 @@ async fn create_repository(
     endpoints: &Endpoints,
     repository: ReplicaRepository,
 ) -> Result<Written, Outcome> {
-    let request = create_repository_request(endpoints, &repository);
+    let request = create_repository_request(endpoints, &repository)?;
     let created: Repository = decode(call(transport, request).await?)?;
     let id = created.id.ok_or_else(|| missing("id"))?;
     let name = created.name.ok_or_else(|| missing("name"))?;
     let owner = created
         .owner
         .and_then(|owner| owner.login)
-        .unwrap_or(repository.namespace.login);
+        .or(repository.namespace.map(|namespace| namespace.login))
+        .ok_or_else(|| missing("owner"))?;
     Ok(Written {
+        dropped: Vec::new(),
         unfinished: None,
         key: ReplicaKey {
             key: id.to_string(),
@@ -357,6 +364,7 @@ async fn reread_issue(
     let request = endpoints.request(&Route::Issue(&replica.path, number), None);
     let (copy, written) = stored_issue(decode(call(transport, request).await?)?)?;
     Ok(Written {
+        dropped: Vec::new(),
         unfinished: None,
         key: replica,
         degraded: mask.differing(sent, &written),
@@ -408,6 +416,7 @@ fn lock_words(reason: Option<LockReason>) -> &'static str {
 /// never failed, naming its copy so that it is never created again (ENG-83).
 pub(crate) fn unfinished(replica: ReplicaKey, copy: CopyKey, outcome: Outcome) -> Written {
     Written {
+        dropped: Vec::new(),
         key: replica,
         copy: Some(copy),
         degraded: Vec::new(),

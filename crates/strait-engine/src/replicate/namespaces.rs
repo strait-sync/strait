@@ -138,6 +138,7 @@ mod tests {
             namespace_owner: None,
             repository_size_limit: None,
             title_limit: None,
+            visibilities: Vec::new(),
             readable: Vec::new(),
             degraded: Vec::new(),
         }

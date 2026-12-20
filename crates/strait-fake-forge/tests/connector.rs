@@ -242,10 +242,11 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
-            namespace,
+            namespace: Some(namespace),
             name: name.into(),
-            private: true,
-            object_format: format,
+            visibility: Visibility::Private,
+            archived: None,
+            object_format: Some(format),
             default_branch: Some("main".into()),
         }),
         mask: Vec::new(),
@@ -1136,13 +1137,18 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             body: "a comment".into()
         }))
     );
+    // With no copy, the replica itself: its visibility, and whether it is archived.
     assert_eq!(
         connector
             .read_copy(read(ObjectKind::Repository, None))
             .await,
-        Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
-            features_off: false,
-            signpost: None,
+        Ok(ReplicaObject::Repository(ReplicaRepository {
+            namespace: None,
+            name: "widgets".into(),
+            visibility: Visibility::Public,
+            archived: Some(false),
+            object_format: Some(ObjectFormat::Sha1),
+            default_branch: Some("main".into()),
         }))
     );
 

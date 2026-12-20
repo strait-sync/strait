@@ -102,6 +102,7 @@ impl FakeForge {
         let url = self.labels_url(&replica.path, Some(label_id));
         let written = stored_label(self.get(url).await?);
         Ok(Written {
+            dropped: Vec::new(),
             unfinished: None,
             key: replica,
             degraded: mask.differing(sent, &written),

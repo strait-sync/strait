@@ -31,7 +31,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Snapshot};
+use strait_sdk::model::{Features, ObjectKind, Origin, Repository, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, Action, BucketCost, Changed, Compose, Composed, CredentialKind, Cursor, CursorNow,
     Detection, Estimate, GitRemote, KindFields, Known, List, Listed, Manifest, Namespace,
@@ -156,6 +156,7 @@ impl FakeForge {
             (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
                 let degraded = self.write_settings(&replica.path, settings).await?;
                 Ok(Written {
+                    dropped: Vec::new(),
                     unfinished: None,
                     key: replica,
                     degraded,
@@ -201,18 +202,32 @@ impl FakeForge {
         }
     }
 
-    /// Creates the replica, empty, in the source's object format. A replayed create finds
-    /// its path taken.
+    /// Creates the replica, empty, in the source's object format, at the visibility the
+    /// item names. A replayed create finds its path taken. A forge that forces private
+    /// repositories creates a public one private: its visibility is reported dropped.
     async fn create_repository(&self, repository: ReplicaRepository) -> Result<Written, Outcome> {
-        let url = self.api(["namespaces", &repository.namespace.login, "repositories"]);
+        let (Some(namespace), Some(object_format)) =
+            (&repository.namespace, repository.object_format)
+        else {
+            return Err(Outcome::ProtocolError {
+                detail: "a repository create names no namespace or object format".into(),
+            });
+        };
+        let url = self.api(["namespaces", &namespace.login, "repositories"]);
         let create = api::CreateRepository {
             name: repository.name,
-            private: repository.private,
-            object_format: repository.object_format,
+            private: repository.visibility != Visibility::Public,
+            object_format,
             default_branch: repository.default_branch,
         };
         let created: api::Repository = self.call(Method::POST, url, Some(&create)).await?;
+        let dropped = if created.visibility == repository.visibility {
+            Vec::new()
+        } else {
+            vec!["visibility".to_string()]
+        };
         Ok(Written {
+            dropped,
             unfinished: None,
             key: ReplicaKey {
                 key: created.id.to_string(),
@@ -320,6 +335,8 @@ impl Connector for FakeForge {
             namespace: found,
             namespace_owner: owner,
             repository_size_limit: limits.repository_size,
+            // A replica is private or public, as on Forgejo (FJ-9).
+            visibilities: vec![Visibility::Private, Visibility::Public],
             title_limit: limits.title.and_then(std::num::NonZeroU64::new),
             readable: vec![
                 Readable {
@@ -478,7 +495,7 @@ impl Connector for FakeForge {
     }
 
     /// One copy as the forge stores it, an issue by its number and a comment by its id; with
-    /// no copy, the replica's settings, another repository at its path being `not_found`. The forge answers `401` for a repository the token
+    /// no copy, the replica itself, another repository at its path being `not_found`. The forge answers `401` for a repository the token
     /// lost and `404` for a missing one, so a `404` is `not_found` as it stands.
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         let replica = &arguments.replica;
@@ -490,9 +507,13 @@ impl Connector for FakeForge {
                 if stored.id.to_string() != replica.key {
                     return Err(Outcome::NotFound);
                 }
-                Ok(ReplicaObject::ReplicaSettings(ReplicaSettings {
-                    features_off: stored.features_off,
-                    signpost: stored.website,
+                Ok(ReplicaObject::Repository(ReplicaRepository {
+                    namespace: None,
+                    name: stored.name,
+                    visibility: stored.visibility,
+                    archived: Some(stored.archived),
+                    object_format: Some(stored.object_format),
+                    default_branch: stored.default_branch,
                 }))
             }
             (ObjectKind::Issue, Some(copy)) => self

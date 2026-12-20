@@ -1,0 +1,14 @@
+{
+  "type": "Probe",
+  "about": "a destination's probe with the visibilities a replica can take there, narrowest first",
+  "value": {
+    "account": {
+      "id": 7,
+      "login": "strait-bot"
+    },
+    "namespace_owner": true,
+    "visibilities": ["private", "public"]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -14,7 +14,7 @@
 //! doesn't (ADR 0017).
 
 use forgejo_api::structs::{Organization, OrganizationPermissions, User};
-use strait_sdk::model::ObjectKind;
+use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::protocol::{
     Account, KindFields, Namespace, NamespaceKind, Outcome, Probe, ProbedNamespace,
 };
@@ -52,6 +52,8 @@ pub(crate) async fn probe(
         account,
         namespace: found,
         namespace_owner: owner,
+        // A Forgejo repository is private or public (FJ-9).
+        visibilities: vec![Visibility::Private, Visibility::Public],
         repository_size_limit: None,
         title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.

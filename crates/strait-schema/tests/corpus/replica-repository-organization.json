@@ -4,7 +4,7 @@
   "value": {
     "organization": "acme-mirror",
     "name": "widgets",
-    "private": true,
+    "visibility": "private",
     "object_format": "sha1"
   },
   "validator": "reject",
