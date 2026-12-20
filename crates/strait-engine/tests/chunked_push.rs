@@ -239,3 +239,36 @@ async fn a_rewrite_whose_tip_isnt_kept_isnt_pushed_in_chunks() {
         assert!(kept_rewritten_main(&world, &before).is_empty());
     }
 }
+
+/// GIT-27: a branch moving forward moves only forward. `main` advances to a merge whose
+/// first parent is another line, its old tip the second parent: no chunk short of the
+/// merge holds the old tip, so none is pushed, and the merge, too big to push, leaves
+/// `main` where it was rather than on the other line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fast_forward_is_never_cut_into_chunks_that_arent() {
+    for hidden in [false, true] {
+        let world = World::new().await;
+        world.run_once().await;
+        let before = tracked(&world.replica())["refs/heads/main"].clone();
+        world.push(&format!(
+            "git checkout -q --orphan side && git rm -rqf .
+             for n in 1 2 3; do
+                 head -c 100000 /dev/urandom > big$n && git add big$n && git commit -qm big$n
+             done
+             git merge -q --no-commit --allow-unrelated-histories main
+             head -c 400000 /dev/urandom > huge && git add huge && git commit -qm merge
+             git push -q {widgets} side:main",
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+        world.destination.set_push_size_limit(Some(250_000));
+        world.destination.hide_push_size_limit(hidden);
+
+        let report = world.run_once().await;
+        assert_eq!(report.refs_refused, 1, "hidden {hidden}: {report:?}");
+        assert_eq!(
+            tracked(&world.replica())["refs/heads/main"],
+            before,
+            "hidden {hidden}"
+        );
+    }
+}

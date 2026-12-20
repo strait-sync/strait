@@ -4,7 +4,7 @@
 //! What cutting a push into chunks takes from Git (GIT-27): a branch's new commits, oldest
 //! first, and a push refused for its size told apart from other refusals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Stdio;
 
@@ -74,6 +74,39 @@ impl Git {
             .await
             .map_err(Error::io("running git to list a branch's commits"))?;
         let _ = writer.await;
+        if !output.status.success() {
+            return Err(Error::Git(GitError::Failed {
+                what: "list a branch's commits",
+                complaint: complaint(&output.stderr),
+            }));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect())
+    }
+}
+
+impl Git {
+    /// The commits `tip` reaches that descend from `base`, an ancestor of it: those a
+    /// branch at `base` goes through as it moves forward to `tip`.
+    pub(crate) async fn descendants(
+        &self,
+        repository: &Path,
+        tip: &str,
+        base: &str,
+    ) -> Result<BTreeSet<String>, Error> {
+        let mut command = self.command(None);
+        command.arg("-C").arg(repository).args([
+            "rev-list",
+            "--ancestry-path",
+            tip,
+            &format!("^{base}"),
+        ]);
+        let output = command
+            .output()
+            .await
+            .map_err(Error::io("running git to list a branch's commits"))?;
         if !output.status.success() {
             return Err(Error::Git(GitError::Failed {
                 what: "list a branch's commits",

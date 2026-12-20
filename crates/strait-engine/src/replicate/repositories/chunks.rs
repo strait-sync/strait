@@ -3,7 +3,8 @@
 
 //! A push bigger than the destination takes, cut into chunks (GIT-27): a branch's new
 //! commits on its first-parent line, pushed in turn to the branch itself, each under the
-//! lease of the one before. A branch whose new objects are over the push limit its probe
+//! lease of the one before. A branch moving forward takes only the commits that hold the
+//! tip it had, so that no chunk takes it back. A branch whose new objects are over the push limit its probe
 //! reports goes so ahead of the rest; one a push refused for its size goes so after it,
 //! in a step half as big after each refusal. A single commit can't be cut: refused, it is
 //! reported refused, and tried again next cycle.
@@ -67,7 +68,16 @@ impl Run<'_> {
                 Some(_) => continue,
                 None => 2,
             };
-            let commits = self.git.first_parents(cache, tip, &excluded).await?;
+            let mut commits = self.git.first_parents(cache, tip, &excluded).await?;
+            // A branch moving forward moves only forward: no chunk short of its tip leaves
+            // the line through the replica's tip, as a merge's first parent can.
+            if let Some(lease) = update.lease.as_deref()
+                && self.git.has_object(cache, lease).await?
+                && self.git.is_ancestor(cache, lease, tip).await?
+            {
+                let forward = self.git.descendants(cache, tip, lease).await?;
+                commits.retain(|commit| forward.contains(commit));
+            }
             if commits.len() < 2 {
                 continue;
             }
