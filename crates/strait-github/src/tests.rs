@@ -14,6 +14,7 @@ use strait_sdk::protocol::{
     Account, Cursor, Known, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace,
     RepositoryPath, Side, Unreadable,
 };
+use strait_sdk::transport::Held;
 use strait_sdk::transport::{Bucket, Cost, HttpService, Meter, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
@@ -80,6 +81,7 @@ impl Replay {
             let replay = replay.clone();
             async move {
                 let bucket = request.extensions().get::<Bucket>().copied();
+                let note = request.extensions().get::<Held>().cloned();
                 replay.requests.lock().unwrap().push((request, bucket));
                 let mut response = replay
                     .responses
@@ -87,8 +89,17 @@ impl Replay {
                     .unwrap()
                     .pop_front()
                     .ok_or(TransportError::Unavailable)?;
-                // A scripted answer takes as long as its `x-replay-delay-ms` says, on the
-                // test's clock.
+                // A scripted answer is held back first as long as its `x-replay-held-ms`
+                // says, as the engine's pacing holds a request back, and says so; then it
+                // takes as long as its `x-replay-delay-ms` says, on the test's clock.
+                if let Some(held) = response.headers_mut().remove("x-replay-held-ms") {
+                    let held =
+                        std::time::Duration::from_millis(held.to_str().unwrap().parse().unwrap());
+                    tokio::time::sleep(held).await;
+                    if let Some(note) = &note {
+                        note.record(held);
+                    }
+                }
                 if let Some(delay) = response.headers_mut().remove("x-replay-delay-ms") {
                     let millis = delay.to_str().unwrap().parse().unwrap();
                     tokio::time::sleep(std::time::Duration::from_millis(millis)).await;

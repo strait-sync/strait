@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::json;
 use strait_sdk::model::{Features, ObjectFormat, ObjectKind, Origin, Repository, Visibility};
 use strait_sdk::protocol::{Namespace, NamespaceKind, Outcome};
+use strait_sdk::transport::Held;
 use tokio::time::Instant;
 
 use crate::client::Client;
@@ -215,6 +216,8 @@ pub(crate) async fn sweep(
 /// page should start. A timeout, a `5xx` that came after at least the aim, is asked again
 /// after the same cursor at half the page, down to one repository; a `5xx` that came at
 /// once is the forge failing, never the page's size, and is the sweep's outcome (GH-11).
+/// The time is the forge's alone: what the engine's pacing held the request back for, a
+/// backoff after the timeout among it, is taken off.
 async fn sweep_page(
     client: &Client,
     endpoints: &Endpoints,
@@ -223,10 +226,12 @@ async fn sweep_page(
     after: Option<&str>,
 ) -> Result<(Bytes, Option<Timestamp>), Outcome> {
     loop {
+        let held = Held::new();
+        let mut request = request(endpoints, namespace, *page, after);
+        request.extensions_mut().insert(held.clone());
         let sent = Instant::now();
-        let request = request(endpoints, namespace, *page, after);
         let answer = graphql::execute_dated(client, request).await;
-        let elapsed = sent.elapsed();
+        let elapsed = sent.elapsed().saturating_sub(held.get());
         match answer {
             Ok(answer) => {
                 page.answered(elapsed);

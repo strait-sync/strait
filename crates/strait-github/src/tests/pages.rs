@@ -181,3 +181,40 @@ fn the_page_grows_only_while_calls_stay_well_under_the_aim() {
     assert_eq!(PageSize::new(0).get(), 1);
     assert_eq!(PageSize::new(100).get(), 25);
 }
+
+/// An answer the engine's pacing held back first, as long as `millis`.
+fn held(mut response: Response<Bytes>, millis: u64) -> Response<Bytes> {
+    response
+        .headers_mut()
+        .insert("x-replay-held-ms", millis.to_string().parse().unwrap());
+    response
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_of_the_engines_pacing_is_never_taken_for_the_forges_time() {
+    // The retry waits out the origin's backoff, 30 seconds, then GitHub fails at once: the
+    // forge failing, never the page.
+    let replay = Replay::new([timed_out(), held(status(StatusCode::BAD_GATEWAY), 30_000)]);
+    let github = connector(&replay, "https://github.com");
+    let outcome = github
+        .detect(&org("acme"), None, &Known::default())
+        .await
+        .unwrap_err();
+    assert_eq!(outcome, Outcome::Unavailable);
+    assert_eq!(sizes(&replay), [25, 12]);
+
+    // A fast answer after a long wait grows the page back all the same.
+    let replay = Replay::new([timed_out(), held(page(None, 100), 30_000), collections()]);
+    let github = connector(&replay, "https://github.com");
+    let first = github
+        .detect(&org("acme"), None, &Known::default())
+        .await
+        .unwrap();
+    let replay_next = Replay::new([page(None, 100), collections()]);
+    connector(&replay_next, "https://github.com")
+        .detect(&org("acme"), Some(&first.cursor), &Known::default())
+        .await
+        .unwrap();
+    assert_eq!(sizes(&replay), [25, 12]);
+    assert_eq!(sizes(&replay_next), [24]);
+}

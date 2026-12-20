@@ -7,7 +7,8 @@
 //! counts. The connector reports what each response says about its cost with [`report`]
 //! (ENG-4).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Request, Response};
@@ -80,6 +81,37 @@ impl Cost {
     /// Whether the report says anything.
     pub fn is_empty(&self) -> bool {
         *self == Cost::default()
+    }
+}
+
+/// How long the engine's transport held a request back before sending it: for a backoff,
+/// a budget, or a serial bucket's request in flight. A connector that times a forge's
+/// answer puts one in the request's extensions, and takes this off what it measured, so
+/// that a wait of the engine's is never taken for the forge's time (GH-11). A transport
+/// that sends at once, such as a test's, leaves it at zero.
+#[derive(Debug, Clone, Default)]
+pub struct Held(Arc<Mutex<Duration>>);
+
+impl Held {
+    /// A note of no wait yet.
+    pub fn new() -> Self {
+        Held::default()
+    }
+
+    /// Records how long the request was held back. The engine's transport calls it.
+    pub fn record(&self, held: Duration) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = held;
+    }
+
+    /// How long the request was held back.
+    pub fn get(&self) -> Duration {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
