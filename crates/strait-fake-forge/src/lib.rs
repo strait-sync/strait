@@ -112,6 +112,23 @@ impl FakeForge {
         url: Url,
         body: Option<&impl Serialize>,
     ) -> Result<http::Response<Bytes>, Outcome> {
+        let response = self.exchange(method, url, body).await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(outcome_of(status, response.headers()));
+        }
+        Ok(response)
+    }
+
+    /// Sends a request to the API and returns its answer whatever its status, for a caller
+    /// that reads a redirect itself: the engine's transport follows one, a test's
+    /// in-process one doesn't.
+    async fn exchange(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&impl Serialize>,
+    ) -> Result<http::Response<Bytes>, Outcome> {
         let body = body
             .map(|body| serde_json::to_vec(body).expect("the API's types always serialize"))
             .unwrap_or_default();
@@ -126,12 +143,7 @@ impl FakeForge {
             .body(Bytes::from(body))
             .expect("a request built from a parsed URL is valid");
         request.extensions_mut().insert(API);
-        let response = send(&self.transport, request).await?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(outcome_of(status, response.headers()));
-        }
-        Ok(response)
+        Ok(send(&self.transport, request).await?)
     }
 
     async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T, Outcome> {
@@ -158,6 +170,9 @@ impl FakeForge {
             (Action::Update, ReplicaObject::Repository(repository), Some(replica)) => {
                 self.update_repository(replica, repository, FieldMask::new(&item.mask))
                     .await
+            }
+            (Action::Delete, ReplicaObject::Repository(_), Some(replica)) => {
+                self.delete_repository(replica).await
             }
             (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
                 let degraded = self.write_settings(&replica.path, settings).await?;
@@ -328,9 +343,14 @@ impl Connector for FakeForge {
     }
 
     /// One issue, by its number, or one comment, by its id on its issue; another issue at
-    /// that number, or a comment on another issue, is `not_found`.
+    /// that number, or a comment on another issue, is `not_found`. A repository the sweep
+    /// no longer finds, wherever it is now.
     async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
         match arguments.origin.kind {
+            ObjectKind::Repository => self
+                .read_repository(&arguments.origin.key, &arguments.path)
+                .await
+                .map(Snapshot::Repository),
             ObjectKind::Comment => self.read_comment(arguments).await,
             _ => self.read_issue(arguments).await,
         }

@@ -114,6 +114,12 @@ struct ForgeState {
     /// Each token, and the login of the user it is.
     tokens: BTreeMap<String, String>,
     repositories: BTreeMap<(String, String), api::Repository>,
+    /// Repositories deleted, by id, with where each was: a restore brings one back with
+    /// its id, its issues and its bare repository, as GitHub restores one within 90 days.
+    deleted: BTreeMap<u64, api::Repository>,
+    /// The old paths of repositories transferred to another owner, and the id each answers
+    /// a redirect to, until a repository takes the path.
+    redirects: BTreeMap<(String, String), u64>,
     /// Each repository's issues, by repository id and number.
     issues: BTreeMap<u64, BTreeMap<u64, api::Issue>>,
     /// Each repository's comments, by repository id and comment id, which orders them as
@@ -202,6 +208,8 @@ impl Forge {
                     namespaces: BTreeMap::new(),
                     tokens: BTreeMap::new(),
                     repositories: BTreeMap::new(),
+                    deleted: BTreeMap::new(),
+                    redirects: BTreeMap::new(),
                     issues: BTreeMap::new(),
                     comments: BTreeMap::new(),
                     labels: BTreeMap::new(),
@@ -448,7 +456,9 @@ impl Forge {
             .route("/api/repository-ids/{id}", get(repositories::by_id))
             .route(
                 "/api/repositories/{owner}/{name}",
-                get(repositories::get_repository).patch(repositories::edit),
+                get(repositories::get_repository)
+                    .patch(repositories::edit)
+                    .delete(repositories::delete_repository),
             )
             .route(
                 "/api/repositories/{owner}/{name}/issues",
