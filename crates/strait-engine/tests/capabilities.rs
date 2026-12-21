@@ -203,6 +203,34 @@ async fn a_dropped_milestone_downgrades_once_until_a_probe_finds_another_result(
     );
 }
 
+/// ENG-37: the issues written after the one whose write found the milestone dropped are
+/// rendered with it on their fields line, in the same drain: none is left without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_issues_after_a_dropped_milestone_carry_it_on_their_fields_line() {
+    let world = World::new().await;
+    let v1 = world.source.create_milestone("acme", "widgets", "v1.0");
+    for title in ["Widgets break", "Widgets bend"] {
+        let number = world
+            .source
+            .open_issue("acme", "widgets", "ada", title, None);
+        world.source.edit_issue("acme", "widgets", number, |issue| {
+            issue.milestone = Some(v1);
+        });
+    }
+    world
+        .destination
+        .drop_issue_milestones("replicas", "widgets", true);
+    world.run_once().await;
+    next(&world).await;
+
+    let copies = world.destination.issues("replicas", "widgets");
+    assert_eq!(copies.len(), 2);
+    for copy in copies {
+        let body = copy.body.clone().unwrap_or_default();
+        assert!(body.contains("Milestone: v1.0"), "{}: {body}", copy.title);
+    }
+}
+
 /// A daemon on the world, as `strait run` opens it.
 async fn daemon<'a>(world: &'a World, registry: &'a Registry) -> Daemon<'a> {
     Daemon::open(

@@ -269,8 +269,6 @@ impl Run<'_> {
             RENDERING_VERSION,
         )?;
         let mask = issue_mask(&read.readable, destination.protections.lock_issues);
-        // A replica that drops an issue's milestone gets it on the fields line (ENG-37).
-        let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
         let mut creating = !read.held.contains(&repository.key);
         let mut complete = creating;
         for queued in queue {
@@ -305,6 +303,9 @@ impl Run<'_> {
                 }
             };
             let source_fingerprint = self.record_issue(&issue)?;
+            // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
+            // from the issue after the write that found it dropped.
+            let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
             let (object, fallbacks) =
                 self.render_issue(source, destination, (swept, milestones), &issue)?;
             let wrote = self
