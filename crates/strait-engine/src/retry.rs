@@ -97,9 +97,7 @@ pub async fn retry(
         {
             continue;
         }
-        let Some(scope) = Scope::parse(&row.scope) else {
-            continue;
-        };
+        let scope = Scope::parse(&row.scope);
         // Logged first, and its dependents queued again, before the row goes: an
         // interruption leaves it to lift again, never lifted without its entry.
         let capability = &row.lowered.capability;

@@ -524,22 +524,30 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_parses_back_from_its_key() {
-        for scope in [
-            Scope::Instance {
-                instance: "home".into(),
-            },
-            Scope::Namespace {
-                instance: "home".into(),
-                id: 3,
-            },
-            Scope::Repository {
-                instance: "home".into(),
-                key: "17".into(),
-            },
-        ] {
-            assert_eq!(Scope::parse(&scope.key()), Some(scope));
+    fn a_scope_parses_back_from_its_key_whatever_its_instance_is_named() {
+        for instance in ["home", "home:backup", "a:namespace:x"] {
+            for scope in [
+                Scope::Instance {
+                    instance: instance.into(),
+                },
+                Scope::Namespace {
+                    instance: instance.into(),
+                    id: 3,
+                },
+                Scope::Repository {
+                    instance: instance.into(),
+                    key: "17".into(),
+                },
+            ] {
+                assert_eq!(Scope::parse(&scope.key()), scope);
+            }
         }
-        assert_eq!(Scope::parse("home:project:1"), None);
+        // A key naming no finer scope is an instance's.
+        assert_eq!(
+            Scope::parse("home:project:1"),
+            Scope::Instance {
+                instance: "home:project:1".into()
+            }
+        );
     }
 }

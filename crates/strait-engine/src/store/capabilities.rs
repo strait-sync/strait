@@ -41,20 +41,24 @@ impl Scope {
         }
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Scope> {
-        let mut parts = text.splitn(3, ':');
-        let instance = parts.next()?.to_string();
-        match (parts.next(), parts.next()) {
-            (None, None) => Some(Scope::Instance { instance }),
-            (Some("namespace"), Some(id)) => Some(Scope::Namespace {
-                instance,
-                id: id.parse().ok()?,
-            }),
-            (Some("repository"), Some(key)) => Some(Scope::Repository {
-                instance,
+    /// The scope a row's key names, read from its end: an instance's id may hold a `:`,
+    /// a namespace's id and a replica's key don't. A key that names no finer scope is an
+    /// instance's.
+    pub(crate) fn parse(text: &str) -> Scope {
+        let mut parts = text.rsplitn(3, ':');
+        let (id, kind, instance) = (parts.next(), parts.next(), parts.next());
+        match (instance, kind, id.map(|id| (id, id.parse::<u64>()))) {
+            (Some(instance), Some("namespace"), Some((_, Ok(id)))) => Scope::Namespace {
+                instance: instance.to_string(),
+                id,
+            },
+            (Some(instance), Some("repository"), Some((key, _))) => Scope::Repository {
+                instance: instance.to_string(),
                 key: key.to_string(),
-            }),
-            _ => None,
+            },
+            _ => Scope::Instance {
+                instance: text.to_string(),
+            },
         }
     }
 }
