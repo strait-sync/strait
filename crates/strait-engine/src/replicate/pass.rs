@@ -222,7 +222,7 @@ impl Run<'_> {
             destination.title_limit = declared.title;
             destination.degraded = declared.degraded.clone();
             destination.visibilities = declared.visibilities.clone();
-            destination.lfs_server = declared.lfs;
+            destination.lfs_server = declared.lfs_server;
             destinations.push(destination);
         }
 

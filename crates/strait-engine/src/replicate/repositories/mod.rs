@@ -114,36 +114,10 @@ impl Run<'_> {
         let fetched = self.git.local_refs(&cache).await?;
         self.store
             .set_source_refs(&repository.origin, &fetched, now)?;
-        if !cache_exists && recorded.is_some() && self.takes_lfs(sync, &repository.origin)? {
-            let tips = lfs::ordered(
-                repository.default_branch.as_deref(),
-                fetched
-                    .iter()
-                    .filter(|(name, _)| tracked(name))
-                    .map(|(name, tip)| (name.as_str(), tip.as_str())),
-            );
-            self.download_lfs((source, swept), sync, &cache, &tips)
-                .await?;
+        if !cache_exists && recorded.is_some() {
+            self.refetch_lfs((sync, source), swept, &fetched).await?;
         }
         Ok(())
-    }
-
-    /// Whether a replica of `origin` on a destination of `sync` takes LFS objects.
-    fn takes_lfs(&self, sync: &str, origin: &strait_sdk::model::Origin) -> Result<bool, Error> {
-        for name in self.config.syncs[sync].destinations.keys() {
-            let destination = crate::store::DestinationId {
-                sync: sync.to_string(),
-                destination: name.clone(),
-            };
-            if self
-                .store
-                .replica(origin, &destination)?
-                .is_some_and(|replica| replica.lfs)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Brings one repository's replica on one destination up to date: provisions it if it
@@ -186,6 +160,7 @@ impl Run<'_> {
         let replica = self
             .follow_path(destination, (swept, sweep), replica)
             .await?;
+        self.report_lfs_pointers(destination, origin, &replica)?;
         let interrupted = self.settle_intents(destination, origin, &replica).await?;
         if replica.authority == Authority::Provisioning {
             self.push_marker(destination, swept, &replica).await?;
@@ -375,6 +350,7 @@ impl Run<'_> {
             signposted_for: None,
             fields: Some(fields),
             lfs: destination.lfs,
+            lfs_unreported: false,
         };
         // Once, as it is created: no forge takes a fork relation through its API, and a
         // derived path is the one it keeps.

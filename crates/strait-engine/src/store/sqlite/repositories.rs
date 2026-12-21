@@ -128,7 +128,8 @@ impl RepositoryStore for Sqlite {
                         named_for: row.get(8)?,
                         signposted_for: row.get(10)?,
                         fields: row.get(9)?,
-                        lfs: row.get(11)?,
+                        lfs: row.get::<_, i64>(11)? == 1,
+                        lfs_unreported: row.get::<_, i64>(11)? == 2,
                     })
                 },
             )
@@ -180,6 +181,21 @@ impl RepositoryStore for Sqlite {
             ],
         )?;
         transaction.commit()
+    }
+
+    fn set_lfs_reported(&mut self, repository: &Origin, destination: &DestinationId) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET lfs = 0
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4
+               AND lfs = 2",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination
+            ],
+        )?;
+        Ok(())
     }
 
     fn set_authority(
@@ -549,9 +565,10 @@ mod tests {
                 replica.archived,
                 replica.named_for.as_deref(),
                 replica.fields,
-                replica.lfs
+                replica.lfs,
+                replica.lfs_unreported
             ),
-            (false, Some("widgets"), None, true)
+            (false, Some("widgets"), None, true, false)
         );
 
         // A rename moves the path of the replica and of its objects' copies.

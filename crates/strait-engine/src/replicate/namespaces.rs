@@ -49,7 +49,7 @@ impl Run<'_> {
             ),
             degraded: kind_fields(probe.degraded.iter().map(|of| (of.kind, &of.fields))),
             visibilities: probe.visibilities.clone(),
-            lfs: probe.lfs,
+            lfs_server: probe.lfs,
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store
@@ -115,7 +115,7 @@ pub(crate) struct Declared {
     pub(super) visibilities: Vec<strait_sdk::model::Visibility>,
     /// On a destination, whether its instance runs an LFS server: unknown when the probe
     /// read nothing on it (GIT-24).
-    pub(super) lfs: Option<bool>,
+    pub(super) lfs_server: Option<bool>,
 }
 
 impl Declared {

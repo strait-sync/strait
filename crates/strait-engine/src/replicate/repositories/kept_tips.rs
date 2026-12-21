@@ -145,8 +145,8 @@ impl Run<'_> {
     /// Before a push could take a replica past the destination's size limit, prunes the
     /// oldest kept tips until it fits, and reports it (GIT-18). The size is the cache's,
     /// on disk, of every object reachable from what the replica will hold, and the LFS
-    /// objects those name if it takes them (GIT-26). Whether the replica then fits: when it wouldn't even
-    /// with every kept tip pruned, none is, and its refs fall behind (GIT-26).
+    /// objects those name if it takes them (GIT-26). Whether the replica then fits: when it
+    /// wouldn't even with every kept tip pruned, none is, and its refs fall behind (GIT-26).
     pub(crate) async fn prune_for_size(
         &mut self,
         destination: &Destination,

@@ -36,16 +36,17 @@ impl Git {
         self.run(command, "run git-lfs").await.map(drop)
     }
 
-    /// Downloads into the cache, from `remote`, the LFS objects reachable from `tips` that
-    /// it doesn't hold (GIT-21). An object the remote can't serve is left out, and the
-    /// others still come: what `git-lfs` said of the ones it couldn't download, if any.
+    /// Downloads into the cache, from `remote`, the LFS objects the history of `tips`
+    /// reaches that it doesn't hold (GIT-21). An object the remote can't serve is left out,
+    /// and the others still come. Whether every one came: what `git-lfs` says of the others
+    /// can echo the forge's answer, which no log holds (ADR 0016).
     pub(crate) async fn lfs_fetch(
         &self,
         cache: &Path,
         remote: &Url,
         auth: Option<&GitAuth>,
         tips: &[&str],
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<bool, Error> {
         let mut command = self.configured(auth, lfs_config(remote));
         command
             .arg("-C")
@@ -58,14 +59,14 @@ impl Git {
     }
 
     /// Uploads the LFS objects `oids` from the cache to `remote`, which takes only those it
-    /// lacks (GIT-21). What `git-lfs` said if any didn't land.
+    /// lacks (GIT-21). Whether every one landed.
     pub(crate) async fn lfs_push(
         &self,
         cache: &Path,
         remote: &Url,
         auth: Option<&GitAuth>,
         oids: &[&str],
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<bool, Error> {
         let mut command = self.configured(auth, lfs_config(remote));
         command
             .arg("-C")
@@ -77,14 +78,14 @@ impl Git {
         self.run_lfs(command, input, "upload LFS objects").await
     }
 
-    /// Runs a `git-lfs` command with `input` on its standard input: its complaint when it
-    /// fails, or an error when it can't run at all.
+    /// Runs a `git-lfs` command with `input` on its standard input: whether it succeeded, or
+    /// an error when it can't run at all.
     async fn run_lfs(
         &self,
         mut command: tokio::process::Command,
         input: String,
         what: &'static str,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<bool, Error> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -101,7 +102,7 @@ impl Git {
             .await
             .map_err(Error::io(format!("running git to {what}")))?;
         let _ = writer.await;
-        Ok((!output.status.success()).then(|| complaint(&output.stderr)))
+        Ok(output.status.success())
     }
 
     /// The LFS objects reachable from `tips` and not from `excluded` in a local repository,
@@ -304,27 +305,57 @@ fn lfs_config(remote: &Url) -> Vec<(String, String)> {
     ]
 }
 
-/// The oid and size a Git LFS pointer file names, if `content` is one: its first line names
-/// the specification, then `oid sha256:<64 hex digits>` and `size <bytes>`, among others.
+/// The specifications a pointer's `version` may name, as `git-lfs` takes them: its early
+/// ones too.
+const POINTER_VERSIONS: [&str; 3] = [
+    "https://git-lfs.github.com/spec/v1",
+    "https://hawser.github.com/spec/v1",
+    "http://git-media.io/v/2",
+];
+
+/// The oid and size a Git LFS pointer file names, if `content` is one, read as `git-lfs`
+/// reads it, so that Strait counts and copies exactly the objects `git-lfs` downloads: the
+/// content trimmed, blank lines skipped, then `version`, `oid sha256:<64 lowercase hex
+/// digits>` and `size <bytes>` in that order and nothing after, with `ext-<n>-<name>`
+/// extension lines anywhere before `size`.
 fn pointer(content: &[u8]) -> Option<(String, u64)> {
-    let text = std::str::from_utf8(content).ok()?;
-    let mut lines = text.lines();
-    let version = lines.next()?.strip_prefix("version ")?;
-    if version != "https://git-lfs.github.com/spec/v1"
-        && version != "https://hawser.github.com/spec/v1"
-    {
-        return None;
-    }
-    let (mut oid, mut size) = (None, None);
-    for line in lines {
-        if let Some(value) = line.strip_prefix("oid sha256:") {
-            let valid = value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit());
-            oid = valid.then(|| value.to_ascii_lowercase());
-        } else if let Some(value) = line.strip_prefix("size ") {
-            size = value.parse().ok();
+    const KEYS: [&str; 3] = ["version", "oid", "size"];
+    let text = std::str::from_utf8(content).ok()?.trim();
+    let mut values: Vec<&str> = Vec::with_capacity(KEYS.len());
+    for line in text.lines().filter(|line| !line.is_empty()) {
+        let (key, value) = line.split_once(' ')?;
+        let expected = KEYS.get(values.len())?;
+        if key == *expected {
+            values.push(value);
+        } else if !extension(key, value) {
+            return None;
         }
     }
-    Some((oid?, size?))
+    let [version, oid, size] = values[..] else {
+        return None;
+    };
+    if !POINTER_VERSIONS.contains(&version) {
+        return None;
+    }
+    let oid = sha256(oid)?;
+    let size = u64::try_from(size.parse::<i64>().ok()?).ok()?;
+    Some((oid.to_string(), size))
+}
+
+/// Whether a pointer line is an extension's: `ext-<digit>-<name> sha256:<oid>`.
+fn extension(key: &str, value: &str) -> bool {
+    let named = key.strip_prefix("ext-").and_then(|rest| {
+        let (digit, name) = rest.split_once('-')?;
+        Some(digit.len() == 1 && digit.bytes().all(|b| b.is_ascii_digit()) && !name.is_empty())
+    });
+    named == Some(true) && sha256(value).is_some()
+}
+
+/// The oid of `sha256:<oid>`, 64 lowercase hexadecimal digits.
+fn sha256(value: &str) -> Option<&str> {
+    let oid = value.strip_prefix("sha256:")?;
+    let valid = oid.len() == 64 && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    valid.then_some(oid)
 }
 
 fn failed(stderr: &[u8]) -> Error {
@@ -370,6 +401,59 @@ mod tests {
             assert_eq!(pointer(not_one.as_bytes()), None, "{not_one}");
         }
         assert_eq!(pointer(&[0xff, 0xfe]), None);
+    }
+
+    /// Each case as git-lfs 3.8.1's `git lfs pointer --check` answers it: a blob Strait
+    /// counts is one `git-lfs` downloads, and one it downloads Strait counts.
+    #[test]
+    fn a_pointer_is_read_as_git_lfs_reads_it() {
+        let ext = format!("ext-0-foo sha256:{OID_B}");
+        let upper = OID_A.to_ascii_uppercase();
+        let v1 = "version https://git-lfs.github.com/spec/v1";
+        let taken = [
+            format!("{v1}\noid sha256:{OID_A}\nsize 7"),
+            format!("version http://git-media.io/v/2\noid sha256:{OID_A}\nsize 7\n"),
+            format!("version https://hawser.github.com/spec/v1\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\r\noid sha256:{OID_A}\r\nsize 7\r\n"),
+            format!("\n  {v1}\n\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\noid sha256:{OID_A}\nsize +7\n"),
+            format!("{v1}\noid sha256:{OID_A}\nsize 007\n"),
+            format!("{ext}\n{v1}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\noid sha256:{OID_A}\n{ext}\nsize 7\n"),
+        ];
+        for one in taken {
+            assert_eq!(
+                pointer(one.as_bytes()),
+                Some((OID_A.to_string(), 7)),
+                "{one:?}"
+            );
+        }
+        let refused = [
+            format!("{v1}\noid sha256:{OID_A}\nsize 7\nextra\n"),
+            format!("{v1}\noid sha256:{OID_A}\nsize 7\nzzz 1\n"),
+            format!("{v1}\noid sha256:{OID_A}\nsize 7\n{ext}\n"),
+            format!("{v1}\nsize 7\noid sha256:{OID_A}\n"),
+            format!("{v1}\noid sha256:{OID_A}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\noid sha256:{upper}\nsize 7\n"),
+            format!("{v1}\noid sha256:{OID_A}a\nsize 7\n"),
+            format!("{v1}\noid sha512:{OID_A}\nsize 7\n"),
+            format!("{v1}\noid sha256:{OID_A} \nsize 7\n"),
+            format!("{v1} \noid sha256:{OID_A}\nsize 7\n"),
+            format!("version\thttps://git-lfs.github.com/spec/v1\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\noid sha256:{OID_A}\nsize -7\n"),
+            format!("{v1}\noid sha256:{OID_A}\nsize  7\n"),
+            format!("{v1}\noid sha256:{OID_A}\nsize 99999999999999999999\n"),
+            format!("{v1}\next-10-foo sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-foo bar\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-foo sha256:{upper}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("version https://git-lfs.github.com/spec/v2\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\n"),
+        ];
+        for not_one in refused {
+            assert_eq!(pointer(not_one.as_bytes()), None, "{not_one:?}");
+        }
+        let largest = format!("{v1}\noid sha256:{OID_A}\nsize 9223372036854775807\n");
+        assert_eq!(pointer(largest.as_bytes()).unwrap().1, i64::MAX as u64);
     }
 
     fn sh(dir: &Path, script: &str) -> String {
@@ -491,8 +575,8 @@ mod transfer_tests {
     }
 
     /// GIT-21: the objects a tip reaches come down into the cache, an object the source
-    /// lacks is left out with git-lfs's complaint, and the cache's objects go up to a
-    /// destination, which then holds them.
+    /// lacks is left out, and the cache's objects go up to a destination, which then holds
+    /// them.
     #[tokio::test(flavor = "multi_thread")]
     async fn lfs_objects_come_down_into_the_cache_and_go_up_to_a_destination() {
         let dir = tempfile::tempdir().unwrap();
@@ -534,21 +618,21 @@ mod transfer_tests {
             "only main's own"
         );
 
-        let complaint = git
+        let fetched = git
             .lfs_fetch(&cache, &remote(&source), Some(&auth(&source)), &[&one])
             .await
             .unwrap();
-        assert_eq!(complaint, None);
+        assert!(fetched);
         assert!(lfs_held(&cache, &held));
-        let complaint = git
+        let fetched = git
             .lfs_fetch(&cache, &remote(&source), Some(&auth(&source)), &[&main])
             .await
             .unwrap();
-        assert!(complaint.is_some(), "the source lacks one");
+        assert!(!fetched, "the source lacks one");
         assert!(!lfs_held(&cache, &missing));
         assert!(!lfs_held(&cache, "not an oid"));
 
-        let complaint = git
+        let pushed = git
             .lfs_push(
                 &cache,
                 &remote(&destination),
@@ -557,7 +641,7 @@ mod transfer_tests {
             )
             .await
             .unwrap();
-        assert_eq!(complaint, None);
+        assert!(pushed);
         assert_eq!(destination.lfs_objects("acme", "widgets"), [held].into());
     }
 }

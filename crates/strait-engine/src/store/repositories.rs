@@ -135,6 +135,9 @@ pub(crate) struct Replica {
     /// Whether it takes LFS objects, as its destination's `lfs` was when it was created;
     /// without, its pointers are plain files (GIT-24).
     pub(crate) lfs: bool,
+    /// Whether it holds its pointers as plain files because a release that copied no LFS
+    /// objects created it, which no `degraded` entry says yet (ADR 0010).
+    pub(crate) lfs_unreported: bool,
 }
 
 /// How a command looks a repository up (CLI-23).
@@ -180,6 +183,8 @@ pub(crate) trait RepositoryStore {
         lfs: bool,
         since: Timestamp,
     ) -> Result<()>;
+    /// Records that the replica's pointers, as plain files, were logged as a degradation.
+    fn set_lfs_reported(&mut self, repository: &Origin, destination: &DestinationId) -> Result<()>;
     /// Records a replica's path, which a rename moved it to or kept, and the source name it
     /// was chosen for. The copies of its objects name the new path too.
     fn set_path(

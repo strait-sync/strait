@@ -101,8 +101,7 @@ fn lfs_spent(world: &World) -> i64 {
     rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
         .unwrap()
         .query_row(
-            "SELECT coalesce(sum(spent), 0) FROM lfs_allowance
-             WHERE instance = 'alpha' AND namespace = 'acme'",
+            "SELECT coalesce(sum(spent), 0) FROM lfs_allowance WHERE instance = 'alpha'",
             [],
             |row| row.get(0),
         )
@@ -320,25 +319,108 @@ async fn lfs_off_pushes_pointers_as_plain_files_and_logs_a_degradation() {
             .unwrap()
             .lfs_off
     );
-    let degraded = |world: &World| {
-        world
-            .log()
-            .into_iter()
-            .filter(|logged| {
-                logged.entry.kind == Kind::Degraded && logged.entry.field.as_deref() == Some("lfs")
-            })
-            .count()
-    };
-    assert_eq!(degraded(&world), 1);
+    assert_eq!(lfs_degraded(&world), 1);
 
     commit_lfs(&world, "main", "other.bin", b"other\n");
     let report = next_cycle(&world).await;
     assert_eq!(report.refs_pushed, 1, "{report:?}");
     assert_eq!(
-        degraded(&world),
+        lfs_degraded(&world),
         1,
         "logged once, as the replica was created"
     );
+}
+
+/// The `degraded` entries the sync log holds for replicas' LFS pointers.
+fn lfs_degraded(world: &World) -> usize {
+    world
+        .log()
+        .into_iter()
+        .filter(|logged| {
+            logged.entry.kind == Kind::Degraded && logged.entry.field.as_deref() == Some("lfs")
+        })
+        .count()
+}
+
+/// ADR 0010, GIT-24: a replica an earlier release created took no LFS objects, and keeps
+/// its pointers as plain files: that is logged as a degradation, once, and nothing is
+/// downloaded for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_an_earlier_release_created_reports_its_pointers_once() {
+    let world = World::new().await;
+    world.run_once().await;
+    // As the migration leaves a replica an earlier release created.
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute("UPDATE authority SET lfs = 2", [])
+        .unwrap();
+    let oid = commit_lfs(&world, "main", "model.bin", MODEL);
+
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.refs_pushed, report.lfs_downloaded),
+        (1, 0),
+        "{report:?}"
+    );
+    assert_eq!(lfs_degraded(&world), 1);
+    let pointer = sh(&world.replica(), "git show main:model.bin");
+    assert!(pointer.contains(&oid), "the pointer, as a plain file");
+    assert_eq!(lfs_requests(&world.source, Method::GET), 0);
+    next_cycle(&world).await;
+    assert_eq!(lfs_degraded(&world), 1, "once");
+}
+
+/// GIT-22, GIT-23: a branch whose history takes more than a whole month's allowance lands
+/// over several months: each downloads as much of its history as fits, oldest first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_over_a_whole_months_allowance_lands_over_several() {
+    let mut world = World::new().await;
+    world.config.syncs.get_mut("main").unwrap().lfs_allowance = 100;
+    let older = commit_lfs(&world, "main", "one.bin", &[b'1'; 60]);
+    let newer = commit_lfs(&world, "main", "two.bin", &[b'2'; 60]);
+
+    let report = world.run_once().await;
+    assert_eq!(report.lfs_waiting, 1, "{report:?}");
+    assert_eq!(
+        (in_cache(&world, &older), in_cache(&world, &newer)),
+        (true, false)
+    );
+    assert_eq!(lfs_spent(&world), 60);
+    assert!(!refs(&world.replica()).contains_key("refs/heads/main"));
+
+    let report = next_month(&world).await;
+    assert_eq!(
+        (report.lfs_waiting, report.lfs_downloaded),
+        (0, 60),
+        "{report:?}"
+    );
+    let main = sh(&world.dir.join("work"), "git rev-parse main");
+    assert_eq!(refs(&world.replica())["refs/heads/main"], main.trim());
+    assert_eq!(
+        world.destination.lfs_objects("replicas", "widgets"),
+        [older, newer].into()
+    );
+}
+
+/// GIT-23: when the replica doesn't take the LFS objects a ref needs, that ref waits,
+/// reported, and the refs that need none still go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_whose_lfs_objects_the_replica_refuses_waits_and_the_others_go() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.destination.set_lfs_server(false);
+    commit_lfs(&world, "assets", "big.bin", MODEL);
+    let main = world.commit_on_source("three");
+
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.lfs_missing, report.refs_pushed),
+        (1, 1),
+        "{report:?}"
+    );
+    let replica = refs(&world.replica());
+    assert_eq!(replica["refs/heads/main"], main);
+    assert!(!replica.contains_key("refs/heads/assets"), "{replica:?}");
 }
 
 /// GIT-A8 (part), GIT-24: a destination whose instance runs no LFS server doesn't

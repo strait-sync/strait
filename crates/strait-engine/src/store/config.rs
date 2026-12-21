@@ -37,4 +37,7 @@ pub(crate) trait ConfigStore {
         configured: &Namespace,
         probed: &ProbedNamespace,
     ) -> Result<()>;
+    /// The numeric id a probe recorded for the source namespace of `sync`, if any: what
+    /// names the namespace across a rename of its login (ADR 0017).
+    fn source_namespace_id(&self, sync: &str) -> Result<Option<u64>>;
 }

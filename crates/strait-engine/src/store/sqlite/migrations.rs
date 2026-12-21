@@ -338,12 +338,12 @@ CREATE TABLE not_provisioned (
 );
 ";
 
-/// Whether a replica takes LFS objects, fixed when it is created (GIT-24): a replica an
-/// earlier release created holds its pointers as plain files, as one with `lfs = false`
-/// does, and so does one 0.0.3 creates on this state. And the LFS allowance spent per
-/// source namespace and billing month (GIT-22).
+/// Whether a replica takes LFS objects, fixed when it is created (GIT-24): `1` it does, `0`
+/// it holds its pointers as plain files, as with `lfs = false`, and `2` it holds them so
+/// because an earlier release created it, or 0.0.3 on this state, a degradation not yet
+/// logged. And the LFS allowance spent per source namespace and billing month (GIT-22).
 pub(super) const V15: &str = "
-ALTER TABLE authority ADD COLUMN lfs INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE authority ADD COLUMN lfs INTEGER NOT NULL DEFAULT 2;
 CREATE TABLE lfs_allowance (
     instance TEXT NOT NULL,
     namespace TEXT NOT NULL,
@@ -442,12 +442,21 @@ mod tests {
                 )
                 .unwrap();
         }
-        let store = Sqlite::open(&path).unwrap();
+        let mut store = Sqlite::open(&path).unwrap();
         let replica = store
             .replica(&repository(), &destination())
             .unwrap()
             .unwrap();
         assert!(!replica.lfs);
+        assert!(replica.lfs_unreported, "its degradation is logged once");
+        store
+            .set_lfs_reported(&repository(), &destination())
+            .unwrap();
+        let replica = store
+            .replica(&repository(), &destination())
+            .unwrap()
+            .unwrap();
+        assert_eq!((replica.lfs, replica.lfs_unreported), (false, false));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! The configuration keys the state knows: `config_instances`, `config_syncs` and
 //! `config_destinations`, with each namespace's probed id (ST-20).
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use strait_sdk::protocol::{Namespace, ProbedNamespace};
 
 use super::Sqlite;
@@ -78,6 +78,18 @@ impl ConfigStore for Sqlite {
         };
         Ok(())
     }
+
+    fn source_namespace_id(&self, sync: &str) -> Result<Option<u64>> {
+        let id: Option<Option<i64>> = self
+            .connection
+            .query_row(
+                "SELECT source_id FROM config_syncs WHERE key = ?1",
+                params![sync],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(id.flatten().and_then(|id| u64::try_from(id).ok()))
+    }
 }
 
 #[cfg(test)]
@@ -106,6 +118,7 @@ mod tests {
             recorded(&store, &source),
             ("user".into(), "ada".into(), None, None)
         );
+        assert_eq!(store.source_namespace_id("main").unwrap(), None);
 
         let probed = |kind, login: &str, id, node_id: Option<&str>| ProbedNamespace {
             kind,
@@ -146,6 +159,8 @@ mod tests {
             recorded(&store, &home),
             ("organization".into(), "replicas".into(), Some(3), None)
         );
+        assert_eq!(store.source_namespace_id("main").unwrap(), Some(583231));
+        assert_eq!(store.source_namespace_id("other").unwrap(), None);
     }
 
     #[test]
