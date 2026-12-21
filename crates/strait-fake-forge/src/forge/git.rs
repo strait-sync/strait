@@ -44,7 +44,8 @@ impl Forge {
 
 /// Git's smart HTTP under `/git/`, through `git http-backend`. A push into a user's
 /// personal namespace takes only that user's own token, an archived repository takes none,
-/// and one that moves a ref moves the repository's last push to the forge's time.
+/// nor does one the account has no push to, and one that moves a ref moves the
+/// repository's last push to the forge's time.
 pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Response {
     let Some(path) = request.uri().path().strip_prefix("/git/") else {
         return StatusCode::NOT_FOUND.into_response();
@@ -74,8 +75,9 @@ pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Respons
     if push && namespace.kind == NamespaceKind::User && namespace.id != account.id {
         return StatusCode::FORBIDDEN.into_response();
     }
-    // An archived repository takes no push, as on Forgejo and GitLab.
-    if push && repository.archived {
+    // An archived repository takes no push, as on Forgejo and GitLab, and neither does one
+    // the account has no push to.
+    if push && (repository.archived || !forge.may_push(&owner, &name)) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let query = request.uri().query().unwrap_or_default().to_string();

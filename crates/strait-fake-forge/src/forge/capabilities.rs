@@ -25,8 +25,9 @@ pub(super) struct Capabilities {
     permissions: BTreeMap<(String, String), api::Permissions>,
     /// Repositories that keep no milestone on an issue, as with Forgejo's milestones off.
     dropped_milestones: BTreeSet<(String, String)>,
-    /// The token scope the token lacks, which every write to an issue, a comment, a label
-    /// or a milestone is refused for.
+    /// The token scope the token lacks: `write:repository` refuses every change to a
+    /// repository itself, any other every write to an issue, a comment, a label or a
+    /// milestone.
     missing_scope: Option<String>,
 }
 
@@ -84,9 +85,10 @@ impl Forge {
         }
     }
 
-    /// Makes the token lack `scope`, one of [`api::TOKEN_SCOPES`], or lack none: every
-    /// write to an issue, a comment, a label or a milestone is then refused with `403` and a
-    /// [`api::Refusal`] naming it.
+    /// Makes the token lack `scope`, one of [`api::TOKEN_SCOPES`], or lack none. Without
+    /// `write:repository`, every change to a repository itself, its settings included, is
+    /// refused with `403` and an [`api::Refusal`] naming it; without any other scope, every
+    /// write to an issue, a comment, a label or a milestone is.
     pub fn set_missing_scope(&self, scope: Option<&str>) {
         self.state().capabilities.missing_scope = scope.map(str::to_string);
     }
@@ -101,9 +103,13 @@ impl Forge {
         let key = (owner.to_string(), name.to_string());
         let permissions = state.capabilities.permission(&key);
         let segment = path.split('/').nth(5).unwrap_or_default();
-        if inside
-            && matches!(segment, "issues" | "comments" | "labels" | "milestones")
-            && let Some(scope) = &state.capabilities.missing_scope
+        let issues = inside && matches!(segment, "issues" | "comments" | "labels" | "milestones");
+        if let Some(scope) = &state.capabilities.missing_scope
+            && (if scope == "write:repository" {
+                !inside
+            } else {
+                issues
+            })
         {
             let refusal = api::Refusal {
                 reason: api::MISSING_SCOPE.into(),
@@ -115,6 +121,14 @@ impl Forge {
             return Some(StatusCode::FORBIDDEN.into_response());
         }
         None
+    }
+
+    /// Whether the token's account may push to `owner/name`.
+    pub(super) fn may_push(&self, owner: &str, name: &str) -> bool {
+        self.state()
+            .capabilities
+            .permission(&(owner.to_string(), name.to_string()))
+            .push
     }
 
     /// Whether `owner/name` keeps no milestone on an issue.
@@ -129,6 +143,16 @@ impl Forge {
 impl Capabilities {
     fn permission(&self, key: &(String, String)) -> api::Permissions {
         self.permissions.get(key).copied().unwrap_or_default()
+    }
+
+    /// What a test set on a repository goes with it when it is renamed or transferred.
+    pub(super) fn moved(&mut self, from: &(String, String), to: &(String, String)) {
+        if let Some(permissions) = self.permissions.remove(from) {
+            self.permissions.insert(to.clone(), permissions);
+        }
+        if self.dropped_milestones.remove(from) {
+            self.dropped_milestones.insert(to.clone());
+        }
     }
 }
 

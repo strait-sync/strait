@@ -307,8 +307,9 @@ pub(super) async fn edit_issue(
         Ok((_, repository)) => repository,
         Err(response) => return response,
     };
-    if forge.drops_milestones(&owner, &name) {
-        edit.milestone = None;
+    // An edit setting a milestone leaves the issue without one, whatever it held.
+    if forge.drops_milestones(&owner, &name) && edit.milestone.is_some() {
+        edit.milestone = Some(0);
     }
     let now = forge.now();
     let mut state = forge.state();

@@ -6,11 +6,11 @@
 //! drops, and a token scope the token lacks (PROTO-30, PROTO-31).
 
 use strait_fake_forge::{FakeForge, Forge};
-use strait_sdk::model::IssueState;
+use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     Action, CapabilityLevel, CapabilityReason, CapabilityScopeKind, LowerCapability, Namespace,
     NamespaceKind, Outcome, ProbeContainer, ReplicaIssue, ReplicaKey, ReplicaObject,
-    ReplicaSettings, RepositoryPath, WriteItem,
+    ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -173,6 +173,89 @@ async fn the_container_probe_reads_the_replicas_permissions_and_the_forge_enforc
     );
 }
 
+/// An organization takes a repository from an Owner, or from an account it lets create one,
+/// and refuses anyone else, as Forgejo's `can_create_repository`.
+#[tokio::test]
+async fn an_organization_refuses_a_create_to_an_account_it_doesnt_let_create() {
+    let world = World::new();
+    let create = |name: &str| WriteItem {
+        action: Action::Create,
+        replica: None,
+        copy: None,
+        parent: None,
+        object: ReplicaObject::Repository(ReplicaRepository {
+            namespace: Some(replicas()),
+            name: name.into(),
+            visibility: Visibility::Private,
+            archived: None,
+            object_format: Some(ObjectFormat::Sha1),
+            default_branch: Some("main".into()),
+            description: None,
+            topics: Vec::new(),
+        }),
+        mask: Vec::new(),
+    };
+    world.forge.set_owner("replicas", "strait-bot", false);
+    world.forge.set_can_create("replicas", "strait-bot", false);
+    let results = world.connector().write(vec![create("gadgets")]).await;
+    assert!(
+        matches!(results[0], Err(Outcome::Refused { .. })),
+        "{results:?}"
+    );
+    assert!(world.forge.get("replicas", "gadgets").is_none());
+
+    world.forge.set_owner("replicas", "strait-bot", true);
+    let results = world.connector().write(vec![create("gadgets")]).await;
+    assert!(results[0].is_ok(), "{results:?}");
+}
+
+/// A Git push to a repository the account has no push to is refused, and a fetch isn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_git_push_without_push_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = Forge::serve(dir.path().join("forge"), || jiff::Timestamp::UNIX_EPOCH).await;
+    forge.organization("replicas");
+    forge.user("strait-bot", BOT_TOKEN);
+    forge.repository("replicas", "widgets");
+    let mut remote = forge.url().join("git/replicas/widgets.git").unwrap();
+    remote.set_username("x").unwrap();
+    remote.set_password(Some(BOT_TOKEN)).unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let setup = sh(
+        &work,
+        "git init -q -b main . && echo one > f && git add f && git commit -qm one",
+    );
+    assert!(setup.status.success(), "{setup:?}");
+
+    forge.set_permissions("replicas", "widgets", false, true);
+    let refused = sh(&work, &format!("git push -q {remote} main"));
+    assert!(!refused.status.success(), "{refused:?}");
+    let fetched = sh(&work, &format!("git ls-remote {remote}"));
+    assert!(fetched.status.success(), "{fetched:?}");
+
+    forge.set_permissions("replicas", "widgets", true, true);
+    let landed = sh(&work, &format!("git push -q {remote} main"));
+    assert!(landed.status.success(), "{landed:?}");
+}
+
+fn sh(dir: &std::path::Path, script: &str) -> std::process::Output {
+    std::process::Command::new("sh")
+        .arg("-ec")
+        .arg(script)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap()
+}
+
 fn issue(milestone: Option<String>) -> WriteItem {
     WriteItem {
         action: Action::Create,
@@ -218,6 +301,36 @@ async fn a_milestone_the_repository_drops_is_reported_dropped() {
         .find(|declared| declared.name == "issue.milestone")
         .map(|declared| declared.scope);
     assert_eq!(scope, Some(CapabilityScopeKind::Repository));
+}
+
+/// An edit setting a milestone on a repository that drops them leaves the issue without
+/// one, the milestone it held before included, and reports it dropped.
+#[tokio::test]
+async fn an_edit_on_a_repository_dropping_milestones_clears_the_issues() {
+    let world = World::new();
+    let milestone = world
+        .forge
+        .create_milestone("replicas", "widgets", "v1")
+        .to_string();
+    let mut item = issue(Some(milestone.clone()));
+    item.replica = Some(world.replica());
+    let created = world.connector().write(vec![item]).await.remove(0).unwrap();
+    assert!(
+        world.forge.issues("replicas", "widgets")[0]
+            .milestone
+            .is_some()
+    );
+
+    world
+        .forge
+        .drop_issue_milestones("replicas", "widgets", true);
+    let mut item = issue(Some(milestone));
+    item.action = Action::Update;
+    item.replica = Some(world.replica());
+    item.copy = created.copy;
+    let written = world.connector().write(vec![item]).await.remove(0).unwrap();
+    assert_eq!(written.dropped, ["milestone"]);
+    assert_eq!(world.forge.issues("replicas", "widgets")[0].milestone, None);
 }
 
 /// A write the token lacks a scope for is refused, naming the scope from the forge's
