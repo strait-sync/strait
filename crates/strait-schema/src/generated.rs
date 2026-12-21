@@ -175,6 +175,195 @@ pub mod types {
         pub end: u64,
         pub start: u64,
     }
+    ///One capability a connector names, and the scope it varies at (PROTO-30).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct CapabilityDeclaration {
+        ///The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`).
+        pub name: ::std::string::String,
+        pub scope: CapabilityScopeKind,
+    }
+    ///How far below full a capability is: `degraded`, an approximation, or `not_held`, nothing written (ADR 0014).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum CapabilityLevel {
+        #[serde(rename = "degraded")]
+        Degraded,
+        #[serde(rename = "not_held")]
+        NotHeld,
+    }
+    impl ::std::fmt::Display for CapabilityLevel {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Degraded => f.write_str("degraded"),
+                Self::NotHeld => f.write_str("not_held"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for CapabilityLevel {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "degraded" => Ok(Self::Degraded),
+                "not_held" => Ok(Self::NotHeld),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for CapabilityLevel {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for CapabilityLevel {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    ///Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, or the version is one no proof covers.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum CapabilityReason {
+        #[serde(rename = "role")]
+        Role,
+        #[serde(rename = "token_scope")]
+        TokenScope,
+        #[serde(rename = "instance_setting")]
+        InstanceSetting,
+        #[serde(rename = "version")]
+        Version,
+        #[serde(rename = "unproven_version")]
+        UnprovenVersion,
+    }
+    impl ::std::fmt::Display for CapabilityReason {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Role => f.write_str("role"),
+                Self::TokenScope => f.write_str("token_scope"),
+                Self::InstanceSetting => f.write_str("instance_setting"),
+                Self::Version => f.write_str("version"),
+                Self::UnprovenVersion => f.write_str("unproven_version"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for CapabilityReason {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "role" => Ok(Self::Role),
+                "token_scope" => Ok(Self::TokenScope),
+                "instance_setting" => Ok(Self::InstanceSetting),
+                "version" => Ok(Self::Version),
+                "unproven_version" => Ok(Self::UnprovenVersion),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for CapabilityReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for CapabilityReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    ///The container a capability varies at (ADR 0014): a forge instance, a namespace (a Forgejo organization or personal namespace, a GitLab top-level group), or a repository.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum CapabilityScopeKind {
+        #[serde(rename = "instance")]
+        Instance,
+        #[serde(rename = "organization")]
+        Organization,
+        #[serde(rename = "repository")]
+        Repository,
+    }
+    impl ::std::fmt::Display for CapabilityScopeKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Instance => f.write_str("instance"),
+                Self::Organization => f.write_str("organization"),
+                Self::Repository => f.write_str("repository"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for CapabilityScopeKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "instance" => Ok(Self::Instance),
+                "organization" => Ok(Self::Organization),
+                "repository" => Ok(Self::Repository),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for CapabilityScopeKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for CapabilityScopeKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
     ///One repository whose objects of one kind changed since the cursor.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -791,6 +980,14 @@ pub mod types {
             value.parse()
         }
     }
+    ///A capability a probe found lower than full, and why (SCOPE-10, ADR 0016). The engine records it once per capability scope, never per object.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct LowerCapability {
+        pub capability: ::std::string::String,
+        pub level: CapabilityLevel,
+        pub reason: CapabilityReason,
+    }
     ///What a connector declares it can ever do (PROTO-30). Static.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -802,6 +999,13 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub buckets: ::std::vec::Vec<::std::string::String>,
+        ///The scope each capability it names varies at (PROTO-30, ADR 0014): a probe that finds one lower, or an outcome that lowers it, lowers it for that scope. A capability it doesn't name varies at the instance.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub capabilities: ::std::vec::Vec<CapabilityDeclaration>,
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -1157,7 +1361,16 @@ pub mod types {
         NamespaceFull,
         ///The role the account lacks, or an operation outside the connector's roles.
         #[serde(rename = "refused")]
-        Refused { lacking: ::std::string::String },
+        Refused {
+            lacking: ::std::string::String,
+            ///The token scopes the forge named as lacking, each a value from its closed list of scopes, never its message (FJ-6, CLI-31): the engine downgrades the capability the write needed and names them in the report.
+            #[serde(
+                default,
+                skip_serializing_if = "::std::vec::Vec::is_empty",
+                deserialize_with = "crate::values::null_as_empty"
+            )]
+            token_scopes: ::std::vec::Vec<::std::string::String>,
+        },
         ///A forge response the connector can't read (PROTO-36). The engine records it as `unavailable`.
         #[serde(rename = "unreadable_response")]
         UnreadableResponse { unreadable: Unreadable },
@@ -1236,6 +1449,9 @@ pub mod types {
         ///On a destination, what it takes as issue and comment attachments (FJ-10); absent when the probe read nothing on them.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub attachments: ::std::option::Option<AttachmentLimits>,
+        ///On a destination, whether the account can create repositories in the namespace: an Owner of it, or a member of a team allowed to (FJ-6). The engine refuses an organization whose account can do neither. Absent when the probe read no role.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub can_create: ::std::option::Option<bool>,
         ///On a destination, the fields of each object kind it can't hold exactly on this instance, whatever their value, by their names in the model: a capability's loss, which the engine records once per capability scope, never per object (ADR 0014, FJ-33).
         #[serde(
             default,
@@ -1243,9 +1459,22 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub degraded: ::std::vec::Vec<KindFields>,
+        ///Whether a drift check is possible there (ENG-34, FJ-11); the instance's repeated-listing setting sets whether it may run. The engine never runs one in the milestone.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub drift_check: ::std::option::Option<bool>,
+        ///Whether the connector can list an object kind's keys and update stamps without their content there; none on Forgejo, whose REST lists full objects (FJ-11). Absent, it can't.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub keys_only: ::std::option::Option<bool>,
         ///On a destination, whether it takes LFS objects: false on a Forgejo without an LFS server (`lfs_disabled`, FJ-10, GIT-24). Absent when the probe read nothing on it.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub lfs: ::std::option::Option<bool>,
+        ///The capabilities of the instance, and of the namespace for one the manifest scopes at the organization, that the probe found lower than full, with why (SCOPE-10, ADR 0016). A capability it doesn't list is full.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub lower: ::std::vec::Vec<LowerCapability>,
         ///The namespace that answers to the configured login, of either kind; absent when none does.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub namespace: ::std::option::Option<ProbedNamespace>,
@@ -1275,6 +1504,9 @@ pub mod types {
         ///On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub title_limit: ::std::option::Option<::std::num::NonZeroU64>,
+        ///On a destination, the instance's version as it reports it (FJ-6, SCOPE-10). Another version than the last probe's probes every replica again (ENG-36).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub version: ::std::option::Option<::std::string::String>,
         ///On a destination, the visibilities a replica can take there, narrowest first: Forgejo's `private` and `public` (FJ-9). The engine lowers a replica's visibility to the destination's ceiling in this order, and keeps every replica of a destination that reports none `private` (ENG-60, ADR 0011).
         #[serde(
             default,
@@ -1282,6 +1514,45 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub visibilities: ::std::vec::Vec<Visibility>,
+    }
+    ///The arguments of `probe_container`: one existing replica of a destination namespace, whose capabilities at the repository scope it reads (ADR 0014, ENG-36).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ProbeContainer {
+        pub namespace: Namespace,
+        pub repository: RepositoryPath,
+    }
+    ///What `probe_container` found for one replica (FJ-6, FJ-13): only what the forge exposes cheaply about it.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Debug,
+        Default,
+        Eq,
+        PartialEq
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct ProbedContainer {
+        ///Whether the account administers it: its settings, visibility, archiving and name (FJ-6, FJ-18). Absent when the probe read no role.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub admin: ::std::option::Option<bool>,
+        ///Whether its issue tracker's dependency switch is on (FJ-13). Relations are text in the milestone, so nothing Strait writes depends on it yet.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub issue_dependencies: ::std::option::Option<bool>,
+        ///Whether its issue tracker is on (FJ-13).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub issues: ::std::option::Option<bool>,
+        ///The replica's capabilities the probe found lower than full, with why: a capability it doesn't list is full there (ADR 0014).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub lower: ::std::vec::Vec<LowerCapability>,
+        ///Whether the account can push to it, Write on its code: the engine refuses a destination whose account can't push to a replica it has (FJ-6). Absent when the probe read no role.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub push: ::std::option::Option<bool>,
     }
     ///A namespace as its forge answers for it: its kind, current login, numeric id and, on GitHub, node id (ST-20, GH-9, FJ-6).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2218,20 +2489,22 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 13,
+        minor: 14,
         patch: 0,
     };
     pub use super::types::{
-        Account, Action, AttachmentLimits, BucketCost, ByteRange, Changed, Compose,
+        Account, Action, AttachmentLimits, BucketCost, ByteRange, CapabilityDeclaration,
+        CapabilityLevel, CapabilityReason, CapabilityScopeKind, Changed, Compose,
         ComposeText, Composed, CopyKey, CredentialKind, Cursor, CursorNow, DerivePath,
         DerivedPath, Detection, Estimate, Fallback, GitRemote, IncompleteObject,
-        KindFields, Known, KnownCount, List, Listed, Manifest, Namespace, NamespaceKind,
-        ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbedNamespace,
-        Read, ReadCopy, Readable, Rendering, ReplicaComment, ReplicaIssue, ReplicaKey,
-        ReplicaLabel, ReplicaMilestone, ReplicaObject, ReplicaRepository,
-        ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
-        ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax, Target, Technique,
-        TextKind, Unreadable, WriteItem, Written,
+        KindFields, Known, KnownCount, List, Listed, LowerCapability, Manifest,
+        Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation,
+        Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
+        Readable, Rendering, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
+        ReplicaMilestone, ReplicaObject, ReplicaRepository, ReplicaSettings,
+        RepositoryEvent, RepositoryEventKind, RepositoryPath, ResolvedSpan, Role, Side,
+        SourceText, Span, Swept, Syntax, Target, Technique, TextKind, Unreadable,
+        WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -2268,6 +2541,10 @@ pub fn round_trip(
             "AttachmentLimits" => through::<types::AttachmentLimits>(value),
             "BucketCost" => through::<types::BucketCost>(value),
             "ByteRange" => through::<types::ByteRange>(value),
+            "CapabilityDeclaration" => through::<types::CapabilityDeclaration>(value),
+            "CapabilityLevel" => through::<types::CapabilityLevel>(value),
+            "CapabilityReason" => through::<types::CapabilityReason>(value),
+            "CapabilityScopeKind" => through::<types::CapabilityScopeKind>(value),
             "Changed" => through::<types::Changed>(value),
             "CivilDate" => through::<::jiff::civil::Date>(value),
             "CloseReason" => through::<types::CloseReason>(value),
@@ -2297,6 +2574,7 @@ pub fn round_trip(
             "List" => through::<types::List>(value),
             "Listed" => through::<types::Listed>(value),
             "LockReason" => through::<types::LockReason>(value),
+            "LowerCapability" => through::<types::LowerCapability>(value),
             "Manifest" => through::<types::Manifest>(value),
             "Markdown" => through::<types::Markdown>(value),
             "Milestone" => through::<types::Milestone>(value),
@@ -2314,6 +2592,8 @@ pub fn round_trip(
             "Pass" => through::<types::Pass>(value),
             "Presentation" => through::<types::Presentation>(value),
             "Probe" => through::<types::Probe>(value),
+            "ProbeContainer" => through::<types::ProbeContainer>(value),
+            "ProbedContainer" => through::<types::ProbedContainer>(value),
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),
             "Reaction" => through::<types::Reaction>(value),
             "Read" => through::<types::Read>(value),

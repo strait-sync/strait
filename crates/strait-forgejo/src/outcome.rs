@@ -34,14 +34,10 @@ pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
         StatusCode::CONFLICT => Outcome::PathTaken,
         StatusCode::UNPROCESSABLE_ENTITY => Outcome::Validation { field: None },
         StatusCode::UNAUTHORIZED => Outcome::NoAccess,
-        StatusCode::FORBIDDEN => Outcome::Refused {
-            lacking: "a permission".into(),
-        },
+        StatusCode::FORBIDDEN => Outcome::refused("a permission"),
         // A write inside an archived repository, which the engine unarchives first
         // (FJ-18, ENG-25).
-        StatusCode::LOCKED => Outcome::Refused {
-            lacking: "an unarchived repository".into(),
-        },
+        StatusCode::LOCKED => Outcome::refused("an unarchived repository"),
         StatusCode::NOT_FOUND => Outcome::NotFound,
         StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited {
             retry_after: headers

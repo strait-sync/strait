@@ -62,6 +62,8 @@ pub fn manifest() -> Manifest {
             .iter()
             .map(|bucket| bucket.0.to_string())
             .collect(),
+        // A source: it writes nothing, so no capability of its varies by scope.
+        capabilities: Vec::new(),
     }
 }
 
@@ -157,9 +159,7 @@ impl Connector for GitHub {
 
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
         if side != Side::Source {
-            return Err(Outcome::Refused {
-                lacking: "the destination role".into(),
-            });
+            return Err(Outcome::refused("the destination role"));
         }
         Ok(GitRemote {
             url: self.endpoints.git_remote(repository).to_string(),

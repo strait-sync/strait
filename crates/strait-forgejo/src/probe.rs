@@ -61,6 +61,11 @@ pub(crate) async fn probe(
         account,
         namespace: found,
         namespace_owner: owner,
+        can_create: None,
+        version: None,
+        keys_only: None,
+        drift_check: None,
+        lower: Vec::new(),
         // A Forgejo repository is private or public (FJ-9).
         visibilities: vec![Visibility::Private, Visibility::Public],
         // No endpoint states a repository or a push size limit (FJ-10).

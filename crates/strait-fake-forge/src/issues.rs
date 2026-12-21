@@ -145,9 +145,7 @@ impl FakeForge {
     /// to start.
     pub(crate) async fn issues_cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {
         if arguments.kind != ObjectKind::Issue {
-            return Err(Outcome::Refused {
-                lacking: format!("a cursor of {}", arguments.kind),
-            });
+            return Err(Outcome::refused(format!("a cursor of {}", arguments.kind)));
         }
         let (_, date): (api::Limits, _) = self.get_dated(self.api(["limits"])).await?;
         Ok(cursor::Window::at(date).encode())
@@ -159,9 +157,7 @@ impl FakeForge {
     /// is.
     pub(crate) async fn list_issues(&self, arguments: List) -> Result<Listed, Outcome> {
         if arguments.kind != ObjectKind::Issue {
-            return Err(Outcome::Refused {
-                lacking: format!("a listing of {}", arguments.kind),
-            });
+            return Err(Outcome::refused(format!("a listing of {}", arguments.kind)));
         }
         let window = cursor::Window::decode(arguments.cursor.as_ref())?;
         let mut issues = Vec::new();
@@ -250,9 +246,7 @@ impl FakeForge {
     /// One issue, by its number; another issue at that number is `not_found`.
     pub(crate) async fn read_issue(&self, arguments: Read) -> Result<Snapshot, Outcome> {
         let (Some(repository), Some(number)) = (&arguments.repository, arguments.number) else {
-            return Err(Outcome::Refused {
-                lacking: "a read by key".into(),
-            });
+            return Err(Outcome::refused("a read by key"));
         };
         let issue: api::Issue = self
             .get(self.issues_url(&arguments.path, Some(number)))

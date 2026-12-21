@@ -1,0 +1,7 @@
+{
+  "type": "CapabilityScopeKind",
+  "about": "a capability that varies per repository, as Forgejo's dependency switch",
+  "value": "repository",
+  "validator": "accept",
+  "serde": "accept"
+}

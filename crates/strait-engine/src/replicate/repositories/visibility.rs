@@ -234,9 +234,7 @@ impl Run<'_> {
                         }
                         // A narrowing never asks for what a destination forces.
                         Change::Dropped => {
-                            let outcome = Outcome::Refused {
-                                lacking: "a narrowing the destination kept".into(),
-                            };
+                            let outcome = Outcome::refused("a narrowing the destination kept");
                             self.halt(destination, swept, &replica, &outcome)?;
                             continue;
                         }

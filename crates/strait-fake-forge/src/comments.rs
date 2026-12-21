@@ -42,9 +42,7 @@ impl FakeForge {
         let (Some(repository), Some(number), Some(issue)) =
             (&arguments.repository, arguments.number, &arguments.parent)
         else {
-            return Err(Outcome::Refused {
-                lacking: "a read of a comment without its issue".into(),
-            });
+            return Err(Outcome::refused("a read of a comment without its issue"));
         };
         let comment: api::Comment = self
             .get(self.comment_url(&arguments.path, &arguments.origin.key))

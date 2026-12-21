@@ -43,9 +43,7 @@ pub(crate) async fn copy(
         ObjectKind::Label => label(transport, endpoints, &replica, &copy).await,
         ObjectKind::Milestone => milestone(transport, endpoints, &replica, &copy).await,
         kind => {
-            return Err(Outcome::Refused {
-                lacking: format!("a read of a {kind} copy"),
-            });
+            return Err(Outcome::refused(format!("a read of a {kind} copy")));
         }
     };
     match read {

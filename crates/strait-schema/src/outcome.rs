@@ -29,7 +29,16 @@ impl fmt::Display for Outcome {
             Outcome::CursorUnusable => f.write_str("cursor unusable"),
             Outcome::PathTaken => f.write_str("path taken"),
             Outcome::NamespaceFull => f.write_str("namespace full"),
-            Outcome::Refused { lacking } => write!(f, "refused: {lacking} lacking"),
+            // The scopes come from the forge's closed list, never its message (CLI-31).
+            Outcome::Refused { token_scopes, .. } if token_scopes.len() == 1 => {
+                write!(f, "refused: the token scope {} lacking", token_scopes[0])
+            }
+            Outcome::Refused { token_scopes, .. } if !token_scopes.is_empty() => write!(
+                f,
+                "refused: one of the token scopes {} lacking",
+                token_scopes.join(", ")
+            ),
+            Outcome::Refused { lacking, .. } => write!(f, "refused: {lacking} lacking"),
             Outcome::UnreadableResponse { unreadable } => {
                 write!(f, "unreadable response: {unreadable}")
             }
@@ -57,3 +66,32 @@ impl fmt::Display for Unreadable {
 }
 
 impl std::error::Error for Unreadable {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_names_the_token_scopes_the_forge_named() {
+        assert_eq!(
+            Outcome::refused("a permission").to_string(),
+            "refused: a permission lacking"
+        );
+        let one = Outcome::Refused {
+            lacking: "a permission".into(),
+            token_scopes: vec!["read:organization".into()],
+        };
+        assert_eq!(
+            one.to_string(),
+            "refused: the token scope read:organization lacking"
+        );
+        let either = Outcome::Refused {
+            lacking: "a permission".into(),
+            token_scopes: vec!["read:repository".into(), "write:repository".into()],
+        };
+        assert_eq!(
+            either.to_string(),
+            "refused: one of the token scopes read:repository, write:repository lacking"
+        );
+    }
+}

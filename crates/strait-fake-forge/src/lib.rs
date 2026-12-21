@@ -70,6 +70,7 @@ pub fn manifest() -> Manifest {
             presentation: Presentation::Bearer,
         }],
         buckets: vec![API.0.to_string(), GIT.0.to_string()],
+        capabilities: Vec::new(),
     }
 }
 
@@ -264,6 +265,11 @@ impl Connector for FakeForge {
             },
             namespace: found,
             namespace_owner: owner,
+            can_create: None,
+            version: None,
+            keys_only: None,
+            drift_check: None,
+            lower: Vec::new(),
             repository_size_limit: limits.repository_size,
             push_size_limit: limits
                 .push_size
@@ -398,9 +404,7 @@ impl Connector for FakeForge {
                 .read_milestone_copy(replica, copy)
                 .await
                 .map(ReplicaObject::Milestone),
-            (kind, Some(_)) => Err(Outcome::Refused {
-                lacking: format!("a read of a {kind} copy"),
-            }),
+            (kind, Some(_)) => Err(Outcome::refused(format!("a read of a {kind} copy"))),
         }
     }
 
@@ -456,9 +460,7 @@ impl Connector for FakeForge {
                 for span in &text.spans {
                     let (start, end) = (span.start as usize, span.end as usize);
                     let Some(before) = text.text.get(at..start) else {
-                        return Err(Outcome::Refused {
-                            lacking: "spans in order, on character boundaries".into(),
-                        });
+                        return Err(Outcome::refused("spans in order, on character boundaries"));
                     };
                     composed.push_str(before);
                     composed.push_str(&match &span.rendering {
@@ -531,15 +533,11 @@ pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
 pub(crate) fn outcome_of(status: StatusCode, headers: &http::HeaderMap) -> Outcome {
     match status {
         StatusCode::UNAUTHORIZED => Outcome::NoAccess,
-        StatusCode::FORBIDDEN => Outcome::Refused {
-            lacking: "a permission".into(),
-        },
+        StatusCode::FORBIDDEN => Outcome::refused("a permission"),
         StatusCode::NOT_FOUND => Outcome::NotFound,
         StatusCode::CONFLICT => Outcome::PathTaken,
         // Forgejo's answer to a write inside an archived repository.
-        StatusCode::LOCKED => Outcome::Refused {
-            lacking: "an unarchived repository".into(),
-        },
+        StatusCode::LOCKED => Outcome::refused("an unarchived repository"),
         StatusCode::UNPROCESSABLE_ENTITY => Outcome::Validation { field: None },
         StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited {
             retry_after: headers

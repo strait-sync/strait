@@ -1,0 +1,7 @@
+{
+  "type": "ProbedContainer",
+  "about": "a probe that read nothing on the replica",
+  "value": {},
+  "validator": "accept",
+  "serde": "accept"
+}

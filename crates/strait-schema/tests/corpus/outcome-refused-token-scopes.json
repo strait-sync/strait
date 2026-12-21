@@ -1,0 +1,13 @@
+{
+  "type": "Outcome",
+  "about": "refused, naming the token scopes the forge said were lacking",
+  "value": {
+    "kind": "refused",
+    "lacking": "a token scope",
+    "token_scopes": [
+      "write:issue"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

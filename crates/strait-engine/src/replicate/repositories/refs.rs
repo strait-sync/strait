@@ -434,9 +434,7 @@ impl Run<'_> {
         if !self.ready(destination).await? {
             return Err(outcome_error(
                 ConnectorOperation::Write,
-                Outcome::Refused {
-                    lacking: "an unarchived replica".into(),
-                },
+                Outcome::refused("an unarchived replica"),
             ));
         }
         let remote = destination

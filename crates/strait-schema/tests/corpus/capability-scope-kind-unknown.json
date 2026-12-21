@@ -1,0 +1,7 @@
+{
+  "type": "CapabilityScopeKind",
+  "about": "a capability scope outside the closed list",
+  "value": "project",
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,7 @@
+{
+  "type": "CapabilityLevel",
+  "about": "a field with no home and no rendering",
+  "value": "not_held",
+  "validator": "accept",
+  "serde": "accept"
+}

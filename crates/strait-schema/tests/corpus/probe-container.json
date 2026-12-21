@@ -1,0 +1,16 @@
+{
+  "type": "ProbeContainer",
+  "about": "one existing replica of a destination namespace",
+  "value": {
+    "namespace": {
+      "kind": "organization",
+      "login": "replicas"
+    },
+    "repository": {
+      "owner": "replicas",
+      "name": "widgets"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

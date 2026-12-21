@@ -1,0 +1,7 @@
+{
+  "type": "CapabilityReason",
+  "about": "a reason is from the closed set, never a forge's text",
+  "value": "token does not have at least one of required scope(s)",
+  "validator": "reject",
+  "serde": "reject"
+}

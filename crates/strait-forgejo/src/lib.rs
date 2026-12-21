@@ -55,6 +55,7 @@ pub fn manifest() -> Manifest {
             presentation: Presentation::Bearer,
         }],
         buckets: vec![API.0.to_string(), GIT.0.to_string()],
+        capabilities: Vec::new(),
     }
 }
 
@@ -111,9 +112,7 @@ impl Connector for Forgejo {
     /// any username.
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
         if side != Side::Destination {
-            return Err(Outcome::Refused {
-                lacking: "the source role".into(),
-            });
+            return Err(Outcome::refused("the source role"));
         }
         Ok(GitRemote {
             url: self.endpoints.git_remote(repository).to_string(),
