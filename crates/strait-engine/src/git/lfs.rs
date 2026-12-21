@@ -13,7 +13,7 @@
 //! configuration, which a repository's `.lfsconfig` can't override, so that its objects
 //! move only between the remote's own origin and the cache.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -107,7 +107,9 @@ impl Git {
 
     /// The LFS objects reachable from `tips` and not from `excluded` in a local repository,
     /// by their oid, each with the size its pointer states: an object once, however many
-    /// pointers name it. A tip or an object the repository doesn't hold counts nothing.
+    /// pointers name it. A tip or an object the repository doesn't hold counts nothing, and
+    /// neither does a pointer of size 0, whose content `git-lfs` makes empty without
+    /// transferring any object.
     pub(crate) async fn lfs_objects(
         &self,
         repository: &Path,
@@ -161,6 +163,7 @@ impl Git {
             content.pop();
             if kind == "blob"
                 && let Some((oid, size)) = pointer(&content)
+                && size > 0
             {
                 objects.insert(oid, size);
             }
@@ -316,18 +319,22 @@ const POINTER_VERSIONS: [&str; 3] = [
 /// The oid and size a Git LFS pointer file names, if `content` is one, read as `git-lfs`
 /// reads it, so that Strait counts and copies exactly the objects `git-lfs` downloads: the
 /// content trimmed, blank lines skipped, then `version`, `oid sha256:<64 lowercase hex
-/// digits>` and `size <bytes>` in that order and nothing after, with `ext-<n>-<name>`
-/// extension lines anywhere before `size`.
+/// digits>` and `size <bytes>` in that order and nothing after, with extension lines
+/// anywhere before `size`. An extension's key given twice takes its last value, and no
+/// two extensions share a priority.
 fn pointer(content: &[u8]) -> Option<(String, u64)> {
     const KEYS: [&str; 3] = ["version", "oid", "size"];
     let text = std::str::from_utf8(content).ok()?.trim();
     let mut values: Vec<&str> = Vec::with_capacity(KEYS.len());
+    let mut extensions: BTreeMap<&str, &str> = BTreeMap::new();
     for line in text.lines().filter(|line| !line.is_empty()) {
         let (key, value) = line.split_once(' ')?;
         let expected = KEYS.get(values.len())?;
         if key == *expected {
             values.push(value);
-        } else if !extension(key, value) {
+        } else if extension_priority(key).is_some() {
+            extensions.insert(key, value);
+        } else {
             return None;
         }
     }
@@ -337,18 +344,30 @@ fn pointer(content: &[u8]) -> Option<(String, u64)> {
     if !POINTER_VERSIONS.contains(&version) {
         return None;
     }
+    let mut priorities = BTreeSet::new();
+    for (key, value) in extensions {
+        let fresh = extension_priority(key).is_some_and(|priority| priorities.insert(priority));
+        if !fresh || sha256(value).is_none() {
+            return None;
+        }
+    }
     let oid = sha256(oid)?;
     let size = u64::try_from(size.parse::<i64>().ok()?).ok()?;
     Some((oid.to_string(), size))
 }
 
-/// Whether a pointer line is an extension's: `ext-<digit>-<name> sha256:<oid>`.
-fn extension(key: &str, value: &str) -> bool {
-    let named = key.strip_prefix("ext-").and_then(|rest| {
-        let (digit, name) = rest.split_once('-')?;
-        Some(digit.len() == 1 && digit.bytes().all(|b| b.is_ascii_digit()) && !name.is_empty())
-    });
-    named == Some(true) && sha256(value).is_some()
+/// The priority of an extension's pointer line, if `key` is one, as `git-lfs` matches it:
+/// `ext-<digit>-` and a name starting with an ASCII letter, a digit or `_`.
+fn extension_priority(key: &str) -> Option<u8> {
+    let rest = key.strip_prefix("ext-")?.as_bytes();
+    match rest {
+        [digit, b'-', first, ..]
+            if digit.is_ascii_digit() && (first.is_ascii_alphanumeric() || *first == b'_') =>
+        {
+            Some(*digit)
+        }
+        _ => None,
+    }
 }
 
 /// The oid of `sha256:<oid>`, 64 lowercase hexadecimal digits.
@@ -420,6 +439,17 @@ mod tests {
             format!("{v1}\noid sha256:{OID_A}\nsize 007\n"),
             format!("{ext}\n{v1}\noid sha256:{OID_A}\nsize 7\n"),
             format!("{v1}\noid sha256:{OID_A}\n{ext}\nsize 7\n"),
+            format!("{v1}\noid sha256:{OID_A}\nsize 7  \n\n"),
+            // An extension's key given twice takes its last value.
+            format!("{v1}\next-0-foo bar\n{ext}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-foo bar\noid sha256:{OID_A}\n{ext}\nsize 7\n"),
+            format!("{v1}\n{ext}\next-0-foo sha256:{OID_A}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\n{ext}\next-1-bar sha256:{OID_A}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-foo! sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-foo-bar sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-_ sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-1 sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-Foo sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
         ];
         for one in taken {
             assert_eq!(
@@ -448,6 +478,13 @@ mod tests {
             format!("{v1}\next-0-foo sha256:{upper}\noid sha256:{OID_A}\nsize 7\n"),
             format!("version https://git-lfs.github.com/spec/v2\noid sha256:{OID_A}\nsize 7\n"),
             format!("{v1}\n"),
+            format!("{v1}\n  oid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\n\toid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\n{ext}\next-0-foo bar\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\n{ext}\next-0-bar sha256:{OID_A}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-! sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0--foo sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
+            format!("{v1}\next-0-é sha256:{OID_B}\noid sha256:{OID_A}\nsize 7\n"),
         ];
         for not_one in refused {
             assert_eq!(pointer(not_one.as_bytes()), None, "{not_one:?}");
@@ -478,7 +515,8 @@ mod tests {
     }
 
     /// The pointers the tips reach, each object once, a big blob and a plain small one
-    /// left out, and a pointer only another branch reaches not counted.
+    /// left out, a pointer only another branch reaches not counted, and an empty object,
+    /// which `git-lfs` never transfers, left out.
     #[tokio::test]
     async fn the_lfs_objects_a_repositorys_tips_reach_are_read_from_their_pointers() {
         let dir = tempfile::tempdir().unwrap();
@@ -486,10 +524,12 @@ mod tests {
         std::fs::create_dir(root.join("work")).unwrap();
         std::fs::write(root.join("a.pointer"), pointer_text(OID_A, 5_000_000)).unwrap();
         std::fs::write(root.join("b.pointer"), pointer_text(OID_B, 70)).unwrap();
+        let empty_oid = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        std::fs::write(root.join("empty.bin"), pointer_text(empty_oid, 0)).unwrap();
         sh(
             &root.join("work"),
             "git init -q -b main .
-             cp ../a.pointer model.bin && cp ../a.pointer copy.bin
+             cp ../a.pointer model.bin && cp ../a.pointer copy.bin && cp ../empty.bin .
              echo plain > notes.txt && head -c 5000 /dev/zero > big.dat
              git add . && git commit -qm one
              git checkout -qb other && cp ../b.pointer other.bin && git add . && git commit -qm two

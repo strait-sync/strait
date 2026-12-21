@@ -199,6 +199,7 @@ impl Run<'_> {
         let (probed, declared) = self
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))
             .await?;
+        self.source_ids.insert(key.to_string(), probed.id);
         let probe_cost = spent_since(&before_probe, &self.spent(&source));
         let mut destinations = Vec::new();
         for name in sync.destinations.keys() {

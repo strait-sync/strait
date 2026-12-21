@@ -183,6 +183,16 @@ impl RepositoryStore for Sqlite {
         transaction.commit()
     }
 
+    fn takes_lfs(&self, destination: &DestinationId) -> Result<bool> {
+        let takes = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM authority
+                            WHERE sync = ?1 AND destination = ?2 AND lfs = 1)",
+            params![destination.sync, destination.destination],
+            |row| row.get(0),
+        )?;
+        Ok(takes)
+    }
+
     fn set_lfs_reported(&mut self, repository: &Origin, destination: &DestinationId) -> Result<()> {
         self.connection.execute(
             "UPDATE authority SET lfs = 0
@@ -533,6 +543,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         assert_eq!(store.replica(&repository(), &destination()).unwrap(), None);
+        assert!(!store.takes_lfs(&destination()).unwrap());
         let key = ReplicaKey {
             key: "17".into(),
             path: RepositoryPath {
@@ -570,6 +581,13 @@ mod tests {
             ),
             (false, Some("widgets"), None, true, false)
         );
+        // Its destination needs `git-lfs`, and another one doesn't.
+        assert!(store.takes_lfs(&destination()).unwrap());
+        let elsewhere = DestinationId {
+            destination: "elsewhere".into(),
+            ..destination()
+        };
+        assert!(!store.takes_lfs(&elsewhere).unwrap());
 
         // A rename moves the path of the replica and of its objects' copies.
         use crate::store::ObjectStore;

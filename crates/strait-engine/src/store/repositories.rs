@@ -183,6 +183,8 @@ pub(crate) trait RepositoryStore {
         lfs: bool,
         since: Timestamp,
     ) -> Result<()>;
+    /// Whether a replica on `destination` takes LFS objects (GIT-24).
+    fn takes_lfs(&self, destination: &DestinationId) -> Result<bool>;
     /// Records that the replica's pointers, as plain files, were logged as a degradation.
     fn set_lfs_reported(&mut self, repository: &Origin, destination: &DestinationId) -> Result<()>;
     /// Records a replica's path, which a rename moved it to or kept, and the source name it

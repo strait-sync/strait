@@ -25,9 +25,7 @@ use super::{copy_of, tracked};
 use crate::Error;
 use crate::git::{RefUpdate, lfs_held};
 use crate::replicate::{Connected, Destination, Run, path_of};
-use crate::store::{
-    ConfigStore, DestinationId, LfsMonth, LfsStore, Refs, Replica, RepositoryStore,
-};
+use crate::store::{DestinationId, LfsMonth, LfsStore, Refs, Replica, RepositoryStore};
 
 /// The refs whose LFS objects the cache holds, out of the ones asked about, and the others.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -38,6 +36,25 @@ pub(super) struct Downloaded {
     pub(super) over_allowance: BTreeSet<String>,
     /// The source didn't serve some of their objects.
     pub(super) unserved: BTreeSet<String>,
+}
+
+/// What a round of LFS downloads takes, and what it leaves of each ref.
+#[derive(Debug, Default)]
+struct Plan {
+    /// The objects charged, by oid, with the sizes their pointers state.
+    objects: BTreeMap<String, u64>,
+    /// What `git-lfs` is asked for: tips, and commits of the refs that wait.
+    fetch: Vec<String>,
+    /// The refs whose every object comes.
+    whole: BTreeSet<String>,
+    /// The refs over what is left of the allowance, some of whose history may come.
+    deferred: BTreeSet<String>,
+    /// The refs that need an object the source didn't serve.
+    blocked: BTreeSet<String>,
+    /// Of the deferred, those whose objects take more than a whole month's allowance and
+    /// land month by month, and those a commit holds back that no month's allowance takes.
+    over_a_month: usize,
+    stuck: usize,
 }
 
 /// What the LFS step left for a replica's refs.
@@ -199,7 +216,8 @@ impl Run<'_> {
     /// month (GIT-22): a ref whose objects don't fit what is left waits, and the next ones
     /// may still fit. Of a ref that waits, as much of its history as fits is downloaded,
     /// oldest first, so that one over a whole month's allowance lands over several. Each
-    /// download is counted before it starts; what the source didn't serve is given back.
+    /// download is counted before it starts; what the source didn't serve is given back,
+    /// and goes to the refs that waited for it, the ones that need those objects aside.
     pub(super) async fn download_lfs(
         &mut self,
         (source, swept): (&Connected, &Swept),
@@ -209,8 +227,9 @@ impl Run<'_> {
     ) -> Result<Downloaded, Error> {
         let sync_config = &self.config.syncs[sync];
         let allowance = sync_config.lfs_allowance;
-        // The namespace by its id, which a rename of its login keeps (ADR 0017).
-        let namespace = match self.store.source_namespace_id(sync)? {
+        // The namespace by the id this cycle's probe read, which drains come after: a
+        // rename keeps it, and another namespace has its own (ADR 0017).
+        let namespace = match self.source_ids.get(sync) {
             Some(id) => format!("id:{id}"),
             None => format!("login:{}", sync_config.source.namespace().login),
         };
@@ -220,107 +239,183 @@ impl Run<'_> {
             namespace: &namespace,
             month: &month,
         };
-        let left = allowance.saturating_sub(self.store.lfs_spent(&month)?);
-        let all: Vec<&str> = tips.iter().map(|(_, tip)| *tip).collect();
-        let missing = self.missing_lfs(cache, &all).await?;
         let mut downloaded = Downloaded::default();
-        let mut over_a_month = 0;
-        // What `git-lfs` is asked for, each a tip or a commit of one, and the refs whose
-        // every object that brings.
-        let mut fetch: Vec<String> = Vec::new();
-        let mut whole = BTreeSet::new();
-        let planned = if total(&missing) <= left {
-            fetch.extend(all.iter().map(|tip| tip.to_string()));
-            whole.extend(tips.iter().map(|(name, _)| name.to_string()));
-            missing
-        } else {
-            let mut planned = BTreeMap::new();
-            for (name, tip) in tips {
-                let mut needs = self.missing_lfs(cache, &[tip]).await?;
-                needs.retain(|oid, _| !planned.contains_key(oid));
-                let room = left.saturating_sub(total(&planned));
-                if total(&needs) <= room {
-                    planned.extend(needs);
-                    fetch.push(tip.to_string());
-                    whole.insert(name.to_string());
-                    continue;
-                }
-                if total(&needs) > allowance {
-                    over_a_month += 1;
-                }
-                if let Some((commit, part)) =
-                    self.part_that_fits(cache, tip, &planned, room).await?
-                {
-                    planned.extend(part);
-                    fetch.push(commit);
-                }
-                downloaded.over_allowance.insert(name.to_string());
+        // The objects the source didn't serve this time, which no round asks for again.
+        let mut unserved = BTreeSet::new();
+        let mut pending: Vec<(&str, &str)> = tips.to_vec();
+        let plan = loop {
+            let left = allowance.saturating_sub(self.store.lfs_spent(&month)?);
+            let mut plan = self
+                .plan_lfs(cache, &pending, &unserved, (left, allowance))
+                .await?;
+            downloaded.unserved.append(&mut plan.blocked);
+            if plan.objects.is_empty() {
+                downloaded.ready.append(&mut plan.whole);
+                break plan;
             }
-            planned
+            let missed = self
+                .fetch_lfs((source, swept), cache, &month, &plan)
+                .await?;
+            if missed.is_empty() {
+                downloaded.ready.append(&mut plan.whole);
+                break plan;
+            }
+            tracing::warn!(
+                repository = %swept.repository.origin.key,
+                objects = missed.len(),
+                "LFS objects weren't downloaded: the source didn't serve them"
+            );
+            for (name, tip) in pending
+                .iter()
+                .filter(|(name, _)| plan.whole.contains(*name))
+            {
+                if self.missing_lfs(cache, &[tip]).await?.is_empty() {
+                    downloaded.ready.insert(name.to_string());
+                } else {
+                    downloaded.unserved.insert(name.to_string());
+                }
+            }
+            unserved.extend(missed);
+            if plan.deferred.is_empty() {
+                break plan;
+            }
+            // What was given back may take a ref that was put off.
+            pending.retain(|(name, _)| plan.deferred.contains(*name));
         };
-        if over_a_month > 0 {
+        if plan.stuck > 0 {
             tracing::warn!(
                 repository = %swept.repository.origin.key,
                 sync = %sync,
-                refs = over_a_month,
+                refs = plan.stuck,
+                allowance,
+                "refs wait for a larger LFS allowance: one of their commits brings more LFS \
+                 objects than the source namespace's whole monthly allowance, `lfs_allowance`"
+            );
+        }
+        if plan.over_a_month > 0 {
+            tracing::warn!(
+                repository = %swept.repository.origin.key,
+                sync = %sync,
+                refs = plan.over_a_month,
                 allowance,
                 "refs take more LFS objects than a whole month's LFS allowance of the source \
                  namespace: their history is downloaded month by month, oldest first"
             );
         }
-        if !downloaded.over_allowance.is_empty() {
+        let next_month = plan.deferred.len() - plan.stuck;
+        if next_month > 0 {
             tracing::warn!(
                 repository = %swept.repository.origin.key,
                 sync = %sync,
                 month = %month.month,
-                refs = downloaded.over_allowance.len(),
+                refs = next_month,
                 "refs wait for next month: their LFS objects are over what is left of the \
                  source namespace's LFS allowance"
             );
         }
-        if planned.is_empty() {
-            downloaded.ready = whole;
-            return Ok(downloaded);
+        downloaded.over_allowance = plan.deferred;
+        Ok(downloaded)
+    }
+
+    /// What downloading the LFS objects of `tips` that the cache lacks takes, `left` being
+    /// what is left of the `allowance` this month: each ref whose objects fit whole, and of
+    /// the others as much of their history as fits. A ref that needs an object of
+    /// `unserved` is left out.
+    async fn plan_lfs(
+        &self,
+        cache: &Path,
+        tips: &[(&str, &str)],
+        unserved: &BTreeSet<String>,
+        (left, allowance): (u64, u64),
+    ) -> Result<Plan, Error> {
+        let mut plan = Plan::default();
+        let all: Vec<&str> = tips.iter().map(|(_, tip)| *tip).collect();
+        let missing = self.missing_lfs(cache, &all).await?;
+        if total(&missing) <= left && !missing.keys().any(|oid| unserved.contains(oid)) {
+            plan.fetch = all.iter().map(|tip| tip.to_string()).collect();
+            plan.whole = tips.iter().map(|(name, _)| name.to_string()).collect();
+            plan.objects = missing;
+            return Ok(plan);
         }
-        let bytes = total(&planned);
-        self.store.charge_lfs(&month, bytes)?;
-        let fetch: Vec<&str> = fetch.iter().map(String::as_str).collect();
+        for (name, tip) in tips {
+            let mut needs = self.missing_lfs(cache, &[tip]).await?;
+            if needs.keys().any(|oid| unserved.contains(oid)) {
+                plan.blocked.insert(name.to_string());
+                continue;
+            }
+            let over_a_month = total(&needs) > allowance;
+            needs.retain(|oid, _| !plan.objects.contains_key(oid));
+            let room = left.saturating_sub(total(&plan.objects));
+            if total(&needs) <= room {
+                plan.objects.extend(needs);
+                plan.fetch.push(tip.to_string());
+                plan.whole.insert(name.to_string());
+                continue;
+            }
+            plan.deferred.insert(name.to_string());
+            let part = self.part_that_fits(cache, tip, &plan.objects, room).await?;
+            let landing = part.is_some();
+            if let Some((commit, objects)) = part {
+                plan.objects.extend(objects);
+                plan.fetch.push(commit);
+            }
+            if !over_a_month {
+                continue;
+            }
+            // Whether a whole month's allowance takes the next commit it lacks: told while
+            // some of this month's is left.
+            let lands = match (landing, room) {
+                (true, _) => Some(true),
+                (false, 0) => None,
+                (false, room) if room == allowance => Some(false),
+                (false, _) => {
+                    let part = self.part_that_fits(cache, tip, &plan.objects, allowance);
+                    Some(part.await?.is_some())
+                }
+            };
+            match lands {
+                Some(true) => plan.over_a_month += 1,
+                Some(false) => plan.stuck += 1,
+                None => {}
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Charges `plan`'s objects to `month`, downloads them into the cache, and gives back
+    /// what the source didn't serve: those objects' oids.
+    async fn fetch_lfs(
+        &mut self,
+        (source, swept): (&Connected, &Swept),
+        cache: &Path,
+        month: &LfsMonth<'_>,
+        plan: &Plan,
+    ) -> Result<BTreeSet<String>, Error> {
         let remote = source
             .git_remote(&path_of(&swept.repository), Side::Source)
             .await?;
+        let bytes = total(&plan.objects);
+        self.store.charge_lfs(month, bytes)?;
+        let fetch: Vec<&str> = plan.fetch.iter().map(String::as_str).collect();
         let fetched = self
             .git
             .lfs_fetch(cache, &remote.url, remote.auth.as_ref(), &fetch)
             .await;
         drop(remote);
-        let unserved: BTreeMap<String, u64> = planned
-            .into_iter()
+        let missed: BTreeMap<String, u64> = plan
+            .objects
+            .iter()
             .filter(|(oid, _)| !lfs_held(cache, oid))
+            .map(|(oid, size)| (oid.clone(), *size))
             .collect();
-        let given_back = total(&unserved);
-        self.store.refund_lfs(&month, given_back)?;
+        let given_back = total(&missed);
+        self.store.refund_lfs(month, given_back)?;
         self.report.lfs_downloaded = self
             .report
             .lfs_downloaded
             .saturating_add(bytes.saturating_sub(given_back));
         fetched?;
-        if unserved.is_empty() {
-            downloaded.ready = whole;
-            return Ok(downloaded);
-        }
-        tracing::warn!(
-            repository = %swept.repository.origin.key,
-            objects = unserved.len(),
-            "LFS objects weren't downloaded: the source didn't serve them"
-        );
-        for (name, tip) in tips.iter().filter(|(name, _)| whole.contains(*name)) {
-            if self.missing_lfs(cache, &[tip]).await?.is_empty() {
-                downloaded.ready.insert(name.to_string());
-            } else {
-                downloaded.unserved.insert(name.to_string());
-            }
-        }
-        Ok(downloaded)
+        Ok(missed.into_keys().collect())
     }
 
     /// The newest commit of `tip`'s first-parent line whose history's LFS objects, those the

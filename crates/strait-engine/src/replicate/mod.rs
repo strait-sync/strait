@@ -216,6 +216,9 @@ pub(crate) struct Run<'a> {
     pub(crate) stop: Stop,
     /// The batch of the replica a drain is writing to (ENG-25).
     batch: Option<batch::Batch>,
+    /// The id each sync's source namespace had at this cycle's probe, which its LFS
+    /// allowance is counted by (ADR 0017, GIT-22).
+    pub(crate) source_ids: BTreeMap<String, u64>,
 }
 
 impl<'a> Run<'a> {
@@ -230,23 +233,28 @@ impl<'a> Run<'a> {
     ) -> Result<Run<'a>, Error> {
         let git = Git::new();
         git.check_version().await?;
-        let lfs = config.syncs.values().any(|sync| {
-            sync.destinations
-                .values()
-                .any(|destination| destination.lfs)
-        });
-        if lfs {
-            git.check_lfs().await?;
-        }
         let mut store = Sqlite::open(&data.state_file())?;
         let keys = config_keys(config);
-        store.record_config_keys(&keys)?;
-        // A destination or a sync removed from the file stops its replicas (ENG-59).
         let configured: Vec<DestinationId> = keys
             .destinations
             .iter()
             .map(|(id, ..)| id.clone())
             .collect();
+        // `git-lfs` is needed where a destination takes LFS objects, and where a replica
+        // created when its destination did still takes them (GIT-24).
+        let mut lfs = config.syncs.values().any(|sync| {
+            sync.destinations
+                .values()
+                .any(|destination| destination.lfs)
+        });
+        for destination in &configured {
+            lfs = lfs || store.takes_lfs(destination)?;
+        }
+        if lfs {
+            git.check_lfs().await?;
+        }
+        store.record_config_keys(&keys)?;
+        // A destination or a sync removed from the file stops its replicas (ENG-59).
         let stopped = store.stop_removed(&configured, pacing.clock().now())?;
         if stopped > 0 {
             tracing::info!(
@@ -272,6 +280,7 @@ impl<'a> Run<'a> {
             ledger: Ledger::default(),
             stop: Stop::default(),
             batch: None,
+            source_ids: BTreeMap::new(),
         })
     }
 }

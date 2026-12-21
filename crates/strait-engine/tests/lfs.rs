@@ -30,20 +30,31 @@ fn commit_lfs(world: &World, branch: &str, file: &str, content: &[u8]) -> String
     oid(&pointer)
 }
 
-/// Commits a pointer to an object the source doesn't hold to its `branch`.
-fn commit_dangling_pointer(world: &World, branch: &str) {
-    let pointer = format!(
-        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n",
-        "e".repeat(64)
-    );
-    std::fs::write(world.dir.join("work/gone.bin"), pointer).unwrap();
+/// Commits `files`, each a name and its content, to the source's `branch` in one commit,
+/// pushed a minute later.
+fn commit_files(world: &World, branch: &str, files: &[(&str, &str)]) {
+    for (file, content) in files {
+        std::fs::write(world.dir.join("work").join(file), content).unwrap();
+    }
     world.push(&format!(
-        "git checkout -qb {branch}
-         git add gone.bin && git commit -qm gone
+        "git checkout -q {branch} 2>/dev/null || git checkout -qb {branch}
+         git add -A && git commit -qm files
          git push -q {widgets} {branch}
          git checkout -q main",
         widgets = world.source.path("acme", "widgets").display()
     ));
+}
+
+/// Commits to the source's `branch` a pointer to an object of `size` bytes the source
+/// doesn't hold.
+fn commit_dangling_pointer(world: &World, branch: &str, size: u64) {
+    let pointer = pointer(&"e".repeat(64), size);
+    commit_files(world, branch, &[("gone.bin", &pointer)]);
+}
+
+/// A Git LFS pointer file naming `oid` and `size`.
+fn pointer(oid: &str, size: u64) -> String {
+    format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n")
 }
 
 fn oid(pointer: &str) -> String {
@@ -222,7 +233,7 @@ async fn with_the_allowance_spent_the_refs_that_need_lfs_objects_wait_for_next_m
 async fn a_ref_whose_lfs_object_the_source_lacks_waits() {
     let world = World::new().await;
     world.run_once().await;
-    commit_dangling_pointer(&world, "broken");
+    commit_dangling_pointer(&world, "broken", 12);
 
     let report = next_cycle(&world).await;
     assert_eq!(
@@ -490,4 +501,93 @@ async fn a_lost_cache_is_refetched_and_its_lfs_objects_counted_again() {
     assert!(in_cache(&world, &oid));
     assert_eq!(lfs_spent(&world), 2 * MODEL.len() as i64);
     assert_eq!(lfs_requests(&world.source, Method::GET), 2);
+}
+
+/// GIT-22, GIT-23: what was charged for objects the source didn't serve goes to the refs
+/// put off for it, in the same cycle: the ref that needs those objects waits, and the
+/// others land.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_source_didnt_serve_goes_to_the_refs_put_off_for_it() {
+    let mut world = World::new().await;
+    world.config.syncs.get_mut("main").unwrap().lfs_allowance = 100;
+    world.run_once().await;
+    // `assets` branches before the pointer, whose object it doesn't need.
+    let assets = commit_lfs(&world, "assets", "big.bin", &[b'a'; 80]);
+    commit_dangling_pointer(&world, "main", 100);
+
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.lfs_missing, report.lfs_waiting),
+        (1, 0),
+        "{report:?}"
+    );
+    assert_eq!(report.lfs_downloaded, 80);
+    assert_eq!(lfs_spent(&world), 80);
+    let replica = refs(&world.replica());
+    let tip = sh(&world.dir.join("work"), "git rev-parse assets");
+    assert_eq!(replica["refs/heads/assets"], tip.trim());
+    let main = sh(&world.dir.join("work"), "git rev-parse main");
+    assert_ne!(
+        replica["refs/heads/main"],
+        main.trim(),
+        "it waits for its object"
+    );
+    assert_eq!(
+        world.destination.lfs_objects("replicas", "widgets"),
+        [assets].into()
+    );
+}
+
+/// GIT-22, GIT-23: a commit that alone brings more LFS objects than a whole month's
+/// allowance downloads nothing in any month, and lands once the allowance takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_over_a_whole_months_allowance_waits_for_a_larger_one() {
+    let mut world = World::new().await;
+    world.config.syncs.get_mut("main").unwrap().lfs_allowance = 100;
+    let one = world.source.lfs_object("acme", "widgets", &[b'1'; 60]);
+    let two = world.source.lfs_object("acme", "widgets", &[b'2'; 60]);
+    commit_files(&world, "main", &[("one.bin", &one), ("two.bin", &two)]);
+
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.lfs_waiting, report.lfs_downloaded),
+        (1, 0),
+        "{report:?}"
+    );
+    let report = next_month(&world).await;
+    assert_eq!(
+        (report.lfs_waiting, report.lfs_downloaded),
+        (1, 0),
+        "{report:?}"
+    );
+    assert_eq!(lfs_requests(&world.source, Method::GET), 0);
+
+    world.config.syncs.get_mut("main").unwrap().lfs_allowance = 200;
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.lfs_waiting, report.lfs_downloaded),
+        (0, 120),
+        "{report:?}"
+    );
+    let main = sh(&world.dir.join("work"), "git rev-parse main");
+    assert_eq!(refs(&world.replica())["refs/heads/main"], main.trim());
+}
+
+/// GIT-21: a pointer of size 0, whose content `git-lfs` makes empty without any object,
+/// waits for none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pointer_of_size_0_waits_for_no_object() {
+    let world = World::new().await;
+    world.run_once().await;
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let pointer = pointer(empty, 0);
+    commit_files(&world, "main", &[("empty.bin", &pointer)]);
+
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.refs_pushed, report.lfs_missing),
+        (1, 0),
+        "{report:?}"
+    );
+    assert_eq!(lfs_requests(&world.source, Method::GET), 0);
 }
