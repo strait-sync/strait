@@ -463,6 +463,35 @@ async fn the_accounts_role_and_push_decide_whether_a_destination_is_taken() {
     assert_ne!(replica_main(), before);
 }
 
+/// GIT-28, FJ-15: a replica's settings come before its content. A new replica whose
+/// settings a token lacking a scope can't write gets nothing more, its refs included,
+/// until `strait retry` lifts the downgrade.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_replica_gets_nothing_before_its_settings() {
+    let world = World::new().await;
+    world
+        .destination
+        .set_missing_scope(Some("write:repository"));
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 1, "{report:?}");
+    assert!(world.destination.get("replicas", "widgets").is_some());
+    let refs = support::refs(&world.replica());
+    assert!(!refs.contains_key("refs/heads/main"), "{refs:?}");
+    assert!(world.destination.issues("replicas", "widgets").is_empty());
+
+    // Waiting for `retry`, it is neither written nor counted again.
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert!(!support::refs(&world.replica()).contains_key("refs/heads/main"));
+
+    world.destination.set_missing_scope(None);
+    let lifted = world.retry(None, None).await.unwrap();
+    assert_eq!(lifted.len(), 1, "{lifted:?}");
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert!(support::refs(&world.replica()).contains_key("refs/heads/main"));
+}
+
 /// ENG-A8 (part), ENG-34: two days of a daemon's quiet cycles send the destination's API
 /// nothing but the probes: no copy or collection is read on a schedule, and the container
 /// probe, daily, reads the account's permissions on the replica, never its content. The

@@ -176,6 +176,11 @@ impl Run<'_> {
                 self.store
                     .set_signposted(origin, &destination.id, &swept.repository.name)?;
             }
+            // A replica's protections come before any of its source's content: one still
+            // provisioning whose settings didn't land gets nothing more (GIT-28, FJ-15).
+            if !written && replica.authority == Authority::Provisioning {
+                return Ok(Drained::default());
+            }
         }
         let mut lfs = LfsWait::default();
         if refs_current {
