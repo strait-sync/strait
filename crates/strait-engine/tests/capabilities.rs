@@ -436,9 +436,9 @@ async fn a_replica_without_admin_holds_no_settings_until_a_probe_finds_admin() {
 }
 
 /// FJ-6: an account with neither the Owner role nor the right to create repositories fails
-/// the sync, as does one that can't push to a replica it has, each before anything is
-/// written; one that can create repositories without owning the organization is taken,
-/// deletion degraded.
+/// the sync, as does one that can't push to a replica it has, each before anything but a
+/// narrowing is written; one that can create repositories without owning the organization
+/// is taken, deletion degraded.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_accounts_role_and_push_decide_whether_a_destination_is_taken() {
     let world = World::new().await;
@@ -489,6 +489,34 @@ async fn the_accounts_role_and_push_decide_whether_a_destination_is_taken() {
     let report = next(&world).await;
     assert_eq!(report.failures, 0, "{report:?}");
     assert_ne!(replica_main(), before);
+}
+
+/// FJ-6, ENG-61: a destination refused for a replica it can't push to still has its
+/// narrowings written in the cycle that refuses it: a source gone private is private on
+/// its replica, and nothing else reaches it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_destination_still_narrows_what_its_source_made_private() {
+    let world = World::with("ceiling = \"public\"").await;
+    world.run_once().await;
+    let replica = || world.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(replica().visibility, Visibility::Public);
+    let replica_main = || support::refs(&world.replica())["refs/heads/main"].clone();
+    let before = replica_main();
+
+    world.commit_on_source("refused");
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| {
+            widgets.visibility = Visibility::Private;
+        });
+    world
+        .destination
+        .set_permissions("replicas", "widgets", false, true);
+    world.destination.set_version(Some("2.0.0"));
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.narrowed), (1, 1), "{report:?}");
+    assert_eq!(replica().visibility, Visibility::Private);
+    assert_eq!(replica_main(), before);
 }
 
 /// GIT-28, FJ-15: a replica's settings come before its content. A new replica whose

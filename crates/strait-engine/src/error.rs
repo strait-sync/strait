@@ -214,12 +214,12 @@ impl fmt::Display for NamespaceError {
             NamespaceError::NoRole(at) => write!(
                 f,
                 "{at}: the account is no Owner of the organization and may create no \
-                 repository in it; nothing was changed"
+                 repository in it; nothing but narrowings was written"
             ),
             NamespaceError::NoPush { at, replica } => write!(
                 f,
                 "{at}: the account can't push to {replica}, a replica it already has; \
-                 nothing was changed"
+                 nothing but narrowings was written"
             ),
         }
     }

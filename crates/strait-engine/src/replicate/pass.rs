@@ -42,6 +42,9 @@ pub(crate) struct Sweep {
     reads: Reads,
     /// The repositories whose reads catch up this cycle (ENG-59).
     catch_up: BTreeSet<String>,
+    /// A destination whose account lacks the role or the push the sync takes: the sync
+    /// fails once the narrowing phase wrote what narrows (FJ-6, ENG-61).
+    refused: Option<Error>,
 }
 
 impl Run<'_> {
@@ -89,6 +92,10 @@ impl Run<'_> {
             if let Err(error) = narrowed {
                 self.failed(&sweep.key, &error);
             }
+            if let Some(error) = &sweep.refused {
+                self.failed(&sweep.key, error);
+                continue;
+            }
             // An orphaned replica's writes come after every narrowing (ENG-61).
             let tended = self.tend_orphans(&sweep.source, &sweep.destinations).await;
             if let Err(error) = tended {
@@ -96,6 +103,8 @@ impl Run<'_> {
             }
             self.record_pacing()?;
         }
+        // A refused sync gets nothing past its narrowings.
+        sweeps.retain(|sweep| sweep.refused.is_none());
 
         // A budget holds back what every sweep drawing on it costs, whichever credential of
         // its account they use, and an instance's pace is what all its syncs' work spent
@@ -186,7 +195,9 @@ impl Run<'_> {
         let sync = &self.config.syncs[key];
 
         // Every namespace of the sync is probed before anything is read or written: one
-        // that doesn't answer, or is refused, fails the sync and changes nothing. The
+        // that doesn't answer, or is refused, fails the sync and changes nothing. An account
+        // without the role or the push the sync takes fails it too, but only after the
+        // narrowing phase: what narrows is written whatever else waits (FJ-6, ENG-61). The
         // source's probe counts with the sweep's cost.
         let source = self.connect(&sync.source.credential)?;
         let namespace = sync.source.namespace();
@@ -202,6 +213,7 @@ impl Run<'_> {
         self.source_ids.insert(key.to_string(), probed.id);
         let probe_cost = spent_since(&before_probe, &self.spent(&source));
         let mut destinations = Vec::new();
+        let mut refused = None;
         for name in sync.destinations.keys() {
             let mut destination = self.destination(key, name)?;
             let destination_named = ConfiguredNamespace {
@@ -218,8 +230,20 @@ impl Run<'_> {
                 .await?;
             // Its capabilities, for each scope the probe and the container probes read
             // (ENG-35, ENG-36).
-            self.probed(&mut destination, &destination_named, &declared)
-                .await?;
+            match self
+                .probed(&mut destination, &destination_named, &declared)
+                .await
+            {
+                Ok(()) => {}
+                Err(
+                    error @ Error::Namespace(
+                        NamespaceError::NoRole(_) | NamespaceError::NoPush { .. },
+                    ),
+                ) => {
+                    refused.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
             destination.namespace_owner = declared.namespace_owner;
             destination.size_limit = declared.size;
             destination.push_limit = declared.push;
@@ -344,6 +368,7 @@ impl Run<'_> {
             keep,
             reads,
             catch_up: selected.catch_up,
+            refused,
         })
     }
 

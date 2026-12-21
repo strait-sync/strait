@@ -240,13 +240,13 @@ impl Run<'_> {
         declared: &Declared,
     ) -> Result<(), Error> {
         let probe = &declared.probe;
+        destination.namespace_id = probe.namespace.as_ref().map(|namespace| namespace.id);
         if named.namespace.kind == NamespaceKind::Organization
             && probe.namespace_owner == Some(false)
             && probe.can_create == Some(false)
         {
             return Err(Error::Namespace(NamespaceError::NoRole(named.clone())));
         }
-        destination.namespace_id = probe.namespace.as_ref().map(|namespace| namespace.id);
         let Some(id) = destination.namespace_id else {
             return Ok(());
         };
