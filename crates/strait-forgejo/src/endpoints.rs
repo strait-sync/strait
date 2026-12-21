@@ -33,6 +33,7 @@ const fn template(method: &'static str, path: &'static str) -> Template {
 const CURRENT_USER: Template = template("GET", "/user");
 const REPOSITORY_SETTINGS: Template = template("GET", "/settings/repository");
 const ATTACHMENT_SETTINGS: Template = template("GET", "/settings/attachment");
+const VERSION: Template = template("GET", "/version");
 const CREATE_USER_REPOSITORY: Template = template("POST", "/user/repos");
 const USER: Template = template("GET", "/users/{username}");
 const ORGANIZATION: Template = template("GET", "/orgs/{org}");
@@ -62,10 +63,11 @@ const MILESTONE: Template = template("GET", "/repos/{owner}/{repo}/milestones/{i
 const EDIT_MILESTONE: Template = template("PATCH", "/repos/{owner}/{repo}/milestones/{id}");
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 28] = [
+pub const ROUTES: [Template; 29] = [
     CURRENT_USER,
     REPOSITORY_SETTINGS,
     ATTACHMENT_SETTINGS,
+    VERSION,
     CREATE_USER_REPOSITORY,
     USER,
     ORGANIZATION,
@@ -120,6 +122,9 @@ pub(crate) enum Route<'a> {
     RepositorySettings,
     /// `GET /settings/attachment`: what the instance takes as attachments (FJ-10).
     AttachmentSettings,
+    /// `GET /version`: the instance's version, which reruns the probe when it changes
+    /// (FJ-6, ENG-36).
+    Version,
     /// `POST /user/repos`: a repository in the token's own namespace.
     CreateUserRepository,
     /// `GET /users/{username}`.
@@ -131,7 +136,8 @@ pub(crate) enum Route<'a> {
     OrganizationPermissions(&'a str, &'a str),
     /// `POST /orgs/{org}/repos`.
     CreateOrganizationRepository(&'a str),
-    /// `GET /repos/{owner}/{repo}`: the access check of read before write (FJ-36).
+    /// `GET /repos/{owner}/{repo}`: the access check of read before write (FJ-36), and the
+    /// container probe of a replica, its `permissions` and `internal_tracker` (FJ-6, FJ-13).
     Repository(&'a RepositoryPath),
     /// `GET /repositories/{id}`: a replica by its id, wherever its path is now (FJ-17).
     RepositoryById(&'a str),
@@ -185,6 +191,7 @@ impl Route<'_> {
             Route::CurrentUser => CURRENT_USER,
             Route::RepositorySettings => REPOSITORY_SETTINGS,
             Route::AttachmentSettings => ATTACHMENT_SETTINGS,
+            Route::Version => VERSION,
             Route::CreateUserRepository => CREATE_USER_REPOSITORY,
             Route::User(_) => USER,
             Route::Organization(_) => ORGANIZATION,
@@ -227,6 +234,7 @@ impl Route<'_> {
             Route::CurrentUser => strings(&["user"]),
             Route::RepositorySettings => strings(&["settings", "repository"]),
             Route::AttachmentSettings => strings(&["settings", "attachment"]),
+            Route::Version => strings(&["version"]),
             Route::CreateUserRepository => strings(&["user", "repos"]),
             Route::User(username) => strings(&["users", username]),
             Route::Organization(org) => strings(&["orgs", org]),

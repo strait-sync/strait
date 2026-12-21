@@ -103,7 +103,11 @@ pub(crate) async fn create(
         return Err(Outcome::NamespaceFull);
     }
     if !status.is_success() {
-        return Err(outcome::from_status(status, response.headers()));
+        return Err(outcome::from_response(
+            status,
+            response.headers(),
+            response.body(),
+        ));
     }
     let created: Repository = decode(response.into_body())?;
     let id = created.id.ok_or_else(|| missing("id"))?;
