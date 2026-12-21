@@ -1,0 +1,169 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the forge lets the token's account do, as a test sets it: the account's role in an
+//! organization, its permissions on each repository, an issue field a repository drops,
+//! and a token scope the token lacks. The forge enforces each, as Forgejo does, so a test
+//! sees both the probe's report and what a write meets.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use axum::Json;
+use axum::extract::{Path as Segments, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+
+use super::{Forge, ForgeState, authenticated, under_repository};
+use crate::api;
+
+/// The capabilities a test set, all full by default.
+#[derive(Default)]
+pub(super) struct Capabilities {
+    /// Accounts an organization doesn't let create repositories, by its login and theirs.
+    no_create: BTreeSet<(String, String)>,
+    /// Each repository's permissions where a test set them; full elsewhere.
+    permissions: BTreeMap<(String, String), api::Permissions>,
+    /// Repositories that keep no milestone on an issue, as with Forgejo's milestones off.
+    dropped_milestones: BTreeSet<(String, String)>,
+    /// The token scope the token lacks, which every write to an issue, a comment, a label
+    /// or a milestone is refused for.
+    missing_scope: Option<String>,
+}
+
+impl Forge {
+    /// Sets the version the forge reports with its limits.
+    pub fn set_version(&self, version: Option<&str>) {
+        self.state().limits.version = version.map(str::to_string);
+    }
+
+    /// Lets the user `login` create repositories in the organization `organization`, or
+    /// not, as Forgejo's `can_create_repository`. Every account may by default.
+    pub fn set_can_create(&self, organization: &str, login: &str, can_create: bool) {
+        let key = (organization.to_string(), login.to_string());
+        let mut state = self.state();
+        if can_create {
+            state.capabilities.no_create.remove(&key);
+        } else {
+            state.capabilities.no_create.insert(key);
+        }
+    }
+
+    /// Sets the token's account's permissions on `owner/name`: without `push`, every write
+    /// inside it is refused with `403`; without `admin`, every change to the repository
+    /// itself, its settings and its archiving included.
+    pub fn set_permissions(&self, owner: &str, name: &str, push: bool, admin: bool) {
+        let mut state = self.state();
+        let key = (owner.to_string(), name.to_string());
+        let permissions = state.capabilities.permissions.entry(key).or_default();
+        permissions.push = push;
+        permissions.admin = admin;
+    }
+
+    /// Switches the issue dependencies of `owner/name`'s tracker on or off, as Forgejo's
+    /// per-repository switch: what its container probe reports changes.
+    pub fn set_issue_dependencies(&self, owner: &str, name: &str, on: bool) {
+        let mut state = self.state();
+        let key = (owner.to_string(), name.to_string());
+        state
+            .capabilities
+            .permissions
+            .entry(key)
+            .or_default()
+            .issue_dependencies = on;
+    }
+
+    /// Makes `owner/name` keep no milestone on an issue, or keep them again: a create or an
+    /// edit setting one answers success and leaves it unset.
+    pub fn drop_issue_milestones(&self, owner: &str, name: &str, drop: bool) {
+        let key = (owner.to_string(), name.to_string());
+        let mut state = self.state();
+        if drop {
+            state.capabilities.dropped_milestones.insert(key);
+        } else {
+            state.capabilities.dropped_milestones.remove(&key);
+        }
+    }
+
+    /// Makes the token lack `scope`, one of [`api::TOKEN_SCOPES`], or lack none: every
+    /// write to an issue, a comment, a label or a milestone is then refused with `403` and a
+    /// [`api::Refusal`] naming it.
+    pub fn set_missing_scope(&self, scope: Option<&str>) {
+        self.state().capabilities.missing_scope = scope.map(str::to_string);
+    }
+
+    /// The answer a capability the test took away gives a request, if any.
+    pub(super) fn refused(&self, method: &Method, path: &str) -> Option<Response> {
+        let (owner, name, inside) = under_repository(path)?;
+        if method == Method::GET {
+            return None;
+        }
+        let state = self.state();
+        let key = (owner.to_string(), name.to_string());
+        let permissions = state.capabilities.permission(&key);
+        let segment = path.split('/').nth(5).unwrap_or_default();
+        if inside
+            && matches!(segment, "issues" | "comments" | "labels" | "milestones")
+            && let Some(scope) = &state.capabilities.missing_scope
+        {
+            let refusal = api::Refusal {
+                reason: api::MISSING_SCOPE.into(),
+                scopes: vec![scope.clone()],
+            };
+            return Some((StatusCode::FORBIDDEN, Json(refusal)).into_response());
+        }
+        if (inside && !permissions.push) || (!inside && !permissions.admin) {
+            return Some(StatusCode::FORBIDDEN.into_response());
+        }
+        None
+    }
+
+    /// Whether `owner/name` keeps no milestone on an issue.
+    pub(super) fn drops_milestones(&self, owner: &str, name: &str) -> bool {
+        self.state()
+            .capabilities
+            .dropped_milestones
+            .contains(&(owner.to_string(), name.to_string()))
+    }
+}
+
+impl Capabilities {
+    fn permission(&self, key: &(String, String)) -> api::Permissions {
+        self.permissions.get(key).copied().unwrap_or_default()
+    }
+}
+
+impl ForgeState {
+    /// The account's role in the namespace `login`: an owner of its own personal namespace
+    /// and of the organizations it owns, a creator unless the organization says otherwise.
+    pub(super) fn role(&self, namespace: &api::Namespace, login: &str) -> api::Role {
+        let owner = match namespace.kind {
+            strait_sdk::protocol::NamespaceKind::User => namespace.login == login,
+            strait_sdk::protocol::NamespaceKind::Organization => self
+                .owners
+                .contains(&(namespace.login.clone(), login.to_string())),
+        };
+        let can_create = owner
+            || (namespace.kind == strait_sdk::protocol::NamespaceKind::Organization
+                && !self
+                    .capabilities
+                    .no_create
+                    .contains(&(namespace.login.clone(), login.to_string())));
+        api::Role { owner, can_create }
+    }
+}
+
+pub(super) async fn permissions(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authenticated(&forge, &headers) {
+        return response;
+    }
+    let state = forge.state();
+    let key = (owner, name);
+    if !state.repositories.contains_key(&key) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(state.capabilities.permission(&key)).into_response()
+}

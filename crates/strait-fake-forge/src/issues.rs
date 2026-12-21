@@ -297,9 +297,21 @@ impl FakeForge {
             number: Some(stored.number),
         };
         let written = stored_issue(stored);
-        let degraded = mask.differing(sent, &written);
+        // A milestone sent and none kept: the repository keeps no milestone on an issue, a
+        // capability lost, not this issue's own loss (ENG-37).
+        let dropped: Vec<String> =
+            if mask.has("milestone") && sent.milestone.is_some() && written.milestone.is_none() {
+                vec!["milestone".to_string()]
+            } else {
+                Vec::new()
+            };
+        let degraded = mask
+            .differing(sent, &written)
+            .into_iter()
+            .filter(|field| !dropped.contains(field))
+            .collect();
         Ok(Written {
-            dropped: Vec::new(),
+            dropped,
             unfinished: None,
             key: replica,
             degraded,

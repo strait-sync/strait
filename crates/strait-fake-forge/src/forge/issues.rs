@@ -248,12 +248,15 @@ pub(super) async fn create_issue(
     State(forge): State<Forge>,
     Segments((owner, name)): Segments<(String, String)>,
     headers: HeaderMap,
-    Json(create): Json<api::CreateIssue>,
+    Json(mut create): Json<api::CreateIssue>,
 ) -> Response {
     let (account, repository) = match issues_of(&forge, &headers, &owner, &name) {
         Ok(found) => found,
         Err(response) => return response,
     };
+    if forge.drops_milestones(&owner, &name) {
+        create.milestone = None;
+    }
     let now = forge.now();
     let mut state = forge.state();
     if !fits(&state.limits, &create.title) {
@@ -298,12 +301,15 @@ pub(super) async fn edit_issue(
     State(forge): State<Forge>,
     Segments((owner, name, number)): Segments<(String, String, u64)>,
     headers: HeaderMap,
-    Json(edit): Json<api::EditIssue>,
+    Json(mut edit): Json<api::EditIssue>,
 ) -> Response {
     let repository = match issues_of(&forge, &headers, &owner, &name) {
         Ok((_, repository)) => repository,
         Err(response) => return response,
     };
+    if forge.drops_milestones(&owner, &name) {
+        edit.milestone = None;
+    }
     let now = forge.now();
     let mut state = forge.state();
     if edit

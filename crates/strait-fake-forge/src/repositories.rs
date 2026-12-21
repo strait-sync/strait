@@ -48,7 +48,7 @@ impl FakeForge {
             return Err(Outcome::NamespaceFull);
         }
         if !status.is_success() {
-            return Err(outcome_of(status, response.headers()));
+            return Err(outcome_of(status, response.headers(), response.body()));
         }
         let created: api::Repository = decode(response.body())?;
         let dropped = if created.visibility == repository.visibility {
@@ -366,7 +366,11 @@ impl FakeForge {
                     })?;
                 present(self.get(location).await)?
             }
-            status => present(Err(crate::outcome_of(status, response.headers())))?,
+            status => present(Err(crate::outcome_of(
+                status,
+                response.headers(),
+                response.body(),
+            )))?,
         };
         let found = match found {
             Some(found) if found.id.to_string() == key => Some(found),

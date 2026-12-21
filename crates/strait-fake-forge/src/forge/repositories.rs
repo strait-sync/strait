@@ -421,6 +421,7 @@ pub(super) async fn create(
     };
     if full {
         let refusal = api::Refusal {
+            scopes: Vec::new(),
             reason: api::NAMESPACE_FULL.into(),
         };
         return (StatusCode::FORBIDDEN, Json(refusal)).into_response();
