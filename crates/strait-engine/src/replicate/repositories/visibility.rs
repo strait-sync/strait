@@ -18,15 +18,14 @@ use strait_sdk::protocol::{
 };
 
 use super::{Standing, copy_of, visibility_dropped};
+use crate::replicate::capabilities::Why;
 use crate::replicate::drift::Access;
 use crate::replicate::{Destination, Run, outcome_error, write_one};
-use crate::store::{Authority, CapabilityStore, Replica, RepositoryStore, StopReason};
+use crate::store::{Authority, Replica, RepositoryStore, StopReason};
 use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error};
 
-/// The capability an instance that keeps repositories private lacks: widening a replica,
-/// named as the field a written item drops (FJ-18).
-pub(crate) const WIDENING: &str = "repository.visibility";
+pub(crate) use crate::replicate::capabilities::WIDENING;
 
 /// How open a visibility is: private, then internal, then public.
 fn rank(visibility: Visibility) -> u8 {
@@ -120,11 +119,7 @@ impl Run<'_> {
         repository: &Repository,
     ) -> Result<FinalVisibility, Error> {
         let wanted = destination.final_visibility(repository);
-        if wanted.visibility != Visibility::Private
-            && self
-                .store
-                .downgraded(&destination.connected.instance, WIDENING)?
-        {
+        if wanted.visibility != Visibility::Private && self.lowered(destination, None, WIDENING)? {
             return Ok(FinalVisibility {
                 visibility: Visibility::Private,
                 capped: true,
@@ -371,28 +366,12 @@ impl Run<'_> {
     /// entry says so, then its widening capability is downgraded, so that a downgrade is
     /// never left without its entry (FJ-18, ADR 0014).
     pub(super) fn downgrade_widening(&mut self, destination: &Destination) -> Result<(), Error> {
-        let scope = &destination.connected.instance;
-        let now = self.clock.now();
-        if self.store.downgraded(scope, WIDENING)? {
-            return Ok(());
+        if self.downgrade(destination, None, WIDENING, Why::Dropped)? {
+            tracing::warn!(
+                instance = %destination.connected.instance,
+                "the destination keeps its repositories private: replicas stay private"
+            );
         }
-        if !self
-            .log
-            .has_scoped(Kind::Capability, scope, WIDENING)
-            .map_err(Error::Log)?
-        {
-            let entry = Entry {
-                scope: Some(scope.clone()),
-                field: Some(WIDENING.to_string()),
-                ..Entry::new(Kind::Capability, now)
-            };
-            self.log.append(&entry).map_err(Error::Log)?;
-        }
-        self.store.downgrade(scope, WIDENING, "dropped", now)?;
-        tracing::warn!(
-            instance = %scope,
-            "the destination keeps its repositories private: replicas stay private"
-        );
         Ok(())
     }
 

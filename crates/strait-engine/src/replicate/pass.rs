@@ -216,6 +216,10 @@ impl Run<'_> {
                     NamespaceOf::Destination(destination.id.clone()),
                 )
                 .await?;
+            // Its capabilities, for each scope the probe and the container probes read
+            // (ENG-35, ENG-36).
+            self.probed(&mut destination, &destination_named, &declared)
+                .await?;
             destination.namespace_owner = declared.namespace_owner;
             destination.size_limit = declared.size;
             destination.push_limit = declared.push;

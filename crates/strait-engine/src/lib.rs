@@ -20,6 +20,7 @@ mod registry;
 mod render;
 pub mod replica;
 mod replicate;
+pub mod retry;
 mod schedule;
 mod secret;
 mod stop;

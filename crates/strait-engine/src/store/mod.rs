@@ -20,7 +20,7 @@ mod sqlite;
 
 use std::collections::BTreeMap;
 
-pub(crate) use capabilities::CapabilityStore;
+pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Trigger};
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
 pub(crate) use lfs::{LfsMonth, LfsStore};
 pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvisionedStore};

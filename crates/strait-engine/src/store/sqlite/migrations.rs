@@ -5,8 +5,8 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 15] = [
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+pub(super) const MIGRATIONS: [&str; 16] = [
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
 ];
 
 pub(super) const V1: &str = "
@@ -350,6 +350,29 @@ CREATE TABLE lfs_allowance (
     month TEXT NOT NULL,
     spent INTEGER NOT NULL,
     PRIMARY KEY (instance, namespace, month)
+);
+";
+
+/// Capabilities at finer scopes (ADR 0014, ADR 0016): each row's token scopes, for a
+/// refusal that named them, and the hash of the probe result it was recorded with, none for
+/// a row before it, which takes the next probe's; each scope's last probe hash, none for a
+/// scope known without a probe; and what the last probe of each (instance, credential)
+/// found, which reruns the container probes when it changes (ST-16, ENG-36).
+pub(super) const V16: &str = "
+ALTER TABLE capabilities ADD COLUMN lacking TEXT;
+ALTER TABLE capabilities ADD COLUMN probe_hash TEXT;
+CREATE TABLE probes (
+    scope TEXT PRIMARY KEY,
+    hash TEXT,
+    at TEXT NOT NULL
+);
+CREATE TABLE probe_triggers (
+    instance TEXT NOT NULL,
+    credential TEXT NOT NULL,
+    version TEXT,
+    account INTEGER NOT NULL,
+    containers_at TEXT NOT NULL,
+    PRIMARY KEY (instance, credential)
 );
 ";
 

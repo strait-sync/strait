@@ -50,6 +50,7 @@ impl Run<'_> {
             degraded: kind_fields(probe.degraded.iter().map(|of| (of.kind, &of.fields))),
             visibilities: probe.visibilities.clone(),
             lfs_server: probe.lfs,
+            probe: probe.clone(),
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
         self.store
@@ -116,6 +117,8 @@ pub(crate) struct Declared {
     /// On a destination, whether its instance runs an LFS server: unknown when the probe
     /// read nothing on it (GIT-24).
     pub(super) lfs_server: Option<bool>,
+    /// The probe's whole answer, which its capabilities are recorded from (ENG-35).
+    pub(super) probe: Probe,
 }
 
 impl Declared {

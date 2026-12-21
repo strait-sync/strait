@@ -242,6 +242,10 @@ async fn the_daemon_runs_until_a_sigterm_stops_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn refs_purge_lists_then_deletes_only_with_yes() {
     let deployment = Deployment::new().await;
+    // An Owner: otherwise the probe degrades deletion, a `capability` entry of its own.
+    deployment
+        .destination
+        .set_owner("replicas", "strait-bot", true);
     deployment.run_once().await;
 
     // Drift on the replica, corrected by the next run, which keeps the overwritten tip.

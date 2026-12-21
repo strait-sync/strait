@@ -16,6 +16,7 @@
 
 mod backlog;
 mod batch;
+pub(crate) mod capabilities;
 mod comments;
 mod connect;
 mod copies;
