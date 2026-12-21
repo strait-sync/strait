@@ -412,8 +412,9 @@ impl Run<'_> {
         let written = write_one(&destination.connected, item).await;
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
-            // A refusal no probe foresaw downgrades the settings for the replica (ENG-37).
-            Err(Outcome::Refused { token_scopes, .. }) => {
+            // A token lacking a scope downgrades the settings for the organization (ENG-37,
+            // FJ-6); another refusal, with Admin probed present, is the object's own (#28).
+            Err(Outcome::Refused { token_scopes, .. }) if !token_scopes.is_empty() => {
                 let why = Why::Refused {
                     token_scopes: &token_scopes,
                 };

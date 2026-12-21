@@ -19,7 +19,6 @@ use crate::config::Config;
 use crate::pacing::Pacing;
 use crate::replica::destination_id;
 use crate::replicate::Run;
-use crate::replicate::capabilities::rerender;
 use crate::store::{CapabilityStore, DestinationId, RepositoryStore, Scope};
 use crate::{DataDir, Error, Registry, address};
 
@@ -101,12 +100,12 @@ pub async fn retry(
         let Some(scope) = Scope::parse(&row.scope) else {
             continue;
         };
+        // Logged first, and its dependents queued again, before the row goes: an
+        // interruption leaves it to lift again, never lifted without its entry.
         let capability = &row.lowered.capability;
-        if !run.store.lift(&row.scope, capability)? {
-            continue;
-        }
         run.log_capability(&scope, capability, Some(&row.lowered.value), None)?;
-        rerender(&mut run.store, &scope, capability)?;
+        run.rerender(&scope, capability)?;
+        run.store.lift(&row.scope, capability)?;
         tracing::info!(
             scope = %row.scope,
             "the capability {capability} is lifted: a person asked to retry"

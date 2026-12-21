@@ -16,7 +16,9 @@ mod support;
 use jiff::SignedDuration;
 use rusqlite::Connection;
 use strait_engine::sync_log::Kind;
-use support::World;
+use strait_engine::{Daemon, Registry, Stop};
+use strait_sdk::model::Visibility;
+use support::{World, registry};
 
 /// A capability row: scope, capability, value, source, reason, and the token scopes.
 type CapabilityRow = (String, String, String, String, String, Option<String>);
@@ -201,24 +203,39 @@ async fn a_dropped_milestone_downgrades_once_until_a_probe_finds_another_result(
     );
 }
 
-/// ENG-A10, ENG-36: a new instance version, a new account and a replica with no probe
-/// recorded each trigger the container probes, which otherwise run daily; a replica Strait
+/// A daemon on the world, as `strait run` opens it.
+async fn daemon<'a>(world: &'a World, registry: &'a Registry) -> Daemon<'a> {
+    Daemon::open(
+        &world.config,
+        &world.data,
+        registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap()
+}
+
+/// ENG-A10, ENG-36: the container probes run at start, when the instance's version or the
+/// account changes, daily, and for a replica with no probe recorded; a replica Strait
 /// created needs none, its creator holding every role on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_container_probes_run_at_their_triggers_only() {
     let world = World::new().await;
-    world.run_once().await;
-    next(&world).await;
+    let registry = registry();
+    let mut daemon = daemon(&world, &registry).await;
+    daemon.next_cycle().await.unwrap();
+    daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 0, "created by Strait");
 
     world.destination.set_version(Some("2.0.0"));
-    next(&world).await;
+    daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 1, "a new version");
-    next(&world).await;
+    daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 1);
 
     world.clock.advance(SignedDuration::from_hours(24));
-    world.run_once().await;
+    daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 2, "daily");
 
     // Another account behind the credential: a token of `strait-two`, an owner too.
@@ -231,7 +248,7 @@ async fn the_container_probes_run_at_their_triggers_only() {
         "fake-SENTINEL-second-token\n",
     )
     .unwrap();
-    next(&world).await;
+    daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 3, "a new account");
 
     // A replica with no probe recorded, as one an earlier release created, joins with one.
@@ -242,10 +259,88 @@ async fn the_container_probes_run_at_their_triggers_only() {
             [],
         )
         .unwrap();
-    next(&world).await;
+    daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 4, "a container joining");
-    next(&world).await;
+    daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 4);
+
+    // A restart probes again.
+    drop(daemon);
+    world.run_once().await;
+    assert_eq!(container_probes(&world), 5, "at start");
+}
+
+/// ENG-36: two destinations behind one credential each probe their own replicas at a
+/// trigger: the first doesn't spend the second's.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_destination_behind_one_credential_probes_its_replicas() {
+    let world =
+        World::with("[syncs.main.destinations.spare]\ncredential = \"bot\"\norg = \"spares\"")
+            .await;
+    world.destination.organization("spares");
+    world.destination.set_owner("spares", "strait-bot", true);
+    let registry = registry();
+    let mut daemon = daemon(&world, &registry).await;
+    daemon.next_cycle().await.unwrap();
+    assert!(world.destination.get("spares", "widgets").is_some());
+    let probed = |world: &World| -> Vec<String> {
+        world
+            .destination
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/permissions"))
+            .map(|request| request.path.clone())
+            .collect()
+    };
+    world.destination.set_version(Some("2.0.0"));
+    daemon.next_cycle().await.unwrap();
+    let mut seen = probed(&world);
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "/api/repositories/replicas/widgets/permissions",
+            "/api/repositories/spares/widgets/permissions"
+        ]
+    );
+}
+
+/// ADR 0016's lift rule: a probe that couldn't read a value the last one read, such as a
+/// version a failed request didn't return, lifts nothing; one that reads another does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_that_reads_less_lifts_nothing() {
+    let world = World::with(
+        "ceiling = \"public\"\n[syncs.main.destinations.home.protections]\ncreate_private = false",
+    )
+    .await;
+    world.destination.set_version(Some("2.0.0"));
+    world.destination.force_private(true);
+    world.run_once().await;
+    let widening = row(
+        "beta",
+        "repository.visibility",
+        "downgraded",
+        "outcome",
+        "dropped",
+    );
+    assert_eq!(capabilities(&world), std::slice::from_ref(&widening));
+
+    world.destination.set_version(None);
+    world.destination.force_private(false);
+    let report = next(&world).await;
+    assert_eq!(report.widened, 0, "{report:?}");
+    assert_eq!(capabilities(&world), std::slice::from_ref(&widening));
+
+    world.destination.set_version(Some("2.0.1"));
+    next(&world).await;
+    assert!(
+        capabilities(&world).is_empty(),
+        "{:?}",
+        capabilities(&world)
+    );
+    next(&world).await;
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(replica.visibility, Visibility::Public);
 }
 
 /// FJ-6, ENG-38: a replica without Admin has its settings and archiving not held, from the
@@ -291,7 +386,11 @@ async fn a_replica_without_admin_holds_no_settings_until_a_probe_finds_admin() {
     let before = world.destination.requests().len();
     let report = next(&world).await;
     assert_eq!(report.failures, 0, "{report:?}");
-    assert!(capabilities(&world).is_empty());
+    assert!(
+        capabilities(&world).is_empty(),
+        "{:?}",
+        capabilities(&world)
+    );
     let settings = world.destination.requests()[before..]
         .iter()
         .filter(|request| {
@@ -364,21 +463,25 @@ async fn the_accounts_role_and_push_decide_whether_a_destination_is_taken() {
     assert_ne!(replica_main(), before);
 }
 
-/// ENG-A8 (part), ENG-34: quiet cycles over two days send the destination's API nothing but
-/// the probes: no replica, issue or collection is read on a schedule, and the container
-/// probe reads the account's permissions, not the replica. The daily listing of the
-/// replica's refs belongs to its kept tips' expiry (GIT-16), and isn't counted here.
+/// ENG-A8 (part), ENG-34: two days of a daemon's quiet cycles send the destination's API
+/// nothing but the probes: no copy or collection is read on a schedule, and the container
+/// probe, daily, reads the account's permissions on the replica, never its content. The
+/// daily listing of the replica's refs belongs to its kept tips' expiry (GIT-16), and isn't
+/// counted here.
 #[tokio::test(flavor = "multi_thread")]
 async fn quiet_cycles_send_the_destination_nothing_a_drift_check_would() {
     let world = World::new().await;
     world
         .source
         .open_issue("acme", "widgets", "ada", "Widgets break", None);
-    world.run_once().await;
+    let registry = registry();
+    let mut daemon = daemon(&world, &registry).await;
+    daemon.next_cycle().await.unwrap();
     let before = world.destination.requests().len();
-    for _ in 0..(2 * 24 * 12) {
-        world.clock.advance(SignedDuration::from_mins(5));
-        world.run_once().await;
+    let start = world.now();
+    while world.now() < start + SignedDuration::from_hours(48) {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!(report.failures, 0, "{report:?}");
     }
     let probes = [
         "/api/account",

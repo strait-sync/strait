@@ -57,14 +57,6 @@ impl Scope {
             _ => None,
         }
     }
-
-    pub(crate) fn instance(&self) -> &str {
-        match self {
-            Scope::Instance { instance }
-            | Scope::Namespace { instance, .. }
-            | Scope::Repository { instance, .. } => instance,
-        }
-    }
 }
 
 /// Where a row's value comes from (ST-16).
@@ -119,16 +111,6 @@ pub(crate) struct Probed {
     pub(crate) upgraded: Vec<(String, String)>,
 }
 
-/// What the last probe of an (instance, credential) found, which decides when the
-/// container probes run again (ENG-36).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Trigger {
-    pub(crate) version: Option<String>,
-    pub(crate) account: u64,
-    /// When the container probes last ran.
-    pub(crate) containers_at: Timestamp,
-}
-
 pub(crate) trait CapabilityStore {
     /// The row of a capability in one scope, if it is lower than full there.
     fn capability(&self, scope: &str, capability: &str) -> Result<Option<Row>>;
@@ -141,16 +123,23 @@ pub(crate) trait CapabilityStore {
     /// reason, which is when the loss is logged (ADR 0014). A probe's row stays as it is.
     fn downgrade(&mut self, scope: &str, lowered: &Lowered, since: Timestamp) -> Result<bool>;
 
-    /// Records a probe's result for a scope: its hash, and what it found lower than full.
-    /// A hash other than the one an outcome downgrade was recorded with lifts it; one
-    /// recorded before any probe of the scope takes this one, and stays (ENG-38).
+    /// What recording a probe's result for a scope would change, without recording it, so
+    /// that the changes are logged first (ADR 0014).
+    fn probe_changes(&self, scope: &str, hash: &str, lower: &[Lowered]) -> Result<Probed>;
+
+    /// Records a probe's result for a scope, `recorded` as its hash and the result: and what
+    /// it found lower than full. A hash other than the one an outcome downgrade was recorded with lifts it;
+    /// one recorded before any probe of the scope takes this one, and stays (ENG-38).
     fn probed(
         &mut self,
         scope: &str,
-        hash: &str,
+        recorded: (&str, &str),
         lower: &[Lowered],
         at: Timestamp,
     ) -> Result<Probed>;
+
+    /// The last probe result recorded for a scope, if any.
+    fn probe_result(&self, scope: &str) -> Result<Option<String>>;
 
     /// Records that a scope's capabilities are known without a probe, as a replica Strait
     /// created, whose creator holds every role on it (FJ-6): its first probe takes its
@@ -165,10 +154,6 @@ pub(crate) trait CapabilityStore {
 
     /// Lifts an outcome downgrade; whether there was one.
     fn lift(&mut self, scope: &str, capability: &str) -> Result<bool>;
-
-    /// What the last probe of an instance with a credential found.
-    fn trigger(&self, instance: &str, credential: &str) -> Result<Option<Trigger>>;
-    fn set_trigger(&mut self, instance: &str, credential: &str, trigger: &Trigger) -> Result<()>;
 
     /// Queues again every copy of `kind` written within `scope`, by any sync's
     /// destination there, for its next drain to render it anew (ENG-38): it is up to date

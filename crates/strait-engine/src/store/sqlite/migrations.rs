@@ -355,24 +355,16 @@ CREATE TABLE lfs_allowance (
 
 /// Capabilities at finer scopes (ADR 0014, ADR 0016): each row's token scopes, for a
 /// refusal that named them, and the hash of the probe result it was recorded with, none for
-/// a row before it, which takes the next probe's; each scope's last probe hash, none for a
-/// scope known without a probe; and what the last probe of each (instance, credential)
-/// found, which reruns the container probes when it changes (ST-16, ENG-36).
+/// a row before it, which takes the next probe's; each scope's last probe result and its
+/// hash, none for a scope known without a probe (ST-16).
 pub(super) const V16: &str = "
 ALTER TABLE capabilities ADD COLUMN lacking TEXT;
 ALTER TABLE capabilities ADD COLUMN probe_hash TEXT;
 CREATE TABLE probes (
     scope TEXT PRIMARY KEY,
     hash TEXT,
+    result TEXT,
     at TEXT NOT NULL
-);
-CREATE TABLE probe_triggers (
-    instance TEXT NOT NULL,
-    credential TEXT NOT NULL,
-    version TEXT,
-    account INTEGER NOT NULL,
-    containers_at TEXT NOT NULL,
-    PRIMARY KEY (instance, credential)
 );
 ";
 

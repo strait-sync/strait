@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `capabilities`, `probes` and `probe_triggers` (ST-16).
+//! `capabilities` and `probes` (ST-16).
 
 use std::collections::BTreeMap;
 
@@ -11,41 +11,20 @@ use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
 use super::{Sqlite, count, parse_time, stored, time};
-use crate::store::capabilities::{Lowered, Probed, Row, Scope, Source, Trigger};
+use crate::store::capabilities::{Lowered, Probed, Row, Scope, Source};
 use crate::store::{CapabilityStore, DestinationId, Result};
 
 /// A capability's value once an outcome lowered it.
 const DOWNGRADED: &str = "downgraded";
 
-/// The copies within a scope, as a condition on `copies`: `?1` the instance, `?3` the
-/// scope's id.
-fn within(scope: &Scope) -> &'static str {
-    match scope {
-        Scope::Instance { .. } => "?3 IS NULL OR ?3 IS NOT NULL",
-        Scope::Namespace { .. } => {
-            "EXISTS (SELECT 1 FROM config_destinations d
-                      WHERE d.sync = copies.sync AND d.key = copies.destination
-                        AND d.instance = ?1 AND d.namespace_id = ?3)"
-        }
-        Scope::Repository { .. } => {
-            "EXISTS (SELECT 1 FROM copies r JOIN objects o
-                       ON o.instance = r.instance AND o.repository = r.key
-                      WHERE r.kind = 'repository' AND r.copy_instance = ?1
-                        AND r.copy_key = ?3 AND r.sync = copies.sync
-                        AND r.destination = copies.destination
-                        AND o.instance = copies.instance AND o.kind = copies.kind
-                        AND o.key = copies.key)"
-        }
-    }
-}
-
-/// A scope's id, as [`within`] takes it.
-fn id(scope: &Scope) -> Option<String> {
-    match scope {
-        Scope::Instance { .. } => None,
-        Scope::Namespace { id, .. } => Some(id.to_string()),
-        Scope::Repository { key, .. } => Some(key.clone()),
-    }
+/// A condition on `copies` holding those of the destinations whose namespace is `?1`'s
+/// instance and the id `id` binds.
+fn in_namespace(id: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM config_destinations d
+                  WHERE d.sync = copies.sync AND d.key = copies.destination
+                    AND d.instance = ?1 AND d.namespace_id = {id})"
+    )
 }
 
 fn source(text: &str) -> Source {
@@ -118,59 +97,70 @@ impl CapabilityStore for Sqlite {
         Ok(changed > 0)
     }
 
+    fn probe_changes(&self, scope: &str, hash: &str, lower: &[Lowered]) -> Result<Probed> {
+        let mut probed = Probed::default();
+        let mut statement = self.connection.prepare(
+            "SELECT capability FROM capabilities
+              WHERE scope = ?1 AND source = 'outcome'
+                AND probe_hash IS NOT NULL AND probe_hash <> ?2
+              ORDER BY capability",
+        )?;
+        probed.lifted = statement
+            .query_map(params![scope, hash], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut statement = self.connection.prepare(
+            "SELECT capability, value, reason FROM capabilities
+              WHERE scope = ?1 AND source = 'probe'",
+        )?;
+        let before: BTreeMap<String, (String, String)> = statement
+            .query_map(params![scope], |row| {
+                Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for lowered in lower {
+            let was = before.get(&lowered.capability);
+            if was == Some(&(lowered.value.clone(), lowered.reason.clone())) {
+                continue;
+            }
+            let was = was.map(|(value, _)| value.clone());
+            probed.lowered.push((lowered.clone(), was));
+        }
+        for (capability, (value, _)) in before {
+            if !lower.iter().any(|lowered| lowered.capability == capability) {
+                probed.upgraded.push((capability, value));
+            }
+        }
+        Ok(probed)
+    }
+
     fn probed(
         &mut self,
         scope: &str,
-        hash: &str,
+        (hash, result): (&str, &str),
         lower: &[Lowered],
         at: Timestamp,
     ) -> Result<Probed> {
+        let probed = self.probe_changes(scope, hash, lower)?;
         let transaction = self.connection.transaction()?;
         transaction.execute(
-            "INSERT INTO probes (scope, hash, at) VALUES (?1, ?2, ?3)
-             ON CONFLICT (scope) DO UPDATE SET hash = excluded.hash, at = excluded.at",
-            params![scope, hash, time(at)],
+            "INSERT INTO probes (scope, hash, result, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (scope) DO UPDATE
+                SET hash = excluded.hash, result = excluded.result, at = excluded.at",
+            params![scope, hash, result, time(at)],
         )?;
-        let mut probed = Probed::default();
-        {
-            let mut statement = transaction.prepare(
-                "SELECT capability FROM capabilities
-                  WHERE scope = ?1 AND source = 'outcome'
-                    AND probe_hash IS NOT NULL AND probe_hash <> ?2
-                  ORDER BY capability",
+        for capability in &probed.lifted {
+            transaction.execute(
+                "DELETE FROM capabilities
+                  WHERE scope = ?1 AND capability = ?2 AND source = 'outcome'",
+                params![scope, capability],
             )?;
-            probed.lifted = statement
-                .query_map(params![scope, hash], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
         }
-        transaction.execute(
-            "DELETE FROM capabilities
-              WHERE scope = ?1 AND source = 'outcome'
-                AND probe_hash IS NOT NULL AND probe_hash <> ?2",
-            params![scope, hash],
-        )?;
         transaction.execute(
             "UPDATE capabilities SET probe_hash = ?2
               WHERE scope = ?1 AND source = 'outcome' AND probe_hash IS NULL",
             params![scope, hash],
         )?;
-        let before: BTreeMap<String, (String, String)> = {
-            let mut statement = transaction.prepare(
-                "SELECT capability, value, reason FROM capabilities
-                  WHERE scope = ?1 AND source = 'probe'",
-            )?;
-            statement
-                .query_map(params![scope], |row| {
-                    Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
-                })?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        for lowered in lower {
-            let same = before.get(&lowered.capability)
-                == Some(&(lowered.value.clone(), lowered.reason.clone()));
-            if same {
-                continue;
-            }
+        for (lowered, _) in &probed.lowered {
             transaction.execute(
                 "INSERT INTO capabilities (scope, capability, value, source, since, reason,
                                            lacking, probe_hash)
@@ -188,26 +178,26 @@ impl CapabilityStore for Sqlite {
                     hash
                 ],
             )?;
-            let was = before
-                .get(&lowered.capability)
-                .map(|(value, _)| value.clone());
-            probed.lowered.push((lowered.clone(), was));
         }
-        for (capability, (value, _)) in &before {
-            if lower
-                .iter()
-                .any(|lowered| &lowered.capability == capability)
-            {
-                continue;
-            }
+        for (capability, _) in &probed.upgraded {
             transaction.execute(
                 "DELETE FROM capabilities WHERE scope = ?1 AND capability = ?2",
                 params![scope, capability],
             )?;
-            probed.upgraded.push((capability.clone(), value.clone()));
         }
         transaction.commit()?;
         Ok(probed)
+    }
+
+    fn probe_result(&self, scope: &str) -> Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT result FROM probes WHERE scope = ?1",
+                params![scope],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
     }
 
     fn known(&mut self, scope: &str, at: Timestamp) -> Result<()> {
@@ -243,71 +233,56 @@ impl CapabilityStore for Sqlite {
         Ok(changed > 0)
     }
 
-    fn trigger(&self, instance: &str, credential: &str) -> Result<Option<Trigger>> {
-        self.connection
-            .query_row(
-                "SELECT version, account, containers_at FROM probe_triggers
-                  WHERE instance = ?1 AND credential = ?2",
-                params![instance, credential],
-                |row| {
-                    Ok(Trigger {
-                        version: row.get(0)?,
-                        account: count(row.get(1)?),
-                        containers_at: parse_time(row.get(2)?)?,
-                    })
-                },
-            )
-            .optional()
-    }
-
-    fn set_trigger(&mut self, instance: &str, credential: &str, trigger: &Trigger) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO probe_triggers (instance, credential, version, account, containers_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (instance, credential) DO UPDATE
-                SET version = excluded.version, account = excluded.account,
-                    containers_at = excluded.containers_at",
-            params![
-                instance,
-                credential,
-                trigger.version,
-                stored(trigger.account),
-                time(trigger.containers_at)
-            ],
-        )?;
-        Ok(())
-    }
-
     fn requeue(&mut self, scope: &Scope, kind: ObjectKind) -> Result<usize> {
-        self.connection.execute(
-            &format!(
-                "UPDATE copies SET rendering_version = NULL
-                  WHERE copy_instance = ?1 AND kind = ?2 AND ({})",
-                within(scope)
+        let copies = "UPDATE copies SET rendering_version = NULL
+                       WHERE copy_instance = ?1 AND kind = ?2";
+        match scope {
+            Scope::Instance { instance } => self
+                .connection
+                .execute(copies, params![instance, kind.as_str()]),
+            Scope::Namespace { instance, id } => self.connection.execute(
+                &format!("{copies} AND {}", in_namespace("?3")),
+                params![instance, kind.as_str(), stored(*id)],
             ),
-            params![scope.instance(), kind.as_str(), id(scope)],
-        )
+            // The copies of the replica's repository's objects, on its destination.
+            Scope::Repository { instance, key } => self.connection.execute(
+                &format!(
+                    "{copies} AND EXISTS (
+                         SELECT 1 FROM copies r JOIN objects o
+                           ON o.instance = r.instance AND o.repository = r.key
+                          WHERE r.kind = 'repository' AND r.copy_instance = ?1
+                            AND r.copy_key = ?3 AND r.sync = copies.sync
+                            AND r.destination = copies.destination
+                            AND o.instance = copies.instance AND o.kind = copies.kind
+                            AND o.key = copies.key)"
+                ),
+                params![instance, kind.as_str(), key],
+            ),
+        }
     }
 
     fn resignpost(&mut self, scope: &Scope) -> Result<usize> {
-        self.connection.execute(
-            &format!(
-                "UPDATE authority SET signposted_for = NULL
-                  WHERE EXISTS (SELECT 1 FROM copies
-                                 WHERE copies.kind = 'repository'
-                                   AND copies.instance = authority.instance
-                                   AND copies.key = authority.repository
-                                   AND copies.sync = authority.sync
-                                   AND copies.destination = authority.destination
-                                   AND copies.copy_instance = ?1 AND ?2 = 'repository'
-                                   AND ({}))",
-                match scope {
-                    Scope::Repository { .. } => "copies.copy_key = ?3",
-                    _ => within(scope),
-                }
+        let replicas = "UPDATE authority SET signposted_for = NULL
+                         WHERE EXISTS (SELECT 1 FROM copies
+                                        WHERE copies.kind = 'repository'
+                                          AND copies.instance = authority.instance
+                                          AND copies.key = authority.repository
+                                          AND copies.sync = authority.sync
+                                          AND copies.destination = authority.destination
+                                          AND copies.copy_instance = ?1";
+        match scope {
+            Scope::Instance { instance } => self
+                .connection
+                .execute(&format!("{replicas})"), params![instance]),
+            Scope::Namespace { instance, id } => self.connection.execute(
+                &format!("{replicas} AND {})", in_namespace("?2")),
+                params![instance, stored(*id)],
             ),
-            params![scope.instance(), "repository", id(scope)],
-        )
+            Scope::Repository { instance, key } => self.connection.execute(
+                &format!("{replicas} AND copies.copy_key = ?2)"),
+                params![instance, key],
+            ),
+        }
     }
 
     fn held(&self, destination: &DestinationId) -> Result<Vec<ReplicaKey>> {
@@ -440,9 +415,9 @@ mod tests {
         let milestone = dropped("issue.milestone");
         store.downgrade("home", &milestone, at(1)).unwrap();
         // Recorded before any probe: the first probe's hash becomes its own.
-        let probed = store.probed("home", "a", &[], at(2)).unwrap();
+        let probed = store.probed("home", ("a", "{}"), &[], at(2)).unwrap();
         assert!(probed.lifted.is_empty());
-        let probed = store.probed("home", "a", &[], at(3)).unwrap();
+        let probed = store.probed("home", ("a", "{}"), &[], at(3)).unwrap();
         assert!(probed.lifted.is_empty(), "the same result lifts nothing");
         assert!(
             store
@@ -450,7 +425,7 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        let probed = store.probed("home", "b", &[], at(4)).unwrap();
+        let probed = store.probed("home", ("b", "{}"), &[], at(4)).unwrap();
         assert_eq!(probed.lifted, ["issue.milestone"]);
         assert!(
             store
@@ -463,13 +438,16 @@ mod tests {
         store.downgrade("home", &milestone, at(5)).unwrap();
         assert!(
             store
-                .probed("home", "b", &[], at(6))
+                .probed("home", ("b", "{}"), &[], at(6))
                 .unwrap()
                 .lifted
                 .is_empty()
         );
         assert_eq!(
-            store.probed("home", "c", &[], at(7)).unwrap().lifted,
+            store
+                .probed("home", ("c", "{}"), &[], at(7))
+                .unwrap()
+                .lifted,
             ["issue.milestone"]
         );
     }
@@ -482,7 +460,7 @@ mod tests {
         let probed = store
             .probed(
                 "home:repository:17",
-                "a",
+                ("a", "{}"),
                 std::slice::from_ref(&settings),
                 at(1),
             )
@@ -491,7 +469,7 @@ mod tests {
         let again = store
             .probed(
                 "home:repository:17",
-                "a",
+                ("a", "{}"),
                 std::slice::from_ref(&settings),
                 at(2),
             )
@@ -514,7 +492,9 @@ mod tests {
                 .lift("home:repository:17", "replica_settings")
                 .unwrap()
         );
-        let upgraded = store.probed("home:repository:17", "b", &[], at(4)).unwrap();
+        let upgraded = store
+            .probed("home:repository:17", ("b", "{}"), &[], at(4))
+            .unwrap();
         assert_eq!(
             upgraded.upgraded,
             [("replica_settings".to_string(), "not_held".to_string())]
@@ -537,23 +517,10 @@ mod tests {
         store
             .downgrade("home:repository:17", &dropped("issue.milestone"), at(2))
             .unwrap();
-        let probed = store.probed("home:repository:17", "a", &[], at(3)).unwrap();
+        let probed = store
+            .probed("home:repository:17", ("a", "{}"), &[], at(3))
+            .unwrap();
         assert!(probed.lifted.is_empty());
-    }
-
-    #[test]
-    fn a_trigger_is_kept_per_instance_and_credential() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = open(&dir);
-        assert_eq!(store.trigger("home", "bot").unwrap(), None);
-        let trigger = Trigger {
-            version: Some("17.0.3".into()),
-            account: 7,
-            containers_at: at(10),
-        };
-        store.set_trigger("home", "bot", &trigger).unwrap();
-        assert_eq!(store.trigger("home", "bot").unwrap(), Some(trigger));
-        assert_eq!(store.trigger("home", "other").unwrap(), None);
     }
 
     #[test]
