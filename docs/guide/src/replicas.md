@@ -3,11 +3,12 @@
 A replica is a Forgejo repository Strait created from a GitHub repository and keeps in step with it. It is created under the source repository's name, or the path [below](#paths) when Forgejo refuses that name, at the visibility [below](#visibility), and holds:
 
 - **Branches and tags**, as on GitHub, through Git, in the source's object format, SHA-1 or SHA-256, never converted: commit ids are GitHub's. Strait also pushes refs of its own under `refs/strait/`: `refs/strait/replica`, the marker that tells it this repository is its replica, and the kept tips below.
+- **Git LFS objects**, on Forgejo's LFS server, uploaded before the branches and tags that need them, within [the LFS allowance](#git-lfs).
 - **Issues and their comments.** Strait creates issues in the order of their GitHub numbers. Forgejo numbers them itself, so a number differs from GitHub's where a pull request took a number there.
 - **Labels and milestones**, set on each issue natively.
 - **The repository's description, topics and default branch**, and whether it is archived, as [below](#following-the-source-repository).
 
-It doesn't hold pull requests, releases, attachments, Git LFS objects or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
+It doesn't hold pull requests, releases, attachments or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
 
 ## The settings Strait sets
 
@@ -49,12 +50,28 @@ Issues and comments copied before a rename still link to the old GitHub URL in t
 
 ## Repositories Forgejo can't host
 
-A repository Forgejo can't host isn't provisioned there, and the end of a run counts it as `not_provisioned`. Its log line names the reason, `path_colliding` or `path_taken` for [a path](#paths) and `namespace_full` for a full namespace, and `since`: when Strait first saw it, which a restart keeps. Strait checks again every cycle, and provisions the repository once the reason is gone, such as once you set its path.
+A repository Forgejo can't host isn't provisioned there, and the end of a run counts it as `not_provisioned`. Its log line names the reason, `path_colliding` or `path_taken` for [a path](#paths), `namespace_full` for a full namespace and `no_lfs_server` for [LFS objects](#git-lfs) it can't take, and `since`: when Strait first saw it, which a restart keeps. Strait checks again every cycle, and provisions the repository once the reason is gone, such as once you set its path.
 
 - **Object format.** Strait counts on Forgejo creating SHA-256 repositories, as it does with Git 2.42 or later. On one that can't, creating a SHA-256 replica fails, and the run counts a failure each cycle.
 - **Size.** Forgejo states no repository size limit, so Strait checks none there.
 - **A full namespace.** A Forgejo instance can cap how many repositories a user or an organization holds, and Codeberg caps each at 100. A new repository Forgejo refuses for that isn't provisioned, and Strait tries no other create there until the next cycle. Free a slot or have the cap raised, and the next cycle provisions what waited.
+- **No LFS server.** A Forgejo whose administrator turned its LFS server off, `LFS_START_SERVER = false`, can't hold LFS objects. A repository whose branches and tags reach some isn't provisioned there, `no_lfs_server`, unless the destination has [`lfs = false`](#git-lfs). Strait reads it from Forgejo's settings every cycle: once the server runs, the repository is provisioned.
 - **A push too big for one go.** A push Forgejo refuses with Git's `pack exceeds maximum allowed size`, as one whose administrator set Git's `receive.maxInputSize` does, goes again in chunks: each branch's commits in turn, in a smaller step after each refusal. A single commit too big for it can't be cut: its branch stays at the commit before, counted in `refs_refused`, and is tried again next cycle. A chunk never takes a branch back from the commit the replica held, and a branch isn't cut while Forgejo refuses to keep the commit a source force push replaced on it ([`keep_rewritten_tips`](configuration.md)): either way the branch stays, refused, until the next cycle.
+
+## Git LFS
+
+A file Git LFS tracks is a small pointer file in Git, and its content, the LFS object, sits on the forge's LFS server. Strait downloads each object once, into its cache, with `git-lfs`, and uploads it to Forgejo's LFS server before it pushes any branch or tag that needs it. A branch or a tag never reaches a replica as pointers alone: a ref whose objects Strait can't copy waits, and everything else goes on.
+
+**GitHub bills LFS downloads** to the namespace that owns the repository, whoever downloads them, and your developers' clones draw on the same monthly quota. On GitHub Free, going over without a payment method turns LFS off for the whole namespace until the next month. So Strait downloads at most an **LFS allowance** per source namespace and calendar month, in UTC: 5 GiB by default, [`lfs_allowance`](configuration.md#syncs) to change it. It counts each download from the sizes the pointer files state, before downloading, and keeps the count in its data directory. It counts its own downloads only: it doesn't read what GitHub billed this month, so leave room in the allowance for your developers.
+
+Each branch and tag is charged for the objects its history reaches that the cache doesn't hold yet. Once the cache holds a repository's objects, a push is charged for its new commits' objects alone. The default branch comes first, then the others by name.
+
+- **When the allowance is spent,** a branch or tag whose objects don't fit what is left waits for the next month, and so do the releases on its tags once Strait copies releases. Every other ref, and the issues, comments, labels and milestones, keep syncing. The end of the run counts the replica in `lfs_waiting`, every cycle until the ref lands, and its log line says which repository. A ref whose objects take more than a whole month's allowance waits until you raise it. A replica that is still being provisioned stays private, as it was created, and `provisioning`, until those refs land: it is widened last, as [below](#visibility).
+- **An object GitHub can't serve,** such as a pointer someone committed without uploading its object, keeps its ref waiting too, counted in `lfs_missing` and logged every cycle. Strait doesn't charge what it couldn't download.
+- **A lost cache** is fetched again from GitHub, and every LFS object of its replicas is downloaded again: those downloads count against the allowance like any other. Keep the data directory, cache included.
+- **`lfs_downloaded`** at the end of the run says how many bytes Strait downloaded.
+
+With **`lfs = false`** on a destination, Strait copies no LFS object: the replica holds the pointer files as plain files, so a clone of it gets pointers rather than content, and Strait logs `lfs` as `degraded` for it, once, as it creates it. Strait turns LFS off on such a replica where the destination has a switch for it; Forgejo has none, its LFS server being the instance's. Strait downloads nothing for it, so it draws on no allowance. The value is fixed when Strait creates a replica: changing it later changes what new replicas get, not the existing ones. A replica Strait 0.0.3 or an earlier preview created holds its pointers as plain files, as with `lfs = false`, and keeps them so.
 
 ## Following the source repository
 
