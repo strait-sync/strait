@@ -10,7 +10,8 @@ use crate::model::Snapshot;
 use crate::protocol::{
     Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote,
     Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
-    ProbeContainer, ProbedContainer, Read, ReadCopy, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
+    ProbeContainer, ProbedContainer, Read, ReadCopy, ReplicaObject, RepositoryPath, Side,
+    WriteItem, Written,
 };
 use crate::transport::HttpService;
 
