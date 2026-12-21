@@ -13,8 +13,8 @@ use strait_engine::config::Config;
 use strait_engine::pacing::Pacing;
 use strait_engine::paths::Environment;
 use strait_engine::purge::{self, Place, Selector};
-use strait_engine::replica;
 use strait_engine::{ConfigError, DataDir, Error, Registry};
+use strait_engine::{replica, retry};
 
 /// Usage errors exit 3 on every command (CLI-24).
 const USAGE_ERROR: u8 = 3;
@@ -52,6 +52,18 @@ enum Command {
     Replica {
         #[command(subcommand)]
         command: ReplicaCommand,
+    },
+    /// Lift the capabilities a destination's answers downgraded, once you fixed what it
+    /// refused (a token's scopes, a setting): the next cycle writes what waited on them.
+    /// Without arguments, every one; reads nothing by itself.
+    Retry {
+        /// Only the downgrades of this repository's replicas: its source full name, or
+        /// id:<n> for its source id.
+        repository: Option<String>,
+        /// Only the downgrades within this destination, its organization's and its
+        /// replicas': its key in the configuration, or <sync>.<key>.
+        #[arg(long, value_name = "DESTINATION")]
+        destination: Option<String>,
     },
 }
 
@@ -247,6 +259,39 @@ async fn run(cli: Cli) -> Result<(), Error> {
         } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
             replica_delete(&config, &data, &repository, &destination, yes).await
+        }
+        Command::Retry {
+            repository,
+            destination,
+        } => {
+            let (config, data) = open(cli.config, cli.data_dir)?;
+            let lifted = retry::retry(
+                &config,
+                &data,
+                &registry(),
+                &pacing(),
+                repository.as_deref(),
+                destination.as_deref(),
+            )
+            .await?;
+            if lifted.is_empty() {
+                println!("Nothing to retry: no capability is downgraded there.");
+                return Ok(());
+            }
+            println!(
+                "Lifted {} downgrade(s); the next cycle writes what waited on them:",
+                lifted.len()
+            );
+            for lifted in &lifted {
+                let lacking = lifted.lacking.as_ref().map_or(String::new(), |scopes| {
+                    format!(", the token lacking {scopes}")
+                });
+                println!(
+                    "  {} on {}: {}{lacking}",
+                    lifted.capability, lifted.scope, lifted.reason
+                );
+            }
+            Ok(())
         }
         Command::Run { once: true } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
@@ -570,6 +615,27 @@ mod tests {
             let error = Cli::try_parse_from(refused).unwrap_err();
             assert!(error.use_stderr(), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn retry_takes_an_optional_repository_and_destination() {
+        let cli = Cli::try_parse_from(["strait", "retry"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Retry {
+                repository: None,
+                destination: None
+            }
+        ));
+        let cli = Cli::try_parse_from(["strait", "retry", "acme/api", "--destination", "forgejo"])
+            .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Retry { repository: Some(ref repository), destination: Some(ref destination) }
+                if repository == "acme/api" && destination == "forgejo"
+        ));
+        let error = Cli::try_parse_from(["strait", "retry", "a", "b"]).unwrap_err();
+        assert!(error.use_stderr());
     }
 
     #[test]
