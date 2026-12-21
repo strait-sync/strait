@@ -441,6 +441,7 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::CurrentUser,
         Route::RepositorySettings,
         Route::AttachmentSettings,
+        Route::Version,
         Route::CreateUserRepository,
         Route::User("ada"),
         Route::Organization("replicas"),
@@ -556,8 +557,8 @@ fn user_json(id: i64, login: &str) -> serde_json::Value {
 }
 
 /// The instance's settings, which every probe reads after the namespace (FJ-10): an LFS
-/// server on, and Forgejo's default attachment limits.
-fn instance_settings() -> [Response<Bytes>; 2] {
+/// server on, and Forgejo's default attachment limits; then its version (FJ-6).
+fn instance_settings() -> [Response<Bytes>; 3] {
     [
         respond(StatusCode::OK, serde_json::json!({ "lfs_disabled": false })),
         respond(
@@ -569,7 +570,13 @@ fn instance_settings() -> [Response<Bytes>; 2] {
                 "max_files": 5,
             }),
         ),
+        version_json("17.0.3+gitea-1.22.0"),
     ]
+}
+
+/// Forgejo's answer to `GET /version`.
+fn version_json(version: &str) -> Response<Bytes> {
+    respond(StatusCode::OK, serde_json::json!({ "version": version }))
 }
 
 /// `answers`, then the instance's settings.
@@ -626,7 +633,11 @@ async fn the_owners_own_token_is_its_personal_namespace_from_get_user_alone() {
             replay.request(1).uri(),
             "https://forgejo.example/api/v1/settings/repository"
         );
-        assert_eq!(replay.requests.lock().unwrap().len(), 3, "{configured}");
+        assert_eq!(
+            replay.request(3).uri(),
+            "https://forgejo.example/api/v1/version"
+        );
+        assert_eq!(replay.requests.lock().unwrap().len(), 4, "{configured}");
     }
 }
 
@@ -693,7 +704,8 @@ async fn a_personal_destination_needs_no_organization_scope() {
         [
             "/api/v1/user",
             "/api/v1/settings/repository",
-            "/api/v1/settings/attachment"
+            "/api/v1/settings/attachment",
+            "/api/v1/version"
         ]
     );
 
@@ -819,6 +831,7 @@ async fn a_token_the_forge_refuses_fails_the_probe() {
     assert_eq!(outcome, Outcome::NoAccess);
 }
 
+mod capabilities;
 mod comments;
 mod issues;
 mod labels;

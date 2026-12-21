@@ -149,6 +149,9 @@ pub(crate) struct Destination {
     /// Whether a create was refused this sweep because its namespace is full: no other is
     /// tried before the next sweep, which checks again (FJ-42).
     pub(crate) full: AtomicBool,
+    /// Its namespace's id, as its probe read it: the scope of the capabilities that vary
+    /// per namespace (ADR 0014).
+    pub(crate) namespace_id: Option<u64>,
     pub(crate) connected: Connected,
 }
 
@@ -204,6 +207,7 @@ impl Run<'_> {
             lfs: destination.lfs,
             lfs_server: None,
             full: AtomicBool::new(false),
+            namespace_id: None,
             connected: self.connect(&destination.credential)?,
         })
     }

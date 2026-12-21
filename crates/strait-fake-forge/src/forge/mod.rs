@@ -36,6 +36,7 @@ use url::Url;
 
 use crate::api;
 
+mod capabilities;
 mod comments;
 mod git;
 mod issues;
@@ -161,6 +162,7 @@ struct ForgeState {
     revoked: std::collections::BTreeSet<(String, String)>,
     /// The owners of each organization, by its login and theirs.
     owners: std::collections::BTreeSet<(String, String)>,
+    capabilities: capabilities::Capabilities,
     requests: Vec<Recorded>,
 }
 
@@ -232,6 +234,7 @@ impl Forge {
                     down: false,
                     revoked: Default::default(),
                     owners: Default::default(),
+                    capabilities: Default::default(),
                     requests: Vec::new(),
                 }),
             }),
@@ -493,6 +496,10 @@ impl Forge {
                     .delete(repositories::delete_repository),
             )
             .route(
+                "/api/repositories/{owner}/{name}/permissions",
+                get(capabilities::permissions),
+            )
+            .route(
                 "/api/repositories/{owner}/{name}/issues",
                 get(issues::list_issues).post(issues::create_issue),
             )
@@ -604,9 +611,15 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
     };
     let revoked = api && forge.revoked(request.uri().path());
     let locked = api && forge.writes_archived(request.method(), request.uri().path());
+    let refused = api
+        .then(|| forge.refused(request.method(), request.uri().path()))
+        .flatten();
     let mut response = match answer {
         None | Some(Answer::Serve) if revoked => unauthorized(),
         None | Some(Answer::Serve) if locked => StatusCode::LOCKED.into_response(),
+        None | Some(Answer::Serve) if refused.is_some() => {
+            refused.expect("a refusal, as the guard checked")
+        }
         None | Some(Answer::Serve) => next.run(request).await,
         Some(Answer::Hang) => std::future::pending().await,
         Some(Answer::RateLimited { retry_after }) => (
@@ -708,9 +721,5 @@ async fn role(
     let Some(namespace) = state.namespace(&login) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let owner = match namespace.kind {
-        NamespaceKind::User => namespace.login == account.login,
-        NamespaceKind::Organization => state.owners.contains(&(login, account.login)),
-    };
-    Json(api::Role { owner }).into_response()
+    Json(state.role(&namespace, &account.login)).into_response()
 }

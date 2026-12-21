@@ -66,6 +66,16 @@ impl Manifest {
     }
 }
 
+impl Outcome {
+    /// A refusal for what the account lacks, naming no token scope.
+    pub fn refused(lacking: impl Into<String>) -> Self {
+        Outcome::Refused {
+            lacking: lacking.into(),
+            token_scopes: Vec::new(),
+        }
+    }
+}
+
 impl From<Unreadable> for Outcome {
     fn from(unreadable: Unreadable) -> Self {
         Outcome::UnreadableResponse { unreadable }

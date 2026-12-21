@@ -23,9 +23,10 @@ use bytes::Bytes;
 use http::Request;
 use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
-    Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace,
-    Outcome, Presentation, Probe, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable,
-    WriteItem, Written,
+    CapabilityDeclaration, CapabilityScopeKind, Compose, Composed, CredentialKind, DerivePath,
+    DerivedPath, GitRemote, Manifest, Namespace, Outcome, Presentation, Probe, ProbeContainer,
+    ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem,
+    Written,
 };
 use strait_sdk::transport::{Bucket, HttpService, send};
 use strait_sdk::{Connector, ConnectorContext};
@@ -55,8 +56,32 @@ pub fn manifest() -> Manifest {
             presentation: Presentation::Bearer,
         }],
         buckets: vec![API.0.to_string(), GIT.0.to_string()],
+        capabilities: capabilities(),
     }
 }
+
+/// The scope each capability the connector names varies at (PROTO-30, ADR 0014): widening
+/// and the rendering proofs per instance, deletion per organization by the account's role,
+/// and a replica's settings and archiving per repository, by Admin on it (FJ-6).
+fn capabilities() -> Vec<CapabilityDeclaration> {
+    [
+        (VISIBILITY, CapabilityScopeKind::Instance),
+        (probe::NEUTRALISATION, CapabilityScopeKind::Instance),
+        (probe::DELETE, CapabilityScopeKind::Organization),
+        (probe::SETTINGS, CapabilityScopeKind::Repository),
+        (probe::ARCHIVING, CapabilityScopeKind::Repository),
+    ]
+    .into_iter()
+    .map(|(name, scope)| CapabilityDeclaration {
+        name: name.to_string(),
+        scope,
+    })
+    .collect()
+}
+
+/// The capability of widening a replica, which an instance with `FORCE_PRIVATE` lacks
+/// (FJ-18).
+const VISIBILITY: &str = "repository.visibility";
 
 /// The Forgejo connector for one instance and credential.
 pub struct Forgejo {
@@ -81,6 +106,10 @@ impl Connector for Forgejo {
 
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
         probe::probe(&self.transport, &self.endpoints, namespace).await
+    }
+
+    async fn probe_container(&self, arguments: ProbeContainer) -> Result<ProbedContainer, Outcome> {
+        probe::container(&self.transport, &self.endpoints, arguments).await
     }
 
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
@@ -111,9 +140,7 @@ impl Connector for Forgejo {
     /// any username.
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
         if side != Side::Destination {
-            return Err(Outcome::Refused {
-                lacking: "the source role".into(),
-            });
+            return Err(Outcome::refused("the source role"));
         }
         Ok(GitRemote {
             url: self.endpoints.git_remote(repository).to_string(),
@@ -135,7 +162,11 @@ async fn call(transport: &HttpService, request: Request<Bytes>) -> Result<Bytes,
     if response.status().is_success() {
         Ok(response.into_body())
     } else {
-        Err(outcome::from_status(response.status(), response.headers()))
+        Err(outcome::from_response(
+            response.status(),
+            response.headers(),
+            response.body(),
+        ))
     }
 }
 

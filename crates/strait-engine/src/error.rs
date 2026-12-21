@@ -160,6 +160,14 @@ pub enum NamespaceError {
         credential: String,
         account: u64,
     },
+    /// An organization destination whose account is no Owner and may create no repository
+    /// there (FJ-6).
+    NoRole(ConfiguredNamespace),
+    /// A destination whose account can't push to a replica it already has (FJ-6).
+    NoPush {
+        at: ConfiguredNamespace,
+        replica: String,
+    },
 }
 
 impl fmt::Display for NamespaceError {
@@ -203,6 +211,16 @@ impl fmt::Display for NamespaceError {
                     "{at} {rule}, and credentials.{credential} is another account (id {account})"
                 )
             }
+            NamespaceError::NoRole(at) => write!(
+                f,
+                "{at}: the account is no Owner of the organization and may create no \
+                 repository in it; nothing but narrowings was written"
+            ),
+            NamespaceError::NoPush { at, replica } => write!(
+                f,
+                "{at}: the account can't push to {replica}, a replica it already has; \
+                 nothing but narrowings was written"
+            ),
         }
     }
 }

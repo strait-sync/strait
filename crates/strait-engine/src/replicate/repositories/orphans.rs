@@ -405,12 +405,7 @@ impl Run<'_> {
                      strait replica keep or strait replica delete"
                 );
             }
-            Ok(_) => failed(
-                self,
-                &Outcome::Refused {
-                    lacking: "a narrowing the destination kept".into(),
-                },
-            ),
+            Ok(_) => failed(self, &Outcome::refused("a narrowing the destination kept")),
             Err(outcome) => failed(self, &outcome),
         }
         Ok(())

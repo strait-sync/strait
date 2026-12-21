@@ -1,0 +1,29 @@
+{
+  "type": "Probe",
+  "about": "a Forgejo destination's probe: its version, an account that can create repositories without owning the organization, and deletion degraded",
+  "value": {
+    "account": {
+      "id": 2,
+      "login": "strait-bot"
+    },
+    "namespace": {
+      "kind": "organization",
+      "login": "replicas",
+      "id": 3
+    },
+    "namespace_owner": false,
+    "can_create": true,
+    "version": "17.0.3+gitea-1.22.0",
+    "keys_only": false,
+    "drift_check": true,
+    "lower": [
+      {
+        "capability": "repository.delete",
+        "level": "degraded",
+        "reason": "role"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

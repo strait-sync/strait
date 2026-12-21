@@ -74,9 +74,7 @@ pub(crate) async fn read(
         arguments.number,
         arguments.parent.as_ref(),
     ) else {
-        return Err(Outcome::Refused {
-            lacking: "a read of a comment without its issue".into(),
-        });
+        return Err(Outcome::refused("a read of a comment without its issue"));
     };
     let url = url_with_segments(
         &endpoints.api,

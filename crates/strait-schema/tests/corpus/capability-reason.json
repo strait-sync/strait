@@ -1,0 +1,7 @@
+{
+  "type": "CapabilityReason",
+  "about": "an instance version no proof covers",
+  "value": "unproven_version",
+  "validator": "accept",
+  "serde": "accept"
+}

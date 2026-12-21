@@ -1,0 +1,26 @@
+{
+  "type": "Manifest",
+  "about": "a manifest stating the scope of each capability it names",
+  "value": {
+    "id": "forgejo",
+    "roles": [
+      "destination"
+    ],
+    "capabilities": [
+      {
+        "name": "repository.visibility",
+        "scope": "instance"
+      },
+      {
+        "name": "repository.delete",
+        "scope": "organization"
+      },
+      {
+        "name": "replica_settings",
+        "scope": "repository"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

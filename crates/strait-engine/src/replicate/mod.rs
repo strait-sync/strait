@@ -16,6 +16,7 @@
 
 mod backlog;
 mod batch;
+pub(crate) mod capabilities;
 mod comments;
 mod connect;
 mod copies;
@@ -219,6 +220,9 @@ pub(crate) struct Run<'a> {
     /// The id each sync's source namespace had at this cycle's probe, which its LFS
     /// allowance is counted by (ADR 0017, GIT-22).
     pub(crate) source_ids: BTreeMap<String, u64>,
+    /// What each destination's container probes last ran on, in this process: they run
+    /// again when it changes, daily, and at start, when there is none (ENG-36).
+    pub(crate) container_probes: BTreeMap<DestinationId, capabilities::Trigger>,
 }
 
 impl<'a> Run<'a> {
@@ -281,6 +285,7 @@ impl<'a> Run<'a> {
             stop: Stop::default(),
             batch: None,
             source_ids: BTreeMap::new(),
+            container_probes: BTreeMap::new(),
         })
     }
 }

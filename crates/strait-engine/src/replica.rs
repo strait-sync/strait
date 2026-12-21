@@ -210,7 +210,7 @@ fn source_visibility(
 }
 
 /// The destination a command names: its key, or `<sync>.<key>` where two syncs share one.
-fn destination_id(config: &Config, named: &str) -> Result<DestinationId, Error> {
+pub(crate) fn destination_id(config: &Config, named: &str) -> Result<DestinationId, Error> {
     // Each configured pair, compared whole: a sync key may hold a dot itself.
     let qualified = config.syncs.iter().find_map(|(sync, configured)| {
         configured

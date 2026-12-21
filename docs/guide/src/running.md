@@ -137,6 +137,8 @@ journalctl --unit strait --follow
 
 ### On a timer instead
 
+Each `--once` run is a start, so each one also [checks Strait's permissions](replicas.md#who-may-do-what) on every replica, one request per replica, where the daemon does so daily: for many replicas, prefer the daemon.
+
 To run `--once` on a timer, give the service `Type=oneshot`, which has no start timeout, so a long first run isn't cut short, run `strait run --once`, and drop `Restart=`, `RestartSec=` and the `[Install]` section. Then add `/etc/systemd/system/strait.timer`, which starts it 15 minutes after its last run ended:
 
 ```ini
@@ -186,6 +188,18 @@ The repository is its last GitHub full name, or `id:<n>` for its GitHub id, whic
 - **`delete`** prints the replica it will delete, with its address and the issues Strait copied there, and asks first; `--yes` skips the question, and without a terminal and without `--yes` it deletes nothing and exits `1`. It deletes the repository on Forgejo, with its issues, comments, branches and tags, and forgets what Strait knew about it: a repository with that id coming back later is a new one. Forgejo lets only an Owner of the organization delete a repository there ([Credentials](credentials.md#a-forgejo-organization)): otherwise Forgejo refuses, the command exits `1`, and Strait keeps the replica and what it knows of it.
 
 A command on a replica that waits for no decision is refused with what state the replica is in, and exits `3`: one Strait is replicating, and one you kept, which waits for nothing more. So is a `delete` once the configuration points the destination at another Forgejo instance than the one the replica was created on: a repository's id on one instance may name another repository on the next.
+
+## After fixing a refusal
+
+When Forgejo refuses a write for a reason no check of Strait's shows, above all a token lacking a scope ([Credentials](credentials.md#a-forgejo-organization)), Strait stops writing what was refused where it applies: a token's scope, for the whole organization. It doesn't try again by itself, since every cycle would be refused the same way. Once you have fixed the cause, tell it:
+
+```sh
+strait retry                          # everything refused
+strait retry --destination forgejo    # what was refused on one destination
+strait retry acme/api                 # what was refused on that repository's replicas
+```
+
+It prints what it lifted, with why each was refused, and the next run or cycle writes what waited. It reads nothing on the forges by itself, and lifts only what lies wholly within what you name: a token's scope is refused for the organization, so `strait retry acme/api` doesn't lift it, and what holds for a whole Forgejo instance only a bare `strait retry` lifts. What Strait's own checks find, such as a replica it lacks Admin on, isn't lifted: [the next check](replicas.md#who-may-do-what) that finds it otherwise is.
 
 ## Removing a commit from the replicas
 

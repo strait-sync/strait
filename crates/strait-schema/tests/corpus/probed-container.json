@@ -1,0 +1,24 @@
+{
+  "type": "ProbedContainer",
+  "about": "a replica the account can push to without administering it",
+  "value": {
+    "push": true,
+    "admin": false,
+    "issues": true,
+    "issue_dependencies": true,
+    "lower": [
+      {
+        "capability": "replica_settings",
+        "level": "not_held",
+        "reason": "role"
+      },
+      {
+        "capability": "repository.archived",
+        "level": "not_held",
+        "reason": "role"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

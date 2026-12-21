@@ -1,0 +1,11 @@
+{
+  "type": "LowerCapability",
+  "about": "an account that isn't Owner can't delete a replica",
+  "value": {
+    "capability": "repository.delete",
+    "level": "degraded",
+    "reason": "role"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

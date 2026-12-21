@@ -16,6 +16,7 @@ use strait_sdk::protocol::{
     ReplicaObject, Swept,
 };
 
+use super::capabilities::MILESTONE;
 use super::copies::{CopyWrite, Fetched, Wrote};
 use super::labels::LabelsRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
@@ -302,7 +303,11 @@ impl Run<'_> {
                 }
             };
             let source_fingerprint = self.record_issue(&issue)?;
-            let (object, fallbacks) = self.render_issue(source, destination, swept, &issue)?;
+            // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
+            // from the issue after the write that found it dropped.
+            let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
+            let (object, fallbacks) =
+                self.render_issue(source, destination, (swept, milestones), &issue)?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -432,17 +437,19 @@ impl Run<'_> {
     /// An issue's copy as the destination gets it: one `parse` on the source, one `compose`
     /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), its
     /// lock (ENG-68), and its labels and milestone by the keys of their copies, where they
-    /// have one (FJ-23). Returns it with the fallbacks `compose` used, each a degraded
-    /// field.
+    /// have one (FJ-23); its milestone on the fields line where `milestones` says the
+    /// replica keeps none (ENG-37). Returns it with the fallbacks `compose` used, each a
+    /// degraded field.
     fn render_issue(
         &self,
         source: &Connected,
         destination: &Destination,
-        swept: &Swept,
+        (swept, milestones): (&Swept, bool),
         issue: &Issue,
     ) -> Result<(ReplicaIssue, Vec<String>), Error> {
         let path = path_of(&swept.repository);
         let (labels, milestone) = self.native_collections(destination, issue)?;
+        let milestone = milestone.filter(|_| milestones);
         // A milestone held natively isn't rendered on the fields line too (ENG-48).
         let mut issue = issue.clone();
         if milestone.is_some() {
@@ -556,7 +563,8 @@ fn source_fingerprint(issue: &Issue) -> String {
 /// An issue copy's field mask (ENG-26): each field the engine writes whose source field the
 /// source connector declares readable, so that a field it can't read is never cleared on a
 /// destination; and the lock whenever the lock protection sets it, whatever the source
-/// reads (ENG-68). Capabilities narrow it further once the engine keeps them (#27).
+/// reads (ENG-68). A field whose capability is lower than full leaves it as the copy is
+/// written (ENG-37).
 fn issue_mask(readable: &BTreeSet<String>, lock_issues: bool) -> Vec<String> {
     ISSUE_FIELDS
         .iter()

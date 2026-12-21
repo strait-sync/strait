@@ -1,0 +1,10 @@
+{
+  "type": "CapabilityDeclaration",
+  "about": "deleting a replica takes an Owner of the namespace",
+  "value": {
+    "name": "repository.delete",
+    "scope": "organization"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -35,11 +35,12 @@ use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Account, Action, BucketCost, Compose, Composed, CredentialKind, Cursor, CursorNow, DerivePath,
-    DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed, Manifest,
-    Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbedNamespace,
-    Read, ReadCopy, Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Unreadable,
-    WriteItem, Written,
+    Account, Action, BucketCost, CapabilityDeclaration, CapabilityLevel, CapabilityReason,
+    CapabilityScopeKind, Compose, Composed, CredentialKind, Cursor, CursorNow, DerivePath,
+    DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed, LowerCapability,
+    Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation,
+    Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy, Readable, Rendering,
+    ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -70,8 +71,31 @@ pub fn manifest() -> Manifest {
             presentation: Presentation::Bearer,
         }],
         buckets: vec![API.0.to_string(), GIT.0.to_string()],
+        capabilities: [
+            (VISIBILITY, CapabilityScopeKind::Instance),
+            (DELETE, CapabilityScopeKind::Organization),
+            (SETTINGS, CapabilityScopeKind::Repository),
+            (ARCHIVING, CapabilityScopeKind::Repository),
+            (MILESTONE, CapabilityScopeKind::Repository),
+        ]
+        .into_iter()
+        .map(|(name, scope)| CapabilityDeclaration {
+            name: name.to_string(),
+            scope,
+        })
+        .collect(),
     }
 }
+
+/// The capabilities the connector names, each with the scope it varies at (PROTO-30):
+/// widening for the instance, deletion by the account's role in an organization, a
+/// replica's settings and archiving by `admin` on it, and an issue's milestone, which a
+/// repository may drop.
+const VISIBILITY: &str = "repository.visibility";
+const DELETE: &str = "repository.delete";
+const SETTINGS: &str = "replica_settings";
+const ARCHIVING: &str = "repository.archived";
+const MILESTONE: &str = "issue.milestone";
 
 /// The example connector for one fake-forge instance and credential.
 pub struct FakeForge {
@@ -115,7 +139,7 @@ impl FakeForge {
         let response = self.exchange(method, url, body).await?;
         let status = response.status();
         if !status.is_success() {
-            return Err(outcome_of(status, response.headers()));
+            return Err(outcome_of(status, response.headers(), response.body()));
         }
         Ok(response)
     }
@@ -249,13 +273,25 @@ impl Connector for FakeForge {
             Err(Outcome::NotFound) => None,
             Err(outcome) => return Err(outcome),
         };
-        let owner = match &found {
+        let role = match &found {
             Some(found) => Some(
                 self.get::<api::Role>(self.api(["namespaces", &found.login, "role"]))
-                    .await?
-                    .owner,
+                    .await?,
             ),
             None => None,
+        };
+        // Only an owner of an organization deletes its repositories, as on Forgejo.
+        let lower = match (&found, role) {
+            (Some(found), Some(role))
+                if found.kind == NamespaceKind::Organization && !role.owner =>
+            {
+                vec![LowerCapability {
+                    capability: DELETE.to_string(),
+                    level: CapabilityLevel::Degraded,
+                    reason: CapabilityReason::Role,
+                }]
+            }
+            _ => Vec::new(),
         };
         Ok(Probe {
             account: Account {
@@ -263,7 +299,12 @@ impl Connector for FakeForge {
                 login: account.login,
             },
             namespace: found,
-            namespace_owner: owner,
+            namespace_owner: role.map(|role| role.owner),
+            can_create: role.map(|role| role.can_create),
+            version: limits.version.clone(),
+            keys_only: Some(false),
+            drift_check: Some(true),
+            lower,
             repository_size_limit: limits.repository_size,
             push_size_limit: limits
                 .push_size
@@ -302,6 +343,53 @@ impl Connector for FakeForge {
                 kind: ObjectKind::Milestone,
                 fields: vec!["closed_at".to_string()],
             }],
+        })
+    }
+
+    /// The token's account's permissions on one replica: without `admin`, its settings and
+    /// archiving are not held there. A repository at the replica's path under another id
+    /// isn't the replica, which moved: it is found by its id, and probed where it is now.
+    async fn probe_container(&self, arguments: ProbeContainer) -> Result<ProbedContainer, Outcome> {
+        let replica = &arguments.replica;
+        let permissions_at = |path: &RepositoryPath| {
+            self.api(["repositories", &path.owner, &path.name, "permissions"])
+        };
+        let at_path = match self.get::<api::Access>(permissions_at(&replica.path)).await {
+            Ok(access) => Some(access),
+            Err(Outcome::NotFound) => None,
+            Err(outcome) => return Err(outcome),
+        };
+        let access = match at_path {
+            Some(access) if access.id.to_string() == replica.key => access,
+            _ => {
+                let moved: api::Repository =
+                    self.get(self.api(["repository-ids", &replica.key])).await?;
+                let path = RepositoryPath {
+                    owner: moved.owner,
+                    name: moved.name,
+                };
+                self.get(permissions_at(&path)).await?
+            }
+        };
+        let permissions = access.permissions;
+        let lower = if permissions.admin {
+            Vec::new()
+        } else {
+            [SETTINGS, ARCHIVING]
+                .into_iter()
+                .map(|capability| LowerCapability {
+                    capability: capability.to_string(),
+                    level: CapabilityLevel::NotHeld,
+                    reason: CapabilityReason::Role,
+                })
+                .collect()
+        };
+        Ok(ProbedContainer {
+            push: Some(permissions.push),
+            admin: Some(permissions.admin),
+            issues: Some(access.issues),
+            issue_dependencies: Some(permissions.issue_dependencies),
+            lower,
         })
     }
 
@@ -398,9 +486,7 @@ impl Connector for FakeForge {
                 .read_milestone_copy(replica, copy)
                 .await
                 .map(ReplicaObject::Milestone),
-            (kind, Some(_)) => Err(Outcome::Refused {
-                lacking: format!("a read of a {kind} copy"),
-            }),
+            (kind, Some(_)) => Err(Outcome::refused(format!("a read of a {kind} copy"))),
         }
     }
 
@@ -456,9 +542,7 @@ impl Connector for FakeForge {
                 for span in &text.spans {
                     let (start, end) = (span.start as usize, span.end as usize);
                     let Some(before) = text.text.get(at..start) else {
-                        return Err(Outcome::Refused {
-                            lacking: "spans in order, on character boundaries".into(),
-                        });
+                        return Err(Outcome::refused("spans in order, on character boundaries"));
                     };
                     composed.push_str(before);
                     composed.push_str(&match &span.rendering {
@@ -527,19 +611,29 @@ pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
 
 /// The outcome a non-2xx status stands for. A `5xx` never reaches a connector: the engine
 /// assigns it `unavailable`. A `429` is `rate_limited`, the engine waiting for its
-/// `Retry-After` itself.
-pub(crate) fn outcome_of(status: StatusCode, headers: &http::HeaderMap) -> Outcome {
+/// `Retry-After` itself. A `403` for a missing token scope names the scopes, each from the
+/// forge's closed list, never anything else of its answer.
+pub(crate) fn outcome_of(status: StatusCode, headers: &http::HeaderMap, body: &[u8]) -> Outcome {
     match status {
         StatusCode::UNAUTHORIZED => Outcome::NoAccess,
         StatusCode::FORBIDDEN => Outcome::Refused {
             lacking: "a permission".into(),
+            token_scopes: serde_json::from_slice::<api::Refusal>(body)
+                .ok()
+                .filter(|refusal| refusal.reason == api::MISSING_SCOPE)
+                .map(|refusal| {
+                    refusal
+                        .scopes
+                        .into_iter()
+                        .filter(|scope| api::TOKEN_SCOPES.contains(&scope.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default(),
         },
         StatusCode::NOT_FOUND => Outcome::NotFound,
         StatusCode::CONFLICT => Outcome::PathTaken,
         // Forgejo's answer to a write inside an archived repository.
-        StatusCode::LOCKED => Outcome::Refused {
-            lacking: "an unarchived repository".into(),
-        },
+        StatusCode::LOCKED => Outcome::refused("an unarchived repository"),
         StatusCode::UNPROCESSABLE_ENTITY => Outcome::Validation { field: None },
         StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited {
             retry_after: headers

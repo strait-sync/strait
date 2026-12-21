@@ -15,14 +15,15 @@
 //! | Route | Answers |
 //! |---|---|
 //! | `GET /api/account` | the token's [`Account`] |
-//! | `GET /api/limits` | the forge's [`Limits`] |
+//! | `GET /api/limits` | the forge's [`Limits`], and its version |
 //! | `GET /api/fields` | the [`Fields`] it serves of each object it holds |
 //! | `GET /api/namespaces/{login}` | the [`Namespace`] answering to `login`, or `404` |
 //! | `GET /api/namespaces/{login}/role` | the token's account's [`Role`] there, or `404` |
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
-//! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, or the namespace full with a [`Refusal`] naming [`NAMESPACE_FULL`], `422` a name it refuses or an object format it can't create |
+//! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, an organization whose [`Role`] doesn't let the account create, or the namespace full with a [`Refusal`] naming [`NAMESPACE_FULL`], `422` a name it refuses or an object format it can't create |
 //! | `GET /api/repository-ids/{id}` | the [`Repository`] with that id, wherever its path is now, or `404` |
 //! | `GET /api/repositories/{owner}/{name}` | the [`Repository`], or `404` |
+//! | `GET /api/repositories/{owner}/{name}/permissions` | [`Access`]: the repository's id, whether its tracker is on, and the token's account's [`Permissions`] there; or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] and a topic [`valid_topic`] refuses are dropped; `409` a name another repository holds, `422` a name it refuses, a default branch the repository doesn't hold, or any change but its unarchiving to an archived repository |
 //! | `GET /api/repositories/{owner}/{name}/issues?since=…&page=…` | an [`IssuePage`]: the issues updated at or after `since`, oldest update first, a page at a time |
 //! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |
@@ -42,11 +43,13 @@
 //! | `POST /api/repositories/{owner}/{name}/milestones` | [`CreateMilestone`] → `201` [`Milestone`] |
 //! | `GET /api/repositories/{owner}/{name}/milestones/{id}` | the [`Milestone`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/milestones/{id}` | [`EditMilestone`] → `200` [`Milestone`]; a milestone closed takes the forge's time as its `closed_at`, as on Forgejo |
-//! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository |
+//! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository or one the account has no push to |
 //!
 //! Every other write under `/api/repositories/{owner}/{name}/…`, to an issue, a comment, a
 //! label or a milestone, answers `423 Locked` while the repository is archived, as Forgejo
-//! answers it.
+//! answers it, and `403` with a [`Refusal`] naming [`MISSING_SCOPE`] while the token lacks
+//! a scope. Without `push` on a repository, every write inside it answers `403`; without
+//! `admin`, every change to the repository itself.
 //! | `/{owner}/{name}` | a repository's page, never served |
 
 use jiff::Timestamp;
@@ -89,10 +92,44 @@ pub fn valid_topic(topic: &str) -> bool {
 }
 
 /// An account's role in a namespace: whether it owns it, as its personal namespace or as an
-/// owner of the organization.
+/// owner of the organization, and whether it may create repositories there, as Forgejo's
+/// `can_create_repository`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Role {
     pub owner: bool,
+    #[serde(default)]
+    pub can_create: bool,
+}
+
+/// The token's account's permissions on one repository: `push` to write inside it, `admin`
+/// to change the repository itself, as on Forgejo; and whether its tracker takes issue
+/// dependencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permissions {
+    pub push: bool,
+    pub admin: bool,
+    #[serde(default)]
+    pub issue_dependencies: bool,
+}
+
+/// What the forge answers about the token's account on one repository: the repository's
+/// id, whether its issue tracker is on, and the account's permissions there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    pub id: u64,
+    pub issues: bool,
+    #[serde(flatten)]
+    pub permissions: Permissions,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Permissions {
+            push: true,
+            admin: true,
+            issue_dependencies: true,
+        }
+    }
 }
 
 /// The limits the forge enforces, or would.
@@ -124,13 +161,31 @@ pub struct Limits {
     /// request is then `404`, and its probe says so (GIT-24, FJ-10).
     #[serde(default)]
     pub lfs_disabled: bool,
+    /// The forge's version, if it reports one. It is served with the limits, so that a
+    /// probe costs no request more for it.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Why the forge refused a request, where its status alone doesn't say.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
     pub reason: String,
+    /// For [`MISSING_SCOPE`], the scopes of which the token lacks at least one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
 }
+
+/// The reason a write the token lacks a scope for is refused with, `403`.
+pub const MISSING_SCOPE: &str = "missing_scope";
+
+/// The forge's token scopes, its closed list: a refusal names only these.
+pub const TOKEN_SCOPES: [&str; 4] = [
+    "read:repository",
+    "write:repository",
+    "read:issue",
+    "write:issue",
+];
 
 /// The reason a create past [`Limits::repositories`] is refused with.
 pub const NAMESPACE_FULL: &str = "namespace_full";

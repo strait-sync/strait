@@ -74,7 +74,53 @@
         "buckets": {
           "description": "The budget buckets its requests name.",
           "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }]
+        },
+        "capabilities": {
+          "description": "The scope each capability it names varies at (PROTO-30, ADR 0014): a probe that finds one lower, or an outcome that lowers it, lowers it for that scope. A capability it doesn't name varies at the instance.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/CapabilityDeclaration" } },
+            { "type": "null" }
+          ]
         }
+      }
+    },
+    "CapabilityScopeKind": {
+      "description": "The container a capability varies at (ADR 0014): a forge instance, a namespace (a Forgejo organization or personal namespace, a GitLab top-level group), or a repository.",
+      "type": "string",
+      "enum": ["instance", "organization", "repository"]
+    },
+    "CapabilityDeclaration": {
+      "description": "One capability a connector names, and the scope it varies at (PROTO-30).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "scope"],
+      "properties": {
+        "name": {
+          "description": "The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`).",
+          "type": "string"
+        },
+        "scope": { "$ref": "protocol.json#/$defs/CapabilityScopeKind" }
+      }
+    },
+    "CapabilityLevel": {
+      "description": "How far below full a capability is: `degraded`, an approximation, or `not_held`, nothing written (ADR 0014).",
+      "type": "string",
+      "enum": ["degraded", "not_held"]
+    },
+    "CapabilityReason": {
+      "description": "Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, or the version is one no proof covers.",
+      "type": "string",
+      "enum": ["role", "token_scope", "instance_setting", "version", "unproven_version"]
+    },
+    "LowerCapability": {
+      "description": "A capability a probe found lower than full, and why (SCOPE-10, ADR 0016). The engine records it once per capability scope, never per object.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability", "level", "reason"],
+      "properties": {
+        "capability": { "type": "string" },
+        "level": { "$ref": "protocol.json#/$defs/CapabilityLevel" },
+        "reason": { "$ref": "protocol.json#/$defs/CapabilityReason" }
       }
     },
     "NamespaceKind": {
@@ -180,6 +226,69 @@
           "description": "On a destination, the visibilities a replica can take there, narrowest first: Forgejo's `private` and `public` (FJ-9). The engine lowers a replica's visibility to the destination's ceiling in this order, and keeps every replica of a destination that reports none `private` (ENG-60, ADR 0011).",
           "anyOf": [
             { "type": "array", "items": { "$ref": "model.json#/$defs/Visibility" } },
+            { "type": "null" }
+          ]
+        },
+        "version": {
+          "description": "On a destination, the instance's version as it reports it (FJ-6, SCOPE-10). Another version than the last probe's probes every replica again (ENG-36).",
+          "type": "string"
+        },
+        "can_create": {
+          "description": "On a destination, whether the account can create repositories in the namespace: an Owner of it, or a member of a team allowed to (FJ-6). The engine refuses an organization whose account can do neither. Absent when the probe read no role.",
+          "type": "boolean"
+        },
+        "keys_only": {
+          "description": "Whether the connector can list an object kind's keys and update stamps without their content there; none on Forgejo, whose REST lists full objects (FJ-11). Absent, it can't.",
+          "type": "boolean"
+        },
+        "drift_check": {
+          "description": "Whether a drift check is possible there (ENG-34, FJ-11); the instance's repeated-listing setting sets whether it may run. The engine never runs one in the milestone.",
+          "type": "boolean"
+        },
+        "lower": {
+          "description": "The capabilities of the instance, and of the namespace for one the manifest scopes at the organization, that the probe found lower than full, with why (SCOPE-10, ADR 0016). A capability it doesn't list is full.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/LowerCapability" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "ProbeContainer": {
+      "description": "The arguments of `probe_container`: one existing replica of a destination namespace, whose capabilities at the repository scope it reads (ADR 0014, ENG-36). The replica is the one its key names: a repository answering at its path under another key is not it, and the connector reads the replica by its key instead (ENG-32).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "replica"],
+      "properties": {
+        "namespace": { "$ref": "protocol.json#/$defs/Namespace" },
+        "replica": { "$ref": "protocol.json#/$defs/ReplicaKey" }
+      }
+    },
+    "ProbedContainer": {
+      "description": "What `probe_container` found for one replica (FJ-6, FJ-13): only what the forge exposes cheaply about it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "push": {
+          "description": "Whether the account can push to it, Write on its code: the engine refuses a destination whose account can't push to a replica it has (FJ-6). Absent when the probe read no role.",
+          "type": "boolean"
+        },
+        "admin": {
+          "description": "Whether the account administers it: its settings, visibility, archiving and name (FJ-6, FJ-18). Absent when the probe read no role.",
+          "type": "boolean"
+        },
+        "issues": {
+          "description": "Whether its issue tracker is on (FJ-13).",
+          "type": "boolean"
+        },
+        "issue_dependencies": {
+          "description": "Whether its issue tracker's dependency switch is on (FJ-13). Relations are text in the milestone, so nothing Strait writes depends on it yet.",
+          "type": "boolean"
+        },
+        "lower": {
+          "description": "The replica's capabilities the probe found lower than full, with why: a capability it doesn't list is full there (ADR 0014).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/LowerCapability" } },
             { "type": "null" }
           ]
         }
@@ -995,7 +1104,14 @@
           "required": ["kind", "lacking"],
           "properties": {
             "kind": { "const": "refused" },
-            "lacking": { "type": "string" }
+            "lacking": { "type": "string" },
+            "token_scopes": {
+              "description": "The token scopes the forge named as lacking, each a value from its closed list of scopes, never its message (FJ-6, CLI-31): the engine downgrades the capability the write needed and names them in the report.",
+              "anyOf": [
+                { "type": "array", "items": { "type": "string" } },
+                { "type": "null" }
+              ]
+            }
           }
         },
         {

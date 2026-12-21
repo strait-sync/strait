@@ -547,9 +547,12 @@ async fn run_once_replicates_an_organizations_branches_and_tags() {
             "GET /orgs/replicas",
             "GET /users/strait-bot/orgs/replicas/permissions",
             "GET /settings/repository",
-            "GET /settings/attachment"
+            "GET /settings/attachment",
+            "GET /version",
+            // Each run is a start: the container probe reads the replica's permissions.
+            "GET /repos/replicas/widgets"
         ],
-        "the probe only"
+        "the probes only"
     );
     let github: Vec<_> = world
         .github

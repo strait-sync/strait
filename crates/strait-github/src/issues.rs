@@ -75,9 +75,7 @@ pub(crate) async fn list(
     arguments: List,
 ) -> Result<Listed, Outcome> {
     if arguments.kind != ObjectKind::Issue {
-        return Err(Outcome::Refused {
-            lacking: format!("a listing of {}", arguments.kind),
-        });
+        return Err(Outcome::refused(format!("a listing of {}", arguments.kind)));
     }
     let cursor = IssueCursor::decode(arguments.cursor.as_ref())?;
     let mut url = issues_url(endpoints, &arguments.path);
@@ -201,9 +199,7 @@ pub(crate) async fn cursor_now(
     arguments: CursorNow,
 ) -> Result<Cursor, Outcome> {
     if arguments.kind != ObjectKind::Issue {
-        return Err(Outcome::Refused {
-            lacking: format!("a cursor of {}", arguments.kind),
-        });
+        return Err(Outcome::refused(format!("a cursor of {}", arguments.kind)));
     }
     let url = url_with_segments(&endpoints.api, ["rate_limit"]);
     let answer = rest::get(client, url.as_str()).await?;
@@ -227,9 +223,10 @@ pub(crate) async fn read(
         arguments.number,
         arguments.origin.kind,
     ) else {
-        return Err(Outcome::Refused {
-            lacking: format!("a read of {} by its key", arguments.origin.kind),
-        });
+        return Err(Outcome::refused(format!(
+            "a read of {} by its key",
+            arguments.origin.kind
+        )));
     };
     let url = url_with_segments(
         &issues_url(endpoints, &arguments.path),

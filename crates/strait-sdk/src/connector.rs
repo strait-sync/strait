@@ -10,7 +10,8 @@ use crate::model::Snapshot;
 use crate::protocol::{
     Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote,
     Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
-    Read, ReadCopy, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
+    ProbeContainer, ProbedContainer, Read, ReadCopy, ReplicaObject, RepositoryPath, Side,
+    WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -39,6 +40,16 @@ pub trait Connector: Send + Sync {
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
         let _ = namespace;
         Err(not_in_role("probe"))
+    }
+
+    /// Destination: what one existing replica allows the account, its capabilities at the
+    /// repository scope (ADR 0014, FJ-6, FJ-13): only what the forge exposes cheaply about
+    /// it. The engine runs it when the replica joins a sync and at each of the probe's
+    /// triggers (ENG-36). A connector whose capabilities never vary below the namespace
+    /// reports nothing.
+    async fn probe_container(&self, arguments: ProbeContainer) -> Result<ProbedContainer, Outcome> {
+        let _ = arguments;
+        Ok(ProbedContainer::default())
     }
 
     /// Source: what changed in a namespace since `cursor`, over the repositories it owns
@@ -140,7 +151,5 @@ pub trait Connector: Send + Sync {
 }
 
 fn not_in_role(operation: &str) -> Outcome {
-    Outcome::Refused {
-        lacking: format!("the role for {operation}"),
-    }
+    Outcome::refused(format!("the role for {operation}"))
 }

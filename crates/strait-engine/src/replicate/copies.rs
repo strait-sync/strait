@@ -10,6 +10,7 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{Action, CopyKey, Outcome, ReplicaObject, WriteItem};
 
+use super::capabilities::Why;
 use super::drift::Found;
 use super::{Destination, Run, outcome_error, write_one};
 use crate::render::RENDERING_VERSION;
@@ -77,6 +78,25 @@ impl Run<'_> {
         destination: &Destination,
         write: CopyWrite<'_, T>,
     ) -> Result<Wrote, Error> {
+        let kind = write.origin.kind;
+        let replica_key = write.replica.key.key.clone();
+        // A kind the destination refused waits, unwritten, until a probe or `strait retry`
+        // lifts that (ENG-37, ENG-38).
+        if self.lowered(destination, Some(&replica_key), kind.as_str())? {
+            return Ok(Wrote::Failed);
+        }
+        // A field whose capability is lower than full isn't held: it leaves the mask, so it
+        // is neither written nor cleared (ENG-37).
+        let mut mask = Vec::with_capacity(write.mask.len());
+        for field in write.mask {
+            if !self.lowered(destination, Some(&replica_key), &format!("{kind}.{field}"))? {
+                mask.push(field.clone());
+            }
+        }
+        let write = CopyWrite {
+            mask: &mask,
+            ..write
+        };
         let expected = FieldMask::new(write.mask).fingerprint(write.rendered);
         if let Some(copy) = write.copy
             && copy.written_fingerprint.as_deref() == Some(expected.as_str())
@@ -145,7 +165,6 @@ impl Run<'_> {
             object: (write.object)(write.rendered.clone()),
             mask: write.mask.to_vec(),
         };
-        let kind = write.origin.kind;
         // An archived replica is unarchived first, once a batch (ENG-25).
         if !self.ready(destination).await? {
             return Ok(Wrote::Failed);
@@ -153,6 +172,17 @@ impl Run<'_> {
         let written = write_one(&destination.connected, item).await;
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
+            // A refusal naming the token scopes it lacks: the account can't write the kind
+            // there, and the capability waits, not the copy (ENG-77, FJ-6).
+            Err(Outcome::Refused { token_scopes, .. }) if !token_scopes.is_empty() => {
+                let why = Why::Refused {
+                    token_scopes: &token_scopes,
+                };
+                if self.downgrade(destination, Some(&replica_key), kind.as_str(), why)? {
+                    self.report.failures += 1;
+                }
+                return Ok(Wrote::Failed);
+            }
             Err(outcome) => {
                 tracing::warn!(
                     object = %write.origin.key,
@@ -221,6 +251,13 @@ impl Run<'_> {
         degraded.extend(write.degraded);
         let copy = destination.copy_of(&written_copy.key);
         self.log_degraded(write.origin, destination, copy, &degraded)?;
+        // A field the read-back found dropped downgrades its capability for its scope: the
+        // copies of its kind there are queued again, to be rewritten with the field's
+        // rendering or without it (ENG-37, PROTO-A10).
+        for field in &written.dropped {
+            let capability = format!("{kind}.{field}");
+            self.downgrade(destination, Some(&replica_key), &capability, Why::Dropped)?;
+        }
         Ok(if unfinished {
             Wrote::Unfinished { created }
         } else {

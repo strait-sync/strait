@@ -24,6 +24,7 @@ use strait_sdk::protocol::{
     WriteItem, Written,
 };
 
+use super::capabilities::{SETTINGS, Why};
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::config::Protections;
 use crate::store::{Authority, NotProvisionedReason, RefStore, Replica, RepositoryStore};
@@ -175,6 +176,11 @@ impl Run<'_> {
                 self.store
                     .set_signposted(origin, &destination.id, &swept.repository.name)?;
             }
+            // A replica's protections come before any of its source's content: one still
+            // provisioning whose settings didn't land gets nothing more (GIT-28, FJ-15).
+            if !written && replica.authority == Authority::Provisioning {
+                return Ok(Drained::default());
+            }
         }
         let mut lfs = LfsWait::default();
         if refs_current {
@@ -325,6 +331,9 @@ impl Run<'_> {
             self.clock.now(),
         )?;
         self.forget_not_provisioned(destination, origin)?;
+        // Its creator holds every role on it: nothing to probe before the next container
+        // probes (FJ-6, ENG-36).
+        self.created_container(destination, &written.key)?;
         let fields = fields::created(repository.default_branch.as_ref());
         self.store
             .set_fields(&repository.origin, &destination.id, &fields)?;
@@ -389,6 +398,11 @@ impl Run<'_> {
         else {
             return Ok(true);
         };
+        // Without Admin on the replica, its settings are not held: they are written once a
+        // probe or `strait retry` lifts that (FJ-6, ENG-38).
+        if self.lowered(destination, Some(&replica.key.key), SETTINGS)? {
+            return Ok(false);
+        }
         let item = WriteItem {
             action: Action::Update,
             replica: Some(replica.key.clone()),
@@ -401,9 +415,21 @@ impl Run<'_> {
             return Ok(false);
         }
         let written = write_one(&destination.connected, item).await;
-        let written = self
-            .settle(&destination.connected, written)?
-            .map_err(|outcome| outcome_error(ConnectorOperation::Write, outcome))?;
+        let written = match self.settle(&destination.connected, written)? {
+            Ok(written) => written,
+            // A token lacking a scope downgrades the settings for the organization (ENG-37,
+            // FJ-6); another refusal, with Admin probed present, is the object's own (#28).
+            Err(Outcome::Refused { token_scopes, .. }) if !token_scopes.is_empty() => {
+                let why = Why::Refused {
+                    token_scopes: &token_scopes,
+                };
+                if self.downgrade(destination, Some(&replica.key.key), SETTINGS, why)? {
+                    self.report.failures += 1;
+                }
+                return Ok(false);
+            }
+            Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
+        };
         let copy = copy_of(destination, replica);
         self.log_degraded(
             &swept.repository.origin,

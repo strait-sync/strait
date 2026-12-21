@@ -79,6 +79,7 @@ impl Forge {
             .expect("checked above, under the lock");
         repository.name = new_name.to_string();
         state.redirects.remove(&new_key);
+        state.capabilities.moved(&old_key, &new_key);
         state.repositories.insert(new_key, repository);
         Ok(())
     }
@@ -186,6 +187,7 @@ impl Forge {
         let mut repository = state.repositories.remove(&old_key).expect("checked above");
         repository.owner = new_owner.to_string();
         state.redirects.remove(&new_key);
+        state.capabilities.moved(&old_key, &new_key);
         state.redirects.insert(old_key, repository.id);
         state.repositories.insert(new_key, repository);
     }
@@ -405,6 +407,12 @@ pub(super) async fn create(
     if namespace.kind == NamespaceKind::User && namespace.id != account.id {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // An organization takes a repository from an Owner or an account it lets create one.
+    if namespace.kind == NamespaceKind::Organization
+        && !forge.state().role(&namespace, &account.login).can_create
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if !api::valid_name(&create.name) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
@@ -421,6 +429,7 @@ pub(super) async fn create(
     };
     if full {
         let refusal = api::Refusal {
+            scopes: Vec::new(),
             reason: api::NAMESPACE_FULL.into(),
         };
         return (StatusCode::FORBIDDEN, Json(refusal)).into_response();

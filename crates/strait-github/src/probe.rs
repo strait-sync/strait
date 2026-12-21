@@ -71,8 +71,13 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
     Ok(Probe {
         account,
         namespace,
-        // A source writes nothing: no role is read.
+        // A source writes nothing: no role is read, and nothing of a destination's.
         namespace_owner: None,
+        can_create: None,
+        version: None,
+        keys_only: None,
+        drift_check: None,
+        lower: Vec::new(),
         visibilities: Vec::new(),
         repository_size_limit: None,
         push_size_limit: None,

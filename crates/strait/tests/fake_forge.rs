@@ -3,8 +3,9 @@
 
 //! The `strait` binary with the example connector: a fake-forge organization's repositories
 //! and refs replicated to another fake forge with no network (PROTO-34, ticket #10),
-//! `strait refs purge` on what it kept (ticket #11), and `strait replica keep|delete` on
-//! an orphaned replica (ticket #16).
+//! `strait refs purge` on what it kept (ticket #11), `strait replica keep|delete` on
+//! an orphaned replica (ticket #16), and `strait retry` on a token lacking a scope (ticket
+//! #27).
 
 // The offline GitHub and Forgejo there go unused here.
 #[allow(dead_code)]
@@ -242,6 +243,10 @@ async fn the_daemon_runs_until_a_sigterm_stops_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn refs_purge_lists_then_deletes_only_with_yes() {
     let deployment = Deployment::new().await;
+    // An Owner: otherwise the probe degrades deletion, a `capability` entry of its own.
+    deployment
+        .destination
+        .set_owner("replicas", "strait-bot", true);
     deployment.run_once().await;
 
     // Drift on the replica, corrected by the next run, which keeps the overwritten tip.
@@ -351,6 +356,53 @@ async fn replica_delete_lists_then_deletes_only_with_yes_and_keep_refuses_a_repl
         Some(3),
         "forgotten: {}",
         logs(&output)
+    );
+}
+
+/// A token lacking a scope fails the run once, naming the scope; `strait retry` lifts the
+/// downgrade, says what it lifted, and the next run writes what waited (ENG-38, FJ-6).
+#[tokio::test(flavor = "multi_thread")]
+async fn strait_retry_lifts_what_a_token_lacking_a_scope_downgraded() {
+    let deployment = Deployment::new().await;
+    deployment
+        .destination
+        .set_owner("replicas", "strait-bot", true);
+    deployment
+        .source
+        .open_issue("acme", "widgets", "ada", "Widgets break", None);
+    deployment
+        .destination
+        .set_missing_scope(Some("write:issue"));
+    let output = deployment.strait(&["run", "--once"]).await;
+    assert_eq!(output.status.code(), Some(1), "{}", logs(&output));
+    let logged = logs(&output);
+    assert!(
+        logged
+            .contains("the capability issue is downgraded: refused, the token lacking write:issue"),
+        "{logged}"
+    );
+
+    let output = deployment.strait(&["retry", "acme/widgets"]).await;
+    assert!(output.status.success(), "{}", logs(&output));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("Nothing to retry"), "{said}");
+
+    deployment.destination.set_missing_scope(None);
+    let output = deployment.strait(&["retry"]).await;
+    assert!(output.status.success(), "{}", logs(&output));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("Lifted 1 downgrade(s)"), "{said}");
+    assert!(said.contains("issue on beta:namespace:"), "{said}");
+    assert!(
+        said.contains("refused, the token lacking write:issue"),
+        "{said}"
+    );
+
+    let output = deployment.strait(&["run", "--once"]).await;
+    assert!(output.status.success(), "{}", logs(&output));
+    assert_eq!(
+        deployment.destination.issues("replicas", "widgets").len(),
+        1
     );
 }
 

@@ -66,7 +66,7 @@ An **access token of the dedicated Forgejo user** that is Owner of the destinati
    Everything else: *No access*.
 5. Generate the token and copy it: Forgejo shows it once. Forgejo tokens don't expire, so revoke it when the sync ends.
 
-Strait doesn't check a token's scopes up front. A missing one shows on the first request that needs it: the run fails with `refused: a permission lacking`. The log doesn't name the scope: check the token against the table above, and if one is missing, create a new token with the right permissions and delete the old one.
+Strait doesn't check a token's scopes up front. A missing one shows on the first request that needs it, and the log names it as Forgejo's scope list does: `refused: the token scope write:issue lacking`, or `refused: one of the token scopes write:organization, write:repository lacking` where any of them would do. When a write needs it, Strait stops writing that kind of object to the organization, logs `the capability issue is downgraded: refused, the token lacking write:issue`, and that run exits `1`; later runs leave those objects waiting without counting a failure again, and everything else keeps syncing. Create a new token with the permission the log names, put it in place of the old one, delete the old one, then run [`strait retry`](running.md#after-fixing-a-refusal): the next run writes what waited.
 
 In the configuration, its kind is `token`:
 

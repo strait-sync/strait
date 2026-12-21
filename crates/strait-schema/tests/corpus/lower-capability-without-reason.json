@@ -1,0 +1,10 @@
+{
+  "type": "LowerCapability",
+  "about": "a capability lower than full always says why",
+  "value": {
+    "capability": "replica_settings",
+    "level": "not_held"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

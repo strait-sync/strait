@@ -211,6 +211,23 @@ impl World {
         replica::delete(&self.config, &self.data, &registry(), &self.pacing, plan).await
     }
 
+    /// `strait retry [<address>] [--destination <destination>]`.
+    pub async fn retry(
+        &self,
+        address: Option<&str>,
+        destination: Option<&str>,
+    ) -> Result<Vec<strait_engine::retry::Lifted>, strait_engine::Error> {
+        strait_engine::retry::retry(
+            &self.config,
+            &self.data,
+            &registry(),
+            &self.pacing,
+            address,
+            destination,
+        )
+        .await
+    }
+
     /// The bare cache of acme's `widgets`.
     pub fn cache(&self) -> PathBuf {
         self.dir

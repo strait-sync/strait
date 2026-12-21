@@ -17,14 +17,21 @@
 //! definition: `GET /user` already says so, and the organization lookup is skipped. That
 //! lookup needs `read:organization`, which a personal namespace's whole-account token then
 //! doesn't (ADR 0017).
+//!
+//! It reads the account's role and the instance's version, and reports what they make lower
+//! than full: deletion without `is_owner`, and the rendering proofs off the proven line
+//! (SCOPE-10). The container probe reads one replica's `permissions` and `internal_tracker`
+//! (FJ-13). Token scopes aren't probed: a missing one shows on the first request that needs
+//! it, named in its refusal (FJ-6).
 
 use forgejo_api::structs::{
-    GeneralAttachmentSettings, GeneralRepoSettings, Organization, OrganizationPermissions, User,
+    GeneralAttachmentSettings, GeneralRepoSettings, Organization, OrganizationPermissions,
+    Repository, ServerVersion, User,
 };
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    Account, AttachmentLimits, KindFields, Namespace, NamespaceKind, Outcome, Probe,
-    ProbedNamespace,
+    Account, AttachmentLimits, CapabilityLevel, CapabilityReason, KindFields, LowerCapability,
+    Namespace, NamespaceKind, Outcome, Probe, ProbeContainer, ProbedContainer, ProbedNamespace,
 };
 use strait_sdk::transport::HttpService;
 
@@ -44,7 +51,7 @@ pub(crate) async fn probe(
     };
     let login = namespace.login.as_str();
     // Forgejo logins are unique without regard to case; the account's is the namespace's own.
-    let (found, owner) =
+    let (found, role) =
         if namespace.kind == NamespaceKind::User && account.login.eq_ignore_ascii_case(login) {
             let own = ProbedNamespace {
                 kind: NamespaceKind::User,
@@ -52,15 +59,46 @@ pub(crate) async fn probe(
                 id: account.id,
                 node_id: None,
             };
-            (Some(own), Some(true))
+            (Some(own), Some(Role::OWNER))
         } else {
             lookup(transport, endpoints, &account, login).await?
         };
     let (lfs, attachments) = limits(transport, endpoints).await;
+    let version = version(transport, endpoints).await;
+    let mut lower = Vec::new();
+    // Only an Owner of an organization deletes its repositories (FJ-6): a replica a person
+    // decides to delete is refused by the forge, and reported.
+    if found
+        .as_ref()
+        .is_some_and(|found| found.kind == NamespaceKind::Organization)
+        && role.is_some_and(|role| !role.owner)
+    {
+        lower.push(lowered(
+            DELETE,
+            CapabilityLevel::Degraded,
+            CapabilityReason::Role,
+        ));
+    }
+    // Off the proven line, Forgejo's own linking may differ from what the kit proved: titles
+    // take the fallback that works by construction (ADR 0007, ADR 0011).
+    if version.as_deref().is_some_and(|version| !proven(version)) {
+        lower.push(lowered(
+            NEUTRALISATION,
+            CapabilityLevel::Degraded,
+            CapabilityReason::UnprovenVersion,
+        ));
+    }
     Ok(Probe {
         account,
         namespace: found,
-        namespace_owner: owner,
+        namespace_owner: role.map(|role| role.owner),
+        can_create: role.map(|role| role.create),
+        version,
+        // Forgejo's REST lists full objects (FJ-11); a replica can be read whole, so a drift
+        // check is possible, and the engine never runs one (ENG-34).
+        keys_only: Some(false),
+        drift_check: Some(true),
+        lower,
         // A Forgejo repository is private or public (FJ-9).
         visibilities: vec![Visibility::Private, Visibility::Public],
         // No endpoint states a repository or a push size limit (FJ-10).
@@ -83,27 +121,78 @@ pub(crate) async fn probe(
     })
 }
 
-/// The namespace answering to `login`, with its kind, and whether `account` owns it; none
+/// The capability of deleting a replica, which takes an Owner (FJ-6).
+pub(crate) const DELETE: &str = "repository.delete";
+/// The capability of a replica's settings, which take Admin on it (FJ-6, FJ-19).
+pub(crate) const SETTINGS: &str = "replica_settings";
+/// The capability of archiving a replica, which takes Admin on it (FJ-18).
+pub(crate) const ARCHIVING: &str = "repository.archived";
+/// The capability of rendering copied text unlinked as the kit proved it (NEU-11).
+pub(crate) const NEUTRALISATION: &str = "neutralisation";
+
+/// The release line the conformance kit proved (FJ-7, KIT-C24): its major and minor version.
+const PROVEN_LINE: (u64, u64) = (17, 0);
+
+/// Whether a version Forgejo reports, such as `17.0.3+gitea-1.22.0`, is on the proven line.
+fn proven(version: &str) -> bool {
+    let mut parts = version
+        .trim_start_matches('v')
+        .split(['.', '+', '-'])
+        .map(|part| part.parse::<u64>().ok());
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Some(major)), Some(Some(minor))) if (major, minor) == PROVEN_LINE
+    )
+}
+
+fn lowered(capability: &str, level: CapabilityLevel, reason: CapabilityReason) -> LowerCapability {
+    LowerCapability {
+        capability: capability.to_string(),
+        level,
+        reason,
+    }
+}
+
+/// The account's role in a namespace: whether it owns it, and whether it may create
+/// repositories there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Role {
+    owner: bool,
+    create: bool,
+}
+
+impl Role {
+    const OWNER: Role = Role {
+        owner: true,
+        create: true,
+    };
+    const NONE: Role = Role {
+        owner: false,
+        create: false,
+    };
+}
+
+/// The namespace answering to `login`, with its kind, and the account's role there; none
 /// when no namespace answers.
 async fn lookup(
     transport: &HttpService,
     endpoints: &Endpoints,
     account: &Account,
     login: &str,
-) -> Result<(Option<ProbedNamespace>, Option<bool>), Outcome> {
+) -> Result<(Option<ProbedNamespace>, Option<Role>), Outcome> {
     let get = |route| call(transport, endpoints.request(&route, None));
     // An organization is a user to `/users/{username}`, so `/orgs/{org}` is asked first.
     match get(Route::Organization(login)).await {
         Ok(body) => {
             let organization: Organization = decode(body)?;
-            let owner = is_owner(transport, endpoints, &account.login, login).await?;
+            let role = role(transport, endpoints, &account.login, login).await?;
             let found = ProbedNamespace {
                 kind: NamespaceKind::Organization,
                 login: organization.name.ok_or_else(|| missing("name"))?,
                 id: id(organization.id, "id")?,
                 node_id: None,
             };
-            Ok((Some(found), Some(owner)))
+            Ok((Some(found), Some(role)))
         }
         Err(Outcome::NotFound) => match get(Route::User(login)).await {
             Ok(body) => {
@@ -114,8 +203,12 @@ async fn lookup(
                     id: id(user.id, "id")?,
                     node_id: None,
                 };
-                let owner = found.id == account.id;
-                Ok((Some(found), Some(owner)))
+                let role = if found.id == account.id {
+                    Role::OWNER
+                } else {
+                    Role::NONE
+                };
+                Ok((Some(found), Some(role)))
             }
             Err(Outcome::NotFound) => Ok((None, None)),
             Err(outcome) => Err(outcome),
@@ -124,23 +217,97 @@ async fn lookup(
     }
 }
 
-/// Whether `username` is an Owner of the organization `org`. One who isn't a member at all
-/// has its permissions refused or not found, and owns nothing there.
-async fn is_owner(
+/// The role of `username` in the organization `org`: `is_owner` and
+/// `can_create_repository`. One who isn't a member at all has its permissions refused or not
+/// found, and holds nothing there.
+async fn role(
     transport: &HttpService,
     endpoints: &Endpoints,
     username: &str,
     org: &str,
-) -> Result<bool, Outcome> {
+) -> Result<Role, Outcome> {
     let request = endpoints.request(&Route::OrganizationPermissions(username, org), None);
     match call(transport, request).await {
         Ok(body) => {
             let permissions: OrganizationPermissions = decode(body)?;
-            Ok(permissions.is_owner.unwrap_or(false))
+            let owner = permissions.is_owner.unwrap_or(false);
+            Ok(Role {
+                owner,
+                // An Owner creates repositories whatever the flag says.
+                create: owner || permissions.can_create_repository.unwrap_or(false),
+            })
         }
-        Err(Outcome::NotFound | Outcome::Refused { .. }) => Ok(false),
+        Err(Outcome::NotFound | Outcome::Refused { .. }) => Ok(Role::NONE),
         Err(outcome) => Err(outcome),
     }
+}
+
+/// The instance's version, from `GET /version`, which takes no token scope. An instance
+/// that doesn't answer leaves it unknown: the probe stands, and a version read later reruns
+/// it (ENG-36).
+async fn version(transport: &HttpService, endpoints: &Endpoints) -> Option<String> {
+    let body = call(transport, endpoints.request(&Route::Version, None))
+        .await
+        .ok()?;
+    decode::<ServerVersion>(body)
+        .ok()?
+        .version
+        .filter(|version| !version.is_empty())
+}
+
+/// The container probe of one existing replica (FJ-6, FJ-13): `push` and `admin` from its
+/// `permissions`, its issue tracker and the dependency switch of its `internal_tracker`.
+/// Without `admin`, the replica's settings and its archiving are not held there. The engine
+/// refuses the destination when `push` is missing.
+///
+/// It reads `GET /repos/{owner}/{repo}` at the path the engine knows. A repository there
+/// under another id isn't the replica, which moved: it is read by its id instead, and a
+/// replica gone is `not_found` (ENG-32).
+pub(crate) async fn container(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    arguments: ProbeContainer,
+) -> Result<ProbedContainer, Outcome> {
+    let replica = &arguments.replica;
+    let request = endpoints.request(&Route::Repository(&replica.path), None);
+    let at_path = match call(transport, request).await {
+        Ok(body) => Some(decode::<Repository>(body)?),
+        Err(Outcome::NotFound) => None,
+        Err(outcome) => return Err(outcome),
+    };
+    let repository = match at_path {
+        Some(repository) if repository.id.map(|id| id.to_string()) == Some(replica.key.clone()) => {
+            repository
+        }
+        _ => {
+            let request = endpoints.request(&Route::RepositoryById(&replica.key), None);
+            decode(call(transport, request).await?)?
+        }
+    };
+    let permissions = repository.permissions;
+    let push = permissions
+        .as_ref()
+        .and_then(|permissions| permissions.push);
+    let admin = permissions
+        .as_ref()
+        .and_then(|permissions| permissions.admin);
+    let lower = if admin == Some(false) {
+        [SETTINGS, ARCHIVING]
+            .into_iter()
+            .map(|capability| lowered(capability, CapabilityLevel::NotHeld, CapabilityReason::Role))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(ProbedContainer {
+        push,
+        admin,
+        issues: repository.has_issues,
+        issue_dependencies: repository
+            .internal_tracker
+            .and_then(|tracker| tracker.enable_issue_dependencies),
+        lower,
+    })
 }
 
 /// The instance's limits, from its settings (FJ-10): whether it runs an LFS server, and its

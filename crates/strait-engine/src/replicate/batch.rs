@@ -20,6 +20,7 @@ use strait_sdk::protocol::{
     Action, Outcome, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
 };
 
+use super::capabilities::ARCHIVING;
 use super::{Destination, Run, write_one};
 use crate::Error;
 use crate::store::{DestinationId, Replica, RepositoryStore};
@@ -59,6 +60,10 @@ impl Run<'_> {
             return Ok(true);
         };
         if !replica.archived || swept.repository.archived || !replica.authority.writes() {
+            return Ok(true);
+        }
+        // Without Admin on it, its archiving isn't held: it stays as it is (FJ-6).
+        if self.lowered(destination, Some(&replica.key.key), ARCHIVING)? {
             return Ok(true);
         }
         match self.set_archived(destination, &replica, false).await? {
@@ -109,6 +114,10 @@ impl Run<'_> {
         };
         if !replica.archived {
             return Ok(true);
+        }
+        // An archived replica takes no write, and without Admin it isn't unarchived (FJ-6).
+        if self.lowered(destination, Some(&replica.key.key), ARCHIVING)? {
+            return Ok(false);
         }
         self.store.set_rearchive(&origin, &destination.id, true)?;
         let unarchived = self.set_archived(destination, &replica, false).await?;
@@ -165,7 +174,7 @@ impl Run<'_> {
         let first =
             finished && !batch.owed && replica.authority == crate::store::Authority::Replicating;
         let archive = swept.repository.archived && !replica.archived && (batch.unarchived || first);
-        if !archive {
+        if !archive || self.lowered(destination, Some(&replica.key.key), ARCHIVING)? {
             return Ok(());
         }
         self.archive(destination, origin, &replica, !batch.unarchived)
