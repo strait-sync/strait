@@ -229,7 +229,8 @@ impl<'de> de::Deserializer<'de> for Walk<'_> {
         deserialize_f64 => visit_f64(0.1),
         deserialize_char => visit_char('x'),
         deserialize_str => visit_str("https://example.com/"),
-        deserialize_string => visit_str("1s"),
+        // A duration and a size alike.
+        deserialize_string => visit_str("0"),
         deserialize_bytes => visit_bytes(&[]),
         deserialize_byte_buf => visit_bytes(&[]),
         deserialize_unit => visit_unit(),

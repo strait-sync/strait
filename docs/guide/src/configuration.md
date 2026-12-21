@@ -117,6 +117,7 @@ Strait checks each namespace's kind: a `user` that is an organization, or the re
 | `syncs.<name>.source.credential` | required | The credential that reads the source. |
 | `syncs.<name>.source.org` | none | The source organization's login. |
 | `syncs.<name>.source.user` | none | The source user's login. |
+| `syncs.<name>.lfs_allowance` | `"5GiB"` | How many bytes of Git LFS objects Strait may download from the source namespace in a calendar month (UTC), counted from the sizes the LFS pointer files state, before downloading. GitHub bills LFS downloads to the namespace that owns the repository, whoever downloads them, and its developers' clones draw on the same quota: past it, GitHub Free turns LFS off for the namespace until the next month. Once the allowance is spent, the branches and tags that need LFS objects Strait hasn't copied yet wait for the next month, and everything else keeps syncing ([Replicas](replicas.md#git-lfs)). A number and a binary unit, `B`, `KiB`, `MiB`, `GiB` or `TiB`; `"0"` downloads none. |
 
 ### Destinations
 
@@ -144,6 +145,7 @@ Strait checks each namespace's kind: a `user` that is an organization, or the re
 | `syncs.<name>.destinations.<name>.paths.<repository>` | none | The name a repository's replica takes, in place of the one Strait would choose. The repository is named by its full name on the source, case ignored, such as `"acme/widgets"`, or by `"id:"` and its id there. An override always wins: a replica already elsewhere is renamed to it ([Replicas](replicas.md#paths)). |
 | `syncs.<name>.destinations.<name>.keep_overwritten_tips` | `"90d"` | How long a commit that Strait overwrote on a replica, when it put a branch or tag back to the source's, stays reachable there, under `refs/strait/overwritten/`. A duration, `true` for 90 days, or `0` or `false` for none. |
 | `syncs.<name>.destinations.<name>.keep_rewritten_tips` | none | The same for a commit the source itself dropped, by a force push or a deleted branch, under `refs/strait/rewritten/`. |
+| `syncs.<name>.destinations.<name>.lfs` | `true` | Copy each repository's Git LFS objects to its replica, before the branches and tags that need them. Off, Strait copies none, turns LFS off on the replica where the destination has a switch for it, and pushes the pointer files as plain files, logged as a degradation. A replica keeps the value it was created with. A destination whose instance runs no LFS server, such as a Forgejo with `LFS_START_SERVER` off, gets no replica of a repository with LFS objects unless this is off ([Replicas](replicas.md#git-lfs)). |
 | `syncs.<name>.destinations.<name>.archive_orphaned` | `false` | Archive a replica when its source repository is deleted or transferred out of the source namespace. Off, the replica is left as it was ([Replicas](replicas.md#when-the-source-repository-goes)). |
 | `syncs.<name>.destinations.<name>.protections.signposting` | `true` | Set the replica's website field to the source repository's URL. |
 | `syncs.<name>.destinations.<name>.protections.features_off` | `true` | Turn the replica's Actions, packages, wiki and pull requests off. |
