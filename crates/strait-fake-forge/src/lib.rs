@@ -347,17 +347,31 @@ impl Connector for FakeForge {
     }
 
     /// The token's account's permissions on one replica: without `admin`, its settings and
-    /// archiving are not held there.
+    /// archiving are not held there. A repository at the replica's path under another id
+    /// isn't the replica, which moved: it is found by its id, and probed where it is now.
     async fn probe_container(&self, arguments: ProbeContainer) -> Result<ProbedContainer, Outcome> {
-        let repository = &arguments.repository;
-        let permissions: api::Permissions = self
-            .get(self.api([
-                "repositories",
-                &repository.owner,
-                &repository.name,
-                "permissions",
-            ]))
-            .await?;
+        let replica = &arguments.replica;
+        let permissions_at = |path: &RepositoryPath| {
+            self.api(["repositories", &path.owner, &path.name, "permissions"])
+        };
+        let at_path = match self.get::<api::Access>(permissions_at(&replica.path)).await {
+            Ok(access) => Some(access),
+            Err(Outcome::NotFound) => None,
+            Err(outcome) => return Err(outcome),
+        };
+        let access = match at_path {
+            Some(access) if access.id.to_string() == replica.key => access,
+            _ => {
+                let moved: api::Repository =
+                    self.get(self.api(["repository-ids", &replica.key])).await?;
+                let path = RepositoryPath {
+                    owner: moved.owner,
+                    name: moved.name,
+                };
+                self.get(permissions_at(&path)).await?
+            }
+        };
+        let permissions = access.permissions;
         let lower = if permissions.admin {
             Vec::new()
         } else {
@@ -373,7 +387,7 @@ impl Connector for FakeForge {
         Ok(ProbedContainer {
             push: Some(permissions.push),
             admin: Some(permissions.admin),
-            issues: Some(true),
+            issues: Some(access.issues),
             issue_dependencies: Some(permissions.issue_dependencies),
             lower,
         })

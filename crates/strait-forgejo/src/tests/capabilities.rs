@@ -172,9 +172,12 @@ fn replica_json(push: bool, admin: bool, dependencies: bool) -> serde_json::Valu
 fn container(namespace_kind: NamespaceKind) -> ProbeContainer {
     ProbeContainer {
         namespace: namespace(namespace_kind, "replicas"),
-        repository: RepositoryPath {
-            owner: "replicas".into(),
-            name: "widgets".into(),
+        replica: ReplicaKey {
+            key: "17".into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "widgets".into(),
+            },
         },
     }
 }
@@ -237,12 +240,38 @@ async fn the_container_probe_reads_the_permissions_and_the_tracker() {
         .unwrap();
     assert_eq!(probed.push, Some(false));
 
-    let replay = Replay::new([not_found()]);
+    // Not at its path, nor by its id: gone.
+    let replay = Replay::new([not_found(), not_found()]);
     let outcome = forgejo(&replay)
         .probe_container(container(NamespaceKind::Organization))
         .await
         .unwrap_err();
     assert_eq!(outcome, Outcome::NotFound);
+}
+
+/// ENG-32: a repository that took the replica's old path isn't the replica: the probe reads
+/// the replica by its id, and reports its permissions, never the other's.
+#[tokio::test]
+async fn the_container_probe_reads_a_moved_replica_by_its_id() {
+    let mut other = replica_json(false, false, true);
+    other["id"] = serde_json::json!(99);
+    let mut moved = replica_json(true, true, true);
+    moved["name"] = serde_json::json!("gadgets");
+    let replay = Replay::new([
+        respond(StatusCode::OK, other),
+        respond(StatusCode::OK, moved),
+    ]);
+    let probed = forgejo(&replay)
+        .probe_container(container(NamespaceKind::Organization))
+        .await
+        .unwrap();
+    assert_eq!((probed.push, probed.admin), (Some(true), Some(true)));
+    assert!(probed.lower.is_empty());
+    assert_eq!(
+        replay.request(1).uri(),
+        "https://forgejo.example/api/v1/repositories/17"
+    );
+    assert!(route_of("GET", "/repositories/17").is_some());
 }
 
 /// FJ-A2 (part): a `403` whose message names a missing token scope names it in the outcome,

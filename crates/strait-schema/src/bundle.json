@@ -1766,18 +1766,18 @@
     },
     "ProbeContainer": {
       "additionalProperties": false,
-      "description": "The arguments of `probe_container`: one existing replica of a destination namespace, whose capabilities at the repository scope it reads (ADR 0014, ENG-36).",
+      "description": "The arguments of `probe_container`: one existing replica of a destination namespace, whose capabilities at the repository scope it reads (ADR 0014, ENG-36). The replica is the one its key names: a repository answering at its path under another key is not it, and the connector reads the replica by its key instead (ENG-32).",
       "properties": {
         "namespace": {
           "$ref": "#/$defs/Namespace"
         },
-        "repository": {
-          "$ref": "#/$defs/RepositoryPath"
+        "replica": {
+          "$ref": "#/$defs/ReplicaKey"
         }
       },
       "required": [
         "namespace",
-        "repository"
+        "replica"
       ],
       "type": "object"
     },

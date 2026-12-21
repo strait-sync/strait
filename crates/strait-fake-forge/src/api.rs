@@ -23,7 +23,7 @@
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, an organization whose [`Role`] doesn't let the account create, or the namespace full with a [`Refusal`] naming [`NAMESPACE_FULL`], `422` a name it refuses or an object format it can't create |
 //! | `GET /api/repository-ids/{id}` | the [`Repository`] with that id, wherever its path is now, or `404` |
 //! | `GET /api/repositories/{owner}/{name}` | the [`Repository`], or `404` |
-//! | `GET /api/repositories/{owner}/{name}/permissions` | the token's account's [`Permissions`] there, or `404` |
+//! | `GET /api/repositories/{owner}/{name}/permissions` | [`Access`]: the repository's id, whether its tracker is on, and the token's account's [`Permissions`] there; or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] and a topic [`valid_topic`] refuses are dropped; `409` a name another repository holds, `422` a name it refuses, a default branch the repository doesn't hold, or any change but its unarchiving to an archived repository |
 //! | `GET /api/repositories/{owner}/{name}/issues?since=…&page=…` | an [`IssuePage`]: the issues updated at or after `since`, oldest update first, a page at a time |
 //! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |
@@ -110,6 +110,16 @@ pub struct Permissions {
     pub admin: bool,
     #[serde(default)]
     pub issue_dependencies: bool,
+}
+
+/// What the forge answers about the token's account on one repository: the repository's
+/// id, whether its issue tracker is on, and the account's permissions there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    pub id: u64,
+    pub issues: bool,
+    #[serde(flatten)]
+    pub permissions: Permissions,
 }
 
 impl Default for Permissions {

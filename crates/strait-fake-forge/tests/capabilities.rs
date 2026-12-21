@@ -68,10 +68,10 @@ fn path() -> RepositoryPath {
     }
 }
 
-fn container() -> ProbeContainer {
+fn container(world: &World) -> ProbeContainer {
     ProbeContainer {
         namespace: replicas(),
-        repository: path(),
+        replica: world.replica(),
     }
 }
 
@@ -120,14 +120,14 @@ async fn the_probe_reports_the_role_the_version_and_deletion_without_an_owner() 
 async fn the_container_probe_reads_the_replicas_permissions_and_the_forge_enforces_them() {
     let world = World::new();
     let connector = world.connector();
-    let probed = connector.probe_container(container()).await.unwrap();
+    let probed = connector.probe_container(container(&world)).await.unwrap();
     assert_eq!((probed.push, probed.admin), (Some(true), Some(true)));
     assert!(probed.lower.is_empty());
 
     world
         .forge
         .set_permissions("replicas", "widgets", true, false);
-    let probed = connector.probe_container(container()).await.unwrap();
+    let probed = connector.probe_container(container(&world)).await.unwrap();
     assert_eq!(
         probed.lower,
         [
@@ -157,20 +157,73 @@ async fn the_container_probe_reads_the_replicas_permissions_and_the_forge_enforc
     world
         .forge
         .set_permissions("replicas", "widgets", false, false);
-    let probed = connector.probe_container(container()).await.unwrap();
+    let probed = connector.probe_container(container(&world)).await.unwrap();
     assert_eq!(probed.push, Some(false));
 
     let gone = ProbeContainer {
-        repository: RepositoryPath {
-            owner: "replicas".into(),
-            name: "gone".into(),
+        namespace: replicas(),
+        replica: ReplicaKey {
+            key: "999".into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "gone".into(),
+            },
         },
-        ..container()
     };
     assert_eq!(
         connector.probe_container(gone).await,
         Err(Outcome::NotFound)
     );
+}
+
+/// ENG-32: the probe reads the replica its key names: one renamed away is found by its id,
+/// with what the test set on it, and the repository that took its old path isn't probed in
+/// its place.
+#[tokio::test]
+async fn the_container_probe_follows_a_moved_replica_and_what_was_set_on_it() {
+    let world = World::new();
+    let replica = world.replica();
+    world
+        .forge
+        .set_permissions("replicas", "widgets", true, false);
+    world.forge.rename("replicas", "widgets", "gadgets");
+    world.forge.repository("replicas", "widgets");
+    world
+        .forge
+        .set_permissions("replicas", "widgets", false, false);
+    let probed = world
+        .connector()
+        .probe_container(ProbeContainer {
+            namespace: replicas(),
+            replica,
+        })
+        .await
+        .unwrap();
+    assert_eq!((probed.push, probed.admin), (Some(true), Some(false)));
+}
+
+/// The container probe reports whether the replica's tracker is on, as its settings left it.
+#[tokio::test]
+async fn the_container_probe_reports_the_trackers_state() {
+    let world = World::new();
+    let connector = world.connector();
+    let probed = connector.probe_container(container(&world)).await.unwrap();
+    assert_eq!(probed.issues, Some(true));
+    let settings = WriteItem {
+        action: Action::Update,
+        replica: Some(world.replica()),
+        copy: None,
+        parent: None,
+        object: ReplicaObject::ReplicaSettings(ReplicaSettings {
+            features_off: true,
+            signpost: None,
+            lfs_off: None,
+        }),
+        mask: Vec::new(),
+    };
+    connector.write(vec![settings]).await.remove(0).unwrap();
+    let probed = connector.probe_container(container(&world)).await.unwrap();
+    assert_eq!(probed.issues, Some(false));
 }
 
 /// An organization takes a repository from an Owner, or from an account it lets create one,

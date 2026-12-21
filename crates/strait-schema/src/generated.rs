@@ -1515,12 +1515,12 @@ pub mod types {
         )]
         pub visibilities: ::std::vec::Vec<Visibility>,
     }
-    ///The arguments of `probe_container`: one existing replica of a destination namespace, whose capabilities at the repository scope it reads (ADR 0014, ENG-36).
+    ///The arguments of `probe_container`: one existing replica of a destination namespace, whose capabilities at the repository scope it reads (ADR 0014, ENG-36). The replica is the one its key names: a repository answering at its path under another key is not it, and the connector reads the replica by its key instead (ENG-32).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ProbeContainer {
         pub namespace: Namespace,
-        pub repository: RepositoryPath,
+        pub replica: ReplicaKey,
     }
     ///What `probe_container` found for one replica (FJ-6, FJ-13): only what the forge exposes cheaply about it.
     #[derive(

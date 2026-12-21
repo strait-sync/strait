@@ -567,6 +567,12 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
                 None => status(StatusCode::NOT_FOUND),
             }
         }
+        (&Method::GET, ["api", "v1", "repos", owner, name]) => {
+            match mock.created_id(&format!("{owner}/{name}")) {
+                Some(id) => json(StatusCode::OK, forgejo_repository(id, owner, name)),
+                None => status(StatusCode::NOT_FOUND),
+            }
+        }
         (&Method::PATCH, ["api", "v1", "repos", owner, name]) => {
             let Some(id) = mock.created_id(&format!("{owner}/{name}")) else {
                 return status(StatusCode::NOT_FOUND);

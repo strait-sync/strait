@@ -360,7 +360,7 @@ impl Run<'_> {
                 .connector
                 .probe_container(ProbeContainer {
                     namespace: destination.namespace.clone(),
-                    repository: replica.path.clone(),
+                    replica: replica.clone(),
                 })
                 .await;
             let probed = match self.settle(connected, probed)? {

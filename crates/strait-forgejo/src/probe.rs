@@ -259,13 +259,31 @@ async fn version(transport: &HttpService, endpoints: &Endpoints) -> Option<Strin
 /// `permissions`, its issue tracker and the dependency switch of its `internal_tracker`.
 /// Without `admin`, the replica's settings and its archiving are not held there. The engine
 /// refuses the destination when `push` is missing.
+///
+/// It reads `GET /repos/{owner}/{repo}` at the path the engine knows. A repository there
+/// under another id isn't the replica, which moved: it is read by its id instead, and a
+/// replica gone is `not_found` (ENG-32).
 pub(crate) async fn container(
     transport: &HttpService,
     endpoints: &Endpoints,
     arguments: ProbeContainer,
 ) -> Result<ProbedContainer, Outcome> {
-    let request = endpoints.request(&Route::Repository(&arguments.repository), None);
-    let repository: Repository = decode(call(transport, request).await?)?;
+    let replica = &arguments.replica;
+    let request = endpoints.request(&Route::Repository(&replica.path), None);
+    let at_path = match call(transport, request).await {
+        Ok(body) => Some(decode::<Repository>(body)?),
+        Err(Outcome::NotFound) => None,
+        Err(outcome) => return Err(outcome),
+    };
+    let repository = match at_path {
+        Some(repository) if repository.id.map(|id| id.to_string()) == Some(replica.key.clone()) => {
+            repository
+        }
+        _ => {
+            let request = endpoints.request(&Route::RepositoryById(&replica.key), None);
+            decode(call(transport, request).await?)?
+        }
+    };
     let permissions = repository.permissions;
     let push = permissions
         .as_ref()

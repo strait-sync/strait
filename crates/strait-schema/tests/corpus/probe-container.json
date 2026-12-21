@@ -6,9 +6,12 @@
       "kind": "organization",
       "login": "replicas"
     },
-    "repository": {
-      "owner": "replicas",
-      "name": "widgets"
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
     }
   },
   "validator": "accept",

@@ -186,8 +186,13 @@ pub(super) async fn permissions(
     }
     let state = forge.state();
     let key = (owner, name);
-    if !state.repositories.contains_key(&key) {
+    let Some(repository) = state.repositories.get(&key) else {
         return StatusCode::NOT_FOUND.into_response();
-    }
-    Json(state.capabilities.permission(&key)).into_response()
+    };
+    Json(api::Access {
+        id: repository.id,
+        issues: !repository.features_off,
+        permissions: state.capabilities.permission(&key),
+    })
+    .into_response()
 }
