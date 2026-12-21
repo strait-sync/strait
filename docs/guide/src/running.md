@@ -137,6 +137,8 @@ journalctl --unit strait --follow
 
 ### On a timer instead
 
+Each `--once` run is a start, so each one also [checks Strait's permissions](replicas.md#who-may-do-what) on every replica, one request per replica, where the daemon does so daily: for many replicas, prefer the daemon.
+
 To run `--once` on a timer, give the service `Type=oneshot`, which has no start timeout, so a long first run isn't cut short, run `strait run --once`, and drop `Restart=`, `RestartSec=` and the `[Install]` section. Then add `/etc/systemd/system/strait.timer`, which starts it 15 minutes after its last run ended:
 
 ```ini
