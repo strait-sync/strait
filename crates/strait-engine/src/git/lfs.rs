@@ -1,17 +1,26 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The LFS objects a repository's refs reach, read from their pointer files with Git alone,
-//! as Git LFS scans for them: every blob under 1 KiB reachable from the refs, read, and
-//! kept when it is a pointer. What a replica holds besides its Git objects (GIT-26).
+//! Git LFS. The LFS objects a repository's refs reach are read from their pointer files
+//! with Git alone, as Git LFS scans for them: every blob under 1 KiB reachable from the
+//! refs, read, and kept when it is a pointer. That is what a replica holds besides its Git
+//! objects (GIT-26), and what the LFS allowance counts before anything is downloaded
+//! (GIT-22).
+//!
+//! The objects themselves move through `git-lfs` (GIT-1): downloaded from the source into
+//! the cache, which keeps them under `lfs/objects/` as `git-lfs` lays them out, and
+//! uploaded from it to a destination (GIT-21). Each command names its LFS endpoint in its
+//! configuration, which a repository's `.lfsconfig` can't override, so that its objects
+//! move only between the remote's own origin and the cache.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use url::Url;
 
-use super::{Git, complaint};
+use super::{Git, GitAuth, complaint, revisions};
 use crate::{Error, GitError};
 
 /// Git LFS reads no blob of this size or more as a pointer.
@@ -20,15 +29,91 @@ const POINTER_LIMIT: u64 = 1024;
 const WHAT: &str = "list a repository's LFS objects";
 
 impl Git {
-    /// The LFS objects reachable from `tips` in a local repository, by their oid, each with
-    /// the size its pointer states: an object once, however many pointers name it. A tip
-    /// or an object the repository doesn't hold counts nothing.
+    /// Refuses a Git without `git-lfs` (GIT-1).
+    pub(crate) async fn check_lfs(&self) -> Result<(), Error> {
+        let mut command = self.command(None);
+        command.args(["lfs", "version"]);
+        self.run(command, "run git-lfs").await.map(drop)
+    }
+
+    /// Downloads into the cache, from `remote`, the LFS objects reachable from `tips` that
+    /// it doesn't hold (GIT-21). An object the remote can't serve is left out, and the
+    /// others still come: what `git-lfs` said of the ones it couldn't download, if any.
+    pub(crate) async fn lfs_fetch(
+        &self,
+        cache: &Path,
+        remote: &Url,
+        auth: Option<&GitAuth>,
+        tips: &[&str],
+    ) -> Result<Option<String>, Error> {
+        let mut command = self.configured(auth, lfs_config(remote));
+        command
+            .arg("-C")
+            .arg(cache)
+            .args(["lfs", "fetch", "--all"])
+            .arg(remote.as_str())
+            .arg("--stdin");
+        let input: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
+        self.run_lfs(command, input, "download LFS objects").await
+    }
+
+    /// Uploads the LFS objects `oids` from the cache to `remote`, which takes only those it
+    /// lacks (GIT-21). What `git-lfs` said if any didn't land.
+    pub(crate) async fn lfs_push(
+        &self,
+        cache: &Path,
+        remote: &Url,
+        auth: Option<&GitAuth>,
+        oids: &[&str],
+    ) -> Result<Option<String>, Error> {
+        let mut command = self.configured(auth, lfs_config(remote));
+        command
+            .arg("-C")
+            .arg(cache)
+            .args(["lfs", "push", "--object-id"])
+            .arg(remote.as_str())
+            .arg("--stdin");
+        let input: String = oids.iter().map(|oid| format!("{oid}\n")).collect();
+        self.run_lfs(command, input, "upload LFS objects").await
+    }
+
+    /// Runs a `git-lfs` command with `input` on its standard input: its complaint when it
+    /// fails, or an error when it can't run at all.
+    async fn run_lfs(
+        &self,
+        mut command: tokio::process::Command,
+        input: String,
+        what: &'static str,
+    ) -> Result<Option<String>, Error> {
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(Error::io(format!("running git to {what}")))?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let writer = tokio::spawn(async move {
+            let _ = stdin.write_all(input.as_bytes()).await;
+        });
+        let output = child
+            .wait_with_output()
+            .await
+            .map_err(Error::io(format!("running git to {what}")))?;
+        let _ = writer.await;
+        Ok((!output.status.success()).then(|| complaint(&output.stderr)))
+    }
+
+    /// The LFS objects reachable from `tips` and not from `excluded` in a local repository,
+    /// by their oid, each with the size its pointer states: an object once, however many
+    /// pointers name it. A tip or an object the repository doesn't hold counts nothing.
     pub(crate) async fn lfs_objects(
         &self,
         repository: &Path,
         tips: &[&str],
+        excluded: &[&str],
     ) -> Result<BTreeMap<String, u64>, Error> {
-        let candidates = self.small_blobs(repository, tips).await?;
+        let candidates = self.small_blobs(repository, tips, excluded).await?;
         if candidates.is_empty() {
             return Ok(BTreeMap::new());
         }
@@ -90,9 +175,15 @@ impl Git {
         Ok(objects)
     }
 
-    /// The blobs under [`POINTER_LIMIT`] reachable from `tips`: `rev-list` filtered to them,
-    /// piped into `cat-file --batch-check` for each object's type and size.
-    async fn small_blobs(&self, repository: &Path, tips: &[&str]) -> Result<Vec<String>, Error> {
+    /// The blobs under [`POINTER_LIMIT`] reachable from `tips` and not from `excluded`:
+    /// `rev-list` filtered to them, piped into `cat-file --batch-check` for each object's
+    /// type and size.
+    async fn small_blobs(
+        &self,
+        repository: &Path,
+        tips: &[&str],
+        excluded: &[&str],
+    ) -> Result<Vec<String>, Error> {
         let mut list = self.command(None);
         list.arg("-C")
             .arg(repository)
@@ -112,7 +203,7 @@ impl Git {
             .spawn()
             .map_err(Error::io("running git to list objects"))?;
         let mut stdin = lister.stdin.take().expect("stdin is piped");
-        let input: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
+        let input = revisions(tips, excluded);
         let writer = tokio::spawn(async move {
             let _ = stdin.write_all(input.as_bytes()).await;
         });
@@ -174,6 +265,43 @@ impl Git {
         }
         Ok(blobs)
     }
+}
+
+/// Whether the cache holds the LFS object `oid`, whole: `git-lfs` moves an object into
+/// place only once it is downloaded and checked.
+pub(crate) fn lfs_held(cache: &Path, oid: &str) -> bool {
+    object_path(cache, oid).is_some_and(|path| path.is_file())
+}
+
+/// Where a local repository keeps the LFS object `oid`, as `git-lfs` lays it out; none for
+/// what isn't an oid.
+fn object_path(repository: &Path, oid: &str) -> Option<PathBuf> {
+    let valid = oid.len() == 64 && oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    valid.then(|| {
+        repository
+            .join("lfs/objects")
+            .join(&oid[..2])
+            .join(&oid[2..4])
+            .join(oid)
+    })
+}
+
+/// The configuration a `git-lfs` command for `remote` runs with: the remote's own LFS
+/// endpoint, `<remote>.git/info/lfs` as every forge serves it, for downloads and uploads,
+/// so that a repository's `.lfsconfig` can't send its objects elsewhere; and no lock
+/// verification, since Strait holds no lock.
+fn lfs_config(remote: &Url) -> Vec<(String, String)> {
+    let url = remote.as_str().trim_end_matches('/');
+    let endpoint = if url.ends_with(".git") {
+        format!("{url}/info/lfs")
+    } else {
+        format!("{url}.git/info/lfs")
+    };
+    vec![
+        ("lfs.url".into(), endpoint.clone()),
+        ("lfs.pushurl".into(), endpoint),
+        ("lfs.locksverify".into(), "false".into()),
+    ]
 }
 
 /// The oid and size a Git LFS pointer file names, if `content` is one: its first line names
@@ -287,10 +415,14 @@ mod tests {
         let work = root.join("work");
         let main = sh(&work, "git rev-parse main");
         let other = sh(&work, "git rev-parse other");
-        let objects = git.lfs_objects(&work, &[main.trim()]).await.unwrap();
+        let objects = git.lfs_objects(&work, &[main.trim()], &[]).await.unwrap();
         assert_eq!(objects, BTreeMap::from([(OID_A.to_string(), 5_000_000)]));
         let both = git
-            .lfs_objects(&work, &[main.trim(), other.trim(), "0".repeat(40).as_str()])
+            .lfs_objects(
+                &work,
+                &[main.trim(), other.trim(), "0".repeat(40).as_str()],
+                &[],
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -300,6 +432,132 @@ mod tests {
         // A repository with no pointer reaches none.
         let empty = root.join("empty.git");
         git.init_bare(&empty, ObjectFormat::Sha1).await.unwrap();
-        assert!(git.lfs_objects(&empty, &[]).await.unwrap().is_empty());
+        assert!(git.lfs_objects(&empty, &[], &[]).await.unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use strait_fake_forge::Forge;
+
+    use super::*;
+
+    const TOKEN: &str = "fake-SENTINEL-token";
+
+    #[test]
+    fn the_lfs_endpoint_is_the_remotes_own() {
+        let endpoint = |remote: &str| lfs_config(&Url::parse(remote).unwrap())[0].1.clone();
+        assert_eq!(
+            endpoint("https://github.com/acme/widgets.git"),
+            "https://github.com/acme/widgets.git/info/lfs"
+        );
+        assert_eq!(
+            endpoint("https://forgejo.example/acme/widgets"),
+            "https://forgejo.example/acme/widgets.git/info/lfs"
+        );
+    }
+
+    fn sh(dir: &Path, script: &str) -> String {
+        let output = std::process::Command::new("sh")
+            .arg("-ec")
+            .arg(script)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{script}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    async fn forge(root: &Path) -> Forge {
+        let forge = Forge::serve(root, || jiff::Timestamp::UNIX_EPOCH).await;
+        forge.organization("acme");
+        forge.user("strait", TOKEN);
+        forge.repository("acme", "widgets");
+        forge
+    }
+
+    fn remote(forge: &Forge) -> Url {
+        forge.url().join("git/acme/widgets.git").unwrap()
+    }
+
+    /// GIT-21: the objects a tip reaches come down into the cache, an object the source
+    /// lacks is left out with git-lfs's complaint, and the cache's objects go up to a
+    /// destination, which then holds them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lfs_objects_come_down_into_the_cache_and_go_up_to_a_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = forge(&root.join("source")).await;
+        let destination = forge(&root.join("destination")).await;
+        let pointer = source.lfs_object("acme", "widgets", b"weights\n");
+        let held = source.lfs_objects("acme", "widgets").pop_first().unwrap();
+        let missing = "c".repeat(64);
+        std::fs::write(root.join("a.pointer"), &pointer).unwrap();
+        std::fs::write(
+            root.join("b.pointer"),
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{missing}\nsize 3\n"),
+        )
+        .unwrap();
+        sh(
+            root,
+            "git init -q -b main work
+             cp a.pointer work/model.bin && git -C work add . && git -C work commit -qm one
+             git -C work tag one
+             cp b.pointer work/gone.bin && git -C work add . && git -C work commit -qm two
+             git init -q --bare cache.git && git -C cache.git fetch -q ../work main:main one:one",
+        );
+        let cache = root.join("cache.git");
+        let one = sh(root, "git -C cache.git rev-parse one")
+            .trim()
+            .to_string();
+        let main = sh(root, "git -C cache.git rev-parse main")
+            .trim()
+            .to_string();
+        let git = Git::new();
+        git.check_lfs().await.unwrap();
+        let auth = |forge: &Forge| GitAuth::new(forge.url(), &format!("Bearer {TOKEN}"));
+
+        let objects = git.lfs_objects(&cache, &[&main], &[&one]).await.unwrap();
+        assert_eq!(
+            objects,
+            BTreeMap::from([(missing.clone(), 3)]),
+            "only main's own"
+        );
+
+        let complaint = git
+            .lfs_fetch(&cache, &remote(&source), Some(&auth(&source)), &[&one])
+            .await
+            .unwrap();
+        assert_eq!(complaint, None);
+        assert!(lfs_held(&cache, &held));
+        let complaint = git
+            .lfs_fetch(&cache, &remote(&source), Some(&auth(&source)), &[&main])
+            .await
+            .unwrap();
+        assert!(complaint.is_some(), "the source lacks one");
+        assert!(!lfs_held(&cache, &missing));
+        assert!(!lfs_held(&cache, "not an oid"));
+
+        let complaint = git
+            .lfs_push(
+                &cache,
+                &remote(&destination),
+                Some(&auth(&destination)),
+                &[&held],
+            )
+            .await
+            .unwrap();
+        assert_eq!(complaint, None);
+        assert_eq!(destination.lfs_objects("acme", "widgets"), [held].into());
     }
 }

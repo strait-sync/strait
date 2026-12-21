@@ -8,6 +8,7 @@ mod chunks;
 mod fields;
 mod hosting;
 pub(crate) mod kept_tips;
+mod lfs;
 mod orphans;
 mod paths;
 mod refs;
@@ -29,12 +30,23 @@ use crate::store::{Authority, NotProvisionedReason, RefStore, Replica, Repositor
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
+pub(crate) use lfs::LfsWait;
 pub(crate) use refs::tracked;
 
 /// Why a repository isn't provisioned on a full namespace: a person makes room, or has the
 /// limit raised, such as by asking Codeberg (FJ-42).
 const NAMESPACE_FULL: &str = "the destination namespace holds as many repositories as it may";
 pub(crate) use selection::{Selected, Standing};
+
+/// How far a drain brought a replica's repository.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Drained {
+    /// Its refs, settings and fields are all written.
+    pub(super) done: bool,
+    /// Some of its refs wait on LFS objects: everything else goes on, and a provisioning
+    /// replica stays so, at its creation visibility (GIT-29).
+    pub(super) lfs: LfsWait,
+}
 
 impl Run<'_> {
     /// Records each repository the sweep reported.
@@ -52,9 +64,11 @@ impl Run<'_> {
     /// Lists a repository's source refs, and fetches only when they differ from what the
     /// state holds or the cache is gone (GIT-6). The backlog runs it when the sweep moved
     /// `pushedAt`, when the refs were never read, when the cache is gone, and once a day.
+    /// A cache that was lost, refetched, downloads again the LFS objects of the refs it
+    /// fetched, for the replicas of `sync` that take them, against the allowance (GIT-5).
     pub(super) async fn refresh_source(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         now: Timestamp,
     ) -> Result<(), Error> {
@@ -100,7 +114,36 @@ impl Run<'_> {
         let fetched = self.git.local_refs(&cache).await?;
         self.store
             .set_source_refs(&repository.origin, &fetched, now)?;
+        if !cache_exists && recorded.is_some() && self.takes_lfs(sync, &repository.origin)? {
+            let tips = lfs::ordered(
+                repository.default_branch.as_deref(),
+                fetched
+                    .iter()
+                    .filter(|(name, _)| tracked(name))
+                    .map(|(name, tip)| (name.as_str(), tip.as_str())),
+            );
+            self.download_lfs((source, swept), sync, &cache, &tips)
+                .await?;
+        }
         Ok(())
+    }
+
+    /// Whether a replica of `origin` on a destination of `sync` takes LFS objects.
+    fn takes_lfs(&self, sync: &str, origin: &strait_sdk::model::Origin) -> Result<bool, Error> {
+        for name in self.config.syncs[sync].destinations.keys() {
+            let destination = crate::store::DestinationId {
+                sync: sync.to_string(),
+                destination: name.clone(),
+            };
+            if self
+                .store
+                .replica(origin, &destination)?
+                .is_some_and(|replica| replica.lfs)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Brings one repository's replica on one destination up to date: provisions it if it
@@ -109,19 +152,20 @@ impl Run<'_> {
     /// ENG-66); resumes provisioning (GIT-28 step 1), then pushes the refs that differ,
     /// unless `refs_current` says the sweep saw the source's refs move since they were
     /// read: what the cache holds may then be what the source rewrote or deleted; and
-    /// writes its description, topics and default branch, refs pushed or not. Whether the replica's repository
-    /// is up to date. Provisioning completes once the issues are written too.
+    /// writes its description, topics and default branch, refs pushed or not. Whether the
+    /// replica's repository is up to date, and whether refs wait on LFS objects.
+    /// Provisioning completes once the issues are written too.
     pub(super) async fn drain_repository(
         &mut self,
         source: &Connected,
         destination: &Destination,
         (swept, sweep): (&Swept, &[Swept]),
         refs_current: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<Drained, Error> {
         let origin = &swept.repository.origin;
         if self.store.source_refs(origin)?.is_none() {
             // Nothing to replicate until the source's refs are read.
-            return Ok(false);
+            return Ok(Drained::default());
         }
         let replica = match self.store.replica(origin, &destination.id)? {
             Some(replica) => {
@@ -132,9 +176,11 @@ impl Run<'_> {
             None => match self.create(destination, (swept, sweep)).await? {
                 // A replica created looser than asked gets nothing before the next
                 // narrowing phase makes it private (ENG-61).
-                Some(_) if self.narrowing_waits(destination, swept)? => return Ok(false),
+                Some(_) if self.narrowing_waits(destination, swept)? => {
+                    return Ok(Drained::default());
+                }
                 Some(replica) => replica,
-                None => return Ok(false),
+                None => return Ok(Drained::default()),
             },
         };
         let replica = self
@@ -155,15 +201,20 @@ impl Run<'_> {
                     .set_signposted(origin, &destination.id, &swept.repository.name)?;
             }
         }
+        let mut lfs = LfsWait::default();
         if refs_current {
-            self.push_refs(destination, origin, &replica, &interrupted)
+            lfs = self
+                .push_refs((source, swept), destination, &replica, &interrupted)
                 .await?;
             self.expire_tips(destination, origin, &replica).await?;
         }
         // Within the cycle whether or not the refs were: a default branch is set only once
         // the replica holds it.
         let fields = self.write_fields(destination, swept, &replica).await?;
-        Ok(refs_current && fields)
+        Ok(Drained {
+            done: refs_current && fields && !lfs.any(),
+            lfs,
+        })
     }
 
     /// Completes a replica's provisioning once every step did (GIT-28): it is then
@@ -194,8 +245,11 @@ impl Run<'_> {
     /// a plain repository, its `fork_of` degraded (ENG-58). Its path is an override's or a
     /// derived one, degraded; with none, or a path taken, it is not provisioned (ENG-66).
     /// Nor is it when its Git and LFS objects, fetched, are over the destination's
-    /// repository limit (GIT-26). Each reason is recorded with the time it was first seen,
-    /// and forgotten once the replica is created (ENG-65).
+    /// repository limit (GIT-26), or when its refs reach LFS objects that the destination
+    /// takes and its instance has no LFS server for (GIT-24). Each reason is recorded with
+    /// the time it was first seen, and forgotten once the replica is created (ENG-65). A
+    /// replica with `lfs = false` holds its pointers as plain files, a degradation logged
+    /// once, as it is created.
     async fn create(
         &mut self,
         destination: &Destination,
@@ -219,6 +273,13 @@ impl Run<'_> {
             return Ok(None);
         }
         self.forget_not_provisioned_for(destination, origin, &[NotProvisionedReason::Size])?;
+        if let Some(why) = self.lacks_lfs_server(destination, origin).await? {
+            let reason = NotProvisionedReason::NoLfsServer;
+            self.report_not_provisioned(destination, origin, reason, &why)?;
+            return Ok(None);
+        }
+        let no_lfs_server = [NotProvisionedReason::NoLfsServer];
+        self.forget_not_provisioned_for(destination, origin, &no_lfs_server)?;
         // A namespace found full this sweep takes no other create before the next one.
         if destination.full.load(Ordering::Relaxed) {
             let reason = NotProvisionedReason::NamespaceFull;
@@ -285,6 +346,7 @@ impl Run<'_> {
             &written.key,
             &repository.name,
             created,
+            destination.lfs,
             self.clock.now(),
         )?;
         self.forget_not_provisioned(destination, origin)?;
@@ -312,6 +374,7 @@ impl Run<'_> {
             named_for: Some(repository.name.clone()),
             signposted_for: None,
             fields: Some(fields),
+            lfs: destination.lfs,
         };
         // Once, as it is created: no forge takes a fork relation through its API, and a
         // derived path is the one it keeps.
@@ -322,14 +385,18 @@ impl Run<'_> {
         if path.derived {
             degraded.push("path".to_string());
         }
+        if !destination.lfs {
+            degraded.push("lfs".to_string());
+        }
         let copy = copy_of(destination, &replica);
         self.log_degraded(&repository.origin, destination, copy, &degraded)?;
         Ok(Some(replica))
     }
 
-    /// Replica settings, computed from policy (ENG-67): every feature off, and the source's
-    /// URL as signposting. Whether they were written, or there are none to write: not when
-    /// an archived replica couldn't be unarchived for them.
+    /// Replica settings, computed from policy (ENG-67): every feature off, the source's URL
+    /// as signposting, and LFS off on a replica that takes no LFS objects (GIT-24). Whether
+    /// they were written, or there are none to write: not when an archived replica
+    /// couldn't be unarchived for them.
     async fn write_settings(
         &mut self,
         source: &Connected,
@@ -337,7 +404,7 @@ impl Run<'_> {
         swept: &Swept,
         replica: &Replica,
     ) -> Result<bool, Error> {
-        let Some(settings) = replica_settings(&destination.protections, || {
+        let Some(settings) = replica_settings(&destination.protections, replica.lfs, || {
             source
                 .connector
                 .url_of(&repository_path(&swept.repository))
@@ -382,13 +449,14 @@ pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
     destination.copy_of(&replica.key.key)
 }
 
-/// The replica settings a destination's protections call for, or none when every one is
-/// switched off (ENG-67).
+/// The replica settings a destination's protections call for, with LFS off on a replica
+/// that takes no LFS objects, or none when there is nothing to set (ENG-67, GIT-24).
 fn replica_settings(
     protections: &Protections,
+    lfs: bool,
     signpost: impl FnOnce() -> Result<url::Url, Error>,
 ) -> Result<Option<ReplicaSettings>, Error> {
-    if !protections.features_off && !protections.signposting {
+    if !protections.features_off && !protections.signposting && lfs {
         return Ok(None);
     }
     Ok(Some(ReplicaSettings {
@@ -398,7 +466,7 @@ fn replica_settings(
         } else {
             None
         },
-        lfs_off: None,
+        lfs_off: (!lfs).then_some(true),
     }))
 }
 
@@ -419,7 +487,7 @@ mod tests {
         let source = || Ok(url::Url::parse("https://github.com/acme/widgets").unwrap());
         let on = Protections::default();
         assert_eq!(
-            replica_settings(&on, source).unwrap(),
+            replica_settings(&on, true, source).unwrap(),
             Some(ReplicaSettings {
                 features_off: true,
                 signpost: Some(source().unwrap().to_string()),
@@ -431,7 +499,7 @@ mod tests {
             ..Protections::default()
         };
         assert_eq!(
-            replica_settings(&no_signpost, || panic!("no signpost asked for")).unwrap(),
+            replica_settings(&no_signpost, true, || panic!("no signpost asked for")).unwrap(),
             Some(ReplicaSettings {
                 features_off: true,
                 signpost: None,
@@ -443,6 +511,22 @@ mod tests {
             features_off: false,
             ..Protections::default()
         };
-        assert_eq!(replica_settings(&off, source).unwrap(), None);
+        assert_eq!(replica_settings(&off, true, source).unwrap(), None);
+        assert_eq!(
+            replica_settings(&off, false, source).unwrap(),
+            Some(ReplicaSettings {
+                features_off: false,
+                signpost: None,
+                lfs_off: Some(true),
+            }),
+            "LFS off is written with every protection off"
+        );
+        assert_eq!(
+            replica_settings(&on, false, source)
+                .unwrap()
+                .unwrap()
+                .lfs_off,
+            Some(true)
+        );
     }
 }

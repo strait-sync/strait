@@ -145,7 +145,7 @@ impl Run<'_> {
     /// Before a push could take a replica past the destination's size limit, prunes the
     /// oldest kept tips until it fits, and reports it (GIT-18). The size is the cache's,
     /// on disk, of every object reachable from what the replica will hold, and the LFS
-    /// objects those name (GIT-26). Whether the replica then fits: when it wouldn't even
+    /// objects those name if it takes them (GIT-26). Whether the replica then fits: when it wouldn't even
     /// with every kept tip pruned, none is, and its refs fall behind (GIT-26).
     pub(crate) async fn prune_for_size(
         &mut self,
@@ -175,11 +175,11 @@ impl Run<'_> {
             .copied()
             .chain(kept.iter().map(|(_, value)| value.as_str()))
             .collect();
-        if self.replica_size(cache, &all).await? <= limit {
+        if self.replica_size(cache, &all, replica.lfs).await? <= limit {
             return Ok(true);
         }
         // No kept tip is pruned for a push that still wouldn't fit.
-        if kept.is_empty() || self.replica_size(cache, &base).await? > limit {
+        if kept.is_empty() || self.replica_size(cache, &base, replica.lfs).await? > limit {
             return Ok(false);
         }
         let mut pruned = Vec::new();
@@ -189,7 +189,7 @@ impl Run<'_> {
                 .copied()
                 .chain(kept.iter().map(|(_, value)| value.as_str()))
                 .collect();
-            if self.replica_size(cache, &tips).await? <= limit {
+            if self.replica_size(cache, &tips, replica.lfs).await? <= limit {
                 break;
             }
             let (oldest, value) = kept.remove(0);

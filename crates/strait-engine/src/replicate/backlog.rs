@@ -366,7 +366,7 @@ impl Run<'_> {
     /// what waits runs in a later cycle (ENG-9). Returns what the work spent.
     pub(super) async fn work(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         repositories: &BTreeMap<&str, &Swept>,
         pending: &mut Pending,
         reads: &mut Reads,
@@ -487,7 +487,8 @@ impl Run<'_> {
                 }
                 Work::Read(..) | Work::Slot(..) => true,
                 Work::Refs(_) => {
-                    let refreshed = self.refresh_source(source, swept, self.clock.now()).await;
+                    let now = self.clock.now();
+                    let refreshed = self.refresh_source((sync, source), swept, now).await;
                     if let Err(error) = &refreshed {
                         tracing::warn!(
                             repository = %swept.repository.origin.key,

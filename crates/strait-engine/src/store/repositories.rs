@@ -132,6 +132,9 @@ pub(crate) struct Replica {
     pub(crate) signposted_for: Option<String>,
     /// The fingerprint of the repository fields last written to the replica (FJ-19).
     pub(crate) fields: Option<String>,
+    /// Whether it takes LFS objects, as its destination's `lfs` was when it was created;
+    /// without, its pointers are plain files (GIT-24).
+    pub(crate) lfs: bool,
 }
 
 /// How a command looks a repository up (CLI-23).
@@ -164,7 +167,7 @@ pub(crate) trait RepositoryStore {
     /// narrowing or a batch, or archived with that not yet recorded (ENG-25).
     fn rearchives(&self, destination: &DestinationId) -> Result<Vec<Origin>>;
     /// Records a replica just created, `provisioning`, at the visibility it was created at,
-    /// its path chosen for the source name `named_for`.
+    /// its path chosen for the source name `named_for`, taking LFS objects or not.
     #[allow(clippy::too_many_arguments)]
     fn record_replica(
         &mut self,
@@ -174,6 +177,7 @@ pub(crate) trait RepositoryStore {
         key: &ReplicaKey,
         named_for: &str,
         visibility: Visibility,
+        lfs: bool,
         since: Timestamp,
     ) -> Result<()>;
     /// Records a replica's path, which a rename moved it to or kept, and the source name it

@@ -79,6 +79,14 @@ pub struct Report {
     /// the replica past its destination's size limit even with every kept tip pruned. The
     /// replica stays `replicating` (GIT-26).
     pub refs_behind: usize,
+    /// Replicas whose refs wait for a coming month's LFS allowance, each logged (GIT-23).
+    pub lfs_waiting: usize,
+    /// Replicas whose refs wait on LFS objects their source didn't serve, or their
+    /// destination didn't take, each logged: a ref is never pushed as pointers alone
+    /// (GIT-23).
+    pub lfs_missing: usize,
+    /// The bytes of LFS objects downloaded into the cache, by their pointers (GIT-22).
+    pub lfs_downloaded: u64,
     /// Issues read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub issues_read: usize,
@@ -211,9 +219,9 @@ pub(crate) struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    /// Checks Git, and opens the state, recording the configuration keys it knows and
-    /// stopping the replicas of a removed destination, and the sync log. The runs of
-    /// failures the state records are taken up.
+    /// Checks Git, and `git-lfs` when a destination takes LFS objects, and opens the state,
+    /// recording the configuration keys it knows and stopping the replicas of a removed
+    /// destination, and the sync log. The runs of failures the state records are taken up.
     pub(crate) async fn open(
         config: &'a Config,
         data: &DataDir,
@@ -222,6 +230,14 @@ impl<'a> Run<'a> {
     ) -> Result<Run<'a>, Error> {
         let git = Git::new();
         git.check_version().await?;
+        let lfs = config.syncs.values().any(|sync| {
+            sync.destinations
+                .values()
+                .any(|destination| destination.lfs)
+        });
+        if lfs {
+            git.check_lfs().await?;
+        }
         let mut store = Sqlite::open(&data.state_file())?;
         let keys = config_keys(config);
         store.record_config_keys(&keys)?;

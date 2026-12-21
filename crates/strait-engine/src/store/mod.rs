@@ -7,6 +7,7 @@
 
 mod capabilities;
 mod config;
+mod lfs;
 mod not_provisioned;
 mod objects;
 mod orphans;
@@ -21,6 +22,7 @@ use std::collections::BTreeMap;
 
 pub(crate) use capabilities::CapabilityStore;
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
+pub(crate) use lfs::{LfsMonth, LfsStore};
 pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvisionedStore};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
 pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
@@ -55,6 +57,7 @@ pub(crate) trait Store:
     + SelectionStore
     + CapabilityStore
     + NotProvisionedStore
+    + LfsStore
 {
 }
 
@@ -69,5 +72,6 @@ impl<T> Store for T where
         + SelectionStore
         + CapabilityStore
         + NotProvisionedStore
+        + LfsStore
 {
 }

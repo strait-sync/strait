@@ -28,14 +28,18 @@ pub(crate) enum NotProvisionedReason {
     /// The destination namespace holds as many repositories as it may, such as Codeberg's
     /// 100: its create was refused so (FJ-42, ADR 0017).
     NamespaceFull,
+    /// Its refs reach LFS objects, and the destination's instance runs no LFS server while
+    /// the destination takes them, `lfs` on (GIT-24).
+    NoLfsServer,
 }
 
-const REASONS: [NotProvisionedReason; 5] = [
+const REASONS: [NotProvisionedReason; 6] = [
     NotProvisionedReason::ObjectFormat,
     NotProvisionedReason::Size,
     NotProvisionedReason::PathTaken,
     NotProvisionedReason::PathColliding,
     NotProvisionedReason::NamespaceFull,
+    NotProvisionedReason::NoLfsServer,
 ];
 
 impl NotProvisionedReason {
@@ -46,6 +50,7 @@ impl NotProvisionedReason {
             NotProvisionedReason::PathTaken => "path_taken",
             NotProvisionedReason::PathColliding => "path_colliding",
             NotProvisionedReason::NamespaceFull => "namespace_full",
+            NotProvisionedReason::NoLfsServer => "no_lfs_server",
         }
     }
 
@@ -54,8 +59,8 @@ impl NotProvisionedReason {
     }
 
     /// Whether only a person can clear it, by an override or room on the destination: a
-    /// path or a full namespace is action needed, a format or a size a stable degradation
-    /// (ADR 0016, ADR 0017).
+    /// path or a full namespace is action needed, a format, a size or a missing LFS server
+    /// a stable degradation (ADR 0016, ADR 0017).
     pub(crate) fn action_needed(self) -> bool {
         matches!(
             self,
