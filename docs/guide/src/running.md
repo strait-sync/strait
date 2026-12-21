@@ -187,6 +187,18 @@ The repository is its last GitHub full name, or `id:<n>` for its GitHub id, whic
 
 A command on a replica that waits for no decision is refused with what state the replica is in, and exits `3`: one Strait is replicating, and one you kept, which waits for nothing more. So is a `delete` once the configuration points the destination at another Forgejo instance than the one the replica was created on: a repository's id on one instance may name another repository on the next.
 
+## After fixing a refusal
+
+When Forgejo refuses a write for a reason no check of Strait's shows, above all a token lacking a scope ([Credentials](credentials.md#a-forgejo-organization)), Strait stops writing what was refused where it applies: a token's scope, for the whole organization. It doesn't try again by itself, since every cycle would be refused the same way. Once you have fixed the cause, tell it:
+
+```sh
+strait retry                          # everything refused
+strait retry --destination forgejo    # what was refused on one destination
+strait retry acme/api                 # what was refused on that repository's replicas
+```
+
+It prints what it lifted, with why each was refused, and the next run or cycle writes what waited. It reads nothing on the forges by itself, and lifts only what lies wholly within what you name: a token's scope is refused for the organization, so `strait retry acme/api` doesn't lift it, and what holds for a whole Forgejo instance only a bare `strait retry` lifts. What Strait's own checks find, such as a replica it lacks Admin on, isn't lifted: [the next check](replicas.md#who-may-do-what) that finds it otherwise is.
+
 ## Removing a commit from the replicas
 
 When a commit must go, such as one that leaked a secret, remove it from GitHub first: Strait copies what the source holds. Strait still holds it in places of its own: as a kept tip on each replica (`refs/strait/overwritten/` and `refs/strait/rewritten/`) and in its cache. `strait refs purge` deletes those:

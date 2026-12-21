@@ -6,6 +6,7 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
 - **Forgejo destinations only.** GitLab comes with the milestone.
+- **Strait is tested against Forgejo 17.0.** On another version it logs once, as a `capability` entry, that how it keeps mentions and references from notifying anyone is unproven there (`the capability neutralisation is degraded: unproven version`), and goes on as on 17.0.
 - **No GitLab.** Neither as a destination nor as a source.
 - **A rejected object may fail the run.** An issue, comment, label or milestone Forgejo refuses can make the run end with failures, and exit `1`, rather than be set aside and reported.
 - **The destination must be reachable without an access proxy,** such as Cloudflare Access ([#60](https://github.com/strait-sync/strait/issues/60)). Strait sends no extra headers.

@@ -75,7 +75,7 @@ strait run --once --config strait.toml --data-dir data
 
 Strait first checks that each token is the namespace's own: the GitHub token must belong to `ada`, and the Forgejo token to the Forgejo user `ada`. Any other account is refused, a Forgejo site administrator's included. A login that names an organization where the file says `user`, or the reverse, is refused too.
 
-If the run stops on the Forgejo destination with `wasn't probed: refused: a permission lacking`, the Forgejo `user` in the file isn't the token's own account: Strait then looks the login up as an organization, which a token without the *organization* scope may not do. Check the login, and that you created the token signed in as that user.
+If the run stops on the Forgejo destination with `wasn't probed: refused: the token scope read:organization lacking`, the Forgejo `user` in the file isn't the token's own account: Strait then looks the login up as an organization, which a token without the *organization* scope may not do. Check the login, and that you created the token signed in as that user.
 
 It then copies **the repositories `ada` owns**: not those `ada` only collaborates on, and not those of `ada`'s organizations. Each organization is a sync of its own, and several syncs may point at the same Forgejo namespace, as long as no two of their repositories share a name (see [the limits](../limits.md)).
 
