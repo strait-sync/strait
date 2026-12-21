@@ -1,0 +1,13 @@
+{
+  "type": "ReplicaObject",
+  "about": "replica settings turning LFS off, for a destination with lfs = false",
+  "value": {
+    "tag": "replica_settings",
+    "data": {
+      "features_off": true,
+      "lfs_off": true
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

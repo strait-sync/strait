@@ -62,7 +62,8 @@ pub(crate) fn create_repository_request(
 
 /// The replica settings on Forgejo: Actions, packages, the wiki and pull requests off, and
 /// the website field as signposting. No branch protection, which would refuse Strait's
-/// own force pushes (FJ-15).
+/// own force pushes (FJ-15). LFS off asks for nothing: Forgejo's LFS server is the
+/// instance's, with no per-repository switch (ENG-67, GIT-24).
 pub(crate) fn settings_request(
     endpoints: &Endpoints,
     replica: &RepositoryPath,

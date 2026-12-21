@@ -13,9 +13,10 @@ use strait_sdk::protocol::{Outcome, Side, Swept};
 use super::chunks::TooBig;
 use super::copy_of;
 use super::kept_tips::keeps_rewritten;
+use super::lfs::LfsWait;
 use crate::git::{MARKER_REF, Pushed, RefUpdate, refused_for_size};
 use crate::render::marker;
-use crate::replicate::{Destination, Run, outcome_error};
+use crate::replicate::{Connected, Destination, Run, outcome_error};
 use crate::store::{RefStore, Refs, Replica};
 use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error, GitError};
@@ -102,14 +103,17 @@ impl Run<'_> {
     /// and deletes those the source deleted, each under its lease (GIT-9, GIT-11), after
     /// recording what each is about to hold (GIT-12). Only refs Strait tracks are touched
     /// (GIT-10). A ref whose lease fails is drift, corrected (GIT-13); so is one a crash
-    /// left `interrupted` holding a value of someone else's.
+    /// left `interrupted` holding a value of someone else's. A ref goes once the replica
+    /// holds the LFS objects it needs, which are uploaded first (GIT-21): what waits on
+    /// them is returned.
     pub(super) async fn push_refs(
         &mut self,
+        (source_connected, swept): (&Connected, &Swept),
         destination: &Destination,
-        origin: &Origin,
         replica: &Replica,
         interrupted: &BTreeSet<String>,
-    ) -> Result<(), Error> {
+    ) -> Result<LfsWait, Error> {
+        let origin = &swept.repository.origin;
         let source = self
             .store
             .source_refs(origin)?
@@ -127,7 +131,7 @@ impl Run<'_> {
             }
         }
         if updates.is_empty() {
-            return Ok(());
+            return Ok(LfsWait::default());
         }
         let cache = self.cache(origin);
         if !self
@@ -150,8 +154,20 @@ impl Run<'_> {
             }
             updates.retain(|update| update.new.is_none());
             if updates.is_empty() {
-                return Ok(());
+                return Ok(LfsWait::default());
             }
+        }
+        let lfs = self
+            .copy_lfs(
+                (source_connected, swept),
+                destination,
+                replica,
+                &pushed,
+                &mut updates,
+            )
+            .await?;
+        if updates.is_empty() {
+            return Ok(lfs);
         }
         let backups = self
             .rewritten_backups(destination, replica, &cache, &updates)
@@ -213,7 +229,7 @@ impl Run<'_> {
             self.correct(destination, origin, replica, &stale, interrupted)
                 .await?;
         }
-        Ok(())
+        Ok(lfs)
     }
 
     /// Corrects drift on the refs whose lease failed (GIT-13). For each, the correction is

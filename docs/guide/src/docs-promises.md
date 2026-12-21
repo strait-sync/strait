@@ -37,6 +37,7 @@ grep -rn -i -E "\b(the|our) docs\b|docs' setup|stated in the docs" docs/adr docs
 
 ## Backup and restore
 
+- [x] A lost Git cache isn't free: every LFS object is downloaded again, against the source namespace's quota. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#the-git-cache), [GIT-5](https://github.com/strait-sync/strait/blob/main/docs/spec/git-transport.md) → [What a replica holds](replicas.md#git-lfs). `strait plan` saying so waits for `plan`.
 - [ ] Point at `strait state backup`: a raw `cp` of a database in use isn't consistent. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#backup-and-restore). Waits for [#51](https://github.com/strait-sync/strait/issues/51); meanwhile [the limits](limits.md#the-data-directory) warn against restoring.
 - [ ] Pick an earlier T when unsure: too early costs reads, too late creates duplicates. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#backup-and-restore). Waits for [#51](https://github.com/strait-sync/strait/issues/51).
 - [ ] Describe continuous WAL replication, with `state restored` after a restore. [ADR 0010](https://github.com/strait-sync/strait/blob/main/docs/adr/0010-running-strait.md#backup-and-restore). Waits for [#51](https://github.com/strait-sync/strait/issues/51).

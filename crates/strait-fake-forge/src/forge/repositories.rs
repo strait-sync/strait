@@ -319,6 +319,7 @@ impl Forge {
             size: None,
             features_off: false,
             website: None,
+            lfs_off: false,
             fork_of: None,
             template: false,
             topics: Vec::new(),
@@ -536,6 +537,7 @@ pub(super) async fn edit(
     let unarchives = edit.archived == Some(false);
     let changes = edit.features_off.is_some()
         || edit.website.is_some()
+        || edit.lfs_off.is_some()
         || edit.private.is_some()
         || edit.name.is_some()
         || edit.description.is_some()
@@ -597,6 +599,9 @@ pub(super) async fn edit(
     }
     if let Some(features_off) = edit.features_off {
         repository.features_off = features_off;
+    }
+    if let Some(lfs_off) = edit.lfs_off {
+        repository.lfs_off = lfs_off;
     }
     if let Some(website) = edit.website {
         repository.website = (website.chars().count() <= api::WEBSITE_LIMIT).then_some(website);

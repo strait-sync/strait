@@ -79,6 +79,14 @@ pub struct Report {
     /// the replica past its destination's size limit even with every kept tip pruned. The
     /// replica stays `replicating` (GIT-26).
     pub refs_behind: usize,
+    /// Replicas whose refs wait for a coming month's LFS allowance, each logged (GIT-23).
+    pub lfs_waiting: usize,
+    /// Replicas whose refs wait on LFS objects their source didn't serve, or their
+    /// destination didn't take, each logged: a ref is never pushed as pointers alone
+    /// (GIT-23).
+    pub lfs_missing: usize,
+    /// The bytes of LFS objects downloaded into the cache, by their pointers (GIT-22).
+    pub lfs_downloaded: u64,
     /// Issues read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub issues_read: usize,
@@ -208,12 +216,15 @@ pub(crate) struct Run<'a> {
     pub(crate) stop: Stop,
     /// The batch of the replica a drain is writing to (ENG-25).
     batch: Option<batch::Batch>,
+    /// The id each sync's source namespace had at this cycle's probe, which its LFS
+    /// allowance is counted by (ADR 0017, GIT-22).
+    pub(crate) source_ids: BTreeMap<String, u64>,
 }
 
 impl<'a> Run<'a> {
-    /// Checks Git, and opens the state, recording the configuration keys it knows and
-    /// stopping the replicas of a removed destination, and the sync log. The runs of
-    /// failures the state records are taken up.
+    /// Checks Git, and `git-lfs` when a destination takes LFS objects, and opens the state,
+    /// recording the configuration keys it knows and stopping the replicas of a removed
+    /// destination, and the sync log. The runs of failures the state records are taken up.
     pub(crate) async fn open(
         config: &'a Config,
         data: &DataDir,
@@ -224,13 +235,26 @@ impl<'a> Run<'a> {
         git.check_version().await?;
         let mut store = Sqlite::open(&data.state_file())?;
         let keys = config_keys(config);
-        store.record_config_keys(&keys)?;
-        // A destination or a sync removed from the file stops its replicas (ENG-59).
         let configured: Vec<DestinationId> = keys
             .destinations
             .iter()
             .map(|(id, ..)| id.clone())
             .collect();
+        // `git-lfs` is needed where a destination takes LFS objects, and where a replica
+        // created when its destination did still takes them (GIT-24).
+        let mut lfs = config.syncs.values().any(|sync| {
+            sync.destinations
+                .values()
+                .any(|destination| destination.lfs)
+        });
+        for destination in &configured {
+            lfs = lfs || store.takes_lfs(destination)?;
+        }
+        if lfs {
+            git.check_lfs().await?;
+        }
+        store.record_config_keys(&keys)?;
+        // A destination or a sync removed from the file stops its replicas (ENG-59).
         let stopped = store.stop_removed(&configured, pacing.clock().now())?;
         if stopped > 0 {
             tracing::info!(
@@ -256,6 +280,7 @@ impl<'a> Run<'a> {
             ledger: Ledger::default(),
             stop: Stop::default(),
             batch: None,
+            source_ids: BTreeMap::new(),
         })
     }
 }

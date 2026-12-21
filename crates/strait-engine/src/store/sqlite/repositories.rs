@@ -87,7 +87,7 @@ impl RepositoryStore for Sqlite {
             .query_row(
                 "SELECT c.copy_key, c.copy_owner, c.copy_name, a.state, a.visibility,
                         a.widening, a.rearchive, a.archived, a.named_for, a.fields,
-                        a.signposted_for
+                        a.signposted_for, a.lfs
                  FROM copies c JOIN authority a
                    ON a.instance = c.instance AND a.repository = c.key
                   AND a.sync = c.sync AND a.destination = c.destination
@@ -128,6 +128,8 @@ impl RepositoryStore for Sqlite {
                         named_for: row.get(8)?,
                         signposted_for: row.get(10)?,
                         fields: row.get(9)?,
+                        lfs: row.get::<_, i64>(11)? == 1,
+                        lfs_unreported: row.get::<_, i64>(11)? == 2,
                     })
                 },
             )
@@ -142,6 +144,7 @@ impl RepositoryStore for Sqlite {
         key: &ReplicaKey,
         named_for: &str,
         visibility: Visibility,
+        lfs: bool,
         since: Timestamp,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
@@ -163,8 +166,8 @@ impl RepositoryStore for Sqlite {
         )?;
         transaction.execute(
             "INSERT INTO authority (instance, repository, sync, destination, state, since,
-                                    visibility, named_for)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                    visibility, named_for, lfs)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 repository.instance,
                 repository.key,
@@ -173,10 +176,36 @@ impl RepositoryStore for Sqlite {
                 Authority::Provisioning.as_str(),
                 time(since),
                 visibility.to_string(),
-                named_for
+                named_for,
+                lfs
             ],
         )?;
         transaction.commit()
+    }
+
+    fn takes_lfs(&self, destination: &DestinationId) -> Result<bool> {
+        let takes = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM authority
+                            WHERE sync = ?1 AND destination = ?2 AND lfs = 1)",
+            params![destination.sync, destination.destination],
+            |row| row.get(0),
+        )?;
+        Ok(takes)
+    }
+
+    fn set_lfs_reported(&mut self, repository: &Origin, destination: &DestinationId) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET lfs = 0
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4
+               AND lfs = 2",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination
+            ],
+        )?;
+        Ok(())
     }
 
     fn set_authority(
@@ -514,6 +543,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         assert_eq!(store.replica(&repository(), &destination()).unwrap(), None);
+        assert!(!store.takes_lfs(&destination()).unwrap());
         let key = ReplicaKey {
             key: "17".into(),
             path: RepositoryPath {
@@ -530,6 +560,7 @@ mod tests {
                 &key,
                 "widgets",
                 Visibility::Private,
+                true,
                 now,
             )
             .unwrap();
@@ -544,10 +575,19 @@ mod tests {
             (
                 replica.archived,
                 replica.named_for.as_deref(),
-                replica.fields
+                replica.fields,
+                replica.lfs,
+                replica.lfs_unreported
             ),
-            (false, Some("widgets"), None)
+            (false, Some("widgets"), None, true, false)
         );
+        // Its destination needs `git-lfs`, and another one doesn't.
+        assert!(store.takes_lfs(&destination()).unwrap());
+        let elsewhere = DestinationId {
+            destination: "elsewhere".into(),
+            ..destination()
+        };
+        assert!(!store.takes_lfs(&elsewhere).unwrap());
 
         // A rename moves the path of the replica and of its objects' copies.
         use crate::store::ObjectStore;
@@ -675,6 +715,7 @@ mod tests {
                 &key,
                 "widgets",
                 Visibility::Private,
+                true,
                 at(1),
             )
             .unwrap();
@@ -771,6 +812,7 @@ mod tests {
                     &key(copy),
                     "widgets",
                     Visibility::Private,
+                    true,
                     at(1),
                 )
                 .unwrap();

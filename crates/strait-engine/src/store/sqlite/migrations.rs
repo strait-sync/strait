@@ -5,8 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 14] =
-    [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
+pub(super) const MIGRATIONS: [&str; 15] = [
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+];
 
 pub(super) const V1: &str = "
 CREATE TABLE config_instances (
@@ -337,6 +338,21 @@ CREATE TABLE not_provisioned (
 );
 ";
 
+/// Whether a replica takes LFS objects, fixed when it is created (GIT-24): `1` it does, `0`
+/// it holds its pointers as plain files, as with `lfs = false`, and `2` it holds them so
+/// because an earlier release created it, or 0.0.3 on this state, a degradation not yet
+/// logged. And the LFS allowance spent per source namespace and billing month (GIT-22).
+pub(super) const V15: &str = "
+ALTER TABLE authority ADD COLUMN lfs INTEGER NOT NULL DEFAULT 2;
+CREATE TABLE lfs_allowance (
+    instance TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    month TEXT NOT NULL,
+    spent INTEGER NOT NULL,
+    PRIMARY KEY (instance, namespace, month)
+);
+";
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -344,7 +360,7 @@ mod tests {
     use super::*;
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
-    use crate::store::{NamespaceOf, RefStore, Refs};
+    use crate::store::{NamespaceOf, RefStore, Refs, RepositoryStore};
 
     #[test]
     fn a_version_2_state_keeps_its_pushed_refs() {
@@ -399,6 +415,48 @@ mod tests {
             recorded(&store, &NamespaceOf::Destination(destination())),
             ("organization".into(), "replicas".into(), None, None)
         );
+    }
+
+    /// GIT-24: a replica created before Strait copied LFS objects holds its pointers as
+    /// plain files, and keeps them so.
+    #[test]
+    fn a_replica_an_earlier_release_created_takes_no_lfs_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for step in &MIGRATIONS[..14] {
+                connection.execute_batch(step).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance,
+                                         copy_key, copy_owner, copy_name, status)
+                     VALUES ('github', 'repository', '4242', 'main', 'home', 'home', '17',
+                             'replicas', 'widgets', 'written');
+                     INSERT INTO authority (instance, repository, sync, destination, state,
+                                            since, visibility)
+                     VALUES ('github', '4242', 'main', 'home', 'replicating',
+                             '1970-01-01T00:00:00Z', 'private');
+                     PRAGMA user_version = 14;",
+                )
+                .unwrap();
+        }
+        let mut store = Sqlite::open(&path).unwrap();
+        let replica = store
+            .replica(&repository(), &destination())
+            .unwrap()
+            .unwrap();
+        assert!(!replica.lfs);
+        assert!(replica.lfs_unreported, "its degradation is logged once");
+        store
+            .set_lfs_reported(&repository(), &destination())
+            .unwrap();
+        let replica = store
+            .replica(&repository(), &destination())
+            .unwrap()
+            .unwrap();
+        assert_eq!((replica.lfs, replica.lfs_unreported), (false, false));
     }
 
     #[test]

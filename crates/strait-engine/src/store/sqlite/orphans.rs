@@ -268,6 +268,7 @@ mod tests {
                 },
                 "widgets",
                 Visibility::Private,
+                true,
                 at(1),
             )
             .unwrap();

@@ -548,6 +548,7 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off,
             signpost: signpost.map(str::to_string),
+            lfs_off: None,
         }),
         mask: Vec::new(),
     };

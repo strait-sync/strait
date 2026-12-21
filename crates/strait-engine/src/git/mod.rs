@@ -27,6 +27,7 @@ use crate::store::Refs;
 use crate::{Error, GitError, USER_AGENT};
 
 pub(crate) use chunks::refused_for_size;
+pub(crate) use lfs::lfs_held;
 use output::{complaint, parse_push, parse_refs, parse_version};
 
 /// The oldest Git with `fetch --porcelain` (GIT-1).
@@ -89,6 +90,11 @@ impl Git {
     }
 
     fn command(&self, auth: Option<&GitAuth>) -> Command {
+        self.configured(auth, Vec::new())
+    }
+
+    /// A command as [`Git::command`] makes it, with `extra` added to its configuration.
+    fn configured(&self, auth: Option<&GitAuth>, extra: Vec<(String, String)>) -> Command {
         let mut command = Command::new(&self.program);
         for name in [
             "GIT_DIR",
@@ -115,6 +121,7 @@ impl Git {
                 auth.header.expose().to_string(),
             ));
         }
+        config.extend(extra);
         command.env("GIT_CONFIG_COUNT", config.len().to_string());
         for (index, (key, value)) in config.into_iter().enumerate() {
             command
@@ -554,7 +561,7 @@ impl Git {
 }
 
 /// `rev-list --stdin` input: each tip, then each excluded value negated.
-fn revisions(tips: &[&str], excluded: &[&str]) -> String {
+pub(super) fn revisions(tips: &[&str], excluded: &[&str]) -> String {
     let tips = tips.iter().map(|tip| format!("{tip}\n"));
     let excluded = excluded.iter().map(|value| format!("^{value}\n"));
     tips.chain(excluded).collect()

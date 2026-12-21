@@ -120,6 +120,10 @@ pub struct Limits {
     /// create past it is refused with `403` and a [`Refusal`] naming [`NAMESPACE_FULL`].
     #[serde(default)]
     pub repositories: Option<u64>,
+    /// Whether it runs no Git LFS server, as Forgejo with `LFS_START_SERVER` off: every LFS
+    /// request is then `404`, and its probe says so (GIT-24, FJ-10).
+    #[serde(default)]
+    pub lfs_disabled: bool,
 }
 
 /// Why the forge refused a request, where its status alone doesn't say.
@@ -228,6 +232,10 @@ pub struct Repository {
     /// Every feature but the code switched off.
     pub features_off: bool,
     pub website: Option<String>,
+    /// Its LFS switched off, as GitLab's per-project `lfs_enabled`: its LFS requests are
+    /// then `404`, and a push holds LFS pointers as plain files (ENG-67).
+    #[serde(default)]
+    pub lfs_off: bool,
     /// The id of the repository it was forked from, for a fork.
     #[serde(default)]
     pub fork_of: Option<u64>,
@@ -288,6 +296,8 @@ pub struct EditRepository {
     pub features_off: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lfs_off: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

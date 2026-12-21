@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Whether a destination can host a repository (ENG-65, GIT-25, GIT-26): its object format,
-//! which is never converted, and its size against the destination's repository limit,
+//! Whether a destination can host a repository (ENG-65, GIT-24 to GIT-26): its object
+//! format, which is never converted; its size against the destination's repository limit,
 //! checked before fetching against the size its source reports and before any push
-//! against the Git objects and the LFS objects its refs reach. A repository it can't
-//! host is not provisioned, its reason recorded with the time it was first seen (ST-13),
-//! and checked again every cycle.
+//! against the Git objects and the LFS objects its refs reach; and its LFS objects, which
+//! an instance without an LFS server can't take. A repository it can't host is not
+//! provisioned, its reason recorded with the time it was first seen (ST-13), and checked
+//! again every cycle.
 
 use std::path::Path;
 
@@ -133,7 +134,9 @@ impl Run<'_> {
             .filter(|(name, _)| tracked(name))
             .map(|(_, tip)| tip.as_str())
             .collect();
-        let size = self.replica_size(&self.cache(origin), &tips).await?;
+        let size = self
+            .replica_size(&self.cache(origin), &tips, destination.lfs)
+            .await?;
         Ok((size > limit).then(|| {
             format!(
                 "its Git and LFS objects take {size} bytes, over the destination's limit of \
@@ -142,14 +145,58 @@ impl Run<'_> {
         }))
     }
 
+    /// Why the destination can't take the repository's LFS objects, if it can't: it takes
+    /// LFS objects, its instance runs no LFS server, and the repository's refs reach some
+    /// (GIT-24). With `lfs = false` it holds their pointers.
+    pub(super) async fn lacks_lfs_server(
+        &self,
+        destination: &Destination,
+        origin: &Origin,
+    ) -> Result<Option<String>, Error> {
+        if !destination.lfs || destination.lfs_server != Some(false) {
+            return Ok(None);
+        }
+        let source = self
+            .store
+            .source_refs(origin)?
+            .map(|recorded| recorded.refs)
+            .unwrap_or_default();
+        let tips: Vec<&str> = source
+            .iter()
+            .filter(|(name, _)| tracked(name))
+            .map(|(_, tip)| tip.as_str())
+            .collect();
+        let objects = self
+            .git
+            .lfs_objects(&self.cache(origin), &tips, &[])
+            .await?;
+        Ok((!objects.is_empty()).then(|| {
+            format!(
+                "its refs reach {} LFS objects, and the destination's instance runs no LFS \
+                 server: with `lfs = false` on the destination, its replica holds their \
+                 pointers",
+                objects.len()
+            )
+        }))
+    }
+
     /// What a replica holding `tips` takes on its destination: the cache's Git objects
-    /// they reach, on disk, and the LFS objects they name (GIT-18, GIT-26).
-    pub(crate) async fn replica_size(&self, cache: &Path, tips: &[&str]) -> Result<u64, Error> {
+    /// they reach, on disk, and the LFS objects they name if it takes them (GIT-18,
+    /// GIT-26).
+    pub(crate) async fn replica_size(
+        &self,
+        cache: &Path,
+        tips: &[&str],
+        lfs: bool,
+    ) -> Result<u64, Error> {
         let git = self.git.disk_usage(cache, tips, &[]).await?;
+        if !lfs {
+            return Ok(git);
+        }
         // Pointer files state their own sizes: a sum past `u64` is over any limit.
         let lfs = self
             .git
-            .lfs_objects(cache, tips)
+            .lfs_objects(cache, tips, &[])
             .await?
             .values()
             .fold(0u64, |sum, size| sum.saturating_add(*size));

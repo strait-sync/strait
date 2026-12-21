@@ -199,6 +199,7 @@ impl Run<'_> {
         let (probed, declared) = self
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))
             .await?;
+        self.source_ids.insert(key.to_string(), probed.id);
         let probe_cost = spent_since(&before_probe, &self.spent(&source));
         let mut destinations = Vec::new();
         for name in sync.destinations.keys() {
@@ -222,6 +223,7 @@ impl Run<'_> {
             destination.title_limit = declared.title;
             destination.degraded = declared.degraded.clone();
             destination.visibilities = declared.visibilities.clone();
+            destination.lfs_server = declared.lfs_server;
             destinations.push(destination);
         }
 
@@ -363,7 +365,14 @@ impl Run<'_> {
             .map(|swept| (swept.repository.origin.key.as_str(), swept))
             .collect();
         let spent = self
-            .work(source, &repositories, pending, reads, keep, until)
+            .work(
+                (&sweep.key, source),
+                &repositories,
+                pending,
+                reads,
+                keep,
+                until,
+            )
             .await?;
         // A catch-up whose reads all landed is done; one with reads left keeps them in the
         // backlog, and a restart queues it again (ENG-59).
@@ -538,7 +547,8 @@ impl Run<'_> {
 
     /// Brings one repository's replica on one destination up to date, in the order a new
     /// replica is provisioned in (GIT-28): the repository, then its labels and milestones,
-    /// its issues and their comments, then its widening.
+    /// its issues and their comments, then its widening. Refs waiting on LFS objects hold
+    /// back only the widening and the end of provisioning (GIT-29).
     /// `swept` comes with every repository its sweep reported, whose names a derived path
     /// never takes (ENG-66). Whether nothing is left pending for it: everything written,
     /// and no read of its source waiting.
@@ -554,7 +564,10 @@ impl Run<'_> {
         let drained = self
             .drain_repository(source, destination, (swept, sweep), refs_current)
             .await;
-        let done = drained.as_ref().is_ok_and(|done| *done);
+        let (done, lfs_waits) = match &drained {
+            Ok(drained) => (drained.done, drained.lfs.any()),
+            Err(_) => (false, false),
+        };
         if let Err(error) = drained {
             tracing::warn!(
                 repository = %swept.repository.origin.key,
@@ -564,9 +577,10 @@ impl Run<'_> {
             );
             self.report.failures += 1;
         }
-        if !done {
+        if !done && !lfs_waits {
             // A replica still provisioning gets no issue before its repository's
-            // own steps landed (GIT-28).
+            // own steps landed (GIT-28), unless only refs waiting on LFS objects are left:
+            // those wait, everything else goes on (GIT-29).
             if self
                 .store
                 .replica(&swept.repository.origin, &destination.id)?

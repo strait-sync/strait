@@ -290,6 +290,7 @@ impl Run<'_> {
         let settings = ReplicaSettings {
             features_off: false,
             signpost: Some(url.to_string()),
+            lfs_off: None,
         };
         if replica.archived
             && let Err(outcome) = self

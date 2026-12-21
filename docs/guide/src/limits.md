@@ -15,13 +15,15 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 ## What isn't copied yet
 
-- Pull requests, releases and their assets, issue attachments, Git LFS objects, and wikis.
+- Pull requests, releases and their assets, issue attachments, and wikis.
+- The Git LFS objects of a replica created by 0.0.3 or an earlier preview, which holds their pointer files ([Git LFS](replicas.md#git-lfs)).
 - Deletions: an issue, comment, label or milestone deleted on GitHub stays on the replica. A deleted or transferred repository's replica is [orphaned](replicas.md#when-the-source-repository-goes), and waits for your decision.
 - A repository's new URL in what was copied before its rename: an issue's or comment's header keeps the old GitHub URL, which GitHub redirects, until the issue or comment next changes ([#34](https://github.com/strait-sync/strait/issues/34)).
 
 ## What isn't chosen yet
 
 - **Nothing checks a replica's settings after it is created:** someone with Admin on it can turn its Actions back on.
+- **The LFS allowance counts Strait's own downloads,** not what GitHub billed the namespace this month: your developers' downloads draw on the same quota ([Git LFS](replicas.md#git-lfs)).
 - **A halted repository stays halted** until a command to resume it comes ([#50](https://github.com/strait-sync/strait/issues/50)). See [Visibility](replicas.md#visibility).
 - **A repository waiting under `auto_join = false`** can't be let in on its own: turning `auto_join` on lets in every one that waits.
 

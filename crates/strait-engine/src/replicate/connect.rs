@@ -141,6 +141,11 @@ pub(crate) struct Destination {
     pub(crate) paths: BTreeMap<String, String>,
     /// Whether a replica is archived as it goes `orphaned` (ENG-63).
     pub(crate) archive_orphaned: bool,
+    /// Whether a replica created now takes LFS objects (GIT-24).
+    pub(crate) lfs: bool,
+    /// Whether its instance runs an LFS server, as its probe read it: unknown, it is taken
+    /// to (GIT-24).
+    pub(crate) lfs_server: Option<bool>,
     /// Whether a create was refused this sweep because its namespace is full: no other is
     /// tried before the next sweep, which checks again (FJ-42).
     pub(crate) full: AtomicBool,
@@ -196,6 +201,8 @@ impl Run<'_> {
             standings: BTreeMap::new(),
             paths: destination.paths.clone(),
             archive_orphaned: destination.archive_orphaned,
+            lfs: destination.lfs,
+            lfs_server: None,
             full: AtomicBool::new(false),
             connected: self.connect(&destination.credential)?,
         })

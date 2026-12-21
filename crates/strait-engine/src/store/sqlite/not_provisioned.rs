@@ -208,12 +208,14 @@ mod tests {
             NotProvisionedReason::PathTaken,
             NotProvisionedReason::PathColliding,
             NotProvisionedReason::NamespaceFull,
+            NotProvisionedReason::NoLfsServer,
         ] {
             assert_eq!(NotProvisionedReason::parse(reason.as_str()), Some(reason));
         }
         assert!(NotProvisionedReason::NamespaceFull.action_needed());
         assert!(!NotProvisionedReason::Size.action_needed());
         assert!(!NotProvisionedReason::ObjectFormat.action_needed());
+        assert!(!NotProvisionedReason::NoLfsServer.action_needed());
         assert!(NotProvisionedReason::PathTaken.action_needed());
         assert_eq!(NotProvisionedReason::parse("full"), None);
     }

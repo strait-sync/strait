@@ -164,8 +164,22 @@ pub struct Credential {
 #[serde(deny_unknown_fields)]
 pub struct Sync {
     pub source: Endpoint,
+    /// The bytes of LFS objects Strait may download from the source namespace in one
+    /// billing month, 5 GiB by default: GitHub bills them to the namespace, whose own
+    /// developers draw on the same quota (CLI-8, GIT-22).
+    #[serde(default = "Sync::default_lfs_allowance", deserialize_with = "size")]
+    pub lfs_allowance: u64,
     #[serde(default)]
     pub destinations: BTreeMap<String, Destination>,
+}
+
+impl Sync {
+    /// Half GitHub Free's monthly LFS bandwidth (ADR 0010).
+    pub const DEFAULT_LFS_ALLOWANCE: u64 = 5 << 30;
+
+    fn default_lfs_allowance() -> u64 {
+        Sync::DEFAULT_LFS_ALLOWANCE
+    }
 }
 
 /// A source: a namespace on a forge, reached with a credential (CLI-8).
@@ -203,6 +217,11 @@ pub struct Destination {
     pub auto_join: bool,
     #[serde(default)]
     pub protections: Protections,
+    /// Whether its replicas take LFS objects: off, none is copied, LFS is turned off on the
+    /// replica and pointers are pushed as plain files, a degradation. Fixed for a replica
+    /// when it is created (CLI-9, GIT-24).
+    #[serde(default = "on")]
+    pub lfs: bool,
     /// How long a tip a drift correction overwrote stays on a replica: 90 days by default,
     /// `0` to keep none (GIT-16).
     #[serde(default = "KeepTips::overwritten")]
@@ -316,6 +335,34 @@ pub fn parse_duration(text: &str) -> Result<SignedDuration, String> {
         .checked_mul(seconds)
         .map(SignedDuration::from_secs)
         .ok_or_else(invalid)
+}
+
+fn size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    parse_size(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
+/// A size as the file writes it: a number and a binary unit, `B`, `KiB`, `MiB`, `GiB` or
+/// `TiB`, such as `500MiB` or `5GiB`; `0` alone is none (CLI-4).
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    if text == "0" {
+        return Ok(0);
+    }
+    let invalid = || format!("{text:?} isn't a size such as \"500MiB\" or \"5GiB\"");
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .filter(|at| *at > 0)
+        .ok_or_else(invalid)?;
+    let (number, unit) = text.split_at(split);
+    let number: u64 = number.parse().map_err(|_| invalid())?;
+    let shift = match unit {
+        "B" => 0,
+        "KiB" => 10,
+        "MiB" => 20,
+        "GiB" => 30,
+        "TiB" => 40,
+        _ => return Err(invalid()),
+    };
+    number.checked_mul(1 << shift).ok_or_else(invalid)
 }
 
 impl Endpoint {
@@ -810,6 +857,58 @@ mod tests {
         for refused in ["", "d", "1.5h", "-1d", "1 d", "10"] {
             assert!(parse_duration(refused).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn sizes_take_a_number_and_a_binary_unit() {
+        assert_eq!(parse_size("512B"), Ok(512));
+        assert_eq!(parse_size("64KiB"), Ok(64 << 10));
+        assert_eq!(parse_size("500MiB"), Ok(500 << 20));
+        assert_eq!(parse_size("5GiB"), Ok(5 << 30));
+        assert_eq!(parse_size("2TiB"), Ok(2 << 40));
+        assert_eq!(parse_size("0"), Ok(0));
+        for refused in [
+            "",
+            "GiB",
+            "5GB",
+            "5 GiB",
+            "1.5GiB",
+            "-1GiB",
+            "5",
+            "99999999TiB",
+        ] {
+            assert!(parse_size(refused).is_err(), "{refused}");
+        }
+    }
+
+    /// CLI-8, CLI-9, GIT-22, GIT-24: each source namespace may download 5 GiB of LFS
+    /// objects a month unless its sync says otherwise, and a destination takes LFS objects
+    /// unless it has `lfs = false`.
+    #[test]
+    fn the_lfs_allowance_is_5_gib_and_lfs_on_unless_set() {
+        let config = Config::parse(VALID).unwrap();
+        assert_eq!(config.syncs["main"].lfs_allowance, 5 << 30);
+        assert!(config.syncs["main"].destinations["home"].lfs);
+
+        let text = VALID
+            .replace(
+                "source = { credential = \"gh\", org = \"acme\" }",
+                "source = { credential = \"gh\", org = \"acme\" }\nlfs_allowance = \"200MiB\"",
+            )
+            .replace(
+                "org = \"acme-replicas\"",
+                "org = \"acme-replicas\"\nlfs = false",
+            );
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.syncs["main"].lfs_allowance, 200 << 20);
+        assert!(!config.syncs["main"].destinations["home"].lfs);
+
+        let text = VALID.replace(
+            "source = { credential = \"gh\", org = \"acme\" }",
+            "source = { credential = \"gh\", org = \"acme\" }\nlfs_allowance = \"5GB\"",
+        );
+        let error = Config::parse(&text).unwrap_err().to_string();
+        assert!(error.contains("isn't a size"), "{error}");
     }
 
     #[test]

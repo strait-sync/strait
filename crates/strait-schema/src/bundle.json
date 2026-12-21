@@ -2159,6 +2159,10 @@
           "description": "CI, Pages, packages, the container registry, the wiki and merge or pull requests turned off.",
           "type": "boolean"
         },
+        "lfs_off": {
+          "description": "LFS turned off, where the destination has a per-repository switch for it, so that the replica takes LFS pointers as plain files: its destination has `lfs = false` (GIT-24). A destination without such a switch leaves it as it is. Absent, as false, LFS is left as the destination creates it.",
+          "type": "boolean"
+        },
         "signpost": {
           "description": "The source's URL, written where the destination shows a link (the website field).",
           "format": "uri",

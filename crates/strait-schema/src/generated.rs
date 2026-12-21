@@ -1509,6 +1509,9 @@ pub mod types {
     pub struct ReplicaSettings {
         ///CI, Pages, packages, the container registry, the wiki and merge or pull requests turned off.
         pub features_off: bool,
+        ///LFS turned off, where the destination has a per-repository switch for it, so that the replica takes LFS pointers as plain files: its destination has `lfs = false` (GIT-24). A destination without such a switch leaves it as it is. Absent, as false, LFS is left as the destination creates it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub lfs_off: ::std::option::Option<bool>,
         ///The source's URL, written where the destination shows a link (the website field).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub signpost: ::std::option::Option<::std::string::String>,
@@ -2215,7 +2218,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 12,
+        minor: 13,
         patch: 0,
     };
     pub use super::types::{
