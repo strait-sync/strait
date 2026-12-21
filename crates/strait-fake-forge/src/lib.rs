@@ -274,7 +274,7 @@ impl Connector for FakeForge {
             } else {
                 vec![ObjectFormat::Sha1, ObjectFormat::Sha256]
             },
-            lfs: None,
+            lfs: Some(!limits.lfs_disabled),
             attachments: None,
             // A replica is private or public, as on Forgejo (FJ-9).
             visibilities: vec![Visibility::Private, Visibility::Public],

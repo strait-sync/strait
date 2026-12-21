@@ -11,7 +11,7 @@
 //!
 //! Each object kind has its own module, with what a test does to it and its API routes:
 //! [`repositories`], [`issues`], [`comments`], [`labels`] and [`milestones`]; [`git`]
-//! serves Git's smart HTTP.
+//! serves Git's smart HTTP, and [`lfs`] Git LFS objects and the LFS server.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -40,6 +40,7 @@ mod comments;
 mod git;
 mod issues;
 mod labels;
+mod lfs;
 mod milestones;
 mod repositories;
 

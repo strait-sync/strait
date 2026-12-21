@@ -2563,6 +2563,7 @@ dependencies = [
  "jiff 0.2.46",
  "serde",
  "serde_json",
+ "sha2",
  "strait-fake-forge",
  "strait-sdk",
  "tempfile",

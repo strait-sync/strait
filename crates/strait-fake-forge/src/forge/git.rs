@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Git's smart HTTP, and the push faults a test scripts.
+//! Git's smart HTTP, and the push faults a test scripts. Git LFS requests, under a
+//! repository's Git path too, go to [`super::lfs`].
 
 use std::path::Path;
 use std::process::Stdio;
@@ -49,6 +50,12 @@ pub(super) async fn git(State(forge): State<Forge>, request: Request) -> Respons
         return StatusCode::NOT_FOUND.into_response();
     };
     let path = format!("/{path}");
+    if let (Some((owner, name)), Some((_, rest))) =
+        (repository_of(&path), path.split_once(".git/info/lfs/"))
+    {
+        let rest = rest.to_string();
+        return super::lfs::lfs(&forge, (&owner, &name), &rest, request).await;
+    }
     let account = match authenticated(&forge, request.headers()) {
         Ok(account) => account,
         Err(response) => return response,

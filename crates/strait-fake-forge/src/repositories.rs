@@ -168,10 +168,10 @@ impl FakeForge {
         Ok(derived)
     }
 
-    /// Every feature off, and the source's URL as the website. Setting the same values
-    /// again changes nothing, so a replayed write converges. Returns the fields the forge
-    /// didn't keep as sent: a website over [`api::WEBSITE_LIMIT`] is dropped, a loss that
-    /// depends on the URL's length and so on the object (ENG-39).
+    /// Every feature off, the source's URL as the website, and LFS off when asked. Setting
+    /// the same values again changes nothing, so a replayed write converges. Returns the
+    /// fields the forge didn't keep as sent: a website over [`api::WEBSITE_LIMIT`] is
+    /// dropped, a loss that depends on the URL's length and so on the object (ENG-39).
     pub(crate) async fn write_settings(
         &self,
         replica: &RepositoryPath,
@@ -181,6 +181,7 @@ impl FakeForge {
         let edit = api::EditRepository {
             features_off: settings.features_off.then_some(true),
             website: settings.signpost.clone(),
+            lfs_off: settings.lfs_off.filter(|off| *off),
             ..api::EditRepository::default()
         };
         let edited: api::Repository = self.call(Method::PATCH, url, Some(&edit)).await?;
