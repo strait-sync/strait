@@ -398,6 +398,7 @@ fn replica_settings(
         } else {
             None
         },
+        lfs_off: None,
     }))
 }
 
@@ -422,6 +423,7 @@ mod tests {
             Some(ReplicaSettings {
                 features_off: true,
                 signpost: Some(source().unwrap().to_string()),
+                lfs_off: None,
             })
         );
         let no_signpost = Protections {
@@ -433,6 +435,7 @@ mod tests {
             Some(ReplicaSettings {
                 features_off: true,
                 signpost: None,
+                lfs_off: None,
             })
         );
         let off = Protections {

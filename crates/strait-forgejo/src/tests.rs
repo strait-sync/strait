@@ -138,6 +138,7 @@ fn settings(owner: &str, name: &str) -> WriteItem {
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off: true,
             signpost: Some("https://github.com/acme/widgets".to_string()),
+            lfs_off: None,
         }),
         mask: Vec::new(),
     }
@@ -412,6 +413,7 @@ fn with_features_left_on_only_the_website_is_written() {
         &ReplicaSettings {
             features_off: false,
             signpost: Some("https://github.com/acme/widgets".to_string()),
+            lfs_off: Some(true),
         },
     );
     let option: EditRepoOption = serde_json::from_slice(request.body()).unwrap();
@@ -420,6 +422,15 @@ fn with_features_left_on_only_the_website_is_written() {
     assert_eq!(
         option.website.as_deref(),
         Some("https://github.com/acme/widgets")
+    );
+    // Forgejo has no per-repository LFS switch: LFS off leaves the request as it is
+    // (ENG-67, GIT-24).
+    let website: EditRepoOption =
+        serde_json::from_value(serde_json::json!({ "website": "https://github.com/acme/widgets" }))
+            .unwrap();
+    assert_eq!(
+        serde_json::to_value(option).unwrap(),
+        serde_json::to_value(website).unwrap()
     );
 }
 
