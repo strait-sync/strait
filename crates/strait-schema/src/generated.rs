@@ -145,6 +145,22 @@ pub mod types {
             value.parse()
         }
     }
+    ///What a destination takes as issue and comment attachments: whether it takes any, the largest, and the types it allows (FJ-10).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct AttachmentLimits {
+        ///The types it allows, each as the destination states it: a file extension such as `.zip`, a MIME type such as `application/zip`, or a family such as `image/*`. Absent or empty, any type.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub allowed_types: ::std::vec::Vec<::std::string::String>,
+        pub enabled: bool,
+        ///The largest attachment, in bytes; absent for no limit.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub max_size: ::std::option::Option<::std::num::NonZeroU64>,
+    }
     ///A cost on one bucket of the manifest: requests, or the points a forge counts in their place.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1136,6 +1152,9 @@ pub mod types {
         CursorUnusable,
         #[serde(rename = "path_taken")]
         PathTaken,
+        ///A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100 (FJ-42): the repository isn't provisioned there until the namespace has room (ENG-65).
+        #[serde(rename = "namespace_full")]
+        NamespaceFull,
         ///The role the account lacks, or an operation outside the connector's roles.
         #[serde(rename = "refused")]
         Refused { lacking: ::std::string::String },
@@ -1214,6 +1233,9 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct Probe {
         pub account: Account,
+        ///On a destination, what it takes as issue and comment attachments (FJ-10); absent when the probe read nothing on them.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub attachments: ::std::option::Option<AttachmentLimits>,
         ///On a destination, the fields of each object kind it can't hold exactly on this instance, whatever their value, by their names in the model: a capability's loss, which the engine records once per capability scope, never per object (ADR 0014, FJ-33).
         #[serde(
             default,
@@ -1221,12 +1243,25 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub degraded: ::std::vec::Vec<KindFields>,
+        ///On a destination, whether it takes LFS objects: false on a Forgejo without an LFS server (`lfs_disabled`, FJ-10, GIT-24). Absent when the probe read nothing on it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub lfs: ::std::option::Option<bool>,
         ///The namespace that answers to the configured login, of either kind; absent when none does.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub namespace: ::std::option::Option<ProbedNamespace>,
         ///On a destination, whether the account owns the namespace: it is the personal namespace, or an Owner of the organization (FJ-6). Such an account can't lose access to a repository there, so one its forge answers `not_found` for is deleted (ENG-32). Absent when the probe read no role.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub namespace_owner: ::std::option::Option<bool>,
+        ///On a destination, the object formats a replica can be created in there. Absent or empty, SHA-1 only. A repository in another format is not provisioned there, and never converted (GIT-25, ENG-65).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub object_formats: ::std::vec::Vec<ObjectFormat>,
+        ///On a destination, the largest push it takes, in bytes; absent when the probe read no limit. A push bigger than it is cut into chunks of successive commits (GIT-27).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub push_size_limit: ::std::option::Option<::std::num::NonZeroU64>,
         ///On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004).
         #[serde(
             default,
@@ -1775,6 +1810,9 @@ pub mod types {
         ///Whether the repository's refs may have moved since the cursor: a moved `pushedAt`, or a repository the cursor doesn't know (GH-17, GIT-6).
         pub refs_moved: bool,
         pub repository: Repository,
+        ///The repository's size as the source reports it, in bytes: GitHub's `size`, which leaves LFS objects out and so can be smaller than what a replica takes. The engine checks it against each destination's repository limit before fetching (GH-12, GIT-26). Absent when the source reports none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub size: ::std::option::Option<u64>,
     }
     ///A syntax a destination autolinks that the source didn't link there (NEU-5, NEU-6), or a reference or mention a title can't keep.
     #[derive(
@@ -2177,20 +2215,20 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 11,
+        minor: 12,
         patch: 0,
     };
     pub use super::types::{
-        Account, Action, BucketCost, ByteRange, Changed, Compose, ComposeText, Composed,
-        CopyKey, CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath, Detection,
-        Estimate, Fallback, GitRemote, IncompleteObject, KindFields, Known, KnownCount,
-        List, Listed, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
-        Parsed, Pass, Presentation, Probe, ProbedNamespace, Read, ReadCopy, Readable,
-        Rendering, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
-        ReplicaMilestone, ReplicaObject, ReplicaRepository, ReplicaSettings,
-        RepositoryEvent, RepositoryEventKind, RepositoryPath, ResolvedSpan, Role, Side,
-        SourceText, Span, Swept, Syntax, Target, Technique, TextKind, Unreadable,
-        WriteItem, Written,
+        Account, Action, AttachmentLimits, BucketCost, ByteRange, Changed, Compose,
+        ComposeText, Composed, CopyKey, CredentialKind, Cursor, CursorNow, DerivePath,
+        DerivedPath, Detection, Estimate, Fallback, GitRemote, IncompleteObject,
+        KindFields, Known, KnownCount, List, Listed, Manifest, Namespace, NamespaceKind,
+        ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbedNamespace,
+        Read, ReadCopy, Readable, Rendering, ReplicaComment, ReplicaIssue, ReplicaKey,
+        ReplicaLabel, ReplicaMilestone, ReplicaObject, ReplicaRepository,
+        ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
+        ResolvedSpan, Role, Side, SourceText, Span, Swept, Syntax, Target, Technique,
+        TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -2224,6 +2262,7 @@ pub fn round_trip(
             "Action" => through::<types::Action>(value),
             "Actor" => through::<types::Actor>(value),
             "ActorKind" => through::<types::ActorKind>(value),
+            "AttachmentLimits" => through::<types::AttachmentLimits>(value),
             "BucketCost" => through::<types::BucketCost>(value),
             "ByteRange" => through::<types::ByteRange>(value),
             "Changed" => through::<types::Changed>(value),

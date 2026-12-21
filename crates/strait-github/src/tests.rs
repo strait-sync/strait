@@ -229,6 +229,8 @@ async fn the_sweep_reads_every_page_into_snapshots_keyed_by_id() {
         "2024-03-04T05:06:07Z"
     );
     assert!(widgets.refs_moved, "a repository the cursor doesn't know");
+    // `diskUsage` is in kilobytes: its 1,024 bytes each (GIT-26).
+    assert_eq!(widgets.size, Some(2048 * 1024));
 
     let gadgets = &detection.repositories[1];
     assert_eq!(gadgets.repository.visibility, Visibility::Internal);
@@ -236,6 +238,7 @@ async fn the_sweep_reads_every_page_into_snapshots_keyed_by_id() {
     assert_eq!(gadgets.repository.fork_of.as_ref().unwrap().key, "99");
     assert_eq!(gadgets.repository.default_branch, None);
     assert_eq!(gadgets.pushed_at, None);
+    assert_eq!(gadgets.size, None, "a size GitHub didn't report");
 
     // Two sweep pages, then one collection listing (GH-15).
     let requests = replay.requests();

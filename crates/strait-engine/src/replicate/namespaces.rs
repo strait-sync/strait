@@ -38,6 +38,8 @@ impl Run<'_> {
         let declared = Declared {
             namespace_owner: probe.namespace_owner == Some(true),
             size: probe.repository_size_limit,
+            push: probe.push_size_limit.map(|limit| limit.get()),
+            object_formats: probe.object_formats.clone(),
             title: probe.title_limit.map(|limit| limit.get()),
             readable: kind_fields(
                 probe
@@ -100,6 +102,8 @@ fn check_probe(
 pub(crate) struct Declared {
     pub(super) namespace_owner: bool,
     pub(super) size: Option<u64>,
+    pub(super) push: Option<u64>,
+    pub(super) object_formats: Vec<strait_sdk::model::ObjectFormat>,
     pub(super) title: Option<u64>,
     readable: BTreeSet<(ObjectKind, String)>,
     /// On a destination, the fields of each kind it holds degraded whatever their value
@@ -141,6 +145,10 @@ mod tests {
             }),
             namespace_owner: None,
             repository_size_limit: None,
+            push_size_limit: None,
+            object_formats: Vec::new(),
+            lfs: None,
+            attachments: None,
             title_limit: None,
             visibilities: Vec::new(),
             readable: Vec::new(),

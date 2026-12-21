@@ -10,8 +10,10 @@ use std::path::Path;
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Outcome, Side, Swept};
 
+use super::chunks::TooBig;
 use super::copy_of;
-use crate::git::{MARKER_REF, Pushed, RefUpdate};
+use super::kept_tips::keeps_rewritten;
+use crate::git::{MARKER_REF, Pushed, RefUpdate, refused_for_size};
 use crate::render::marker;
 use crate::replicate::{Destination, Run, outcome_error};
 use crate::store::{RefStore, Refs, Replica};
@@ -128,8 +130,29 @@ impl Run<'_> {
             return Ok(());
         }
         let cache = self.cache(origin);
-        self.prune_for_size(destination, replica, &cache, &source)
-            .await?;
+        if !self
+            .prune_for_size(destination, replica, &cache, &source)
+            .await?
+        {
+            // Past the limit, the replica stays `replicating` and its refs fall behind:
+            // only deletions, which never grow it, are pushed (GIT-26).
+            let held = updates.iter().filter(|update| update.new.is_some()).count();
+            tracing::warn!(
+                repository = %origin.key,
+                destination = %destination.id.destination,
+                refs = held,
+                "the replica's refs fall behind: pushing them would take it past the \
+                 destination's size limit"
+            );
+            if held > 0 {
+                self.report.refs_behind += 1;
+                self.left_owed();
+            }
+            updates.retain(|update| update.new.is_none());
+            if updates.is_empty() {
+                return Ok(());
+            }
+        }
         let backups = self
             .rewritten_backups(destination, replica, &cache, &updates)
             .await?;
@@ -139,8 +162,9 @@ impl Run<'_> {
             .collect();
         self.store
             .record_intents(origin, &destination.id, &intents)?;
-        let all: Vec<RefUpdate> = backups.iter().chain(&updates).cloned().collect();
-        let results = self.push(destination, &cache, replica, &all).await?;
+        let results = self
+            .push_all(destination, (origin, replica), &cache, &backups, &updates)
+            .await?;
         for backup in &backups {
             if results.get(&backup.name) != Some(&Pushed::Done) {
                 tracing::warn!(
@@ -238,6 +262,12 @@ impl Run<'_> {
                 new: update.new.clone(),
                 lease: holds,
             };
+            // The intent is the restore's own: a chunk refused as stale left its own value.
+            self.store.record_intents(
+                origin,
+                &destination.id,
+                &[(&restore.name, restore.new.as_deref())],
+            )?;
             let results = self
                 .push(destination, &cache, replica, std::slice::from_ref(&restore))
                 .await?;
@@ -305,6 +335,77 @@ impl Run<'_> {
             .await
     }
 
+    /// Pushes the rewritten tips to keep, `kept`, then `updates`, a branch too big for one
+    /// push in chunks (GIT-27): ahead of the rest over the destination's push limit, the
+    /// rewritten tips before it so that each is kept before its branch moves; and after the
+    /// rest when a push was refused for its size. A branch whose rewritten tip the
+    /// destination refused to keep is never cut, so as not to move without it (GIT-17):
+    /// pushed whole, it lands or is refused as it would be without chunks. What each push
+    /// did.
+    async fn push_all(
+        &mut self,
+        destination: &Destination,
+        (origin, replica): (&Origin, &Replica),
+        cache: &Path,
+        kept: &[RefUpdate],
+        updates: &[RefUpdate],
+    ) -> Result<std::collections::BTreeMap<String, Pushed>, Error> {
+        let mut results = std::collections::BTreeMap::new();
+        let mut chunked = std::collections::BTreeMap::new();
+        if destination.push_limit.is_some() {
+            if !kept.is_empty() {
+                results = self.push(destination, cache, replica, kept).await?;
+            }
+            let cut: Vec<RefUpdate> = updates
+                .iter()
+                .filter(|update| tip_kept(kept, &results, update))
+                .cloned()
+                .collect();
+            chunked = self
+                .push_in_chunks(
+                    destination,
+                    (origin, replica),
+                    cache,
+                    &cut,
+                    TooBig::OverLimit,
+                )
+                .await?;
+            results.extend(chunked.clone());
+        }
+        let rest: Vec<RefUpdate> = kept
+            .iter()
+            .chain(updates)
+            .filter(|update| !results.contains_key(&update.name))
+            .cloned()
+            .collect();
+        if !rest.is_empty() {
+            let pushed = self.push(destination, cache, replica, &rest).await?;
+            results.extend(pushed);
+        }
+        // A branch already pushed in chunks stopped at a commit too big to cut, past the
+        // chunks that landed: it isn't pushed again.
+        let refused: Vec<RefUpdate> = updates
+            .iter()
+            .filter(|update| !chunked.contains_key(&update.name))
+            .filter(|update| results.get(&update.name).is_some_and(refused_for_size))
+            .filter(|update| tip_kept(kept, &results, update))
+            .cloned()
+            .collect();
+        if !refused.is_empty() {
+            let chunked = self
+                .push_in_chunks(
+                    destination,
+                    (origin, replica),
+                    cache,
+                    &refused,
+                    TooBig::Refused,
+                )
+                .await?;
+            results.extend(chunked);
+        }
+        Ok(results)
+    }
+
     /// Pushes `updates` to the replica, unarchived first if its batch calls for it (ENG-25):
     /// an archived repository takes no push.
     pub(crate) async fn push(
@@ -330,6 +431,17 @@ impl Run<'_> {
             .push(cache, &remote.url, remote.auth.as_ref(), updates)
             .await
     }
+}
+
+/// Whether every rewritten tip of `kept` that keeps what `update` replaces landed.
+fn tip_kept(
+    kept: &[RefUpdate],
+    results: &std::collections::BTreeMap<String, Pushed>,
+    update: &RefUpdate,
+) -> bool {
+    kept.iter()
+        .filter(|tip| keeps_rewritten(&tip.name, &update.name))
+        .all(|tip| results.get(&tip.name) == Some(&Pushed::Done))
 }
 
 /// A branch or a tag: a ref Strait replicates from the source (GIT-10).

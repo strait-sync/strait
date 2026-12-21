@@ -33,7 +33,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::{ObjectKind, Snapshot, Visibility};
+use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, Action, BucketCost, Compose, Composed, CredentialKind, Cursor, CursorNow, DerivePath,
     DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed, Manifest,
@@ -265,6 +265,17 @@ impl Connector for FakeForge {
             namespace: found,
             namespace_owner: owner,
             repository_size_limit: limits.repository_size,
+            push_size_limit: limits
+                .push_size
+                .filter(|_| !limits.push_size_hidden)
+                .and_then(std::num::NonZeroU64::new),
+            object_formats: if limits.sha1_only {
+                vec![ObjectFormat::Sha1]
+            } else {
+                vec![ObjectFormat::Sha1, ObjectFormat::Sha256]
+            },
+            lfs: None,
+            attachments: None,
             // A replica is private or public, as on Forgejo (FJ-9).
             visibilities: vec![Visibility::Private, Visibility::Public],
             title_limit: limits.title.and_then(std::num::NonZeroU64::new),
@@ -504,7 +515,7 @@ impl Connector for FakeForge {
 }
 
 /// A JSON answer, decoded.
-fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
+pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
     serde_json::from_slice(body).map_err(|error| {
         // Where decoding stopped, never serde's message, which quotes the forge's values.
         Outcome::from(Unreadable::Body {
@@ -517,7 +528,7 @@ fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
 /// The outcome a non-2xx status stands for. A `5xx` never reaches a connector: the engine
 /// assigns it `unavailable`. A `429` is `rate_limited`, the engine waiting for its
 /// `Retry-After` itself.
-fn outcome_of(status: StatusCode, headers: &http::HeaderMap) -> Outcome {
+pub(crate) fn outcome_of(status: StatusCode, headers: &http::HeaderMap) -> Outcome {
     match status {
         StatusCode::UNAUTHORIZED => Outcome::NoAccess,
         StatusCode::FORBIDDEN => Outcome::Refused {

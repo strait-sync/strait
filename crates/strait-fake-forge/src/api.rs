@@ -20,7 +20,7 @@
 //! | `GET /api/namespaces/{login}` | the [`Namespace`] answering to `login`, or `404` |
 //! | `GET /api/namespaces/{login}/role` | the token's account's [`Role`] there, or `404` |
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
-//! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, `422` a name it refuses |
+//! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, or the namespace full with a [`Refusal`] naming [`NAMESPACE_FULL`], `422` a name it refuses or an object format it can't create |
 //! | `GET /api/repository-ids/{id}` | the [`Repository`] with that id, wherever its path is now, or `404` |
 //! | `GET /api/repositories/{owner}/{name}` | the [`Repository`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] and a topic [`valid_topic`] refuses are dropped; `409` a name another repository holds, `422` a name it refuses, a default branch the repository doesn't hold, or any change but its unarchiving to an archived repository |
@@ -104,7 +104,32 @@ pub struct Limits {
     /// refused with `422`.
     #[serde(default)]
     pub title: Option<u64>,
+    /// The largest push it takes, in bytes, if it has a limit: a bigger one is refused with
+    /// Git's `pack exceeds maximum allowed size`, as GitLab refuses it.
+    #[serde(default)]
+    pub push_size: Option<u64>,
+    /// Whether its probe leaves the push limit out, as GitHub's leaves its own: a push is
+    /// then found too big only from its refusal.
+    #[serde(default)]
+    pub push_size_hidden: bool,
+    /// Whether it creates SHA-1 repositories only, as GitLab without its SHA-256 feature
+    /// flag: a SHA-256 create is refused with `422`.
+    #[serde(default)]
+    pub sha1_only: bool,
+    /// The most repositories a namespace holds, if it has a limit, as Codeberg's 100: a
+    /// create past it is refused with `403` and a [`Refusal`] naming [`NAMESPACE_FULL`].
+    #[serde(default)]
+    pub repositories: Option<u64>,
 }
+
+/// Why the forge refused a request, where its status alone doesn't say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub reason: String,
+}
+
+/// The reason a create past [`Limits::repositories`] is refused with.
+pub const NAMESPACE_FULL: &str = "namespace_full";
 
 /// The fields of each object the forge serves, by their names in the canonical model: what
 /// the connector declares it reads. A field left out stands for one a source can't read.
@@ -196,6 +221,10 @@ pub struct Repository {
     pub created_at: Timestamp,
     /// The last push, or none for a repository never pushed to.
     pub pushed_at: Option<Timestamp>,
+    /// The size the forge reports for it, in bytes, as GitHub's `size`: whatever a test
+    /// sets, none until it does.
+    #[serde(default)]
+    pub size: Option<u64>,
     /// Every feature but the code switched off.
     pub features_off: bool,
     pub website: Option<String>,

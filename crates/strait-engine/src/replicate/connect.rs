@@ -6,9 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use jiff::SignedDuration;
-use strait_sdk::model::{ObjectKind, Visibility};
+use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{Namespace, Outcome, RepositoryPath, Side};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -112,8 +113,13 @@ pub(crate) struct Destination {
     /// (GIT-16, GIT-17).
     pub(crate) keep_overwritten: Option<SignedDuration>,
     pub(crate) keep_rewritten: Option<SignedDuration>,
-    /// The largest repository it takes, as its probe read it (GIT-18).
+    /// The largest repository it takes, as its probe read it (GIT-18, GIT-26).
     pub(crate) size_limit: Option<u64>,
+    /// The largest push it takes, as its probe read it (GIT-27).
+    pub(crate) push_limit: Option<u64>,
+    /// The object formats it creates repositories in, as its probe read them: SHA-1 only
+    /// when it names none (GIT-25).
+    pub(crate) object_formats: Vec<ObjectFormat>,
     /// The longest title it takes, in characters, as its probe read it (FJ-21).
     pub(crate) title_limit: Option<u64>,
     /// The fields of each kind it holds degraded whatever their value, as its probe
@@ -135,6 +141,9 @@ pub(crate) struct Destination {
     pub(crate) paths: BTreeMap<String, String>,
     /// Whether a replica is archived as it goes `orphaned` (ENG-63).
     pub(crate) archive_orphaned: bool,
+    /// Whether a create was refused this sweep because its namespace is full: no other is
+    /// tried before the next sweep, which checks again (FJ-42).
+    pub(crate) full: AtomicBool,
     pub(crate) connected: Connected,
 }
 
@@ -175,6 +184,8 @@ impl Run<'_> {
             keep_rewritten: destination.keep_rewritten_tips.0,
             namespace_owner: false,
             size_limit: None,
+            push_limit: None,
+            object_formats: Vec::new(),
             title_limit: None,
             degraded: BTreeSet::new(),
             selection: destination.selection(codeberg),
@@ -185,6 +196,7 @@ impl Run<'_> {
             standings: BTreeMap::new(),
             paths: destination.paths.clone(),
             archive_orphaned: destination.archive_orphaned,
+            full: AtomicBool::new(false),
             connected: self.connect(&destination.credential)?,
         })
     }

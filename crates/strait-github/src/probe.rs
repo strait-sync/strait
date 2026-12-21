@@ -75,6 +75,10 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
         namespace_owner: None,
         visibilities: Vec::new(),
         repository_size_limit: None,
+        push_size_limit: None,
+        object_formats: Vec::new(),
+        lfs: None,
+        attachments: None,
         title_limit: None,
         readable: vec![
             Readable {

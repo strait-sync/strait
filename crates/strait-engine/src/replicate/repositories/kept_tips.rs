@@ -144,25 +144,24 @@ impl Run<'_> {
 
     /// Before a push could take a replica past the destination's size limit, prunes the
     /// oldest kept tips until it fits, and reports it (GIT-18). The size is the cache's,
-    /// on disk, of every object reachable from what the replica will hold.
+    /// on disk, of every object reachable from what the replica will hold, and the LFS
+    /// objects those name (GIT-26). Whether the replica then fits: when it wouldn't even
+    /// with every kept tip pruned, none is, and its refs fall behind (GIT-26).
     pub(crate) async fn prune_for_size(
         &mut self,
         destination: &Destination,
         replica: &Replica,
         cache: &Path,
         source: &Refs,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let Some(limit) = destination.size_limit else {
-            return Ok(());
+            return Ok(true);
         };
         let found = self.list_replica(destination, replica).await?;
         let mut kept: Vec<(KeptTip, &String)> = found
             .iter()
             .filter_map(|(name, value)| Some((KeptTip::parse(name)?, value)))
             .collect();
-        if kept.is_empty() {
-            return Ok(());
-        }
         kept.sort_by_key(|(tip, _)| tip.at);
         let mut base: Vec<&str> = source.values().map(String::as_str).collect();
         base.extend(
@@ -171,6 +170,18 @@ impl Run<'_> {
                 .filter(|(name, _)| !tracked(name) && KeptTip::parse(name).is_none())
                 .map(|(_, value)| value.as_str()),
         );
+        let all: Vec<&str> = base
+            .iter()
+            .copied()
+            .chain(kept.iter().map(|(_, value)| value.as_str()))
+            .collect();
+        if self.replica_size(cache, &all).await? <= limit {
+            return Ok(true);
+        }
+        // No kept tip is pruned for a push that still wouldn't fit.
+        if kept.is_empty() || self.replica_size(cache, &base).await? > limit {
+            return Ok(false);
+        }
         let mut pruned = Vec::new();
         while !kept.is_empty() {
             let tips: Vec<&str> = base
@@ -178,7 +189,7 @@ impl Run<'_> {
                 .copied()
                 .chain(kept.iter().map(|(_, value)| value.as_str()))
                 .collect();
-            if self.git.disk_usage(cache, &tips).await? <= limit {
+            if self.replica_size(cache, &tips).await? <= limit {
                 break;
             }
             let (oldest, value) = kept.remove(0);
@@ -187,9 +198,6 @@ impl Run<'_> {
                 new: None,
                 lease: Some(value.clone()),
             });
-        }
-        if pruned.is_empty() {
-            return Ok(());
         }
         let results = self.push(destination, cache, replica, &pruned).await?;
         let done = pruned
@@ -204,7 +212,7 @@ impl Run<'_> {
             "the oldest kept tips were pruned, so that the replica stays within the \
              destination's size limit"
         );
-        Ok(())
+        Ok(true)
     }
 
     /// Deletes the kept tips past their time on a replica, and in the cache, in the daily
@@ -334,6 +342,13 @@ fn kept_prefix(kind: KeptKind, name: &str) -> String {
     )
 }
 
+/// Whether `kept`, a kept tip's name, keeps what a source rewrite replaced on the ref
+/// `name`, rather than on a ref under it.
+pub(crate) fn keeps_rewritten(kept: &str, name: &str) -> bool {
+    kept.strip_prefix(&kept_prefix(KeptKind::Rewritten, name))
+        .is_some_and(|at| !at.contains('/'))
+}
+
 /// Where the cache keeps a destination's tips when its forge refuses `refs/strait/*`
 /// (GIT-13): `refs/strait/kept/<sync>/<destination>/`, then the kept tip's name after
 /// `refs/strait/`. The cache serves every destination of the source repository, and each
@@ -368,6 +383,21 @@ fn stamp(at: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rewritten_tip_belongs_to_its_own_ref_only() {
+        let kept = "refs/strait/rewritten/heads/a/20261213T101500Z";
+        assert!(keeps_rewritten(kept, "refs/heads/a"));
+        assert!(!keeps_rewritten(kept, "refs/heads/b"));
+        assert!(!keeps_rewritten(
+            "refs/strait/rewritten/heads/a/b/20261213T101500Z",
+            "refs/heads/a"
+        ));
+        assert!(!keeps_rewritten(
+            "refs/strait/overwritten/heads/a/20261213T101500Z",
+            "refs/heads/a"
+        ));
+    }
 
     #[test]
     fn a_kept_tip_is_named_by_its_kind_its_ref_and_its_time_in_utc() {

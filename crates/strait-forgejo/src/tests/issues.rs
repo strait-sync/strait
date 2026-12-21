@@ -254,7 +254,7 @@ async fn a_failed_re_read_fails_an_update() {
 
 #[tokio::test]
 async fn the_probe_reports_forgejos_title_limit() {
-    let replay = Replay::new([
+    let replay = probed([
         respond(StatusCode::OK, user_json(7, "strait")),
         respond(
             StatusCode::OK,

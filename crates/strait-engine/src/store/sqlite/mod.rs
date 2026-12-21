@@ -7,6 +7,7 @@
 mod capabilities;
 mod config;
 mod migrations;
+mod not_provisioned;
 mod objects;
 mod orphans;
 mod pacing;

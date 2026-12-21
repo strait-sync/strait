@@ -132,7 +132,7 @@ The engine schedules every read and write, holds every budget, renders every rep
   | Transient | `unavailable` (an `unreadable_response` included, ENG-88), `rate_limited` | the instance origin (ENG-13) |
   | Rejected | `validation`; `refused` while the probe reports the role present; `path_taken` on an object; `protocol_error`; `incomplete` on a destination read | that copy on that destination |
   | Capability | `refused` for a role the account lacks | the capability, for its scope (ENG-37) |
-  | Repository | `no_access` or `not_found` on the parent repository after the access check; `path_taken` on provisioning | that repository on that destination |
+  | Repository | `no_access` or `not_found` on the parent repository after the access check; `path_taken` or `namespace_full` on provisioning | that repository on that destination |
 
   [ADR 0015](../adr/0015-rejected-objects.md#outcome-classes)
 - **ENG-78.** A rejected copy gets a rejection record and a `rejected` sync-log entry; its status keeps its write lifecycle. It is retried when the source fingerprint, the rendering version, the destination connector's version, the probe result for its scope or that destination's configuration section changes, or on `strait retry`. A success deletes the record with a `cleared` entry; a refusal keeps it with fresh keys and logs nothing [ADR 0015](../adr/0015-rejected-objects.md#the-rejection-record-amends-adr-0006) [ADR 0015](../adr/0015-rejected-objects.md#retry-triggers) [ADR 0015](../adr/0015-rejected-objects.md#sync-log-amends-adr-0006).

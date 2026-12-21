@@ -2,7 +2,7 @@
 
 A replica is a Forgejo repository Strait created from a GitHub repository and keeps in step with it. It is created under the source repository's name, or the path [below](#paths) when Forgejo refuses that name, at the visibility [below](#visibility), and holds:
 
-- **Branches and tags**, as on GitHub, through Git. Strait also pushes refs of its own under `refs/strait/`: `refs/strait/replica`, the marker that tells it this repository is its replica, and the kept tips below.
+- **Branches and tags**, as on GitHub, through Git, in the source's object format, SHA-1 or SHA-256, never converted: commit ids are GitHub's. Strait also pushes refs of its own under `refs/strait/`: `refs/strait/replica`, the marker that tells it this repository is its replica, and the kept tips below.
 - **Issues and their comments.** Strait creates issues in the order of their GitHub numbers. Forgejo numbers them itself, so a number differs from GitHub's where a pull request took a number there.
 - **Labels and milestones**, set on each issue natively.
 - **The repository's description, topics and default branch**, and whether it is archived, as [below](#following-the-source-repository).
@@ -27,7 +27,7 @@ A replica takes its source repository's name when Forgejo accepts it. Forgejo re
 - each run of other characters becomes one dash;
 - a name over 100 characters is cut to 100.
 
-A derived path is reported as `degraded` in the sync log, once. It never takes the name of another repository of the source, selected or not, compared without case: with a `tools-git` on GitHub, `tools.git` isn't provisioned. Nor is a repository whose path is taken on Forgejo, by a native repository or another replica: Strait never takes over a repository it didn't create. The end of a run counts either as `not_provisioned`. For those, and to choose any other name, set the replica's path with [`paths`](configuration.md#destinations):
+A derived path is reported as `degraded` in the sync log, once. It never takes the name of another repository of the source, selected or not, compared without case: with a `tools-git` on GitHub, `tools.git` isn't provisioned. Nor is a repository whose path is taken on Forgejo, by a native repository or another replica: Strait never takes over a repository it didn't create. Neither is [provisioned](#repositories-forgejo-cant-host). For those, and to choose any other name, set the replica's path with [`paths`](configuration.md#destinations):
 
 ```toml
 [syncs.acme]
@@ -46,6 +46,15 @@ Strait chooses a path once, when it provisions the replica, and again only when 
 **A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working until another repository is created at the old path or renamed to it, which ends the redirect. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
 
 Issues and comments copied before a rename still link to the old GitHub URL in their header, until they next change. GitHub redirects it meanwhile ([the limits](limits.md#what-isnt-copied-yet)).
+
+## Repositories Forgejo can't host
+
+A repository Forgejo can't host isn't provisioned there, and the end of a run counts it as `not_provisioned`. Its log line names the reason, `path_colliding` or `path_taken` for [a path](#paths) and `namespace_full` for a full namespace, and `since`: when Strait first saw it, which a restart keeps. Strait checks again every cycle, and provisions the repository once the reason is gone, such as once you set its path.
+
+- **Object format.** Strait counts on Forgejo creating SHA-256 repositories, as it does with Git 2.42 or later. On one that can't, creating a SHA-256 replica fails, and the run counts a failure each cycle.
+- **Size.** Forgejo states no repository size limit, so Strait checks none there.
+- **A full namespace.** A Forgejo instance can cap how many repositories a user or an organization holds, and Codeberg caps each at 100. A new repository Forgejo refuses for that isn't provisioned, and Strait tries no other create there until the next cycle. Free a slot or have the cap raised, and the next cycle provisions what waited.
+- **A push too big for one go.** A push Forgejo refuses with Git's `pack exceeds maximum allowed size`, as one whose administrator set Git's `receive.maxInputSize` does, goes again in chunks: each branch's commits in turn, in a smaller step after each refusal. A single commit too big for it can't be cut: its branch stays at the commit before, counted in `refs_refused`, and is tried again next cycle. A chunk never takes a branch back from the commit the replica held, and a branch isn't cut while Forgejo refuses to keep the commit a source force push replaced on it ([`keep_rewritten_tips`](configuration.md)): either way the branch stays, refused, until the next cycle.
 
 ## Following the source repository
 
@@ -100,7 +109,7 @@ Two risks come with it:
 - **Codeberg may remove what looks inactive.** Its terms let it remove repositories with no contributions of their own, which a replica is, and organizations with none. Put the replicas in a namespace with real activity on Codeberg, such as your project's own organization or a personal account, rather than one that holds only replicas. A replica Codeberg removes is `missing` for Strait, which never creates it again by itself.
 - **Members are notified.** Every member of that organization watches each new repository, so they get one notification thread per issue Strait copies, once per repository. For a large organization, ask Codeberg first.
 
-Codeberg also caps a namespace at 100 repositories. Strait doesn't recognise the cap yet ([#17](https://github.com/strait-sync/strait/issues/17)): past it, creating a replica fails, and the run counts a failure each time.
+Codeberg also caps a namespace at 100 repositories, and raises the cap on request. Past it, a new repository isn't provisioned, `namespace_full`, until the namespace has room: see [above](#repositories-forgejo-cant-host).
 
 ## How a copy reads
 

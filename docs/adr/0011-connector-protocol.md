@@ -90,6 +90,7 @@ Each `read`, `write` item and `find` returns a result or one outcome from a clos
 - `validation` (field when known): includes Forgejo's `403` on an out-of-range date, which is not lost access.
 - `rate_limited` (retry after), `cursor_unusable` (a resync per ADR 0008, which waits for confirmation where repeated listings are forbidden).
 - `path_taken` (what holds the path), `refused` (the role it lacks, such as Owner to delete a replica).
+- _Added by [ADR 0017](0017-personal-namespaces.md#a-destination-namespace-that-is-full):_ `namespace_full`, a repository create refused because the namespace holds as many repositories as it may.
 - `protocol_error`, which only the engine assigns: a message the schema accepts but the generated types can't read (ADR 0012). _Amended below (Unreadable responses): never for a forge response a connector can't read._
 - _Added by [ADR 0015](0015-rejected-objects.md):_ `unavailable`, which only the engine assigns: every `5xx`, timeout and network error. A connector may reclassify a `5xx` as `validation` only where the kit pins that the forge answers it for a refused body. The engine sorts every outcome into a class (transient, rejected, capability, repository).
 

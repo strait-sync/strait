@@ -15,7 +15,7 @@ The engine sorts each outcome into one class, from a fixed table. A connector re
 | **Transient** | `unavailable` (new, below), `rate_limited` | the instance origin | the backoff ends |
 | **Rejected** | `validation`; `refused` while the probe reports the role present; `path_taken` on an object (a label name a native label holds); `protocol_error`; `incomplete` on a destination read | that copy on that destination | a retry trigger (below) |
 | **Capability** | `refused` for a role the account lacks | the capability, for its scope (ADR 0014) | the next probe |
-| **Repository** | `no_access` or `not_found` on the parent repository after the access check (ADR 0002: `disconnected`, `missing`); `path_taken` on provisioning (ADR 0009: not provisioned) | that repository on that destination | the existing ADRs' transitions |
+| **Repository** | `no_access` or `not_found` on the parent repository after the access check (ADR 0002: `disconnected`, `missing`); `path_taken` on provisioning (ADR 0009: not provisioned); _added by [ADR 0017](0017-personal-namespaces.md#a-destination-namespace-that-is-full):_ `namespace_full` on provisioning (not provisioned) | that repository on that destination | the existing ADRs' transitions |
 
 - **`not_found` on the object itself,** with the parent repository readable, is a copy deleted on the destination: drift, recreated as ADR 0002 says. Not a rejection.
 - **`protocol_error` and `incomplete` are rejections reported as bugs.** They usually mean the connector, not the object, is wrong. A faulty connector can reject hundreds of items at once: each gets its own rejection record and its own `rejected` entry, and a new connector version retries them all (Retry triggers, below).

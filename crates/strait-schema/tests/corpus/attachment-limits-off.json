@@ -1,0 +1,10 @@
+{
+  "type": "AttachmentLimits",
+  "about": "an instance that takes no attachments, its types listed as null",
+  "value": {
+    "enabled": false,
+    "allowed_types": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

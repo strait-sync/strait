@@ -366,6 +366,37 @@ impl Forge {
         self.state().limits.repository_size = bytes;
     }
 
+    /// Sets the largest push the forge takes, in bytes; a bigger one is refused for its size
+    /// (GIT-27).
+    pub fn set_push_size_limit(&self, bytes: Option<u64>) {
+        self.state().limits.push_size = bytes;
+    }
+
+    /// Sets the most repositories a namespace holds; a create past it is refused (FJ-42).
+    pub fn set_namespace_repository_limit(&self, repositories: Option<u64>) {
+        self.state().limits.repositories = repositories;
+    }
+
+    /// Makes the forge's probe leave its push limit out, or report it again (GIT-27).
+    pub fn hide_push_size_limit(&self, hidden: bool) {
+        self.state().limits.push_size_hidden = hidden;
+    }
+
+    /// Makes the forge create SHA-1 repositories only, or both formats again (GIT-25).
+    pub fn set_sha1_only(&self, sha1_only: bool) {
+        self.state().limits.sha1_only = sha1_only;
+    }
+
+    /// Sets the size the forge reports for `owner/name`, in bytes, as GitHub's `size`
+    /// (GIT-26).
+    pub fn set_size(&self, owner: &str, name: &str, bytes: Option<u64>) {
+        self.state()
+            .repositories
+            .get_mut(&(owner.to_string(), name.to_string()))
+            .unwrap_or_else(|| panic!("no repository {owner}/{name}"))
+            .size = bytes;
+    }
+
     /// Sets the longest issue title the forge takes, in characters; a longer one is refused.
     pub fn set_title_limit(&self, characters: Option<u64>) {
         self.state().limits.title = characters;

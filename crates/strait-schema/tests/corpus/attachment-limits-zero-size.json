@@ -1,0 +1,10 @@
+{
+  "type": "AttachmentLimits",
+  "about": "a largest size is at least one byte: no limit is an absent one",
+  "value": {
+    "enabled": true,
+    "max_size": 0
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

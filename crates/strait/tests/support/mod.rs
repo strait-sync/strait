@@ -495,6 +495,20 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             StatusCode::OK,
             serde_json::json!({ "id": owner.id, "login": account, "is_admin": account == "root" }),
         ),
+        // An instance with its LFS server on and Forgejo's default attachment limits.
+        (&Method::GET, ["api", "v1", "settings", "repository"]) => json(
+            StatusCode::OK,
+            serde_json::json!({ "lfs_disabled": false, "mirrors_disabled": false }),
+        ),
+        (&Method::GET, ["api", "v1", "settings", "attachment"]) => json(
+            StatusCode::OK,
+            serde_json::json!({
+                "enabled": true,
+                "allowed_types": ".zip,.gz,image/*",
+                "max_size": 2048,
+                "max_files": 5
+            }),
+        ),
         (&Method::GET, ["api", "v1", "orgs", org]) => match mock.owner(org) {
             Some(found) if found.kind == "Organization" => json(
                 StatusCode::OK,
