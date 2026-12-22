@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 use jiff::Timestamp;
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{
-    Action, ObjectPath, Outcome, ReplicaObject, ReplicaRepository, Side, Swept, WriteItem, Written,
+    Action, Outcome, ReplicaObject, ReplicaRepository, Side, Swept, WriteItem, Written,
 };
 
 use super::capabilities::SETTINGS;
@@ -459,12 +459,4 @@ pub(crate) fn visibility_dropped(written: &Written) -> bool {
 /// A replica, as a sync-log entry names its copy.
 pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
     destination.copy_of(&replica.key.key)
-}
-
-/// A repository's path as `url_of` takes it.
-fn repository_path(repository: &strait_sdk::model::Repository) -> ObjectPath {
-    ObjectPath::Repository {
-        owner: repository.owner.clone(),
-        name: repository.name.clone(),
-    }
 }

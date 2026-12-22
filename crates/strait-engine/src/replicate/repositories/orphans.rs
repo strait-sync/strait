@@ -23,10 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{Origin, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Action, Namespace, ObjectPath, Outcome, Read, ReplicaObject, ReplicaRepository,
-    ReplicaSettings, RepositoryPath, Swept, WriteItem,
+    Action, Namespace, ObjectPath, Outcome, Read, ReplicaObject, ReplicaRepository, RepositoryPath,
+    Swept, WriteItem,
 };
 
+use super::settings::{signposting, url_of};
 use super::visibility_dropped;
 use crate::replicate::connect::Reach;
 use crate::replicate::{Connected, Destination, Run, outcome_error, write_one};
@@ -282,22 +283,12 @@ impl Run<'_> {
                 .set_signposted(origin, &destination.id, location, None)?;
             return Ok(());
         }
-        let url = source
-            .connector
-            .url_of(&ObjectPath::Repository {
-                owner: owner.to_string(),
-                name: name.to_string(),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
-        // The signpost alone: the replica's other settings stay as they are (ENG-63).
-        let settings = ReplicaSettings {
-            features_off: false,
-            signpost: Some(url.to_string()),
-            forking_off: None,
-            protected_branch: None,
-            issue_tracker: None,
-            lfs_off: None,
+        let moved = RepositoryPath {
+            owner: owner.to_string(),
+            name: name.to_string(),
         };
+        // The signposting alone: the replica's other settings stay as they are (ENG-63).
+        let settings = signposting(destination.takes, &moved, |path| url_of(source, path))?;
         if replica.archived
             && let Err(outcome) = self
                 .unarchive_first(destination, origin, replica, replica.visibility)

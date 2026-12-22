@@ -9,11 +9,11 @@ use strait_sdk::protocol::{
     Action, Manifest, ObjectPath, ReplicaObject, ReplicaSettings, RepositoryPath, Swept, WriteItem,
 };
 
-use super::{copy_of, repository_path};
+use super::copy_of;
 use crate::config::Protections;
 use crate::replicate::capabilities::SETTINGS;
 use crate::replicate::rejections::{Sorted, Subject};
-use crate::replicate::{Connected, Destination, Run, outcome_error, write_one};
+use crate::replicate::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::store::Replica;
 use crate::{ConnectorOperation, Error};
 
@@ -85,19 +85,19 @@ pub(super) fn settings_of(
     swept: &Swept,
     replica: &Replica,
 ) -> Result<Option<ReplicaSettings>, Error> {
-    let url_of = |path: &ObjectPath| {
-        source
-            .connector
-            .url_of(path)
-            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
-    };
     replica_settings(
         &destination.protections,
         destination.takes,
         replica.lfs,
         &swept.repository,
-        url_of,
+        |path| url_of(source, path),
     )
+}
+
+/// The page of an object at `path` on the source.
+pub(super) fn url_of(source: &Connected, path: &ObjectPath) -> Result<url::Url, Error> {
+    let url = source.connector.url_of(path);
+    url.map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
 }
 
 /// The settings a destination takes beyond those every one does, as its connector's
@@ -134,47 +134,62 @@ fn replica_settings(
     repository: &Repository,
     url_of: impl Fn(&ObjectPath) -> Result<url::Url, Error>,
 ) -> Result<Option<ReplicaSettings>, Error> {
-    let mut settings = ReplicaSettings {
-        features_off: protections.features_off,
-        signpost: None,
-        forking_off: (takes.forking_off && protections.forking_off).then_some(true),
-        protected_branch: None,
-        issue_tracker: None,
-        lfs_off: (!lfs).then_some(true),
+    let mut settings = if protections.signposting {
+        signposting(takes, &path_of(repository), url_of)?
+    } else {
+        NOTHING
     };
+    settings.features_off = protections.features_off;
+    settings.forking_off = (takes.forking_off && protections.forking_off).then_some(true);
+    settings.lfs_off = (!lfs).then_some(true);
     if takes.protected_branch && protections.branch_protection {
         settings
             .protected_branch
             .clone_from(&repository.default_branch);
     }
-    if protections.signposting {
-        settings.signpost = Some(url_of(&repository_path(repository))?.to_string());
-        if takes.issue_tracker {
-            settings.issue_tracker = issues_page(repository, url_of)?;
-        }
-    }
-    let nothing = ReplicaSettings {
-        features_off: false,
-        signpost: None,
-        forking_off: None,
-        protected_branch: None,
-        issue_tracker: None,
-        lfs_off: None,
-    };
-    Ok((settings != nothing).then_some(settings))
+    Ok((settings != NOTHING).then_some(settings))
+}
+
+/// Settings that leave a replica as it is.
+const NOTHING: ReplicaSettings = ReplicaSettings {
+    features_off: false,
+    signpost: None,
+    forking_off: None,
+    protected_branch: None,
+    issue_tracker: None,
+    lfs_off: None,
+};
+
+/// The signposting alone of a replica whose source is at `path`: its URL, and its issues as
+/// the replica's tracker where the destination takes one (GL-15).
+pub(super) fn signposting(
+    takes: Takes,
+    path: &RepositoryPath,
+    url_of: impl Fn(&ObjectPath) -> Result<url::Url, Error>,
+) -> Result<ReplicaSettings, Error> {
+    let source = url_of(&ObjectPath::Repository {
+        owner: path.owner.clone(),
+        name: path.name.clone(),
+    })?;
+    Ok(ReplicaSettings {
+        signpost: Some(source.to_string()),
+        issue_tracker: if takes.issue_tracker {
+            issues_page(path, url_of)?
+        } else {
+            None
+        },
+        ..NOTHING
+    })
 }
 
 /// The page of a repository's issues, which each one's own is under by its number; none on
 /// a source whose issues' pages aren't.
 fn issues_page(
-    repository: &Repository,
+    path: &RepositoryPath,
     url_of: impl Fn(&ObjectPath) -> Result<url::Url, Error>,
 ) -> Result<Option<String>, Error> {
     let first = url_of(&ObjectPath::Issue {
-        repository: RepositoryPath {
-            owner: repository.owner.clone(),
-            name: repository.name.clone(),
-        },
+        repository: path.clone(),
         number: 1,
     })?;
     Ok(first.as_str().strip_suffix("/1").map(str::to_string))
@@ -333,6 +348,25 @@ mod tests {
     fn issues_whose_pages_arent_under_one_by_number_have_no_tracker() {
         let elsewhere =
             |_: &ObjectPath| Ok(url::Url::parse("https://x.example/issue?n=1").unwrap());
-        assert_eq!(issues_page(&widgets(None), elsewhere).unwrap(), None);
+        let path = path_of(&widgets(None));
+        assert_eq!(issues_page(&path, elsewhere).unwrap(), None);
+    }
+
+    /// An orphaned replica gets the signposting of where its source went and nothing else
+    /// (ENG-63), GitLab's tracker with it.
+    #[test]
+    fn signposting_alone_leaves_every_other_setting() {
+        let moved = RepositoryPath {
+            owner: "globex".into(),
+            name: "gears".into(),
+        };
+        let gitlab = signposting(ALL, &moved, url_of).unwrap();
+        assert_eq!(settings_mask(&gitlab), ["signpost", "issue_tracker"]);
+        assert_eq!(
+            gitlab.issue_tracker.as_deref(),
+            Some("https://github.com/globex/gears/issues")
+        );
+        let forgejo = signposting(Takes::default(), &moved, url_of).unwrap();
+        assert_eq!(settings_mask(&forgejo), ["signpost"]);
     }
 }
