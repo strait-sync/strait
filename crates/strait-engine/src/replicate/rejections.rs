@@ -1,0 +1,503 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Rejected copies (ADR 0015). The engine sorts what a destination answers for a copy into
+//! one class, from a fixed table a connector never chooses from (ENG-77). A rejected copy
+//! gets a rejection record and a `rejected` entry in the sync log, and the rest of its
+//! batch goes on. It is skipped, counted in neither lag nor backlog, until something the
+//! refusal depended on changes or a person asks (ENG-28, ENG-78); a success deletes the
+//! record, with a `cleared` entry. A copy that gets `unavailable` three times in a row from
+//! a forge that answers is rejected too, and tried again once a day (ENG-14).
+
+use std::collections::BTreeSet;
+
+use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::protocol::Outcome;
+
+use super::capabilities::Why;
+use super::drift::Access;
+use super::{Destination, Run};
+use crate::Error;
+use crate::render::RENDERING_VERSION;
+use crate::store::{
+    CapabilityStore, DestinationId, Keys, ObjectStore, Queued, Rejection, RejectionStore, Replica,
+};
+use crate::sync_log::{CopyOf, Entry, Kind};
+
+/// How many `unavailable`s in a row, from a forge that answers other requests, make a copy
+/// rejected (ENG-14).
+const POISON: u64 = 3;
+
+/// The class the engine sorts an outcome on a copy into (ENG-77).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// The instance's origin waits, and the copy is tried again next cycle.
+    Transient,
+    /// That copy, on that destination, waits for a retry trigger.
+    Rejected,
+    /// The capability the account lacks waits, for its scope (ENG-37).
+    Capability,
+    /// The repository on that destination waits, once an access check finds it lost.
+    Repository,
+}
+
+/// The fixed table (ENG-77). A `not_found` whose replica reads is a copy deleted on the
+/// destination, drift the next read before write finds. `path_taken` and `namespace_full`
+/// are the repository's on provisioning, which sorts its own outcomes. The outcomes a
+/// destination has no reason to answer for a copy are a connector's bug, set aside like
+/// `protocol_error`.
+fn class(outcome: &Outcome) -> Class {
+    match outcome {
+        Outcome::Unavailable | Outcome::UnreadableResponse { .. } | Outcome::RateLimited { .. } => {
+            Class::Transient
+        }
+        Outcome::Refused { token_scopes, .. } if !token_scopes.is_empty() => Class::Capability,
+        Outcome::NoAccess | Outcome::NotFound => Class::Repository,
+        Outcome::Validation { .. }
+        | Outcome::Refused { .. }
+        | Outcome::PathTaken
+        | Outcome::ProtocolError { .. }
+        | Outcome::Incomplete { .. }
+        | Outcome::Moved
+        | Outcome::Deleted
+        | Outcome::CursorUnusable
+        | Outcome::NamespaceFull => Class::Rejected,
+    }
+}
+
+/// What a write is of, as its outcome is sorted.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Subject<'a> {
+    pub(super) origin: &'a Origin,
+    pub(super) repository: &'a Origin,
+    pub(super) replica: &'a Replica,
+    /// The key of its copy, if it has one.
+    pub(super) copy: Option<&'a str>,
+    pub(super) mask: &'a [String],
+    pub(super) source_fingerprint: &'a str,
+    /// The capability its write takes: its kind, for an object.
+    pub(super) capability: &'a str,
+    /// Whether it is the stub standing in for a rejected issue (ENG-81).
+    pub(super) stands_in: bool,
+}
+
+/// What a drain writes of one kind to one replica: its queue, but for the rejected copies
+/// nothing changed for.
+pub(super) struct Due {
+    pub(super) queued: Vec<Queued>,
+    /// Of those, the issues still rejected that no stub stands in for yet: they are owed the
+    /// stub alone (ENG-81).
+    pub(super) stubs: BTreeSet<String>,
+}
+
+/// What becomes of a copy after an outcome in place of a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sorted {
+    /// Tried again next cycle.
+    Waits,
+    /// Set aside until a retry trigger.
+    Rejected,
+    /// Its replica is `disconnected` or `missing` now.
+    ReplicaLost,
+}
+
+impl Run<'_> {
+    /// The objects of `kind` in `repository` whose copies on `destination` are to be written
+    /// now, in their queue's order. A rejected copy is left out while everything its refusal
+    /// depended on stays as it was (ENG-28). A rejection whose copy is no longer behind,
+    /// such as an edit the source took back, is cleared: nothing is refused any more.
+    pub(super) fn due(
+        &mut self,
+        destination: &Destination,
+        repository: &Origin,
+        replica: &Replica,
+        kind: ObjectKind,
+    ) -> Result<Due, Error> {
+        let queue = self
+            .store
+            .queue(repository, kind, &destination.id, RENDERING_VERSION)?;
+        let mut rejected = self.store.rejections(repository, kind, &destination.id)?;
+        let mut due = Due {
+            queued: Vec::with_capacity(queue.len()),
+            stubs: BTreeSet::new(),
+        };
+        for queued in queue {
+            let Some(rejection) = rejected.remove(&queued.origin.key) else {
+                due.queued.push(queued);
+                continue;
+            };
+            if self.retried(
+                destination,
+                repository,
+                replica,
+                &rejection,
+                &queued.fingerprint,
+            )? {
+                due.queued.push(queued);
+            } else if kind == ObjectKind::Issue && queued.copy.is_none() && !rejection.stub_refused
+            {
+                due.stubs.insert(queued.origin.key.clone());
+                due.queued.push(queued);
+            }
+        }
+        for rejection in rejected.into_values() {
+            let copy = self.store.copy(&rejection.origin, &destination.id)?;
+            let copy = copy.map(|copy| copy.key.key);
+            self.clear_rejection(&destination.id, &rejection.origin, copy)?;
+        }
+        Ok(due)
+    }
+
+    /// Whether a rejected copy is tried again: something its refusal depended on changed
+    /// (ENG-78), or it was rejected as `unavailable`, which nothing else would find fixed,
+    /// and that was long enough ago (ENG-14). A scope probed for the first time since takes
+    /// its hash without a retry: what was known of it isn't what changed.
+    pub(super) fn retried(
+        &mut self,
+        destination: &Destination,
+        repository: &Origin,
+        replica: &Replica,
+        rejection: &Rejection,
+        source_fingerprint: &str,
+    ) -> Result<bool, Error> {
+        let mut keys = self.keys(destination, replica, source_fingerprint)?;
+        if !rejection.keys.unchanged(&keys) {
+            return Ok(true);
+        }
+        let waited = self.clock.now().duration_since(rejection.last);
+        if rejection.outcome == Outcome::Unavailable.name()
+            && waited >= self.config.rejected_retry_interval()
+        {
+            return Ok(true);
+        }
+        if keys.probes != rejection.keys.probes {
+            for (scope, hash) in &rejection.keys.probes {
+                let now = keys.probes.entry(scope.clone()).or_default();
+                if now.is_none() {
+                    now.clone_from(hash);
+                }
+            }
+            if keys.probes != rejection.keys.probes {
+                let adopted = Rejection {
+                    keys,
+                    ..rejection.clone()
+                };
+                self.store.reject(repository, &destination.id, &adopted)?;
+            }
+        }
+        Ok(false)
+    }
+
+    /// What a refusal of a copy in `replica` depends on, as it is now (ST-8).
+    fn keys(
+        &self,
+        destination: &Destination,
+        replica: &Replica,
+        source_fingerprint: &str,
+    ) -> Result<Keys, Error> {
+        let mut probes = std::collections::BTreeMap::new();
+        for scope in destination.scopes(Some(&replica.key.key)) {
+            let hash = self.store.probe_hash(&scope)?;
+            probes.insert(scope, hash);
+        }
+        Ok(Keys {
+            source_fingerprint: source_fingerprint.to_string(),
+            rendering_version: RENDERING_VERSION,
+            connector_version: destination.connected.connector.manifest().version,
+            probes,
+            config: destination.section.clone(),
+        })
+    }
+
+    /// Whether the destination's forge answers: none of its origins is in a run of failures.
+    /// Asked before a call, it tells a copy that fails alone from a forge that is down
+    /// (ENG-14).
+    pub(super) fn answers(&self, destination: &Destination) -> bool {
+        let backoff = self.pacing.backoff();
+        !destination
+            .connected
+            .credential
+            .origins
+            .iter()
+            .any(|origin| backoff.failing(&origin.ascii_serialization()))
+    }
+
+    /// Sorts what a call for a copy answered in place of a result, `answered` telling
+    /// whether the forge answered other requests before it, and does what its class asks
+    /// (ENG-77).
+    pub(super) async fn sort(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+        outcome: &Outcome,
+        answered: bool,
+    ) -> Result<Sorted, Error> {
+        match class(outcome) {
+            Class::Rejected => {
+                self.reject(destination, write, outcome)?;
+                return Ok(Sorted::Rejected);
+            }
+            Class::Transient => {
+                if *outcome != Outcome::Unavailable || !answered {
+                    // The origin's failure, not the copy's: its count stays as it is.
+                } else if self.poisonous(destination, write)? {
+                    self.reject(destination, write, outcome)?;
+                    return Ok(Sorted::Rejected);
+                }
+            }
+            // The account can't write the kind there: the capability waits, not the copy
+            // (FJ-6).
+            Class::Capability => {
+                let token_scopes = match outcome {
+                    Outcome::Refused { token_scopes, .. } => token_scopes.as_slice(),
+                    _ => &[],
+                };
+                let why = Why::Refused { token_scopes };
+                let replica = Some(write.replica.key.key.as_str());
+                if self.downgrade(destination, replica, write.capability, why)? {
+                    self.report.failures += 1;
+                }
+                return Ok(Sorted::Waits);
+            }
+            Class::Repository => {
+                let access = self
+                    .check_access(destination, write.repository, write.replica)
+                    .await?;
+                match access {
+                    Access::Readable => {}
+                    Access::Lost => return Ok(Sorted::ReplicaLost),
+                    // Logged and counted by the check.
+                    Access::Unknown => return Ok(Sorted::Waits),
+                }
+            }
+        }
+        tracing::warn!(
+            object = %write.origin.key,
+            kind = %write.origin.kind,
+            destination = %destination.id.destination,
+            "the copy wasn't written, and is tried again next cycle: {outcome}"
+        );
+        self.report.failures += 1;
+        Ok(Sorted::Waits)
+    }
+
+    /// Whether a copy that got `unavailable` from a forge that answers got it as many times
+    /// in a row as sets it aside (ENG-14). One already set aside for it failed its daily
+    /// retry, and stays so.
+    fn poisonous(&mut self, destination: &Destination, write: &Subject<'_>) -> Result<bool, Error> {
+        if !write.stands_in {
+            let earlier = self.store.rejection(write.origin, &destination.id)?;
+            if earlier.is_some_and(|earlier| earlier.outcome == Outcome::Unavailable.name()) {
+                return Ok(true);
+            }
+        }
+        let attempts = self
+            .store
+            .count_unavailable(write.origin, &destination.id)?;
+        Ok(attempts >= POISON)
+    }
+
+    /// Sets a copy aside (ENG-78): its `rejected` entry, then its record. A copy refused
+    /// again with the same outcome keeps its first time, takes fresh keys and logs nothing
+    /// (ST-26). A stub refused in its issue's place is only noted on the issue's record:
+    /// the numbers after it shift (ENG-81).
+    fn reject(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+        outcome: &Outcome,
+    ) -> Result<(), Error> {
+        let earlier = self.store.rejection(write.origin, &destination.id)?;
+        if write.stands_in {
+            tracing::warn!(
+                object = %write.origin.key,
+                destination = %destination.id.destination,
+                "the stub in place of a rejected issue was refused too, and later numbers \
+                 shift: {outcome}"
+            );
+            return self.no_stub(destination, write.repository, write.origin);
+        }
+        let now = self.clock.now();
+        let field = field(outcome, write.mask);
+        let again = earlier
+            .as_ref()
+            .is_some_and(|earlier| earlier.outcome == outcome.name() && earlier.field == field);
+        if !again {
+            let key = write.copy.map(str::to_string);
+            let entry = Entry {
+                origin: Some(write.origin.clone()),
+                copy: Some(on(&destination.id, key)),
+                field: field.clone(),
+                after: Some(outcome.name().to_string()),
+                ..Entry::new(Kind::Rejected, now)
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+            self.report.rejected += 1;
+        }
+        tracing::warn!(
+            object = %write.origin.key,
+            kind = %write.origin.kind,
+            destination = %destination.id.destination,
+            "rejected: the destination refused the copy, which waits for something to change \
+             or for `strait retry`: {outcome}"
+        );
+        let rejection = Rejection {
+            origin: write.origin.clone(),
+            outcome: outcome.name().to_string(),
+            field,
+            keys: self.keys(destination, write.replica, write.source_fingerprint)?,
+            first: earlier.map_or(now, |earlier| earlier.first),
+            last: now,
+            stub_refused: false,
+        };
+        self.store
+            .reject(write.repository, &destination.id, &rejection)?;
+        Ok(())
+    }
+
+    /// After the destination took a copy, or was found holding it at `key`: it is rejected no
+    /// more (ENG-78), and its `unavailable`s are no longer in a row (ENG-14). A stub taken
+    /// in an issue's place leaves the issue rejected.
+    pub(super) fn accepted(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+        key: &str,
+    ) -> Result<(), Error> {
+        self.store
+            .forget_unavailable(write.origin, &destination.id)?;
+        if write.stands_in {
+            return Ok(());
+        }
+        self.clear_rejection(&destination.id, write.origin, Some(key.to_string()))
+    }
+
+    /// Notes on a rejected issue's record that no stub keeps its number: the destination
+    /// refused one, and isn't sent another until the issue is tried again (ENG-81).
+    pub(super) fn no_stub(
+        &mut self,
+        destination: &Destination,
+        repository: &Origin,
+        issue: &Origin,
+    ) -> Result<(), Error> {
+        if let Some(rejection) = self.store.rejection(issue, &destination.id)? {
+            let noted = Rejection {
+                stub_refused: true,
+                ..rejection
+            };
+            self.store.reject(repository, &destination.id, &noted)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a copy's rejection record, if it has one, its `cleared` entry first (ENG-78).
+    pub(crate) fn clear_rejection(
+        &mut self,
+        destination: &DestinationId,
+        origin: &Origin,
+        copy: Option<String>,
+    ) -> Result<(), Error> {
+        let Some(rejection) = self.store.rejection(origin, destination)? else {
+            return Ok(());
+        };
+        let entry = Entry {
+            origin: Some(origin.clone()),
+            copy: Some(on(destination, copy)),
+            field: rejection.field,
+            before: Some(rejection.outcome),
+            ..Entry::new(Kind::Cleared, self.clock.now())
+        };
+        self.log.append(&entry).map_err(Error::Log)?;
+        self.store.clear_rejection(origin, destination)?;
+        Ok(())
+    }
+}
+
+/// The copy an entry about a rejection names: none yet for a refused create.
+fn on(destination: &DestinationId, key: Option<String>) -> CopyOf {
+    CopyOf {
+        sync: destination.sync.clone(),
+        destination: destination.destination.clone(),
+        key,
+    }
+}
+
+/// The field an outcome names, of those the write held: a name that isn't one of them may
+/// be a forge's text, which is never kept (ST-8).
+fn field(outcome: &Outcome, mask: &[String]) -> Option<String> {
+    let named: Vec<&String> = match outcome {
+        Outcome::Validation { field } => field.iter().collect(),
+        Outcome::Incomplete { fields, .. } => fields.iter().collect(),
+        _ => Vec::new(),
+    };
+    let known: Vec<&str> = named
+        .into_iter()
+        .filter(|named| mask.contains(named))
+        .map(String::as_str)
+        .collect();
+    (!known.is_empty()).then(|| known.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use strait_sdk::protocol::Unreadable;
+
+    use super::*;
+
+    /// ENG-A18 (part): each outcome lands in its class.
+    #[test]
+    fn each_outcome_lands_in_its_class() {
+        let scoped = Outcome::Refused {
+            lacking: "a permission".into(),
+            token_scopes: vec!["write:issue".into()],
+        };
+        for (outcome, expected) in [
+            (Outcome::Unavailable, Class::Transient),
+            (Outcome::from(Unreadable::Truncated), Class::Transient),
+            (
+                Outcome::RateLimited {
+                    retry_after: Some(5),
+                },
+                Class::Transient,
+            ),
+            (Outcome::Validation { field: None }, Class::Rejected),
+            (Outcome::refused("a permission"), Class::Rejected),
+            (Outcome::PathTaken, Class::Rejected),
+            (
+                Outcome::ProtocolError {
+                    detail: "a write answered no result".into(),
+                },
+                Class::Rejected,
+            ),
+            (
+                Outcome::Incomplete {
+                    fields: vec!["body".into()],
+                    reason: "a page is missing".into(),
+                },
+                Class::Rejected,
+            ),
+            (scoped, Class::Capability),
+            (Outcome::NoAccess, Class::Repository),
+            (Outcome::NotFound, Class::Repository),
+        ] {
+            assert_eq!(class(&outcome), expected, "{outcome}");
+        }
+    }
+
+    /// ST-8, ST-A8: a field that isn't one Strait wrote is never kept.
+    #[test]
+    fn only_a_field_the_write_held_is_named() {
+        let mask = ["title".to_string(), "body".to_string()];
+        let validation = |field: &str| Outcome::Validation {
+            field: Some(field.into()),
+        };
+        assert_eq!(field(&validation("title"), &mask).as_deref(), Some("title"));
+        assert_eq!(field(&validation("SENTINEL is too long"), &mask), None);
+        let incomplete = Outcome::Incomplete {
+            fields: vec!["body".into(), "SENTINEL".into()],
+            reason: "a page is missing".into(),
+        };
+        assert_eq!(field(&incomplete, &mask).as_deref(), Some("body"));
+        assert_eq!(field(&Outcome::PathTaken, &mask), None);
+    }
+}

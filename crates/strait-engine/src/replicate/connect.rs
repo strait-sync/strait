@@ -152,6 +152,9 @@ pub(crate) struct Destination {
     /// Its namespace's id, as its probe read it: the scope of the capabilities that vary
     /// per namespace (ADR 0014).
     pub(crate) namespace_id: Option<u64>,
+    /// The hash of its section of the configuration, a change of which retries what it
+    /// refused (ENG-78).
+    pub(crate) section: String,
     pub(crate) connected: Connected,
 }
 
@@ -167,7 +170,7 @@ impl Destination {
         CopyOf {
             sync: self.id.sync.clone(),
             destination: self.id.destination.clone(),
-            key: key.to_string(),
+            key: Some(key.to_string()),
         }
     }
 }
@@ -208,6 +211,7 @@ impl Run<'_> {
             lfs_server: None,
             full: AtomicBool::new(false),
             namespace_id: None,
+            section: strait_sdk::fingerprint::of(destination),
             connected: self.connect(&destination.credential)?,
         })
     }

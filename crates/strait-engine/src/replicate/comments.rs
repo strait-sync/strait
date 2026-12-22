@@ -17,8 +17,8 @@ use strait_sdk::protocol::{
 use super::copies::{CopyWrite, Fetched, Wrote};
 use super::issues::IssuesRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
-use crate::render::{self, RENDERING_VERSION};
-use crate::store::{ObjectRecord, ObjectStore, Queued, RepositoryStore};
+use crate::render;
+use crate::store::{ObjectRecord, ObjectStore, Queued, RejectionStore, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica comment, each with the source field it is written from.
@@ -57,11 +57,12 @@ impl Run<'_> {
     ///
     /// Copies keep the source's order: when this pass's listing left an object of the
     /// repository unrecorded, nothing is created; and a comment that can't be read or
-    /// created stops the creates after it on its issue. A comment whose issue has no copy
+    /// created yet stops the creates after it on its issue; one the destination refuses is
+    /// set aside, and they go on. A comment whose issue has no copy, or a stub in its place,
     /// waits for it (ENG-80). Updates go on either way.
     ///
-    /// Returns whether every comment's copy is up to date: provisioning completes only then
-    /// (GIT-28).
+    /// Returns whether every comment's copy is up to date, or set aside, itself or its
+    /// issue: provisioning completes only then (GIT-28).
     pub(super) async fn drain_comments(
         &mut self,
         source: &Connected,
@@ -77,12 +78,7 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let queue = self.store.queue(
-            repository,
-            ObjectKind::Comment,
-            &destination.id,
-            RENDERING_VERSION,
-        )?;
+        let due = self.due(destination, repository, &replica, ObjectKind::Comment)?;
         let mask = comment_mask(&read.comment_readable);
         let creating = !read.held.contains(&repository.key);
         let mut complete = creating;
@@ -90,7 +86,7 @@ impl Run<'_> {
         let mut stopped: BTreeSet<String> = BTreeSet::new();
         // Each issue's copy, looked up once.
         let mut issue_copies = BTreeMap::new();
-        for queued in queue {
+        for queued in due.queued {
             // Stopping: what is left stays queued in the state.
             if self.stop.is_stopped() {
                 complete = false;
@@ -115,11 +111,14 @@ impl Run<'_> {
             };
             if !issue_copies.contains_key(&issue_key) {
                 let found = self.store.copy(&issue, &destination.id)?;
-                issue_copies.insert(issue_key.clone(), found);
+                let rejected = self.store.rejection(&issue, &destination.id)?.is_some();
+                issue_copies.insert(issue_key.clone(), (found, rejected));
             }
-            let Some(issue_copy) = issue_copies[&issue_key].clone() else {
-                // Its issue has no copy yet: it waits (ENG-80).
-                complete = false;
+            let (issue_copy, rejected) = &issue_copies[&issue_key];
+            let Some(issue_copy) = issue_copy.clone().filter(|copy| !copy.rejection_stub) else {
+                // Its issue has no copy yet, or a stub in its place: it waits. Behind a
+                // rejected issue it isn't pending work, and isn't rejected itself (ENG-80).
+                complete &= rejected;
                 continue;
             };
             let fetched = match read.comments.get(&queued.origin.key) {
@@ -160,6 +159,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded,
+                        stands_in: false,
                     },
                 )
                 .await?;
@@ -168,10 +168,12 @@ impl Run<'_> {
                 Wrote::Written { created } => {
                     self.report.count_written(ObjectKind::Comment, created)
                 }
-                Wrote::Unfinished { created } => {
+                Wrote::Unfinished { created, rejected } => {
                     self.report.count_written(ObjectKind::Comment, created);
-                    complete = false;
+                    complete &= rejected;
                 }
+                // Set aside, and the comments after it go on (ENG-78).
+                Wrote::Rejected { .. } => {}
                 Wrote::Failed => {
                     if copy.is_none() {
                         stopped.insert(issue_key);

@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Branches and tags: `source_repositories`, `source_refs`, `ref_pushes` and
-//! `replica_tips` (ST-15).
+//! Branches and tags: `source_repositories`, `source_refs`, `ref_pushes`, `refused_refs`
+//! and `replica_tips` (ST-15).
 
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
-use strait_sdk::model::Origin;
+use strait_sdk::model::{ObjectKind, Origin};
 
 use super::{Sqlite, parse_time, time};
-use crate::store::{DestinationId, Intent, RefStore, Refs, Result, SourceRefs};
+use crate::store::{DestinationId, Intent, RefStore, Refs, RefusedRef, Result, SourceRefs};
 
 impl RefStore for Sqlite {
     fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>> {
@@ -247,6 +247,123 @@ impl RefStore for Sqlite {
             keys,
         )?;
         transaction.commit()
+    }
+
+    fn refused_refs(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<BTreeMap<String, RefusedRef>> {
+        let mut statement = self.connection.prepare(
+            "SELECT name, source, config, first, last FROM refused_refs
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+        )?;
+        statement
+            .query_map(
+                params![
+                    repository.instance,
+                    repository.key,
+                    destination.sync,
+                    destination.destination
+                ],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        RefusedRef {
+                            source: row.get(1)?,
+                            config: row.get(2)?,
+                            first: parse_time(row.get(3)?)?,
+                            last: parse_time(row.get(4)?)?,
+                        },
+                    ))
+                },
+            )?
+            .collect()
+    }
+
+    fn refused_on(&self, destination: &DestinationId) -> Result<Vec<(Origin, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT instance, repository, name FROM refused_refs
+             WHERE sync = ?1 AND destination = ?2 ORDER BY instance, repository, name",
+        )?;
+        statement
+            .query_map(params![destination.sync, destination.destination], |row| {
+                let repository = Origin {
+                    instance: row.get(0)?,
+                    kind: ObjectKind::Repository,
+                    key: row.get(1)?,
+                };
+                Ok((repository, row.get(2)?))
+            })?
+            .collect()
+    }
+
+    fn free_refused_ref(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE refused_refs SET config = NULL
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4
+               AND name = ?5",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                name
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn record_refused_ref(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+        refused: &RefusedRef,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO refused_refs
+                 (instance, repository, sync, destination, name, source, config, first, last)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                name,
+                refused.source,
+                refused.config,
+                time(refused.first),
+                time(refused.last)
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn forget_refused_ref(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM refused_refs
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4
+               AND name = ?5",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                name
+            ],
+        )?;
+        Ok(())
     }
 
     fn tips_checked(

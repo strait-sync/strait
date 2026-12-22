@@ -183,7 +183,8 @@ impl Run<'_> {
     /// depending on it queued again, to be rewritten with the field's rendering or without
     /// it, and recorded once. A field dropped varies at the scope the manifest states, the
     /// instance where it states none; a kind a token's scope refused, at the organization,
-    /// as the token's scopes do. Whether it was full before.
+    /// as the token's scopes do; and one refused for a role, at the scope the manifest
+    /// states, the replica where it states none. Whether it was full before.
     pub(crate) fn downgrade(
         &mut self,
         destination: &Destination,
@@ -197,10 +198,15 @@ impl Run<'_> {
                 "dropped",
                 None,
             ),
+            Why::Refused { token_scopes: [] } => (
+                destination.scope_of(capability, replica, CapabilityScopeKind::Repository),
+                "refused",
+                None,
+            ),
             Why::Refused { token_scopes } => (
                 destination.organization(),
                 "refused",
-                (!token_scopes.is_empty()).then(|| token_scopes.join(" ")),
+                Some(token_scopes.join(" ")),
             ),
         };
         let row = Lowered {

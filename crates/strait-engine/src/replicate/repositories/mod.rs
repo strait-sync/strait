@@ -12,6 +12,7 @@ mod lfs;
 mod orphans;
 mod paths;
 mod refs;
+mod refused;
 mod selection;
 mod visibility;
 
@@ -24,10 +25,13 @@ use strait_sdk::protocol::{
     WriteItem, Written,
 };
 
-use super::capabilities::{SETTINGS, Why};
+use super::capabilities::SETTINGS;
+use super::rejections::{Sorted, Subject};
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::config::Protections;
-use crate::store::{Authority, NotProvisionedReason, RefStore, Replica, RepositoryStore};
+use crate::store::{
+    Authority, NotProvisionedReason, RefStore, RejectionStore, Replica, RepositoryStore,
+};
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
@@ -172,14 +176,19 @@ impl Run<'_> {
             let written = self
                 .write_settings(source, destination, swept, &replica)
                 .await?;
-            if written && !signposted {
-                self.store
-                    .set_signposted(origin, &destination.id, &swept.repository.name)?;
-            }
-            // A replica's protections come before any of its source's content: one still
-            // provisioning whose settings didn't land gets nothing more (GIT-28, FJ-15).
-            if !written && replica.authority == Authority::Provisioning {
-                return Ok(Drained::default());
+            match written {
+                Ok(()) if !signposted => {
+                    self.store
+                        .set_signposted(origin, &destination.id, &swept.repository.name)?;
+                }
+                Ok(()) => {}
+                Err(Sorted::ReplicaLost) => return Ok(Drained::default()),
+                // A replica's protections come before any of its source's content: one still
+                // provisioning whose settings didn't land gets nothing more (GIT-28, FJ-15).
+                Err(_) if replica.authority == Authority::Provisioning => {
+                    return Ok(Drained::default());
+                }
+                Err(_) => {}
             }
         }
         let mut lfs = LfsWait::default();
@@ -379,16 +388,18 @@ impl Run<'_> {
     }
 
     /// Replica settings, computed from policy (ENG-67): every feature off, the source's URL
-    /// as signposting, and LFS off on a replica that takes no LFS objects (GIT-24). Whether
-    /// they were written, or there are none to write: not when an archived replica
-    /// couldn't be unarchived for them.
+    /// as signposting, and LFS off on a replica that takes no LFS objects (GIT-24). Written,
+    /// or none to write; or what becomes of them, which wait where an archived replica
+    /// couldn't be unarchived for them. Settings the destination refuses are rejected as the
+    /// repository's own copy, until something changes (ENG-77, ENG-78).
     async fn write_settings(
         &mut self,
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
         replica: &Replica,
-    ) -> Result<bool, Error> {
+    ) -> Result<Result<(), Sorted>, Error> {
+        let origin = &swept.repository.origin;
         let Some(settings) = replica_settings(&destination.protections, replica.lfs, || {
             source
                 .connector
@@ -396,12 +407,19 @@ impl Run<'_> {
                 .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
         })?
         else {
-            return Ok(true);
+            self.clear_rejection(&destination.id, origin, Some(replica.key.key.clone()))?;
+            return Ok(Ok(()));
         };
         // Without Admin on the replica, its settings are not held: they are written once a
         // probe or `strait retry` lifts that (FJ-6, ENG-38).
         if self.lowered(destination, Some(&replica.key.key), SETTINGS)? {
-            return Ok(false);
+            return Ok(Err(Sorted::Waits));
+        }
+        let fingerprint = strait_sdk::fingerprint::of(&settings);
+        if let Some(rejection) = self.store.rejection(origin, &destination.id)?
+            && !self.retried(destination, origin, replica, &rejection, &fingerprint)?
+        {
+            return Ok(Err(Sorted::Rejected));
         }
         let item = WriteItem {
             action: Action::Update,
@@ -412,32 +430,32 @@ impl Run<'_> {
             object: ReplicaObject::ReplicaSettings(settings),
         };
         if !self.ready(destination).await? {
-            return Ok(false);
+            return Ok(Err(Sorted::Waits));
         }
+        let mask = ["features_off", "signpost", "lfs_off"].map(str::to_string);
+        let subject = Subject {
+            origin,
+            repository: origin,
+            replica,
+            copy: Some(&replica.key.key),
+            mask: &mask,
+            source_fingerprint: &fingerprint,
+            capability: SETTINGS,
+            stands_in: false,
+        };
+        let answered = self.answers(destination);
         let written = write_one(&destination.connected, item).await;
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
-            // A token lacking a scope downgrades the settings for the organization (ENG-37,
-            // FJ-6); another refusal, with Admin probed present, is the object's own (#28).
-            Err(Outcome::Refused { token_scopes, .. }) if !token_scopes.is_empty() => {
-                let why = Why::Refused {
-                    token_scopes: &token_scopes,
-                };
-                if self.downgrade(destination, Some(&replica.key.key), SETTINGS, why)? {
-                    self.report.failures += 1;
-                }
-                return Ok(false);
+            Err(outcome) => {
+                let sorted = self.sort(destination, &subject, &outcome, answered).await?;
+                return Ok(Err(sorted));
             }
-            Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
         };
+        self.accepted(destination, &subject, &replica.key.key)?;
         let copy = copy_of(destination, replica);
-        self.log_degraded(
-            &swept.repository.origin,
-            destination,
-            copy,
-            &written.degraded,
-        )?;
-        Ok(true)
+        self.log_degraded(origin, destination, copy, &written.degraded)?;
+        Ok(Ok(()))
     }
 }
 

@@ -167,14 +167,15 @@ impl ObjectStore for Sqlite {
     ) -> Result<Vec<Queued>> {
         let mut statement = self.connection.prepare(
             "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
-                    c.written_fingerprint, o.parent, c.field_mask
+                    c.written_fingerprint, o.parent, c.field_mask, c.rejection_stub
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?4 AND c.destination = ?5
              WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?3
                AND o.fingerprint IS NOT NULL AND (o.number IS NOT NULL OR o.kind = 'label')
                AND (c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
-                    OR c.rendering_version IS NOT ?6 OR c.written_fingerprint IS NULL)
+                    OR c.rendering_version IS NOT ?6 OR c.written_fingerprint IS NULL
+                    OR c.rejection_stub)
              ORDER BY o.number, o.created_at, o.rowid",
         )?;
         statement
@@ -206,6 +207,7 @@ impl ObjectStore for Sqlite {
                                 },
                                 written_fingerprint: row.get(5)?,
                                 field_mask: mask(row.get(7)?),
+                                rejection_stub: row.get(8)?,
                             }),
                             None => None,
                         },
@@ -218,7 +220,8 @@ impl ObjectStore for Sqlite {
     fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>> {
         self.connection
             .query_row(
-                "SELECT copy_key, copy_number, written_fingerprint, field_mask FROM copies
+                "SELECT copy_key, copy_number, written_fingerprint, field_mask, rejection_stub
+                 FROM copies
                  WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4
                    AND destination = ?5",
                 params![
@@ -236,6 +239,7 @@ impl ObjectStore for Sqlite {
                         },
                         written_fingerprint: row.get(2)?,
                         field_mask: mask(row.get(3)?),
+                        rejection_stub: row.get(4)?,
                     })
                 },
             )
@@ -279,6 +283,21 @@ impl ObjectStore for Sqlite {
         Ok(())
     }
 
+    fn forget_copy(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM copies
+             WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4 AND destination = ?5",
+            params![
+                origin.instance,
+                origin.kind.as_str(),
+                origin.key,
+                destination.sync,
+                destination.destination
+            ],
+        )?;
+        Ok(())
+    }
+
     fn record_copy(
         &mut self,
         origin: &Origin,
@@ -289,8 +308,9 @@ impl ObjectStore for Sqlite {
             "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance, copy_key,
                                  copy_owner, copy_name, status, copy_number,
                                  written_fingerprint, field_mask, source_fingerprint,
-                                 rendering_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'written', ?10, ?11, ?12, ?13, ?14)
+                                 rendering_version, rejection_stub)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'written', ?10, ?11, ?12, ?13, ?14,
+                     ?15)
              ON CONFLICT (instance, kind, key, sync, destination) DO UPDATE SET
                  copy_instance = excluded.copy_instance, copy_key = excluded.copy_key,
                  copy_owner = excluded.copy_owner, copy_name = excluded.copy_name,
@@ -298,7 +318,8 @@ impl ObjectStore for Sqlite {
                  written_fingerprint = excluded.written_fingerprint,
                  field_mask = excluded.field_mask,
                  source_fingerprint = excluded.source_fingerprint,
-                 rendering_version = excluded.rendering_version",
+                 rendering_version = excluded.rendering_version,
+                 rejection_stub = excluded.rejection_stub",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -313,7 +334,8 @@ impl ObjectStore for Sqlite {
                 record.written_fingerprint,
                 &record.field_mask,
                 record.source_fingerprint,
-                stored(record.rendering_version)
+                stored(record.rendering_version),
+                record.rejection_stub
             ],
         )?;
         Ok(())
@@ -467,6 +489,7 @@ mod tests {
                     field_mask: "title,body,state".into(),
                     source_fingerprint: "f3",
                     rendering_version: 1,
+                    rejection_stub: false,
                 },
             )
             .unwrap();
@@ -482,6 +505,7 @@ mod tests {
                 key: copy.clone(),
                 written_fingerprint: Some("w3".into()),
                 field_mask: vec!["title".into(), "body".into(), "state".into()],
+                rejection_stub: false,
             })
         );
         record(&mut store, "900003", 3, "f3", &[(&ada, "author")]);
@@ -500,6 +524,7 @@ mod tests {
                     field_mask: "title,body,state".into(),
                     source_fingerprint: "f3",
                     rendering_version: 1,
+                    rejection_stub: false,
                 },
             )
             .unwrap();
@@ -596,6 +621,7 @@ mod tests {
                     field_mask: "title".into(),
                     source_fingerprint: "f3",
                     rendering_version: 1,
+                    rejection_stub: false,
                 },
             )
             .unwrap();
@@ -605,6 +631,7 @@ mod tests {
                 key: copy,
                 written_fingerprint: None,
                 field_mask: vec!["title".into()],
+                rejection_stub: false,
             })
         );
     }
@@ -657,6 +684,7 @@ mod tests {
                         field_mask: "body".into(),
                         source_fingerprint: "c",
                         rendering_version: 1,
+                        rejection_stub: false,
                     },
                 )
                 .unwrap();

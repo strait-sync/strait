@@ -52,6 +52,8 @@ pub(crate) struct RecordedCopy {
     /// The fields the written fingerprint covers: what a read before write compares
     /// (ENG-29).
     pub(crate) field_mask: Vec<String>,
+    /// Whether it is the stub standing in for an issue the destination refused (ENG-81).
+    pub(crate) rejection_stub: bool,
 }
 
 /// A copy to record, after a write or a check that found it as Strait renders it.
@@ -67,6 +69,9 @@ pub(crate) struct CopyRecord<'a> {
     pub(crate) field_mask: String,
     pub(crate) source_fingerprint: &'a str,
     pub(crate) rendering_version: u64,
+    /// Whether it is the stub standing in for an issue the destination refused, which stays
+    /// queued until the issue itself is written (ENG-81).
+    pub(crate) rejection_stub: bool,
 }
 
 pub(crate) trait ObjectStore {
@@ -89,7 +94,7 @@ pub(crate) trait ObjectStore {
     /// in one transaction. An Actor no object credits any more leaves the state.
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
     /// The objects of `kind` in a repository whose copy on a destination is missing,
-    /// behind or unfinished, by number, then by when the source created them, then in the
+    /// behind, unfinished or a rejection stub, by number, then by when the source created them, then in the
     /// order they were first recorded: a comment's number is its issue's, so an issue's
     /// comments queue in the order the source created them, whatever pass recorded each
     /// (ENG-22, ENG-83). Labels, which have no number, queue in the order first recorded.
@@ -115,6 +120,9 @@ pub(crate) trait ObjectStore {
     /// there, and its comments with it, so they queue to be created again under the copy
     /// that replaces it (ENG-32).
     fn forget_comment_copies(&mut self, issue: &Origin, destination: &DestinationId) -> Result<()>;
+    /// Forgets an object's copy on a destination: it was deleted there, and the destination
+    /// refused to take it again (ENG-32, ENG-78).
+    fn forget_copy(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
     /// Takes an object off every destination's queue: the source reports it not found and
     /// no copy of it is to be written. A later read that finds it records it again.
     fn forget(&mut self, origin: &Origin) -> Result<()>;

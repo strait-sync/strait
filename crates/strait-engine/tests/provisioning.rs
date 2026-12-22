@@ -64,16 +64,9 @@ async fn a_replica_is_provisioned_in_order_and_replicating_once_its_issues_are_w
             .source
             .open_issue("acme", "widgets", "ada", title, Some("text"));
     }
-    // The first create is refused: provisioning stops short of its issues.
-    let destination = world.destination.clone();
-    let refused = AtomicBool::new(false);
-    world.destination.on_api_request(move |method, path| {
-        if method == Method::POST
-            && path == "/api/repositories/replicas/widgets/issues"
-            && !refused.swap(true, Ordering::SeqCst)
-        {
-            destination.refuse_issue_creates("replicas", "widgets", 1);
-        }
+    // The first create fails: provisioning stops short of its issues.
+    fail_once(&world, |method, path| {
+        method == Method::POST && path == "/api/repositories/replicas/widgets/issues"
     });
     let report = world.run_once().await;
     assert_eq!(report.issues_created, 0);

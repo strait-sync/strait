@@ -373,28 +373,55 @@ async fn a_replica_is_archived_only_once_nothing_is_pending() {
     );
 }
 
-/// ENG-62: a ref push the destination refuses is tried again each cycle, and the replica
-/// isn't archived before it lands.
+/// ENG-62: a ref push the destination refuses, by no hook, is tried again each cycle, and
+/// the replica isn't archived before it lands.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_ref_push_keeps_the_replica_from_its_first_archive() {
-    use std::os::unix::fs::PermissionsExt;
     let world = World::new().await;
+    let widgets = world.source.path("acme", "widgets").display().to_string();
+    world.push(&format!("git push -q {widgets} main:old"));
     world.run_once().await;
-    world.commit_on_source("last");
+    world.push(&format!("git push -q {widgets} :old"));
     archive_source(&world, true);
-    let hook = world.replica().join("hooks/pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::sh(&world.replica(), "git config receive.denyDeletes true");
 
     let report = next_cycle(&world).await;
     assert_eq!((report.refs_refused, report.archived), (1, 0), "{report:?}");
     let replica = || world.destination.get("replicas", "widgets").unwrap();
     assert!(!replica().archived, "a refused push is still owed");
 
-    std::fs::remove_file(&hook).unwrap();
+    support::sh(&world.replica(), "git config --unset receive.denyDeletes");
     let report = next_cycle(&world).await;
-    assert_eq!((report.refs_pushed, report.archived), (1, 1), "{report:?}");
+    assert_eq!((report.refs_deleted, report.archived), (1, 1), "{report:?}");
     assert!(replica().archived);
+}
+
+/// GIT-33, ENG-62: a ref a hook refuses waits for a trigger, and holds back no archive. The
+/// push that tries it again unarchives the replica and archives it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_a_hook_refuses_doesnt_keep_the_replica_from_its_first_archive() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new().await;
+    world.run_once().await;
+    let tip = world.commit_on_source("last");
+    archive_source(&world, true);
+    let hook = world.replica().join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let report = next_cycle(&world).await;
+    assert_eq!((report.refs_refused, report.archived), (1, 1), "{report:?}");
+    let replica = || world.destination.get("replicas", "widgets").unwrap();
+    assert!(replica().archived);
+
+    std::fs::remove_file(&hook).unwrap();
+    let seen = watch(&world.destination, "widgets");
+    world.clock.advance(jiff::SignedDuration::from_hours(24));
+    let report = world.run_once().await;
+    assert_eq!((report.refs_pushed, report.failures), (1, 0), "{report:?}");
+    assert_eq!(support::refs(&world.replica())["refs/heads/main"], tip);
+    assert!(replica().archived);
+    assert_eq!(edits(&seen, "widgets"), [true, false]);
 }
 
 /// ENG-62: an unarchived source has its replica unarchived first, then the writes.

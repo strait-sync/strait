@@ -62,7 +62,7 @@ The engine sorts each outcome into one class, from a fixed table. A connector re
 
 ### `strait retry` (amends ADR 0010)
 
-- **`strait retry [<repo>] [--destination <d>] [--object <origin>]`** deletes the rejection records in scope, so those copies go back into the queue at the next drain. It reads nothing by itself. _Amended with [Refused refs](#refused-refs-amends-adr-0009): it deletes the records of the refused refs in scope too, except under `--object`, which names no ref._
+- **`strait retry [<repo>] [--destination <d>] [--object <origin>]`** deletes the rejection records in scope, so those copies go back into the queue at the next drain. It reads nothing by itself. _Amended with [Refused refs](#refused-refs-amends-adr-0009): it has the refused refs in scope pushed again too, except under `--object`, which names no ref._
 - **`strait resync` also clears the rejection records in its scope,** since it re-reads every object anyway.
 
 ### Removals the destination refuses (ADR 0013)
@@ -80,7 +80,7 @@ Refs aren't copies: they have no copy row, and Git answers their push, not a con
 - **It is retried on triggers, not every cycle:**
   - its source value changes;
   - that destination's section of the configuration changes;
-  - a person asks (`strait retry`);
+  - a person asks (`strait retry`), which keeps the record, so that the ref still goes apart;
   - 24 hours have passed since it was last refused, the age that retries a poison item (`rejected_retry_interval`). A protection lifted on the forge is a fix nothing else detects, since no probe reads protections.
 - **The other keys of a rejection record don't apply.** Strait doesn't render a ref, and neither the connector's version nor a capability decides whether a hook takes it.
 - **A retried ref goes in a push of its own,** whatever made it due, until one lands. The replica's other refs go in one push, which a ref known to be refused can no longer fail.

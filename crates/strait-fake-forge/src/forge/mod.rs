@@ -11,7 +11,8 @@
 //!
 //! Each object kind has its own module, with what a test does to it and its API routes:
 //! [`repositories`], [`issues`], [`comments`], [`labels`] and [`milestones`]; [`git`]
-//! serves Git's smart HTTP, and [`lfs`] Git LFS objects and the LFS server.
+//! serves Git's smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`]
+//! holds the writes a test has it refuse.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -43,6 +44,7 @@ mod issues;
 mod labels;
 mod lfs;
 mod milestones;
+mod refusals;
 mod repositories;
 
 /// The forge's URL when it is reached in process: nothing ever resolves it.
@@ -130,17 +132,14 @@ struct ForgeState {
     /// Each repository's labels and milestones, by repository id and their own.
     labels: BTreeMap<u64, BTreeMap<u64, api::Label>>,
     milestones: BTreeMap<u64, BTreeMap<u64, api::Milestone>>,
-    /// Comment creates refused, by repository id.
-    refused_comments: BTreeMap<u64, usize>,
     /// Issues a listing serves per page.
     issue_page_size: usize,
     /// The number each repository's next issue takes: a deleted issue's is never reused.
     next_numbers: BTreeMap<u64, u64>,
     /// Issue faults a test scripts, by repository id: listings cut off after their first
-    /// page, issues served without their author, and creates refused.
+    /// page, and issues served without their author.
     cut_off_listings: BTreeMap<u64, usize>,
     unreadable_issues: std::collections::BTreeSet<(u64, u64)>,
-    refused_creates: BTreeMap<u64, usize>,
     limits: api::Limits,
     fields: api::Fields,
     /// What the next pushes to a repository meet, in order.
@@ -156,6 +155,8 @@ struct ForgeState {
     /// Whether a visibility change is refused, as for an account without the role it needs.
     refuse_visibility: bool,
     on_api_request: Option<Hook>,
+    /// The writes a test has the forge refuse, until it takes them again.
+    refusals: Vec<refusals::Refusal>,
     /// Every request answers `503`, API and Git alike.
     down: bool,
     /// Repositories, by owner and name, whose API answers `401`: the token lost them.
@@ -217,12 +218,10 @@ impl Forge {
                     comments: BTreeMap::new(),
                     labels: BTreeMap::new(),
                     milestones: BTreeMap::new(),
-                    refused_comments: BTreeMap::new(),
                     issue_page_size: 100,
                     next_numbers: BTreeMap::new(),
                     cut_off_listings: BTreeMap::new(),
                     unreadable_issues: Default::default(),
-                    refused_creates: BTreeMap::new(),
                     limits: api::Limits::default(),
                     fields: api::Fields::default(),
                     push_faults: BTreeMap::new(),
@@ -231,6 +230,7 @@ impl Forge {
                     force_public: false,
                     refuse_visibility: false,
                     on_api_request: None,
+                    refusals: Vec::new(),
                     down: false,
                     revoked: Default::default(),
                     owners: Default::default(),
@@ -620,7 +620,10 @@ async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Res
         None | Some(Answer::Serve) if refused.is_some() => {
             refused.expect("a refusal, as the guard checked")
         }
-        None | Some(Answer::Serve) => next.run(request).await,
+        None | Some(Answer::Serve) => match forge.screened(request).await {
+            Ok(request) => next.run(request).await,
+            Err(refusal) => refusal,
+        },
         Some(Answer::Hang) => std::future::pending().await,
         Some(Answer::RateLimited { retry_after }) => (
             StatusCode::TOO_MANY_REQUESTS,

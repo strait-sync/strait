@@ -12,7 +12,7 @@
 //! which brings one repository's replica on one destination up to date: `repositories`
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
 //! `milestones`, `issues` and `comments`, whose read is their issues' and whose copies are
-//! written through `copies`. What a drain writes to one replica goes as a batch, `batch`.
+//! written through `copies`, which sets a refused one aside through `rejections`. What a drain writes to one replica goes as a batch, `batch`.
 
 mod backlog;
 mod batch;
@@ -26,6 +26,7 @@ mod labels;
 mod milestones;
 mod namespaces;
 mod pass;
+mod rejections;
 pub(crate) mod repositories;
 
 pub(crate) use backlog::{Pending, Until};
@@ -94,9 +95,13 @@ pub struct Report {
     /// Issue copies created and updated on destinations.
     pub issues_created: usize,
     pub issues_updated: usize,
-    /// Stubs created in place of issues the source reports not found before any copy of
-    /// them was written, so that numbers keep the source's (ENG-92).
+    /// Stubs created in place of issues with no copy, so that numbers keep the source's:
+    /// issues the source reports not found, and issues the destination refused (ENG-92,
+    /// ENG-81).
     pub stubs_created: usize,
+    /// Copies a destination refused, set aside until something changes, each logged in the
+    /// sync log once. They fail nothing (ENG-78).
+    pub rejected: usize,
     /// Comments read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub comments_read: usize,

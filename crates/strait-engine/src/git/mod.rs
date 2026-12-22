@@ -570,6 +570,13 @@ pub(super) fn revisions(tips: &[&str], excluded: &[&str]) -> String {
 /// The ref Strait pushes first to every replica (GIT-20).
 pub(crate) const MARKER_REF: &str = "refs/strait/replica";
 
+/// Whether a hook of the destination refused the ref, for a protection or a push rule: Git
+/// names the hook that `declined`, such as `pre-receive hook declined`. Any other refusal
+/// depends on what else the push held, or on the replica then (GIT-33).
+pub(crate) fn refused_by_hook(why: &str) -> bool {
+    why.starts_with("[remote rejected] (") && why.ends_with("hook declined)")
+}
+
 /// Whether the destination refused the ref, rather than its lease: only such a refusal can
 /// be a whole push refused for another ref.
 fn rejected_by_remote(result: &Pushed) -> bool {

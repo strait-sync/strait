@@ -94,13 +94,6 @@ impl Forge {
         }
     }
 
-    /// Refuses the next `count` issue creates on `owner/name` with `422`.
-    pub fn refuse_issue_creates(&self, owner: &str, name: &str, count: usize) {
-        let mut state = self.state();
-        let repository = state.repository_id(owner, name);
-        *state.refused_creates.entry(repository).or_default() += count;
-    }
-
     /// Deletes the issue `number` of `owner/name` with its comments; its number is never
     /// given again.
     pub fn delete_issue(&self, owner: &str, name: &str, number: u64) {
@@ -260,12 +253,6 @@ pub(super) async fn create_issue(
     let now = forge.now();
     let mut state = forge.state();
     if !fits(&state.limits, &create.title) {
-        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
-    }
-    if let Some(refused) = state.refused_creates.get_mut(&repository)
-        && *refused > 0
-    {
-        *refused -= 1;
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
     let author = Some(api::User {

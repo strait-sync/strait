@@ -12,15 +12,16 @@
 //! the unarchive, so that a crash after it leaves a state the next cycle's narrowing phase
 //! restores the archive from, and the batch is replayed from there. A replica whose source
 //! was archived is archived as the batch closes, once nothing is pending for it: until a
-//! drain finishes, it stays unarchived. The narrowing phase writes outside any batch, with
-//! a choreography of its own.
+//! drain finishes, it stays unarchived. An unarchive or an archive that fails is classed
+//! once for the whole batch, whose items aren't rejected for it (ENG-79). The narrowing
+//! phase writes outside any batch, with a choreography of its own.
 
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{
     Action, Outcome, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
 };
 
-use super::capabilities::ARCHIVING;
+use super::capabilities::{ARCHIVING, Why};
 use super::{Destination, Run, write_one};
 use crate::Error;
 use crate::store::{DestinationId, Replica, RepositoryStore};
@@ -83,10 +84,10 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "the replica wasn't unarchived, and gets nothing this cycle: {outcome}"
                 );
-                self.report.failures += 1;
                 if let Some(batch) = &mut self.batch {
                     batch.refused = true;
                 }
+                self.choreography_failed(destination, &replica, &outcome)?;
                 Ok(false)
             }
         }
@@ -137,7 +138,7 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "the archived replica wasn't unarchived to write to it: {outcome}"
                 );
-                self.report.failures += 1;
+                self.choreography_failed(destination, &replica, &outcome)?;
                 Ok(false)
             }
         }
@@ -240,10 +241,27 @@ impl Run<'_> {
                 tracing::warn!(
                     repository = %origin.key,
                     destination = %destination.id.destination,
-                    "the replica wasn't archived, which the next cycle tries: {outcome}"
+                    "the replica wasn't archived, which a later cycle tries: {outcome}"
                 );
-                self.report.failures += 1;
+                self.choreography_failed(destination, replica, &outcome)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Classes a failed unarchive or archive, once for the batch (ENG-79): one the
+    /// destination refuses is a role the account lacks, which downgrades archiving until a
+    /// probe or `strait retry` lifts it; any other is tried again next cycle.
+    fn choreography_failed(
+        &mut self,
+        destination: &Destination,
+        replica: &Replica,
+        outcome: &Outcome,
+    ) -> Result<(), Error> {
+        self.report.failures += 1;
+        if let Outcome::Refused { token_scopes, .. } = outcome {
+            let why = Why::Refused { token_scopes };
+            self.downgrade(destination, Some(&replica.key.key), ARCHIVING, why)?;
         }
         Ok(())
     }

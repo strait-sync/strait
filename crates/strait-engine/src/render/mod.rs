@@ -138,18 +138,40 @@ pub(crate) fn comment(
     (laid_out.body, laid_out.fenced)
 }
 
-/// The source texts `parse` reads for a comment: its body, if it has one.
 /// The title of a stub in place of an issue deleted at the source (ENG-71).
 pub(crate) const DELETED_TITLE: &str = "Deleted at the source";
+
+/// The title of a stub in place of an issue the source still has and the destination
+/// refused (ENG-81).
+pub(crate) const UNAVAILABLE_TITLE: &str = "Not available on this replica";
 
 /// The stub written in place of an issue deleted at the source: its title, one line of stub
 /// text after a header block holding the origin marker alone, with no attribution and no
 /// source link, closed and locked (ENG-71, ADR 0013). Nothing in it comes from the source,
 /// so it needs no `compose`.
 pub(crate) fn deleted_issue_stub(origin: &Origin) -> ReplicaIssue {
+    issue_stub(
+        origin,
+        DELETED_TITLE,
+        "This issue was deleted at the source.",
+    )
+}
+
+/// The stub written in place of an issue the destination refused, which keeps its number
+/// until a retry writes the issue over it (ENG-81, ADR 0015): like a deleted issue's, with
+/// nothing of the source, which the destination refused.
+pub(crate) fn rejected_issue_stub(origin: &Origin) -> ReplicaIssue {
+    issue_stub(
+        origin,
+        UNAVAILABLE_TITLE,
+        "This issue exists at the source, but isn't available on this replica.",
+    )
+}
+
+fn issue_stub(origin: &Origin, title: &str, text: &str) -> ReplicaIssue {
     let laid_out = Layout::open(&marker::comment(origin)).finish(
         After {
-            text: "This issue was deleted at the source.",
+            text,
             parsed: None,
             minimized: None,
             reactions: &[],
@@ -159,7 +181,7 @@ pub(crate) fn deleted_issue_stub(origin: &Origin) -> ReplicaIssue {
     ReplicaIssue {
         labels: Vec::new(),
         milestone: None,
-        title: DELETED_TITLE.to_string(),
+        title: title.to_string(),
         body: laid_out.body.text,
         state: IssueState::Closed,
         locked: true,
@@ -167,6 +189,7 @@ pub(crate) fn deleted_issue_stub(origin: &Origin) -> ReplicaIssue {
     }
 }
 
+/// The source texts `parse` reads for a comment: its body, if it has one.
 pub(crate) fn comment_parse_texts(comment: &Comment) -> Vec<SourceText> {
     comment
         .body

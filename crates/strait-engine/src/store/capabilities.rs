@@ -145,6 +145,9 @@ pub(crate) trait CapabilityStore {
     /// The last probe result recorded for a scope, if any.
     fn probe_result(&self, scope: &str) -> Result<Option<String>>;
 
+    /// The hash of the last probe result recorded for a scope: none before a probe of it.
+    fn probe_hash(&self, scope: &str) -> Result<Option<String>>;
+
     /// Records that a scope's capabilities are known without a probe, as a replica Strait
     /// created, whose creator holds every role on it (FJ-6): its first probe takes its
     /// hash then, lifting nothing.

@@ -129,6 +129,12 @@ impl Backoff {
         self.origins.lock().unwrap().get(origin)?.until
     }
 
+    /// Whether the origin is in a run of failures, one a restart took up included: nothing
+    /// has succeeded there since the last.
+    pub(crate) fn failing(&self, origin: &str) -> bool {
+        self.origins.lock().unwrap().contains_key(origin)
+    }
+
     /// Records a transient failure at `now`, and returns when the origin may be sent to
     /// again: after `retry_after` when the response named it, otherwise after a draw under
     /// the schedule's ceiling for this many consecutive failures, and for a rate limit

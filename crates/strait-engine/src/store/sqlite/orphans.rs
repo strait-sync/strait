@@ -179,7 +179,21 @@ impl OrphanStore for Sqlite {
                                         WHERE instance = ?1 AND repository = ?2))",
             on_destination,
         )?;
-        for table in ["authority", "ref_pushes", "replica_tips"] {
+        transaction.execute(
+            "DELETE FROM unavailable_attempts
+             WHERE instance = ?1 AND sync = ?3 AND destination = ?4
+               AND ((kind = 'repository' AND key = ?2)
+                    OR (kind, key) IN (SELECT kind, key FROM objects
+                                        WHERE instance = ?1 AND repository = ?2))",
+            on_destination,
+        )?;
+        for table in [
+            "authority",
+            "ref_pushes",
+            "replica_tips",
+            "rejections",
+            "refused_refs",
+        ] {
             transaction.execute(
                 &format!(
                     "DELETE FROM {table}

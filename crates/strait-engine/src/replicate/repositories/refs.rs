@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A replica's refs: the marker first, then every branch and tag that differs from the
-//! source, each under its lease, and drift corrected (GIT-9 to GIT-13, GIT-20).
+//! source, each under its lease, and drift corrected (GIT-9 to GIT-13, GIT-20). Those a
+//! hook refused before go apart (`refused`).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -105,7 +106,8 @@ impl Run<'_> {
     /// (GIT-10). A ref whose lease fails is drift, corrected (GIT-13); so is one a crash
     /// left `interrupted` holding a value of someone else's. A ref goes once the replica
     /// holds the LFS objects it needs, which are uploaded first (GIT-21): what waits on
-    /// them is returned.
+    /// them is returned. A ref a hook refused before goes after the others, in a push of its
+    /// own, once something changed for it (GIT-33).
     pub(super) async fn push_refs(
         &mut self,
         (source_connected, swept): (&Connected, &Swept),
@@ -130,6 +132,7 @@ impl Run<'_> {
                 });
             }
         }
+        let apart = self.set_refused_apart(destination, origin, interrupted, &mut updates)?;
         if updates.is_empty() {
             return Ok(LfsWait::default());
         }
@@ -178,9 +181,16 @@ impl Run<'_> {
             .collect();
         self.store
             .record_intents(origin, &destination.id, &intents)?;
-        let results = self
-            .push_all(destination, (origin, replica), &cache, &backups, &updates)
-            .await?;
+        let (alone, together): (Vec<RefUpdate>, Vec<RefUpdate>) = updates
+            .iter()
+            .cloned()
+            .partition(|update| apart.contains(&update.name));
+        let mut results = std::collections::BTreeMap::new();
+        for updates in std::iter::once(together.as_slice()).chain(alone.chunks(1)) {
+            let place = (destination, origin, replica);
+            self.push_all(place, &cache, &backups, updates, &mut results)
+                .await?;
+        }
         for backup in &backups {
             if results.get(&backup.name) != Some(&Pushed::Done) {
                 tracing::warn!(
@@ -195,12 +205,7 @@ impl Run<'_> {
         for update in updates {
             match &results[&update.name] {
                 Pushed::Done => {
-                    self.store.record_push(
-                        origin,
-                        &destination.id,
-                        &update.name,
-                        update.new.as_deref(),
-                    )?;
+                    self.ref_landed(destination, origin, &update)?;
                     if update.new.is_some() {
                         self.report.refs_pushed += 1;
                     } else {
@@ -208,21 +213,7 @@ impl Run<'_> {
                     }
                 }
                 Pushed::Stale => stale.push(update),
-                Pushed::Refused(why) => {
-                    self.store
-                        .clear_intent(origin, &destination.id, &update.name)?;
-                    // A ref name is the organization's, never a person's text (ADR 0016).
-                    tracing::warn!(
-                        repository = %origin.key,
-                        destination = %destination.id.destination,
-                        r#ref = %update.name,
-                        "a ref push was refused by the destination: {}",
-                        summary(why)
-                    );
-                    self.report.refs_refused += 1;
-                    // Tried again next cycle, as the source's tip still differs.
-                    self.left_owed();
-                }
+                Pushed::Refused(why) => self.ref_refused(destination, origin, &update, why)?,
             }
         }
         if !stale.is_empty() {
@@ -251,12 +242,7 @@ impl Run<'_> {
             let holds = found.get(&update.name).cloned();
             if holds == update.new {
                 // It got there by Strait's own push, which a crash kept from being recorded.
-                self.store.record_push(
-                    origin,
-                    &destination.id,
-                    &update.name,
-                    update.new.as_deref(),
-                )?;
+                self.ref_landed(destination, origin, update)?;
                 continue;
             }
             let entry = Entry {
@@ -289,12 +275,7 @@ impl Run<'_> {
                 .await?;
             match &results[&restore.name] {
                 Pushed::Done => {
-                    self.store.record_push(
-                        origin,
-                        &destination.id,
-                        &restore.name,
-                        restore.new.as_deref(),
-                    )?;
+                    self.ref_landed(destination, origin, &restore)?;
                     self.report.corrections += 1;
                     tracing::warn!(
                         repository = %origin.key,
@@ -316,21 +297,8 @@ impl Run<'_> {
                     );
                     self.report.failures += 1;
                 }
-                Pushed::Refused(why) => {
-                    self.store
-                        .clear_intent(origin, &destination.id, &restore.name)?;
-                    tracing::warn!(
-                        repository = %origin.key,
-                        destination = %destination.id.destination,
-                        r#ref = %restore.name,
-                        "drift on the replica wasn't corrected: the destination refused the \
-                         restore: {}",
-                        summary(why)
-                    );
-                    self.report.refs_refused += 1;
-                    // Tried again next cycle, as the source's tip still differs.
-                    self.left_owed();
-                }
+                // The drift stays, as the restore was refused.
+                Pushed::Refused(why) => self.ref_refused(destination, origin, &restore, why)?,
             }
         }
         Ok(())
@@ -357,24 +325,23 @@ impl Run<'_> {
     /// rest when a push was refused for its size. A branch whose rewritten tip the
     /// destination refused to keep is never cut, so as not to move without it (GIT-17):
     /// pushed whole, it lands or is refused as it would be without chunks. What each push
-    /// did.
+    /// did goes in `results`; a rewritten tip already there was pushed, and isn't again.
     async fn push_all(
         &mut self,
-        destination: &Destination,
-        (origin, replica): (&Origin, &Replica),
+        (destination, origin, replica): (&Destination, &Origin, &Replica),
         cache: &Path,
         kept: &[RefUpdate],
         updates: &[RefUpdate],
-    ) -> Result<std::collections::BTreeMap<String, Pushed>, Error> {
-        let mut results = std::collections::BTreeMap::new();
+        results: &mut std::collections::BTreeMap<String, Pushed>,
+    ) -> Result<(), Error> {
         let mut chunked = std::collections::BTreeMap::new();
         if destination.push_limit.is_some() {
-            if !kept.is_empty() {
-                results = self.push(destination, cache, replica, kept).await?;
+            if kept.iter().any(|tip| !results.contains_key(&tip.name)) {
+                results.extend(self.push(destination, cache, replica, kept).await?);
             }
             let cut: Vec<RefUpdate> = updates
                 .iter()
-                .filter(|update| tip_kept(kept, &results, update))
+                .filter(|update| tip_kept(kept, results, update))
                 .cloned()
                 .collect();
             chunked = self
@@ -404,7 +371,7 @@ impl Run<'_> {
             .iter()
             .filter(|update| !chunked.contains_key(&update.name))
             .filter(|update| results.get(&update.name).is_some_and(refused_for_size))
-            .filter(|update| tip_kept(kept, &results, update))
+            .filter(|update| tip_kept(kept, results, update))
             .cloned()
             .collect();
         if !refused.is_empty() {
@@ -419,7 +386,7 @@ impl Run<'_> {
                 .await?;
             results.extend(chunked);
         }
-        Ok(results)
+        Ok(())
     }
 
     /// Pushes `updates` to the replica, unarchived first if its batch calls for it (ENG-25):
@@ -487,7 +454,7 @@ fn queue(source: &Refs, pushed: &Refs) -> Vec<RefUpdate> {
 }
 
 /// Git's bracketed summary of a refusal, without the destination's own words.
-fn summary(why: &str) -> &str {
+pub(super) fn summary(why: &str) -> &str {
     why.split(" (").next().unwrap_or(why)
 }
 

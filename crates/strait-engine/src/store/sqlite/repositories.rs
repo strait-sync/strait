@@ -607,6 +607,7 @@ mod tests {
                     field_mask: String::new(),
                     source_fingerprint: "source",
                     rendering_version: 1,
+                    rejection_stub: false,
                 },
             )
             .unwrap();

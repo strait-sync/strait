@@ -161,6 +161,7 @@ pub fn log(report: &Report, message: &str) {
         orphaned = report.orphaned,
         recovered = report.recovered,
         backlog = report.backlog,
+        rejected = report.rejected,
         failures = report.failures,
         "{message}"
     );

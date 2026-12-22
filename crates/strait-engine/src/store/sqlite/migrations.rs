@@ -5,8 +5,8 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 16] = [
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
+pub(super) const MIGRATIONS: [&str; 17] = [
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
 ];
 
 pub(super) const V1: &str = "
@@ -366,6 +366,58 @@ CREATE TABLE probes (
     result TEXT,
     at TEXT NOT NULL
 );
+";
+
+/// What destinations refused, and how it is retried (ST-8, ST-15). `rejections` holds the
+/// copies, each with the outcome and the keys it was refused at; `probes` is the hash of
+/// each capability scope's probe result, as JSON. `unavailable_attempts` counts a copy's
+/// `unavailable`s in a row (ENG-14). `refused_refs` holds the refs a hook refused, with the
+/// source value they were refused at, none for a deletion, and no `config` once a person
+/// asked to try them again (GIT-33). A copy that is the stub
+/// of a rejected issue is marked, so that it stays queued until the issue is written.
+pub(super) const V17: &str = "
+CREATE TABLE rejections (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    field TEXT,
+    source_fingerprint TEXT NOT NULL,
+    rendering_version INTEGER NOT NULL,
+    connector_version TEXT NOT NULL,
+    probes TEXT NOT NULL,
+    config TEXT NOT NULL,
+    first TEXT NOT NULL,
+    last TEXT NOT NULL,
+    stub_refused INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (instance, kind, key, sync, destination)
+);
+CREATE INDEX rejections_repository ON rejections (instance, repository, sync, destination);
+CREATE TABLE unavailable_attempts (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    PRIMARY KEY (instance, kind, key, sync, destination)
+);
+CREATE TABLE refused_refs (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    name TEXT NOT NULL,
+    source TEXT,
+    config TEXT,
+    first TEXT NOT NULL,
+    last TEXT NOT NULL,
+    PRIMARY KEY (instance, repository, sync, destination, name)
+);
+ALTER TABLE copies ADD COLUMN rejection_stub INTEGER NOT NULL DEFAULT 0;
 ";
 
 #[cfg(test)]

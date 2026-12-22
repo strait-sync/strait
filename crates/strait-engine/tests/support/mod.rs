@@ -13,6 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use strait_engine::clock::{Clock, FakeClock};
 use strait_engine::config::Config;
 use strait_engine::pacing::Pacing;
+use strait_engine::retry::{Retried, Within};
 use strait_engine::sync_log::{Logged, SyncLog};
 use strait_engine::{DataDir, Registry, Report, purge, replica, run_once};
 use strait_fake_forge::{FakeForge, Forge};
@@ -211,21 +212,24 @@ impl World {
         replica::delete(&self.config, &self.data, &registry(), &self.pacing, plan).await
     }
 
-    /// `strait retry [<address>] [--destination <destination>]`.
+    /// `strait retry [<address>] [--destination <destination>]`: the downgrades it lifted.
     pub async fn retry(
         &self,
         address: Option<&str>,
         destination: Option<&str>,
     ) -> Result<Vec<strait_engine::retry::Lifted>, strait_engine::Error> {
-        strait_engine::retry::retry(
-            &self.config,
-            &self.data,
-            &registry(),
-            &self.pacing,
-            address,
+        let within = Within {
+            repository: address,
             destination,
-        )
-        .await
+            object: None,
+        };
+        Ok(self.retry_within(within).await?.lifted)
+    }
+
+    /// `strait retry` within any scope: everything it lifted, cleared and freed.
+    pub async fn retry_within(&self, within: Within<'_>) -> Result<Retried, strait_engine::Error> {
+        strait_engine::retry::retry(&self.config, &self.data, &registry(), &self.pacing, within)
+            .await
     }
 
     /// The bare cache of acme's `widgets`.
@@ -281,6 +285,15 @@ impl World {
             .to_string();
         self.work("git checkout -q main");
         commit
+    }
+
+    /// The destination answers `503` to every create at a path ending in `kind` whose body
+    /// holds `text`, until it takes writes again.
+    pub fn break_creates(&self, kind: &'static str, text: &'static str) {
+        self.destination
+            .refuse_writes(503, move |method, path, body| {
+                method == http::Method::POST && path.ends_with(kind) && body.contains(text)
+            });
     }
 
     /// Every entry of the sync log.
