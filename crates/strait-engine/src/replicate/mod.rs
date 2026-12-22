@@ -4,11 +4,10 @@
 //! Replication: what a sync does each cycle, for the daemon and `strait run --once` alike
 //! (CLI-15).
 //!
-//! No selection yet, so every repository a source namespace owns is provisioned.
-//!
-//! A sync's cycle runs in phases, in `pass`: probe its namespaces, sweep the source, work
-//! the source backlog of `backlog` in priority order, then drain. Each object kind has its
-//! own module with a read phase, which records what the source changed, and a drain phase,
+//! A sync's cycle runs in phases, in `pass`: probe its namespaces and sweep the source, then
+//! work the source backlog of `backlog` in priority order, both in `sweep`, then drain, in
+//! `drain`, each destination by a queue of its own, `queues`. Each object kind has its own
+//! module with a read phase, which records what the source changed, and a drain phase,
 //! which brings one repository's replica on one destination up to date: `repositories`
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
 //! `milestones`, `issues` and `comments`, whose read is their issues' and whose copies are
@@ -21,160 +20,47 @@ pub(crate) mod capabilities;
 mod comments;
 mod connect;
 mod copies;
+mod drain;
 mod drift;
 mod issues;
 mod labels;
 mod milestones;
 mod namespaces;
 mod pass;
+mod queues;
 mod rejections;
+mod report;
 pub(crate) mod repositories;
+mod rereads;
+mod sweep;
 
 pub(crate) use backlog::{Pending, Until};
 pub(crate) use connect::{Connected, Destination};
+pub(crate) use queues::Queues;
+pub use report::Report;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use jiff::Timestamp;
-use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Outcome, RepositoryPath, WriteItem, Written};
 
 use crate::config::Config;
 use crate::git::Git;
 use crate::pacing::Pacing;
 use crate::pacing::clock::Clock;
+use crate::pacing::patience::Patience;
 use crate::pacing::transport;
 use crate::registry::Registry;
-use crate::schedule::{Ledger, PassCost};
+use crate::schedule::Ledger;
 use crate::stop::Stop;
 use crate::store::{
     ConfigKeys, ConfigStore, DestinationId, PacingStore, RepositoryStore, Sqlite, Store,
 };
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
 use crate::{ConnectorError, ConnectorOperation, DataDir, Error};
-
-/// What one run did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Report {
-    pub repositories: usize,
-    pub provisioned: usize,
-    /// Repositories a destination can't host, each logged: an action-needed condition for
-    /// a person to resolve, such as a path a native repository holds (ADR 0016).
-    pub not_provisioned: usize,
-    pub refs_pushed: usize,
-    pub refs_deleted: usize,
-    pub refs_refused: usize,
-    /// Refs and copies whose drift on a replica was corrected, a deleted copy created again
-    /// included, each logged in the sync log (GIT-13, ENG-31, ENG-32).
-    pub corrections: usize,
-    /// Issue numbers found taken on a destination by an object Strait didn't write, each
-    /// logged: the copy took the next free number (ENG-33).
-    pub native_found: usize,
-    /// Replicas that went `disconnected`, Strait unable to read them, or `missing`, deleted
-    /// on their destination (ENG-32).
-    pub disconnected: usize,
-    pub missing: usize,
-    /// Kept tips pruned so that a replica stays within its destination's size limit
-    /// (GIT-18).
-    pub tips_pruned: usize,
-    /// Replicas whose refs fall behind their source's, each logged: pushing them would take
-    /// the replica past its destination's size limit even with every kept tip pruned. The
-    /// replica stays `replicating` (GIT-26).
-    pub refs_behind: usize,
-    /// Replicas whose refs wait for a coming month's LFS allowance, each logged (GIT-23).
-    pub lfs_waiting: usize,
-    /// Replicas whose refs wait on LFS objects their source didn't serve, or their
-    /// destination didn't take, each logged: a ref is never pushed as pointers alone
-    /// (GIT-23).
-    pub lfs_missing: usize,
-    /// The bytes of LFS objects downloaded into the cache, by their pointers (GIT-22).
-    pub lfs_downloaded: u64,
-    /// Issues read from a source whose source fingerprint changed, new ones included
-    /// (ENG-17).
-    pub issues_read: usize,
-    /// Issue copies created and updated on destinations.
-    pub issues_created: usize,
-    pub issues_updated: usize,
-    /// Stubs created in place of issues with no copy, so that numbers keep the source's:
-    /// issues the source reports not found, and issues the destination refused (ENG-92,
-    /// ENG-81).
-    pub stubs_created: usize,
-    /// Copies a destination refused, set aside until something changes, each logged in the
-    /// sync log once. They fail nothing (ENG-78).
-    pub rejected: usize,
-    /// Comments read from a source whose source fingerprint changed, new ones included
-    /// (ENG-17).
-    pub comments_read: usize,
-    /// Comment copies created and updated on destinations.
-    pub comments_created: usize,
-    pub comments_updated: usize,
-    /// Labels and milestones read from a source whose source fingerprint changed, new ones
-    /// included (ENG-17).
-    pub labels_read: usize,
-    pub milestones_read: usize,
-    /// Label and milestone copies created and updated on destinations.
-    pub labels_created: usize,
-    pub labels_updated: usize,
-    pub milestones_created: usize,
-    pub milestones_updated: usize,
-    /// Repositories a destination's rules leave out, with no replica there, and new ones
-    /// waiting under `auto_join = false`, counted per destination (ENG-58).
-    pub not_selected: usize,
-    pub waiting: usize,
-    /// Replicas their destination's ceiling or forge holds below their source's visibility
-    /// this cycle (ENG-60).
-    pub capped: usize,
-    /// Replicas narrowed because their source narrowed, and widened to their final
-    /// visibility (ENG-61, GIT-28).
-    pub narrowed: usize,
-    pub widened: usize,
-    /// Replicas whose repository left the selection, `stopped`, and that resumed when it
-    /// matched again (ENG-59).
-    pub stopped: usize,
-    pub resumed: usize,
-    /// Replicas renamed after their source repository, or onto the path an override
-    /// names, and replicas archived and unarchived after their source (ENG-62).
-    pub renamed: usize,
-    pub archived: usize,
-    pub unarchived: usize,
-    /// Repositories halted because a narrowing failed, each logged: an action-needed
-    /// condition for a person to resolve (ENG-61, ADR 0016).
-    pub halted: usize,
-    /// Replicas whose source repository was deleted or transferred out, `orphaned`, and
-    /// those that recovered when the same id came back within 90 days (ENG-63, ENG-64).
-    pub orphaned: usize,
-    pub recovered: usize,
-    /// Repositories or syncs that failed, each logged.
-    pub failures: usize,
-    /// Each pass, with what it was estimated to cost and what it cost (ENG-6).
-    pub passes: Vec<PassCost>,
-    /// Scheduled work that fell due and ran, by its cadence: `relation_probe`,
-    /// `collection_listing`, `actor_check`, `reconciliation.issue` and `ls_remote`
-    /// (ENG-10).
-    pub slots: BTreeMap<String, usize>,
-    /// Source work still waiting once the run's time was up, every sync's together: the
-    /// backlog (ENG-9).
-    pub backlog: usize,
-}
-
-impl Report {
-    /// Counts a copy of an object of `kind` written to a destination.
-    fn count_written(&mut self, kind: ObjectKind, created: bool) {
-        let (created_count, updated_count) = match kind {
-            ObjectKind::Issue => (&mut self.issues_created, &mut self.issues_updated),
-            ObjectKind::Comment => (&mut self.comments_created, &mut self.comments_updated),
-            ObjectKind::Label => (&mut self.labels_created, &mut self.labels_updated),
-            ObjectKind::Milestone => (&mut self.milestones_created, &mut self.milestones_updated),
-            _ => return,
-        };
-        *if created {
-            created_count
-        } else {
-            updated_count
-        } += 1;
-    }
-}
 
 fn config_keys(config: &Config) -> ConfigKeys {
     let mut keys = ConfigKeys {
@@ -221,6 +107,12 @@ pub(crate) struct Run<'a> {
     pub(crate) ledger: Ledger,
     /// Asked to stop: the work ends at the next point between two writes.
     pub(crate) stop: Stop,
+    /// The time this run has, when it is one destination's queue beside others: past it, or
+    /// once a request would wait past it, its work ends between two writes too (ENG-23).
+    patience: Option<Patience>,
+    /// Whose turn it is to download LFS objects, one queue at a time: each download is
+    /// planned against what is left of the month's allowance (GIT-22).
+    lfs_turn: Rc<tokio::sync::Mutex<()>>,
     /// The batch of the replica a drain is writing to (ENG-25).
     batch: Option<batch::Batch>,
     /// The id each sync's source namespace had at this cycle's probe, which its LFS
@@ -228,7 +120,9 @@ pub(crate) struct Run<'a> {
     pub(crate) source_ids: BTreeMap<String, u64>,
     /// What each destination's container probes last ran on, in this process: they run
     /// again when it changes, daily, and at start, when there is none (ENG-36).
-    pub(crate) container_probes: BTreeMap<DestinationId, capabilities::Trigger>,
+    pub(crate) container_probes: BTreeMap<DestinationId, capabilities::Round>,
+    state_file: PathBuf,
+    log_file: PathBuf,
 }
 
 impl<'a> Run<'a> {
@@ -289,14 +183,38 @@ impl<'a> Run<'a> {
             report: Report::default(),
             ledger: Ledger::default(),
             stop: Stop::default(),
+            patience: None,
+            lfs_turn: Rc::default(),
             batch: None,
             source_ids: BTreeMap::new(),
             container_probes: BTreeMap::new(),
+            state_file: data.state_file(),
+            log_file: data.log_file(),
         })
     }
 }
 
 impl Run<'_> {
+    /// Whether the work ends now, between two writes: the daemon was asked to stop, or this
+    /// run's time is up. What is left stays queued in the state.
+    fn stopping(&self) -> bool {
+        let over = |patience: &Patience| patience.is_over(self.clock.now());
+        self.stop.is_stopped() || self.patience.as_ref().is_some_and(over)
+    }
+
+    /// Counts a failure; not once this run's time ran out, when what fails is what wasn't
+    /// sent, which waits for a later cycle (ENG-23).
+    fn failure(&mut self) {
+        if !self.waits() {
+            self.report.failures += 1;
+        }
+    }
+
+    /// Whether a request of this run wasn't sent, having longer to wait than the run has.
+    fn waits(&self) -> bool {
+        self.patience.as_ref().is_some_and(Patience::is_spent)
+    }
+
     /// Records when each origin's current run of failures started, so that a restart keeps
     /// it (ENG-13), and what each budget spent in its current windows, so that the next
     /// run shares them (ST-18).

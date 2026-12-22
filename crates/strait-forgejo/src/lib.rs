@@ -24,12 +24,13 @@ use http::Request;
 use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
     CapabilityDeclaration, CapabilityScopeKind, Compose, Composed, CredentialKind, DerivePath,
-    DerivedPath, GitRemote, Manifest, Namespace, Outcome, Presentation, Probe, ProbeContainer,
-    ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem,
-    Written,
+    DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
+    ProbeContainer, ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side,
+    Unreadable, WriteItem, Written,
 };
 use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
 use strait_sdk::{Connector, ConnectorContext};
+use url::Url;
 
 pub use endpoints::{ROUTES, Template, route_of};
 
@@ -137,6 +138,14 @@ impl Connector for Forgejo {
             .collect()
     }
 
+    /// A replica's page, which `strait replica delete` shows (CLI-21).
+    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+        let ObjectPath::Repository { owner, name } = object else {
+            return Err(Outcome::refused("the source role"));
+        };
+        Ok(self.endpoints.page(owner, name))
+    }
+
     /// A replica's Git remote. Forgejo takes the token as the password of basic auth, under
     /// any username.
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
@@ -145,7 +154,9 @@ impl Connector for Forgejo {
         }
         Ok(GitRemote {
             url: self.endpoints.git_remote(repository).to_string(),
-            presentation: Presentation::Basic("strait".into()),
+            presentation: Presentation::Basic {
+                username: "strait".into(),
+            },
         })
     }
 

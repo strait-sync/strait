@@ -6,15 +6,20 @@ Only one Strait at a time uses a data directory: a second one exits at once and 
 
 ## The cycle
 
-Each cycle starts with a sweep of every sync: a few requests that list every repository of each source and say which changed since the last one. Strait first makes private any replica whose source went private ([Visibility](replicas.md#visibility)), then reads what changed, for every sync, and only then writes the rest to the replicas, so one sync's writes never hold another's reads. When the destination fails to make a replica private, such as with a `503`, the replica stays public for now: Strait writes nothing else to it and tries again on the next cycle.
+Each cycle starts with a sweep of every sync: a few requests that list every repository of each source and say which changed since the last one. Strait first makes private any replica whose source went private ([Visibility](replicas.md#visibility)), then reads what changed, for every sync, and only then writes the rest to the replicas, so one sync's writes never hold another's reads. When a destination fails to make a replica private, such as with a `503`, the replica stays public for now: Strait writes nothing else to it and tries again on the next cycle.
 
 **Reading never stretches a cycle.** Strait starts a read only before the cycle's end, and only if the forge's rate limits have room for it past what they keep for the sweeps to come. When more changes than that, what doesn't fit waits for the next cycle, oldest change first, and the next sweep still starts on time: a change made meanwhile to an issue that waits is read with it, once. A first sync of a large namespace takes many cycles this way. A few things still run past the cycle's end, and the next cycle then starts at once:
 
 - a read under way, which finishes;
 - a read larger than a cycle's share, such as the first read of a repository with thousands of issues, which starts once the rate limit holds nothing but the sweeps;
-- writing: at the cycle's end Strait stops between repositories, but finishes the one it is writing to, waiting on the destination's rate limit if it must. The next cycle's writing starts with the destination and repository this one left.
+- a write under way, for up to a tenth of a cycle more;
+- reading and writing, for up to a fifth of a cycle more, when the sweeps alone took the whole cycle.
 
-A sync whose forge asked Strait to wait past the cycle's end, after errors or with a `Retry-After`, sits the cycle out, so it holds no other sync back. Each cycle's `sweep done` line says how much waits (`backlog`) and for how long (`backlog_age`).
+**Each destination has a queue of its own.** Strait writes to all of them side by side, each as fast as its forge's rate limits allow, so a slow destination holds back neither the others nor the reading of the source. At the cycle's end a queue stops between two writes, and it sends nothing its rate limit would hold past that end; the next cycle's writing starts with the repository this one left. A write that takes longer still, such as the first push of a large repository, goes on beside the next cycles, which until it lands write nothing else to its destination, except to make a replica private. Destinations that name the same organization, user or group, in one sync or several, share one queue.
+
+**A destination that can't be reached** gets nothing that cycle, nor does one that takes the daemon more than a fifth of a cycle, and more than 30 seconds, to check at its start: the run counts a failure and names it, and the sync goes on with its other destinations. Once it answers again, Strait brings it up to date from what its data directory says it misses, reading from the source what it needs, once for every destination that needs it. Strait gives up on a request after 30 seconds without a connection or 2 minutes of silence, and on a Git command after 5 minutes of silence.
+
+A sync whose source asked Strait to wait past the cycle's end, after errors or with a `Retry-After`, sits the cycle out, so it holds no other sync back. A destination that asked the same sits out alone. Each cycle's `sweep done` line says how much waits (`backlog`) and for how long (`backlog_age`).
 
 `cycle` in the [configuration](configuration.md#top-level) sets the length, never below `"1m"`. Some work runs at a cadence of its own rather than every cycle: labels and milestones past a repository's first 100 are listed every `collection_listing_interval`, an hour by default, and each repository's branches and tags are listed once a day even when GitHub says nothing was pushed. Strait keeps when each is next due in its data directory, so `--once` runs honour them too.
 

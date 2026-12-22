@@ -1,0 +1,22 @@
+Strait
+Copyright The Strait contributors
+
+SPDX-FileCopyrightText: The Strait contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+
+GitLab's REST API
+-----------------
+
+The GitLab connector (crates/strait-gitlab) was written against GitLab's OpenAPI
+description of its REST API, copyright GitLab Inc., licensed under CC BY-SA 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/):
+
+  https://gitlab.com/gitlab-org/gitlab
+  commit 73923d277b865e0eb2463c9e362ac9eb819bf2f2 (v19.6.4-ee)
+  doc/api/openapi/openapi_v3.yaml
+
+Only the names, types, paths and enumerated values it describes are used, to check the
+types the connector writes by hand. None of its descriptions is copied: read them at
+https://docs.gitlab.com/api/.
+
+GitLab Inc. is not a party to Strait's licence and does not endorse Strait.

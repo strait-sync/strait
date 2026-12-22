@@ -29,6 +29,16 @@
             "kind": { "const": "basic" },
             "username": { "type": "string" }
           }
+        },
+        {
+          "description": "The token alone in a header the forge names, such as GitLab's `PRIVATE-TOKEN`. For API requests only: a Git remote takes `Authorization`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "name"],
+          "properties": {
+            "kind": { "const": "header" },
+            "name": { "type": "string" }
+          }
         }
       ]
     },
@@ -112,9 +122,9 @@
       "enum": ["degraded", "not_held"]
     },
     "CapabilityReason": {
-      "description": "Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, or the version is one no proof covers.",
+      "description": "Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, the version is one no proof covers, or the connector doesn't write it yet.",
       "type": "string",
-      "enum": ["role", "token_scope", "instance_setting", "version", "unproven_version"]
+      "enum": ["role", "token_scope", "instance_setting", "version", "unproven_version", "connector"]
     },
     "LowerCapability": {
       "description": "A capability a probe found lower than full, and why (SCOPE-10, ADR 0016). The engine records it once per capability scope, never per object.",
@@ -761,6 +771,10 @@
           "description": "The object format, which a create needs (GIT-25).",
           "$ref": "model.json#/$defs/ObjectFormat"
         },
+        "features_off": {
+          "description": "On a create, whether the replica is created with every feature `replica_settings` turns off already off, where the destination takes that in its create request (GL-14). The settings are written all the same. Absent, as false, features are left as the destination creates them; no update or read carries it.",
+          "type": "boolean"
+        },
         "default_branch": {
           "description": "The replica's default branch. An update sets it only to a branch the replica holds: the engine pushes the branch first (GIT-15).",
           "type": "string"
@@ -806,6 +820,19 @@
         "lfs_off": {
           "description": "LFS turned off, where the destination has a per-repository switch for it, so that the replica takes LFS pointers as plain files: its destination has `lfs = false` (GIT-24). A destination without such a switch leaves it as it is. Absent, as false, LFS is left as the destination creates it.",
           "type": "boolean"
+        },
+        "forking_off": {
+          "description": "Forking turned off, on a destination whose manifest declares `replica_settings.forking_off`, so that strangers can't open merge requests (GL-15). Absent, as false, forking is left as it is.",
+          "type": "boolean"
+        },
+        "protected_branch": {
+          "description": "The branch to keep protected, the source's default, with force pushes allowed for Strait's own, on a destination whose manifest declares `replica_settings.protected_branch` (GL-15). It is protected before it is pushed. Absent, no protection is touched.",
+          "type": "string"
+        },
+        "issue_tracker": {
+          "description": "The page of the source's issues, each one's own page under it by its number, linked as an external issue tracker on a destination whose manifest declares `replica_settings.issue_tracker` (GL-15).",
+          "type": "string",
+          "format": "uri"
         }
       }
     },

@@ -24,6 +24,7 @@ strait-engine.workspace = true
 strait-fake-forge = { workspace = true, optional = true }
 strait-forgejo.workspace = true
 strait-github.workspace = true
+strait-gitlab.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -38,6 +39,7 @@ serde_json.workspace = true
 strait-fake-forge = { workspace = true, features = ["forge"] }
 tempfile.workspace = true
 tokio.workspace = true
+url.workspace = true
 
 # `strait run --once` with the example connector, which only a build with it can run.
 [[test]]

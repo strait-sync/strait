@@ -408,3 +408,33 @@ async fn a_pass_replayed_after_a_crash_at_any_point_writes_nothing_twice() {
         );
     }
 }
+
+/// A protection switched on reaches the replicas there already are, once: their settings
+/// are written again when what they are to be changed (ENG-67).
+#[tokio::test]
+async fn a_protection_switched_on_reaches_an_existing_replica() {
+    let mut world =
+        World::with("[syncs.main.destinations.home.protections]\nfeatures_off = false").await;
+    world.run_once().await;
+    let features_off = |world: &World| {
+        let replica = world.destination.get("replicas", "widgets").unwrap();
+        replica.features_off
+    };
+    assert!(!features_off(&world));
+
+    let sync = world.config.syncs.get_mut("main").unwrap();
+    let home = sync.destinations.get_mut("home").unwrap();
+    home.protections.features_off = true;
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert!(features_off(&world));
+
+    let edits = |world: &World| {
+        let requests = world.destination.requests();
+        let edits = requests.iter().filter(|request| request.method == "PATCH");
+        edits.count()
+    };
+    let before = edits(&world);
+    world.run_once().await;
+    assert_eq!(edits(&world), before, "written once");
+}

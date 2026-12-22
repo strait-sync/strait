@@ -395,15 +395,22 @@ fn namespace(org: &Option<String>, user: &Option<String>) -> Option<Namespace> {
 }
 
 /// The protections of the replicas Strait creates, each on unless switched off for the
-/// destination (ENG-67, ENG-68, CLI-9). These are the ones a Forgejo replica gets;
-/// `forking_off` and `branch_protection` come with the destinations they protect.
+/// destination (ENG-67, ENG-68, CLI-9). `forking_off` and `branch_protection` are GitLab's:
+/// they change nothing on a destination that has neither.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Protections {
-    /// The source's URL where the replica shows a link: Forgejo's website field.
+    /// The source's URL where the replica shows a link: Forgejo's website field, GitLab's
+    /// custom issue tracker.
     pub signposting: bool,
-    /// CI, packages, the wiki and pull requests off.
+    /// CI, packages, the wiki and pull or merge requests off.
     pub features_off: bool,
+    /// Forking off, where the destination has a switch for it (GL-15).
+    pub forking_off: bool,
+    /// The default branch's protection kept, opened to Strait's own force pushes, where the
+    /// destination protects one; switched off, it is left as the destination made it
+    /// (GL-15).
+    pub branch_protection: bool,
     /// Every synced issue locked, with the fixed signposting reason where the destination
     /// takes one; switched off, a copy is locked only as its source is (ENG-68, FJ-22).
     pub lock_issues: bool,
@@ -417,6 +424,8 @@ impl Default for Protections {
         Protections {
             signposting: true,
             features_off: true,
+            forking_off: true,
+            branch_protection: true,
             lock_issues: true,
             create_private: None,
         }
@@ -636,10 +645,32 @@ impl Instance {
     /// default. Forgejo sends no headers: its `api` gets 5,000 requests an hour, serial, and
     /// its `git` no limit until one is set (FJ-4). GitHub's `git` sends none either: it gets
     /// GitHub's recommended 15 Git reads a second, so that it holds even with Git commands
-    /// in parallel (GIT-7). Every other bucket's limits come from the forge's headers
-    /// (ENG-2).
+    /// in parallel (GIT-7). GitLab.com's `api` and `uploads` get the limits its Free plan
+    /// has, only some of which its headers say (GL-5). Every other bucket's limits come from
+    /// the forge's headers (ENG-2).
     pub fn bucket(&self, name: &str) -> BucketLimits {
+        let gitlab_com = self.kind == GITLAB && self.url.host_str() == Some("gitlab.com");
         let default = match (self.kind.as_str(), name) {
+            (GITLAB, "api") if gitlab_com => BucketLimits {
+                windows: vec![
+                    Window {
+                        limit: 100,
+                        period: SignedDuration::from_mins(1),
+                    },
+                    Window {
+                        limit: 5_000,
+                        period: SignedDuration::from_hours(1),
+                    },
+                ],
+                serial: false,
+            },
+            (GITLAB, "uploads") if gitlab_com => BucketLimits {
+                windows: vec![Window {
+                    limit: 300,
+                    period: SignedDuration::from_mins(1),
+                }],
+                serial: false,
+            },
             (FORGEJO, "api") => BucketLimits {
                 windows: vec![Window {
                     limit: 5_000,
@@ -925,6 +956,8 @@ mod tests {
             Protections {
                 signposting: true,
                 features_off: true,
+                forking_off: true,
+                branch_protection: true,
                 lock_issues: true,
                 create_private: None,
             },
@@ -1150,6 +1183,35 @@ mod tests {
                 expected,
                 "{url}"
             );
+        }
+    }
+
+    #[test]
+    fn gitlab_com_gets_its_free_plans_limits_and_no_other_gitlab_does() {
+        let gitlab = |url: &str| {
+            let text = VALID.replace(
+                "kind = \"forgejo\"\n        url = \"https://forgejo.example:3000/\"",
+                &format!("kind = \"gitlab\"\n        url = \"{url}\""),
+            );
+            Config::parse(&text).unwrap().instances["home"].clone()
+        };
+        let window = |limit, period| Window { limit, period };
+        let com = gitlab("https://gitlab.com");
+        assert_eq!(
+            com.bucket("api").windows,
+            [
+                window(100, SignedDuration::from_mins(1)),
+                window(5_000, SignedDuration::from_hours(1)),
+            ]
+        );
+        assert_eq!(
+            com.bucket("uploads").windows,
+            [window(300, SignedDuration::from_mins(1))]
+        );
+        assert_eq!(com.bucket("git"), BucketLimits::default());
+        let own = gitlab("https://gitlab.example");
+        for bucket in ["api", "git", "uploads"] {
+            assert_eq!(own.bucket(bucket), BucketLimits::default(), "{bucket}");
         }
     }
 

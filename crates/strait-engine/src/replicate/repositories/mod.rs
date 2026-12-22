@@ -14,6 +14,7 @@ mod paths;
 mod refs;
 mod refused;
 mod selection;
+mod settings;
 mod visibility;
 
 use std::sync::atomic::Ordering;
@@ -21,22 +22,23 @@ use std::sync::atomic::Ordering;
 use jiff::Timestamp;
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{
-    Action, ObjectPath, Outcome, ReplicaObject, ReplicaRepository, ReplicaSettings, Side, Swept,
-    WriteItem, Written,
+    Action, Outcome, ReplicaObject, ReplicaRepository, Side, Swept, WriteItem, Written,
 };
 
 use super::capabilities::SETTINGS;
-use super::rejections::{Sorted, Subject};
+use super::rejections::Sorted;
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
-use crate::config::Protections;
 use crate::store::{
     Authority, NotProvisionedReason, RefStore, RejectionStore, Replica, RepositoryStore,
 };
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
+use settings::settings_of;
+
 pub(crate) use lfs::LfsWait;
 pub(crate) use refs::tracked;
+pub(crate) use settings::Takes;
 
 /// Why a repository isn't provisioned on a full namespace: a person makes room, or has the
 /// limit raised, such as by asking Codeberg (FJ-42).
@@ -189,9 +191,12 @@ impl Run<'_> {
         let settings =
             strait_sdk::fingerprint::of(&settings_of(source, destination, swept, &replica)?);
         let protected = signposted && replica.settings.as_deref() == Some(settings.as_str());
-        // A rejection may be theirs: retried, they go again before it is cleared.
+        // A rejection may be theirs: retried, they go again before it is cleared. And they go
+        // again when they changed since: a new default branch is protected before it is
+        // pushed (GL-15).
         let unsettled = rejection.is_some() && !protected;
-        if replica.authority == Authority::Provisioning || !signposted || unsettled {
+        let changed = replica.settings.is_some() && !protected;
+        if replica.authority == Authority::Provisioning || !signposted || unsettled || changed {
             if !set_aside {
                 own = self
                     .write_settings(source, destination, swept, &replica)
@@ -335,6 +340,8 @@ impl Run<'_> {
                 archived: None,
                 object_format: Some(repository.object_format),
                 default_branch: repository.default_branch.clone(),
+                // Where the create takes it, there is no moment a replica has one (GL-14).
+                features_off: destination.protections.features_off.then_some(true),
                 description: None,
                 topics: Vec::new(),
             }),
@@ -442,64 +449,6 @@ impl Run<'_> {
         let fields = self.fields_of(destination, swept)?;
         Ok(strait_sdk::fingerprint::of(&(settings, fields)))
     }
-
-    /// Replica settings, computed from policy (ENG-67): every feature off, the source's URL
-    /// as signposting, and LFS off on a replica that takes no LFS objects (GIT-24). Written,
-    /// or none to write; or what becomes of them, which wait where an archived replica
-    /// couldn't be unarchived for them. Settings the destination refuses are rejected as the
-    /// repository's own copy, until something changes (ENG-77, ENG-78).
-    async fn write_settings(
-        &mut self,
-        source: &Connected,
-        destination: &Destination,
-        swept: &Swept,
-        replica: &Replica,
-    ) -> Result<Result<(), Sorted>, Error> {
-        let origin = &swept.repository.origin;
-        let Some(settings) = settings_of(source, destination, swept, replica)? else {
-            return Ok(Ok(()));
-        };
-        // Without Admin on the replica, its settings are not held: they are written once a
-        // probe or `strait retry` lifts that (FJ-6, ENG-38).
-        if self.lowered(destination, Some(&replica.key.key), SETTINGS)? {
-            return Ok(Err(Sorted::Waits));
-        }
-        let fingerprint = self.own_fingerprint(source, destination, swept, replica)?;
-        let item = WriteItem {
-            action: Action::Update,
-            replica: Some(replica.key.clone()),
-            copy: None,
-            parent: None,
-            mask: Vec::new(),
-            object: ReplicaObject::ReplicaSettings(settings),
-        };
-        if !self.ready(destination).await? {
-            return Ok(Err(Sorted::Waits));
-        }
-        let mask = ["features_off", "signpost", "lfs_off"].map(str::to_string);
-        let subject = Subject {
-            origin,
-            repository: origin,
-            replica,
-            copy: Some(&replica.key.key),
-            mask: &mask,
-            source_fingerprint: &fingerprint,
-            capability: SETTINGS,
-            stands_in: false,
-        };
-        let answered = self.answers(destination);
-        let written = write_one(&destination.connected, item).await;
-        let written = match self.settle(&destination.connected, written)? {
-            Ok(written) => written,
-            Err(outcome) => {
-                let sorted = self.sort(destination, &subject, &outcome, answered).await?;
-                return Ok(Err(sorted));
-            }
-        };
-        let copy = copy_of(destination, replica);
-        self.log_degraded(origin, destination, copy, &written.degraded)?;
-        Ok(Ok(()))
-    }
 }
 
 /// Whether the destination kept a replica at another visibility than the one written.
@@ -510,101 +459,4 @@ pub(crate) fn visibility_dropped(written: &Written) -> bool {
 /// A replica, as a sync-log entry names its copy.
 pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
     destination.copy_of(&replica.key.key)
-}
-
-/// The settings a replica of a swept repository takes, signposted to its source's URL.
-fn settings_of(
-    source: &Connected,
-    destination: &Destination,
-    swept: &Swept,
-    replica: &Replica,
-) -> Result<Option<ReplicaSettings>, Error> {
-    replica_settings(&destination.protections, replica.lfs, || {
-        source
-            .connector
-            .url_of(&repository_path(&swept.repository))
-            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
-    })
-}
-
-/// The replica settings a destination's protections call for, with LFS off on a replica
-/// that takes no LFS objects, or none when there is nothing to set (ENG-67, GIT-24).
-fn replica_settings(
-    protections: &Protections,
-    lfs: bool,
-    signpost: impl FnOnce() -> Result<url::Url, Error>,
-) -> Result<Option<ReplicaSettings>, Error> {
-    if !protections.features_off && !protections.signposting && lfs {
-        return Ok(None);
-    }
-    Ok(Some(ReplicaSettings {
-        features_off: protections.features_off,
-        signpost: if protections.signposting {
-            Some(signpost()?.to_string())
-        } else {
-            None
-        },
-        lfs_off: (!lfs).then_some(true),
-    }))
-}
-
-/// A repository's path as `url_of` takes it.
-fn repository_path(repository: &strait_sdk::model::Repository) -> ObjectPath {
-    ObjectPath::Repository {
-        owner: repository.owner.clone(),
-        name: repository.name.clone(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replica_settings_follow_the_destinations_protections() {
-        let source = || Ok(url::Url::parse("https://github.com/acme/widgets").unwrap());
-        let on = Protections::default();
-        assert_eq!(
-            replica_settings(&on, true, source).unwrap(),
-            Some(ReplicaSettings {
-                features_off: true,
-                signpost: Some(source().unwrap().to_string()),
-                lfs_off: None,
-            })
-        );
-        let no_signpost = Protections {
-            signposting: false,
-            ..Protections::default()
-        };
-        assert_eq!(
-            replica_settings(&no_signpost, true, || panic!("no signpost asked for")).unwrap(),
-            Some(ReplicaSettings {
-                features_off: true,
-                signpost: None,
-                lfs_off: None,
-            })
-        );
-        let off = Protections {
-            signposting: false,
-            features_off: false,
-            ..Protections::default()
-        };
-        assert_eq!(replica_settings(&off, true, source).unwrap(), None);
-        assert_eq!(
-            replica_settings(&off, false, source).unwrap(),
-            Some(ReplicaSettings {
-                features_off: false,
-                signpost: None,
-                lfs_off: Some(true),
-            }),
-            "LFS off is written with every protection off"
-        );
-        assert_eq!(
-            replica_settings(&on, false, source)
-                .unwrap()
-                .unwrap()
-                .lfs_off,
-            Some(true)
-        );
-    }
 }

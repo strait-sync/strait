@@ -127,6 +127,9 @@ fn registry() -> Registry {
         })
         .with(strait_forgejo::manifest, |context| {
             Arc::new(strait_forgejo::Forgejo::new(context))
+        })
+        .with(strait_gitlab::manifest, |context| {
+            Arc::new(strait_gitlab::GitLab::new(context))
         });
     #[cfg(feature = "fake-forge")]
     let registry = registry.with(strait_fake_forge::manifest, |context| {

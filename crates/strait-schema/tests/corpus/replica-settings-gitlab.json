@@ -1,0 +1,13 @@
+{
+  "type": "ReplicaSettings",
+  "about": "forking off, the default branch protected and the source's issues linked",
+  "value": {
+    "features_off": true,
+    "signpost": "https://github.com/acme/widgets",
+    "forking_off": true,
+    "protected_branch": "main",
+    "issue_tracker": "https://github.com/acme/widgets/issues"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

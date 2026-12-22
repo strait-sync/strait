@@ -17,7 +17,7 @@ use strait_sdk::protocol::{
     Action, Outcome, ReadCopy, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
 };
 
-use super::{Standing, copy_of, visibility_dropped};
+use super::{copy_of, visibility_dropped};
 use crate::replicate::capabilities::{ARCHIVING, Why};
 use crate::replicate::drift::Access;
 use crate::replicate::{Destination, Run, outcome_error, write_one};
@@ -168,118 +168,165 @@ impl Run<'_> {
         Ok(!self.lowered(destination, Some(&replica.key.key), ARCHIVING)?)
     }
 
-    /// A sync's narrowing phase (ENG-61, ENG-7): every replica that may be looser than its
-    /// final visibility is narrowed, a `stopped` one included, since fail-closed wins over
+    /// A destination's narrowing phase (ENG-61, ENG-7): every replica that may be looser than
+    /// its final visibility is narrowed, a `stopped` one included, since fail-closed wins over
     /// leaving a replica as is, and a `disconnected` one once an access check reads it
     /// again; an archive a narrowing has yet to restore is restored; then each replica whose
     /// repository left the selection is stopped. A narrowing that fails for good halts the
     /// repository; one the forge failing kept from landing is written next cycle, and its
     /// repository isn't stopped before it.
+    ///
+    /// On a destination whose queue is still at an earlier cycle's write, that queue keeps
+    /// what it may be in the middle of: the archive it lifted, and a widening it asked for,
+    /// which the state still names once the replica is narrowed.
     pub(crate) async fn narrow(
         &mut self,
-        destinations: &[Destination],
+        destination: &Destination,
         repositories: &[Swept],
     ) -> Result<(), Error> {
-        for destination in destinations {
-            for swept in repositories {
-                if self.stop.is_stopped() {
-                    return Ok(());
-                }
-                let origin = &swept.repository.origin;
-                let Some(mut replica) = self.store.replica(origin, &destination.id)? else {
+        let busy = destination.reach.is_busy();
+        for (place, swept) in repositories.iter().enumerate() {
+            if self.stopping() {
+                return self.narrowings_wait(destination, &repositories[place..]);
+            }
+            let origin = &swept.repository.origin;
+            let Some(mut replica) = self.store.replica(origin, &destination.id)? else {
+                continue;
+            };
+            let wanted = destination.final_visibility(&swept.repository).visibility;
+            let rearchives = !busy && self.rearchives(destination, Some(swept), &replica)?;
+            let pending = rank(loosest(&replica)) > rank(wanted) || rearchives;
+            // A replica Strait lost access to, whatever the selection says of it now, is
+            // narrowed once it is readable again (ENG-32).
+            if replica.authority == Authority::Disconnected && pending {
+                if !self.writable(destination, origin).await? {
                     continue;
-                };
-                let wanted = destination.final_visibility(&swept.repository).visibility;
-                let rearchives = self.rearchives(destination, Some(swept), &replica)?;
-                let pending = rank(loosest(&replica)) > rank(wanted) || rearchives;
-                // A replica Strait lost access to, whatever the selection says of it now, is
-                // narrowed once it is readable again (ENG-32).
-                if replica.authority == Authority::Disconnected && pending {
-                    if !self.writable(destination, origin).await? {
-                        continue;
-                    }
-                    match self.store.replica(origin, &destination.id)? {
-                        Some(readable) => replica = readable,
-                        None => continue,
-                    }
                 }
-                match replica.authority {
-                    authority if authority.writes() => {}
-                    Authority::Stopped => {}
-                    // A halted replica waits for a person, but gets its archive back.
-                    Authority::Halted if rearchives => {
-                        self.restore_archive(destination, origin, &replica).await?;
-                        continue;
-                    }
-                    _ => continue,
-                }
-                let mut narrowed = false;
-                if rank(loosest(&replica)) > rank(wanted) {
-                    match self
-                        .change_visibility(destination, swept, &replica, wanted)
-                        .await?
-                    {
-                        Change::Done => {
-                            narrowed = true;
-                            self.report.narrowed += 1;
-                            tracing::warn!(
-                                repository = %origin.key,
-                                destination = %destination.id.destination,
-                                visibility = %wanted,
-                                "narrowed: the source's visibility narrowed"
-                            );
-                        }
-                        // The replica is private already: what is left is its archive.
-                        Change::Unchanged => {
-                            if rearchives {
-                                self.restore_archive(destination, origin, &replica).await?;
-                            }
-                        }
-                        Change::Lost => continue,
-                        Change::Transient(outcome) => {
-                            tracing::warn!(
-                                repository = %origin.key,
-                                destination = %destination.id.destination,
-                                "the narrowing is written next cycle: {outcome}"
-                            );
-                            self.report.failures += 1;
-                            continue;
-                        }
-                        Change::Refused(outcome) => {
-                            self.halt(destination, swept, &replica, &outcome)?;
-                            continue;
-                        }
-                        // A narrowing never asks for what a destination forces.
-                        Change::Dropped => {
-                            let outcome = Outcome::refused("a narrowing the destination kept");
-                            self.halt(destination, swept, &replica, &outcome)?;
-                            continue;
-                        }
-                    }
-                } else if rearchives {
-                    // What an earlier narrowing left unarchived: a narrowing this cycle
-                    // tried already.
-                    self.restore_archive(destination, origin, &replica).await?;
-                }
-                let left = destination.standings.get(&origin.key) == Some(&Standing::NotSelected);
-                if left && replica.authority.writes() {
-                    let reason = if narrowed {
-                        StopReason::CannotHold
-                    } else {
-                        StopReason::Deselected
-                    };
-                    self.store
-                        .stop(origin, &destination.id, reason, self.clock.now())?;
-                    self.report.stopped += 1;
-                    tracing::info!(
-                        repository = %origin.key,
-                        destination = %destination.id.destination,
-                        reason = reason.as_str(),
-                        "stopped: the repository left the selection, and its replica is kept"
-                    );
+                match self.store.replica(origin, &destination.id)? {
+                    Some(readable) => replica = readable,
+                    None => continue,
                 }
             }
-            self.restore_unswept(destination, repositories).await?;
+            match replica.authority {
+                authority if authority.writes() => {}
+                Authority::Stopped => {}
+                // A halted replica waits for a person, but gets its archive back.
+                Authority::Halted if rearchives => {
+                    self.restore_archive(destination, origin, &replica).await?;
+                    continue;
+                }
+                _ => continue,
+            }
+            let mut narrowed = false;
+            if rank(loosest(&replica)) > rank(wanted) {
+                match self
+                    .change_visibility(destination, swept, &replica, wanted)
+                    .await?
+                {
+                    Change::Done => {
+                        narrowed = true;
+                        self.report.narrowed += 1;
+                        tracing::warn!(
+                            repository = %origin.key,
+                            destination = %destination.id.destination,
+                            visibility = %wanted,
+                            "narrowed: the source's visibility narrowed"
+                        );
+                    }
+                    // The replica is private already: what is left is its archive.
+                    Change::Unchanged => {
+                        if rearchives {
+                            self.restore_archive(destination, origin, &replica).await?;
+                        }
+                    }
+                    Change::Lost => continue,
+                    Change::Transient(outcome) => {
+                        tracing::warn!(
+                            repository = %origin.key,
+                            destination = %destination.id.destination,
+                            "the narrowing hasn't landed, and is tried again: {outcome}"
+                        );
+                        self.failure();
+                        continue;
+                    }
+                    Change::Refused(outcome) => {
+                        self.halt(destination, swept, &replica, &outcome)?;
+                        continue;
+                    }
+                    // A narrowing never asks for what a destination forces.
+                    Change::Dropped => {
+                        let outcome = Outcome::refused("a narrowing the destination kept");
+                        self.halt(destination, swept, &replica, &outcome)?;
+                        continue;
+                    }
+                }
+            } else if rearchives {
+                // What an earlier narrowing left unarchived: a narrowing this cycle
+                // tried already.
+                self.restore_archive(destination, origin, &replica).await?;
+            }
+            // One its queue may be writing to is stopped only for what it was narrowed for,
+            // which later cycles couldn't tell.
+            let left = !destination.selection.selects(&swept.repository) && (narrowed || !busy);
+            if left && replica.authority.writes() {
+                let reason = if narrowed {
+                    StopReason::CannotHold
+                } else {
+                    StopReason::Deselected
+                };
+                self.store
+                    .stop(origin, &destination.id, reason, self.clock.now())?;
+                self.report.stopped += 1;
+                tracing::info!(
+                    repository = %origin.key,
+                    destination = %destination.id.destination,
+                    reason = reason.as_str(),
+                    "stopped: the repository left the selection, and its replica is kept"
+                );
+            }
+        }
+        if busy {
+            return Ok(());
+        }
+        self.restore_unswept(destination, repositories).await
+    }
+
+    /// Says how many of `repositories` have a replica left more open than its source once
+    /// the narrowing phase ran out of time: its destination's drain starts with them, or
+    /// the next cycle does.
+    fn narrowings_wait(
+        &self,
+        destination: &Destination,
+        repositories: &[Swept],
+    ) -> Result<(), Error> {
+        let mut replicas = 0;
+        for swept in repositories {
+            let replica = self
+                .store
+                .replica(&swept.repository.origin, &destination.id)?;
+            let wanted = destination.final_visibility(&swept.repository).visibility;
+            let open = |replica: Replica| {
+                replica.authority != Authority::Halted && rank(loosest(&replica)) > rank(wanted)
+            };
+            replicas += usize::from(replica.is_some_and(open));
+        }
+        if replicas > 0 {
+            tracing::warn!(
+                sync = %destination.id.sync,
+                destination = %destination.id.destination,
+                replicas,
+                "replicas stay more open than their source until their narrowing is written: \
+                 the cycle left no time for it"
+            );
+        }
+        Ok(())
+    }
+
+    /// Forgets a replica's widening, whose outcome is known now, unless the destination's
+    /// queue may still be asking for it: once that is done, the next cycle reads it again.
+    fn widening_known(&mut self, destination: &Destination, origin: &Origin) -> Result<(), Error> {
+        if !destination.reach.is_busy() {
+            self.store.set_widening(origin, &destination.id, None)?;
         }
         Ok(())
     }
@@ -294,7 +341,7 @@ impl Run<'_> {
         repositories: &[Swept],
     ) -> Result<(), Error> {
         for origin in self.store.rearchives(&destination.id)? {
-            if self.stop.is_stopped() {
+            if self.stopping() {
                 return Ok(());
             }
             if repositories
@@ -364,7 +411,7 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "the widening is written next cycle: {outcome}"
                 );
-                self.report.failures += 1;
+                self.failure();
                 Ok(false)
             }
             Change::Refused(outcome) => Err(outcome_error(ConnectorOperation::Write, outcome)),
@@ -429,7 +476,7 @@ impl Run<'_> {
         if there {
             self.store
                 .set_visibility(origin, &destination.id, current.visibility)?;
-            self.store.set_widening(origin, &destination.id, None)?;
+            self.widening_known(destination, origin)?;
             return Ok(Change::Unchanged);
         }
         let archived = current.archived == Some(true);
@@ -450,18 +497,18 @@ impl Run<'_> {
         let changed = self
             .update_replica(destination, replica, wanted, None)
             .await?;
-        if archived || replica.rearchive {
+        if archived || (replica.rearchive && !destination.reach.is_busy()) {
             self.archive_again(destination, origin, replica, wanted)
                 .await?;
         }
         match changed {
             Ok(written) if visibility_dropped(&written) => {
-                self.store.set_widening(origin, &destination.id, None)?;
+                self.widening_known(destination, origin)?;
                 Ok(Change::Dropped)
             }
             Ok(_) => {
                 self.store.set_visibility(origin, &destination.id, wanted)?;
-                self.store.set_widening(origin, &destination.id, None)?;
+                self.widening_known(destination, origin)?;
                 Ok(Change::Done)
             }
             Err(outcome) => {
@@ -546,7 +593,7 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "the replica wasn't archived again, which the next cycle tries: {outcome}"
                 );
-                self.report.failures += 1;
+                self.failure();
             }
         }
         Ok(())
@@ -576,7 +623,7 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "the replica wasn't read to archive it again: {outcome}"
                 );
-                self.report.failures += 1;
+                self.failure();
                 Ok(())
             }
         }
@@ -608,6 +655,7 @@ impl Run<'_> {
                 archived,
                 object_format: None,
                 default_branch: None,
+                features_off: None,
                 description: None,
                 topics: Vec::new(),
             }),

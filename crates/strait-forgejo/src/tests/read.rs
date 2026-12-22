@@ -169,6 +169,7 @@ async fn a_read_with_no_copy_is_the_replica_with_its_visibility_and_a_404_not_fo
             archived: Some(false),
             object_format: Some(ObjectFormat::Sha1),
             default_branch: None,
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }))
@@ -189,6 +190,7 @@ async fn a_read_with_no_copy_is_the_replica_with_its_visibility_and_a_404_not_fo
             archived: Some(true),
             object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }))

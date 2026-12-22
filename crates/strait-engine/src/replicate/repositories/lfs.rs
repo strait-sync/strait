@@ -227,6 +227,9 @@ impl Run<'_> {
     ) -> Result<Downloaded, Error> {
         let sync_config = &self.config.syncs[sync];
         let allowance = sync_config.lfs_allowance;
+        // One queue at a time: what one plans to download, the next finds spent, and there.
+        let turn = self.lfs_turn.clone();
+        let _turn = turn.lock().await;
         // The namespace by the id this cycle's probe read, which drains come after: a
         // rename keeps it, and another namespace has its own (ADR 0017).
         let namespace = match self.source_ids.get(sync) {

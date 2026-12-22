@@ -1,6 +1,6 @@
 # What a replica holds
 
-A replica is a Forgejo repository Strait created from a GitHub repository and keeps in step with it. It is created under the source repository's name, or the path [below](#paths) when Forgejo refuses that name, at the visibility [below](#visibility), and holds:
+A replica is a repository Strait created on a destination from a GitHub repository and keeps in step with it. This page describes a replica on Forgejo; [On GitLab](#on-gitlab) says what differs there. It is created under the source repository's name, or the path [below](#paths) when Forgejo refuses that name, at the visibility [below](#visibility), and holds:
 
 - **Branches and tags**, as on GitHub, through Git, in the source's object format, SHA-1 or SHA-256, never converted: commit ids are GitHub's. Strait also pushes refs of its own under `refs/strait/`: `refs/strait/replica`, the marker that tells it this repository is its replica, and the kept tips below.
 - **Git LFS objects**, on Forgejo's LFS server, uploaded before the branches and tags that need them, within [the LFS allowance](#git-lfs).
@@ -129,7 +129,7 @@ A repository deleted on GitHub, or transferred to another organization or accoun
 
 An orphaned replica is kept as it is: Strait writes nothing more to it, except
 
-- **signposting**: after a transfer, its website field points to the repository's new address. After a deletion it keeps the old address, which no longer leads anywhere;
+- **signposting**: after a transfer, its website field, or its issue tracker link on GitLab, points to the repository's new address. After a deletion it keeps the old address, which no longer leads anywhere;
 - **an archive**, with [`archive_orphaned`](configuration.md#destinations) on: the replica is archived on the cycle it goes orphaned.
 
 **The same repository coming back within 90 days recovers its replica by itself.** GitHub restores a deleted repository within 90 days with its id, and a repository transferred back keeps its id too: Strait recognises it by that id, under whatever name it comes back, and the end of the run counts it as `recovered`. Its signposting points to the source again, an archived replica is unarchived, and Strait copies what changed meanwhile from where it stopped reading.
@@ -142,6 +142,22 @@ A new repository created under the old name has another id: it is a new reposito
 - `strait replica delete` deletes it on Forgejo, with everything it holds, and forgets what Strait knew about it.
 
 Both also work before the 90 days are up. **Keeping the replica of a deleted repository is your choice and your responsibility.** It keeps text people wrote on GitHub, and deleted there, readable to whoever can read the replica: making it private narrows who that is, and deletes nothing.
+
+## On GitLab
+
+A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. **It holds no issues, comments, labels or milestones yet:** those come later, and a replica counts as complete without them. What else differs:
+
+- **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. A person who is Maintainer of the group can turn CI/CD back on, and the replica then runs the source's pipelines on Strait's next push: keep Maintainer and Owner to Strait's account, and give people Reporter at most. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
+- **The default branch is protected,** as GitLab protects one, so that nobody below Maintainer pushes to it. Strait opens that protection to force pushes, so that a branch rewritten on GitHub is rewritten on the replica, and moves it when the default branch changes. With [`protections.branch_protection`](configuration.md#destinations) off, Strait doesn't touch GitLab's own protection, which refuses a force push: a default branch rewritten on GitHub then stays behind, counted in `refs_refused`.
+- **Signposting is the issue tracker link.** A GitLab project has no website field. Strait sets the project's *Custom issue tracker* integration to the source's issues, so the project's menu links there.
+- **Paths.** GitLab takes ASCII letters and digits with one `-`, `_` or `.` between two of them. For any other name, each run of other characters becomes one, those at either end are dropped, a `.git` or `.atom` ending becomes `-git` or `-atom`, and a word GitLab reserves gets `-repo`: `.github` becomes `github`, `a..b` becomes `a.b`, and `blob` becomes `blob-repo`.
+- **Visibility.** GitLab has an internal visibility, open to anyone signed in to the instance. A public GitHub repository takes it under a ceiling of `"internal"`. An internal one is private there, as on Forgejo. A project is never more open than its group: where the group or the instance refuses to open a replica, it stays as it was, and counts as `capped`.
+- **Object format.** A SHA-256 repository isn't provisioned, `object_format`: GitLab doesn't say whether it can hold one.
+- **Git LFS** follows the group's own LFS setting: with it off, a repository with LFS objects isn't provisioned, `no_lfs_server`, unless the destination has `lfs = false`.
+- **Description and topics.** A description is cut at 2,000 characters. A topic of over 255 characters is left out.
+- **Deleting** a replica with `strait replica delete` marks the project for deletion. GitLab keeps it for a while before it is gone, and Strait treats it as gone at once.
+
+**On GitLab.com, a first sync of a large organization takes days.** GitLab.com takes 200 new projects a day from one account, then tells Strait how long to wait, up to a day. Strait waits before it sends that account's destinations anything else, and goes on with the other destinations meanwhile.
 
 ## On Codeberg
 
@@ -179,7 +195,7 @@ A branch or tag that exists only on the replica, and an issue or comment that so
 
 Strait's account needs Owner (or Admin) to keep a replica as the source has it. Everyone else gets **read-only** access, or none: a person with Write can push, edit and comment there. Strait undoes their pushes and edits once the source changes, as above, and leaves their own branches and comments in place. In an organization set up as [the quick start](quick-start/organization.md) says, with no human members, nobody has more than what you grant per repository.
 
-**Strait checks its own account** before it writes anything: its role in the organization on every cycle, and its permissions on each replica when Strait starts, daily, when Forgejo's version or the token's account changes, and when it finds a replica it didn't create. An account that is neither Owner of the organization nor allowed to create repositories in it is refused, and so is one that can't push to a replica it already has. That sync then fails: Strait still [makes private](#visibility) the replicas whose source went private, and writes nothing else. A `--once` run exits `1`; the daemon counts the failure in its `cycle done` line and checks again on the next cycle ([Logs and exit codes](running.md#logs-and-exit-codes)). An account that may create repositories without being Owner is taken, but Forgejo refuses it [`strait replica delete`](running.md#deciding-on-a-replica). On a replica where it lacks Admin, Strait sets none of [its settings](#the-settings-strait-sets) and doesn't archive or unarchive it. It still pushes to it and copies its issues, which Write allows, unless the replica is archived: then it gets nothing. Each finding is one `capability` entry in the sync log, and Strait picks the replica up again once a check finds Admin back.
+**Strait checks its own account** before it writes anything: its role in the organization on every cycle, and its permissions on each replica when Strait starts, daily, when Forgejo's version or the token's account changes, and when it finds a replica it didn't create. An account that is neither Owner of the organization nor allowed to create repositories in it is refused, and so is one that can't push to a replica it already has. That destination then gets nothing more: Strait still [makes private](#visibility) its replicas whose source went private, writes nothing else to it, and goes on with the sync's other destinations. A `--once` run exits `1`; the daemon counts the failure in its `cycle done` line and checks again on the next cycle ([Logs and exit codes](running.md#logs-and-exit-codes)). An account that may create repositories without being Owner is taken, but Forgejo refuses it [`strait replica delete`](running.md#deciding-on-a-replica). On a replica where it lacks Admin, Strait sets none of [its settings](#the-settings-strait-sets) and doesn't archive or unarchive it. It still pushes to it and copies its issues, which Write allows, unless the replica is archived: then it gets nothing. Each finding is one `capability` entry in the sync log, and Strait picks the replica up again once a check finds Admin back.
 
 In a personal namespace, the owner can do everything, and no role is above them. The protections still stop everyone else, and Strait treats the owner's edits like anyone's.
 

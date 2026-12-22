@@ -52,13 +52,13 @@ The sweep (ADR 0008) reports each of these within one cycle.
 - **Created:** provisioned if it matches the selection and `auto_join` is on (Provisioning, below). Otherwise reported.
 - **Renamed:**
   - The replica's path and name are renamed on every destination, by id. Replicas are keyed by numeric id, never by path (prototype, private).
-  - Signposting (the website field, GitLab's external issue tracker link) is updated to the new source URL.
+  - Signposting (the website field, GitLab's external issue tracker link) is updated to the new source URL. _Amended after [the milestone spec](../spec/README.md): the website field on Forgejo, the issue tracker link alone on GitLab, whose projects have no website field ([ADR 0002](0002-destinations-are-replicas.md#protecting-the-replicas-strait-creates))._
   - GitLab and Forgejo keep a permanent redirect from the old path for web, API and Git over HTTP. Forgejo's SSH doesn't follow it, so Forgejo SSH remotes break; the docs say so.
   - If the new path is taken on a destination (a native repository), the replica keeps its old path, `path` is reported as degraded, and it stays `replicating`. A config override can name another path.
   - Every object of the repository is re-rendered: its attribution header carries the source URL (ADR 0005). Re-renders below.
 - **Archived:** pending writes are finished, then the replica is archived. **Unarchived:** the replica is unarchived first, then syncing resumes. The authority state stays `replicating` throughout; while the source is archived, nothing changes. Any change that reaches an archived source (a rename, a visibility change) unarchives the replica, writes, and archives it again. GitLab and Forgejo both refuse pushes and issue writes on an archived repository; GitLab also refuses renames. ADR 0002's warning against archiving (deleted Pages, dropped fork links) is about `stopped` replicas of any kind. Replicas Strait creates have forking, Pages and CI off (below), so they lose nothing.
 - **Default branch changed:** the branch is pushed first, then made the replica's default. On GitLab, the protection moves with it (below).
-- **Description and topics:** copied. `homepage` stays degraded, since signposting owns the field (ADR 0004).
+- **Description and topics:** copied. `homepage` stays degraded, since signposting owns the field (ADR 0004). _Amended by [ADR 0014](0014-destination-rules.md#repository): not held, on GitLab because a project has no such field._
 - **Deleted, or transferred out of the organization:** `orphaned` (below).
 - **Transferred into the organization:** a creation, unless its id is one Strait knows, in which case it is a recovery from `orphaned`. _Amended by [ADR 0017](0017-personal-namespaces.md): an id another sync of the deployment knows is a handover on each destination both syncs share (same instance, same namespace), when the receiving sync's selection includes it, narrowing first under a stricter ceiling._
 

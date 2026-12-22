@@ -19,6 +19,7 @@ use strait_sdk::protocol::{
 use super::capabilities::MILESTONE;
 use super::copies::{CopyWrite, Fetched, Wrote};
 use super::labels::LabelsRead;
+use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render;
 use crate::store::{ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore};
@@ -44,6 +45,9 @@ pub(super) struct IssuesRead {
     pub(super) held: BTreeSet<String>,
     readable: BTreeSet<String>,
     pub(super) comment_readable: BTreeSet<String>,
+    /// What the destinations' queues read again, each object once for all of them (ENG-24).
+    reread: Rereads<Issue>,
+    pub(super) comments_reread: Rereads<Comment>,
 }
 
 impl IssuesRead {
@@ -56,7 +60,23 @@ impl IssuesRead {
             held: BTreeSet::new(),
             readable,
             comment_readable,
+            reread: Rereads::new(|issue| issue.body.as_ref().map_or(0, |body| body.text.len())),
+            comments_reread: Rereads::new(|comment| {
+                comment.body.as_ref().map_or(0, |body| body.text.len())
+            }),
         }
+    }
+
+    /// The queue of `destination` starts: what the others read again is kept for it.
+    pub(super) fn join(&self, destination: &str) {
+        self.reread.join(destination);
+        self.comments_reread.join(destination);
+    }
+
+    /// The queue of `destination` is done.
+    pub(super) fn leave(&self, destination: &str) {
+        self.reread.leave(destination);
+        self.comments_reread.leave(destination);
     }
 }
 
@@ -78,7 +98,7 @@ impl Run<'_> {
         source: &Connected,
         swept: &Swept,
         read: &mut IssuesRead,
-        labels: &mut LabelsRead,
+        labels: &LabelsRead,
     ) -> bool {
         let repository = &swept.repository.origin.key;
         match self.list_issues(source, swept, labels).await {
@@ -95,7 +115,7 @@ impl Run<'_> {
                     repository = %repository,
                     "the repository's issues weren't read: {error}"
                 );
-                self.report.failures += 1;
+                self.failure();
                 read.held.insert(repository.clone());
                 false
             }
@@ -116,7 +136,7 @@ impl Run<'_> {
         &mut self,
         source: &Connected,
         swept: &Swept,
-        labels: &mut LabelsRead,
+        labels: &LabelsRead,
     ) -> Result<(BTreeMap<String, Issue>, BTreeMap<String, Comment>, bool), Error> {
         let repository = &swept.repository.origin;
         let cursor = self
@@ -278,7 +298,7 @@ impl Run<'_> {
         let mut complete = creating;
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
-            if self.stop.is_stopped() {
+            if self.stopping() {
                 complete = false;
                 break;
             }
@@ -296,7 +316,12 @@ impl Run<'_> {
             }
             let fetched = match read.issues.get(&queued.origin.key) {
                 Some(issue) => Fetched::Found(issue.clone()),
-                None => self.read_issue(source, swept, &queued).await?,
+                None => {
+                    let reading = self.read_issue(source, swept, &queued);
+                    read.reread
+                        .take(&destination.id.destination, &queued.origin.key, reading)
+                        .await?
+                }
             };
             let issue = match fetched {
                 Fetched::Found(issue) => issue,

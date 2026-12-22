@@ -47,7 +47,7 @@ impl Git {
         auth: Option<&GitAuth>,
         tips: &[&str],
     ) -> Result<bool, Error> {
-        let mut command = self.configured(auth, lfs_config(remote));
+        let mut command = self.lfs_command(remote, auth);
         command
             .arg("-C")
             .arg(cache)
@@ -67,7 +67,7 @@ impl Git {
         auth: Option<&GitAuth>,
         oids: &[&str],
     ) -> Result<bool, Error> {
-        let mut command = self.configured(auth, lfs_config(remote));
+        let mut command = self.lfs_command(remote, auth);
         command
             .arg("-C")
             .arg(cache)
@@ -76,6 +76,16 @@ impl Git {
             .arg("--stdin");
         let input: String = oids.iter().map(|oid| format!("{oid}\n")).collect();
         self.run_lfs(command, input, "upload LFS objects").await
+    }
+
+    /// A command for `git-lfs` to run with `remote`. Its credential goes to the batch API
+    /// alone: what that answers names the header each transfer wants, and `git-lfs` would add
+    /// ours to it on the forge's own origin, where GitLab serves its transfers and refuses a
+    /// request with two `Authorization` headers.
+    fn lfs_command(&self, remote: &Url, auth: Option<&GitAuth>) -> tokio::process::Command {
+        let endpoint = lfs_endpoint(remote);
+        let auth = auth.map(|auth| auth.only_to(format!("{endpoint}/objects/batch")));
+        self.configured(auth.as_ref(), lfs_config(endpoint))
     }
 
     /// Runs a `git-lfs` command with `input` on its standard input: whether it succeeded, or
@@ -290,17 +300,20 @@ fn object_path(repository: &Path, oid: &str) -> Option<PathBuf> {
     })
 }
 
-/// The configuration a `git-lfs` command for `remote` runs with: the remote's own LFS
-/// endpoint, `<remote>.git/info/lfs` as every forge serves it, for downloads and uploads,
-/// so that a repository's `.lfsconfig` can't send its objects elsewhere; and no lock
-/// verification, since Strait holds no lock.
-fn lfs_config(remote: &Url) -> Vec<(String, String)> {
+/// A remote's own LFS endpoint, `<remote>.git/info/lfs` as every forge serves it.
+fn lfs_endpoint(remote: &Url) -> String {
     let url = remote.as_str().trim_end_matches('/');
-    let endpoint = if url.ends_with(".git") {
+    if url.ends_with(".git") {
         format!("{url}/info/lfs")
     } else {
         format!("{url}.git/info/lfs")
-    };
+    }
+}
+
+/// The configuration a `git-lfs` command runs with: `endpoint` for downloads and uploads, so
+/// that a repository's `.lfsconfig` can't send its objects elsewhere; and no lock
+/// verification, since Strait holds no lock.
+fn lfs_config(endpoint: String) -> Vec<(String, String)> {
     vec![
         ("lfs.url".into(), endpoint.clone()),
         ("lfs.pushurl".into(), endpoint),
@@ -570,7 +583,7 @@ mod transfer_tests {
 
     #[test]
     fn the_lfs_endpoint_is_the_remotes_own() {
-        let endpoint = |remote: &str| lfs_config(&Url::parse(remote).unwrap())[0].1.clone();
+        let endpoint = |remote: &str| lfs_endpoint(&Url::parse(remote).unwrap());
         assert_eq!(
             endpoint("https://github.com/acme/widgets.git"),
             "https://github.com/acme/widgets.git/info/lfs"
@@ -616,7 +629,7 @@ mod transfer_tests {
 
     /// GIT-21: the objects a tip reaches come down into the cache, an object the source
     /// lacks is left out, and the cache's objects go up to a destination, which then holds
-    /// them.
+    /// them. Both forges refuse a transfer that names its account twice.
     #[tokio::test(flavor = "multi_thread")]
     async fn lfs_objects_come_down_into_the_cache_and_go_up_to_a_destination() {
         let dir = tempfile::tempdir().unwrap();

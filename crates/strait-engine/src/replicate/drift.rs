@@ -94,7 +94,7 @@ impl Run<'_> {
                             destination = %destination.id.destination,
                             "the copy answered no access, and its replica reads: retried"
                         );
-                        self.report.failures += 1;
+                        self.failure();
                         Found::Failed(Sorted::Waits)
                     }
                     (Access::Unknown, _) => Found::Failed(Sorted::Waits),
@@ -160,7 +160,7 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "the replica's access check failed: {outcome}"
                 );
-                self.report.failures += 1;
+                self.failure();
                 Access::Unknown
             }
         })

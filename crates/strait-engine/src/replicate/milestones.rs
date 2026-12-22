@@ -10,13 +10,14 @@
 //! queue and keeps its copy. A field the destination holds degraded whatever its value,
 //! such as Forgejo's `closed_at`, is recorded once per capability scope (ADR 0014).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Milestone, ObjectKind, Snapshot};
 use strait_sdk::protocol::{List, Outcome, ReplicaMilestone, ReplicaObject, Swept};
 
 use super::copies::{CopyWrite, Fetched, Wrote};
+use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
 use crate::store::{ObjectRecord, ObjectStore, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
@@ -33,16 +34,14 @@ const MILESTONE_FIELDS: [(&str, &str); 4] = [
 /// The milestones a pass read from its source, by key, and the repositories whose
 /// milestones it listed; with the milestone fields the source's probe declared readable.
 pub(super) struct MilestonesRead {
-    milestones: BTreeMap<String, Milestone>,
-    listed: BTreeSet<String>,
+    milestones: Listings<Milestone>,
     readable: BTreeSet<String>,
 }
 
 impl MilestonesRead {
     pub(super) fn new(readable: BTreeSet<String>) -> Self {
         MilestonesRead {
-            milestones: BTreeMap::new(),
-            listed: BTreeSet::new(),
+            milestones: Listings::new(),
             readable,
         }
     }
@@ -56,7 +55,7 @@ impl Run<'_> {
         &mut self,
         source: &Connected,
         swept: &Swept,
-        read: &mut MilestonesRead,
+        read: &MilestonesRead,
     ) -> bool {
         match self.list_milestones(source, swept, read).await {
             Ok(complete) => complete,
@@ -65,7 +64,7 @@ impl Run<'_> {
                     repository = %swept.repository.origin.key,
                     "the repository's milestones weren't read: {error}"
                 );
-                self.report.failures += 1;
+                self.failure();
                 false
             }
         }
@@ -75,7 +74,7 @@ impl Run<'_> {
         &mut self,
         source: &Connected,
         swept: &Swept,
-        read: &mut MilestonesRead,
+        read: &MilestonesRead,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let listed = source
@@ -90,7 +89,7 @@ impl Run<'_> {
         let listed = self
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
-        read.listed.insert(repository.key.clone());
+        read.milestones.set_listed(&repository.key);
         for snapshot in listed.snapshots {
             match snapshot {
                 Snapshot::Milestone(milestone) if milestone.repository == *repository => {
@@ -149,7 +148,7 @@ impl Run<'_> {
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
-        read: &mut MilestonesRead,
+        read: &MilestonesRead,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self
@@ -164,24 +163,21 @@ impl Run<'_> {
         let (mut complete, mut relisted) = (true, false);
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
-            if self.stop.is_stopped() {
+            if self.stopping() {
                 complete = false;
                 break;
             }
-            if !read.milestones.contains_key(&queued.origin.key)
-                && !read.listed.contains(&repository.key)
-                && !relisted
-            {
-                // Not read this pass: its repository's milestones are listed, once.
+            if !read.milestones.holds(&queued.origin.key) && !relisted {
+                // Not read this pass: its repository's milestones are listed, once for every
+                // destination (ENG-24).
                 relisted = true;
-                complete &= self.read_milestones(source, swept, read).await;
+                let turn = read.milestones.turn(&repository.key);
+                let _turn = turn.lock().await;
+                if !read.milestones.listed(&repository.key) {
+                    complete &= self.read_milestones(source, swept, read).await;
+                }
             }
-            let fetched = match read.milestones.get(&queued.origin.key) {
-                Some(milestone) => Fetched::Found(milestone.clone()),
-                None if read.listed.contains(&repository.key) => Fetched::Gone,
-                None => Fetched::Unread,
-            };
-            let milestone = match fetched {
+            let milestone = match read.milestones.find(&repository.key, &queued.origin.key) {
                 Fetched::Found(milestone) => milestone,
                 Fetched::Gone => {
                     // Off the queue; a copy stays until deletions are confirmed (#39).

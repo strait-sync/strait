@@ -316,13 +316,13 @@ async fn a_backlog_larger_than_a_cycle_drains_and_reads_each_change_once() {
 }
 
 /// One sync's writes don't hold another's reads: every sync is swept and its changes read
-/// before any destination is drained, even when the first sync's drain waits on its
-/// destination's budget past the cycle's end (ENG-7).
+/// before any destination is drained, and a drain whose budget would hold it past the
+/// cycle's end leaves the rest to the next (ENG-7, ENG-23).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sync_s_drain_never_holds_another_sync_s_reads() {
     let world = World::configured(
         r#"[instances.beta.budgets]
-        api = { windows = [{ limit = 14, period = "5m" }] }"#,
+        api = { windows = [{ limit = 18, period = "5m" }] }"#,
         "",
         r#"
         [syncs.second]
@@ -351,7 +351,12 @@ async fn a_sync_s_drain_never_holds_another_sync_s_reads() {
 
     let report = daemon.next_cycle().await.unwrap();
     assert_eq!(report.failures, 0, "{report:?}");
-    assert!(world.now() >= T0 + CYCLE, "the drain fit the cycle");
+    assert!(world.now() < T0 + CYCLE, "the drain stretched the cycle");
+    let copied = |world: &World| {
+        world.destination.get("replicas", "gadgets").is_some()
+            && !world.destination.issues("replicas", "gadgets").is_empty()
+    };
+    assert!(!copied(&world), "the drain fit the cycle");
     let read: Vec<Timestamp> = world
         .source
         .requests()
@@ -364,6 +369,13 @@ async fn a_sync_s_drain_never_holds_another_sync_s_reads() {
         .map(|request| request.at)
         .collect();
     assert_eq!(read, [T0]);
+    let mut cycles = 1;
+    while !copied(&world) {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!(report.failures, 0, "{report:?}");
+        cycles += 1;
+        assert!(cycles < 12, "the drain never got to the second sync");
+    }
 }
 
 /// A collection listing whose reads wait in the backlog stays due in the state until they

@@ -21,6 +21,7 @@ use strait_sdk::protocol::Swept;
 
 use super::hosting;
 use crate::Error;
+use crate::replicate::connect::Reach;
 use crate::replicate::{Destination, Run};
 use crate::store::{
     Authority, NotProvisionedReason, NotProvisionedStore, RepositoryStore, SelectionStore,
@@ -54,6 +55,12 @@ pub(crate) struct Selected {
     pub(crate) catch_up: BTreeSet<String>,
 }
 
+/// Whether the source is read for a replica in `authority`: one Strait writes to, or would
+/// once it can read it again.
+fn reads(authority: Authority) -> bool {
+    authority.writes() || authority == Authority::Disconnected
+}
+
 impl Run<'_> {
     /// Evaluates each destination's selection over a sweep's repositories at `now`: records
     /// where each stands, resumes a stopped replica whose repository matches again, and
@@ -67,6 +74,24 @@ impl Run<'_> {
     ) -> Result<Selected, Error> {
         let mut selected = Selected::default();
         for destination in destinations.iter_mut() {
+            // One that takes no part in the cycle keeps where each repository stands: the
+            // source is read for the replicas it has, which catch up from the state, and
+            // for no repository it would get for the first time, which is read whole once
+            // it takes part again (ENG-23, ENG-59).
+            if destination.reach == Reach::Away || destination.reach.is_busy() {
+                for swept in repositories {
+                    let origin = &swept.repository.origin;
+                    if destination.selection.selects(&swept.repository)
+                        && self
+                            .store
+                            .replica(origin, &destination.id)?
+                            .is_some_and(|replica| reads(replica.authority))
+                    {
+                        selected.read.insert(origin.key.clone());
+                    }
+                }
+                continue;
+            }
             self.store.record_joined(&destination.id, now)?;
             let joined = self.store.joined(&destination.id)?.unwrap_or(now);
             destination.standings.clear();
@@ -136,7 +161,10 @@ impl Run<'_> {
                             destination.standings.insert(origin.key.clone(), standing);
                             continue;
                         }
-                        selected.read.insert(origin.key.clone());
+                        // A refused destination gets no new replica to read it for (FJ-6).
+                        if replica.is_some() || destination.reach == Reach::Ready {
+                            selected.read.insert(origin.key.clone());
+                        }
                         // A resumed replica is provisioned again, from what it holds: its
                         // marker stays, its settings are written again, which corrects their
                         // drift, and a provisioning it stopped in the middle of finishes

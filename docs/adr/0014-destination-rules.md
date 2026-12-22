@@ -83,7 +83,7 @@ GitHub.com is the only source in the milestone, and the engine never writes a fi
 | `name`, `path` | Native; derived path when invalid, degraded when taken (ADR 0009) | Same |
 | `description`, `default_branch` | Native | Native |
 | `topics` | Native | Native; a topic Forgejo's validation refuses is degraded, per object. The kit pins its limits |
-| `homepage` | Not held: signposting owns the field (ADR 0002) | Same |
+| `homepage` | Not held: signposting owns the field (ADR 0002). _Amended after [the milestone spec](../spec/README.md): not held because a project has no website field._ | Not held: signposting owns the field (ADR 0002) |
 | `visibility` (fail-closed) | Mapped and capped by the ceiling (ADR 0009) | Same |
 | `archived` | Native with Owner; not held under Maintainer (ADR 0010) | Native |
 | `template` | Not held: GitLab has no per-project template flag | Native |

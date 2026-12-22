@@ -43,12 +43,19 @@ pub enum TransportError {
     /// A timeout or a network error: the engine assigns `unavailable` (PROTO-25).
     #[error("no response from the forge")]
     Unavailable,
+    /// The engine didn't send the request: its budget or its origin's backoff would have
+    /// held it for `retry_after` seconds, past the time its work has (ENG-23).
+    #[error("not sent: its budget holds it for {retry_after} s")]
+    Held { retry_after: u64 },
 }
 
 impl From<TransportError> for Outcome {
     fn from(error: TransportError) -> Self {
         match error {
             TransportError::Unavailable => Outcome::Unavailable,
+            TransportError::Held { retry_after } => Outcome::RateLimited {
+                retry_after: Some(retry_after),
+            },
             other => Outcome::ProtocolError {
                 detail: other.to_string(),
             },

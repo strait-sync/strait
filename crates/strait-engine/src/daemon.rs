@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use crate::config::Config;
 use crate::pacing::Pacing;
 use crate::registry::Registry;
-use crate::replicate::{Pending, Report, Run, Until};
+use crate::replicate::{Pending, Queues, Report, Run, Until};
 use crate::stop::Stop;
 use crate::{DataDir, Error};
 
@@ -24,6 +24,8 @@ use crate::{DataDir, Error};
 pub struct Daemon<'a> {
     run: Run<'a>,
     pending: BTreeMap<String, Pending>,
+    /// The destinations' queues still at a write an earlier cycle started.
+    queues: Queues<'a>,
     /// When the next cycle starts; the first starts at once.
     next: Option<Timestamp>,
     /// How many cycles ran, which turns the order of the syncs.
@@ -45,6 +47,7 @@ impl<'a> Daemon<'a> {
         Ok(Daemon {
             run,
             pending: BTreeMap::new(),
+            queues: Queues::default(),
             next: None,
             cycles: 0,
         })
@@ -52,12 +55,15 @@ impl<'a> Daemon<'a> {
 
     /// Waits for the next cycle's start, then runs it until its end, `cycle` after its
     /// start. Reading never stretches a cycle: a read that doesn't fit waits in the backlog
-    /// for the next, which starts on time (ENG-9). Two things can hold a cycle past its end,
-    /// and the next then starts at once: a pass larger than a cycle's budget, which runs
-    /// once its budget is as free as it gets, and the drain of the repository being written
-    /// to at the cycle's end, which runs to its end.
+    /// for the next, which starts on time (ENG-9). Each destination's queue ends between two
+    /// writes at the cycle's end, and sends no request its budget would hold past it
+    /// (ENG-23). Two things can hold a cycle past its end, and the next then starts at once:
+    /// a pass larger than a cycle's budget, which runs once its budget is as free as it
+    /// gets, and the writes under way at the cycle's end, for a tenth of a cycle at most;
+    /// one that takes longer goes on beside the next cycles, which leave its destination
+    /// to it.
     pub async fn next_cycle(&mut self) -> Result<Report, Error> {
-        let start = self.start().await;
+        let start = self.wait().await;
         self.cycle_from(start).await
     }
 
@@ -68,24 +74,31 @@ impl<'a> Daemon<'a> {
         let stop = self.run.stop.clone();
         loop {
             let start = tokio::select! {
-                () = stop.stopped() => return Ok(()),
-                start = self.start() => start,
+                () = stop.stopped() => return self.finish().await,
+                start = self.wait() => start,
             };
             let report = self.cycle_from(start).await?;
             log(&report, "cycle done");
             if stop.is_stopped() {
-                return Ok(());
+                return self.finish().await;
             }
         }
     }
 
+    /// Lets the queues still at work finish the write each is at.
+    async fn finish(&mut self) -> Result<(), Error> {
+        self.run
+            .stop_queues(&mut self.pending, &mut self.queues)
+            .await
+    }
+
     /// Waits for the next cycle's start, and returns it.
-    async fn start(&self) -> Timestamp {
+    async fn wait(&mut self) -> Timestamp {
         let clock = self.run.clock;
         let Some(start) = self.next else {
             return clock.now();
         };
-        clock.sleep_until(start).await;
+        self.queues.beside(clock.sleep_until(start)).await;
         // Woken late, as after the host slept, the cycles start again from now.
         let now = clock.now();
         if now.duration_since(start) > self.run.config.cycle() / 2 {
@@ -114,7 +127,9 @@ impl<'a> Daemon<'a> {
             order.rotate_left(turn);
         }
         self.cycles += 1;
-        self.run.cycle(&order, &mut self.pending, until).await?;
+        self.run
+            .cycle(&order, &mut self.pending, until, &mut self.queues)
+            .await?;
         Ok(std::mem::take(&mut self.run.report))
     }
 }

@@ -1,0 +1,315 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A mocked GitLab, as a destination sees it: one group, `replicas`, the projects created
+//! in it, and their repositories over smart HTTP. Like GitLab, it protects a project's
+//! default branch on its first push unless it already is, with force pushes refused.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
+use axum::response::Response;
+use serde_json::{Value, json};
+
+use super::{Recorded, git_http_backend, json as answer, serve, sh, status};
+
+pub const GITLAB_TOKEN: &str = "glpat-SENTINEL-gitlab-token-55d0";
+const GROUP: u64 = 9;
+const ACCOUNT: u64 = 21;
+
+pub struct GitLab {
+    _dir: tempfile::TempDir,
+    dir: PathBuf,
+    pub url: String,
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    root: PathBuf,
+    requests: Mutex<Vec<Recorded>>,
+    projects: Mutex<Vec<Value>>,
+}
+
+impl GitLab {
+    pub async fn serve() -> GitLab {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repositories");
+        std::fs::create_dir_all(root.join("replicas")).unwrap();
+        std::fs::write(dir.path().join("token"), format!("{GITLAB_TOKEN}\n")).unwrap();
+        let shared = Arc::new(Shared {
+            root,
+            requests: Mutex::default(),
+            projects: Mutex::default(),
+        });
+        let app = Router::new().fallback(handler).with_state(shared.clone());
+        GitLab {
+            dir: dir.path().to_path_buf(),
+            _dir: dir,
+            url: serve(app).await,
+            shared,
+        }
+    }
+
+    /// The TOML of its instance and its credential, `gl`.
+    pub fn instance(&self) -> String {
+        format!(
+            r#"
+            [instances.lab]
+            kind = "gitlab"
+            url = "{}"
+
+            [credentials.gl]
+            instance = "lab"
+            kind = "token"
+            token_file = "{}"
+            "#,
+            self.url,
+            self.dir.join("token").display(),
+        )
+    }
+
+    pub fn repository(&self, name: &str) -> PathBuf {
+        self.shared.root.join(format!("replicas/{name}.git"))
+    }
+
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.shared.requests.lock().unwrap().clone()
+    }
+
+    pub fn clear(&self) {
+        self.shared.requests.lock().unwrap().clear();
+    }
+
+    /// The requests that write, as `METHOD path`: every API call but a `GET`, and every
+    /// push.
+    pub fn writes(&self) -> Vec<String> {
+        self.requests()
+            .into_iter()
+            .filter(|request| {
+                (request.path.starts_with("/api/") && request.method != Method::GET)
+                    || (request.path.ends_with("git-receive-pack")
+                        && request.method == Method::POST)
+            })
+            .map(|request| format!("{} {}", request.method, request.path))
+            .collect()
+    }
+
+    pub fn project(&self, name: &str) -> Value {
+        let projects = self.shared.projects.lock().unwrap();
+        let project = projects.iter().find(|project| project["path"] == name);
+        project.expect("the project was created").clone()
+    }
+
+    pub fn holds(&self, name: &str) -> bool {
+        let projects = self.shared.projects.lock().unwrap();
+        projects.iter().any(|project| project["path"] == name)
+    }
+
+    /// The branches of a project protected, each with whether it takes force pushes.
+    pub fn protected(&self, name: &str) -> Vec<(String, bool)> {
+        let mut protected: Vec<_> = std::fs::read_dir(self.repository(name).join("protected"))
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let branch = path.file_name().unwrap().to_str().unwrap().to_string();
+                (branch, takes_force(&path))
+            })
+            .collect();
+        protected.sort();
+        protected
+    }
+}
+
+fn takes_force(protection: &Path) -> bool {
+    std::fs::read_to_string(protection).unwrap().trim() == "true"
+}
+
+async fn handler(State(shared): State<Arc<Shared>>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let recorded = Recorded {
+        method: parts.method,
+        // The `gitlab` crate ends every path with a query, an empty one too.
+        path: {
+            let path = parts.uri.path_and_query().unwrap().as_str();
+            path.trim_end_matches('?').to_string()
+        },
+        headers: parts.headers,
+        body: axum::body::to_bytes(body, usize::MAX).await.unwrap(),
+    };
+    shared.requests.lock().unwrap().push(recorded.clone());
+    let path = recorded.path.split('?').next().unwrap();
+    let Some(path) = path.strip_prefix("/api/v4/") else {
+        if recorded.token().as_deref() != Some(GITLAB_TOKEN) {
+            return status(StatusCode::UNAUTHORIZED);
+        }
+        return git_http_backend(&shared.root, &recorded).await;
+    };
+    let token = recorded.headers.get("private-token");
+    if token.is_none_or(|token| token != GITLAB_TOKEN) {
+        return status(StatusCode::UNAUTHORIZED);
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    let body = fields(&recorded);
+    match (&recorded.method, segments.as_slice()) {
+        (&Method::GET, ["user"]) => answer(
+            StatusCode::OK,
+            json!({ "id": ACCOUNT, "username": "strait-bot" }),
+        ),
+        (&Method::GET, ["groups", "replicas"]) => answer(
+            StatusCode::OK,
+            json!({ "id": GROUP, "full_path": "replicas", "lfs_enabled": true }),
+        ),
+        (&Method::GET, ["groups", "9", "members", "all"]) => answer(
+            StatusCode::OK,
+            json!([{ "id": ACCOUNT, "access_level": 50 }]),
+        ),
+        (&Method::POST, ["projects"]) => create(&shared, &body),
+        (_, ["projects", id, rest @ ..]) => {
+            let mut projects = shared.projects.lock().unwrap();
+            let id: u64 = id.parse().unwrap();
+            if recorded.method == Method::DELETE && rest.is_empty() {
+                projects.retain(|project| project["id"] != id);
+                return status(StatusCode::ACCEPTED);
+            }
+            let Some(project) = projects.iter_mut().find(|project| project["id"] == id) else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            on_project(&shared.root, project, &recorded.method, rest, &body)
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
+}
+
+/// What a request's body sets, JSON or a form, both of which GitLab takes.
+fn fields(request: &Recorded) -> Value {
+    let kind = request.headers.get("content-type");
+    if kind.is_some_and(|kind| kind == "application/json") {
+        return serde_json::from_slice(&request.body).unwrap();
+    }
+    url::form_urlencoded::parse(&request.body)
+        .map(|(key, value)| {
+            let value = match &*value {
+                "true" => json!(true),
+                "false" => json!(false),
+                other => json!(other),
+            };
+            (key.into_owned(), value)
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn create(shared: &Shared, option: &Value) -> Response {
+    assert_eq!(option["namespace_id"], GROUP);
+    let path = option["path"].as_str().unwrap();
+    let mut projects = shared.projects.lock().unwrap();
+    let mut project = json!({
+        "id": 71 + projects.len(),
+        "namespace": { "full_path": "replicas" },
+        "archived": false,
+        "description": null,
+        "topics": [],
+        "issues_access_level": "enabled",
+    });
+    for (key, value) in option.as_object().unwrap() {
+        project[key] = value.clone();
+    }
+    let branch = option["default_branch"].as_str().unwrap();
+    sh(
+        &shared.root,
+        &format!(
+            r#"git init -q --bare -b {branch} replicas/{path}.git
+            cd replicas/{path}.git && mkdir protected
+            cat > hooks/update <<'HOOK'
+#!/bin/sh
+branch=${{1#refs/heads/}}
+[ -f "protected/$branch" ] || exit 0
+case $3 in *[!0]*) ;; *) echo "protected" >&2; exit 1;; esac
+case $2 in *[!0]*) ;; *) exit 0;; esac
+[ "$(cat "protected/$branch")" = true ] || git merge-base --is-ancestor $2 $3
+HOOK
+            cat > hooks/post-receive <<'HOOK'
+#!/bin/sh
+default=$(git symbolic-ref --short HEAD)
+while read old new ref; do
+  [ "$ref" = "refs/heads/$default" ] || continue
+  case $old in *[!0]*) continue;; esac
+  [ -f "protected/$default" ] || echo false > "protected/$default"
+done
+HOOK
+            chmod +x hooks/update hooks/post-receive"#
+        ),
+    );
+    projects.push(project.clone());
+    answer(StatusCode::CREATED, project)
+}
+
+fn on_project(
+    root: &Path,
+    project: &mut Value,
+    method: &Method,
+    rest: &[&str],
+    body: &Value,
+) -> Response {
+    let repository = root.join(format!(
+        "replicas/{}.git",
+        project["path"].as_str().unwrap()
+    ));
+    let protection = |branch: &str| {
+        let force = takes_force(&repository.join("protected").join(branch));
+        json!({ "name": branch, "allow_force_push": force })
+    };
+    let protect = |branch: &str| {
+        let force = body["allow_force_push"].as_bool().unwrap().to_string();
+        std::fs::write(repository.join("protected").join(branch), force).unwrap();
+    };
+    match (method, rest) {
+        (&Method::GET, []) => answer(StatusCode::OK, project.clone()),
+        (&Method::PUT, []) => {
+            if let Some(branch) = body["default_branch"].as_str() {
+                sh(
+                    &repository,
+                    &format!(
+                        "git rev-parse -q --verify refs/heads/{branch} >&2
+                         git symbolic-ref HEAD refs/heads/{branch}"
+                    ),
+                );
+            }
+            for (key, value) in body.as_object().unwrap() {
+                project[key] = value.clone();
+            }
+            answer(StatusCode::OK, project.clone())
+        }
+        (&Method::POST, ["protected_branches"]) => {
+            let branch = body["name"].as_str().unwrap();
+            if repository.join("protected").join(branch).exists() {
+                return status(StatusCode::CONFLICT);
+            }
+            protect(branch);
+            answer(StatusCode::CREATED, protection(branch))
+        }
+        (_, ["protected_branches", branch]) => {
+            let file = repository.join("protected").join(branch);
+            if !file.exists() {
+                return status(StatusCode::NOT_FOUND);
+            }
+            match *method {
+                Method::DELETE => {
+                    std::fs::remove_file(file).unwrap();
+                    return status(StatusCode::NO_CONTENT);
+                }
+                Method::PATCH => protect(branch),
+                _ => {}
+            }
+            answer(StatusCode::OK, protection(branch))
+        }
+        (&Method::PUT, ["integrations", "custom-issue-tracker"]) => {
+            project["issue_tracker"] = body.clone();
+            answer(StatusCode::OK, json!({ "slug": "custom-issue-tracker" }))
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
+}

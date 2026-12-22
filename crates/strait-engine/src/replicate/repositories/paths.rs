@@ -134,6 +134,7 @@ impl Run<'_> {
                 archived: None,
                 object_format: None,
                 default_branch: None,
+                features_off: None,
                 description: None,
                 topics: Vec::new(),
             }),
@@ -174,7 +175,7 @@ impl Run<'_> {
                 Class::Capability { token_scopes } => {
                     let why = Why::Refused { token_scopes };
                     if self.downgrade(destination, Some(&replica.key.key), SETTINGS, why)? {
-                        self.report.failures += 1;
+                        self.failure();
                     }
                 }
                 Class::Transient | Class::Repository => {

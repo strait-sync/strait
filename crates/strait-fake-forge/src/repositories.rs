@@ -431,6 +431,7 @@ impl FakeForge {
             archived: Some(stored.archived),
             object_format: Some(stored.object_format),
             default_branch: stored.default_branch,
+            features_off: None,
             description: stored.description,
             topics: stored.topics,
         })

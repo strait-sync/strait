@@ -12,15 +12,17 @@
 pub mod backoff;
 pub mod budget;
 pub mod clock;
+pub(crate) mod patience;
 pub(crate) mod transport;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
 
 use backoff::{Backoff, Failure, Jitter, Schedule};
 use budget::{Budgets, InstanceBudgets, Ticket};
 use clock::Clock;
+use patience::{Held, Patience};
 
 /// The budgets and backoffs of a deployment. Clones share them.
 #[derive(Clone)]
@@ -95,6 +97,7 @@ impl Pacing {
             instance: instance.to_string(),
             credential: credential.to_string(),
             schedule,
+            patience: Arc::default(),
         }
     }
 }
@@ -106,33 +109,65 @@ pub(crate) struct Paced {
     pub(crate) instance: String,
     pub(crate) credential: String,
     pub(crate) schedule: Schedule,
+    /// How long the requests may wait: as long as they need while there is none.
+    patience: Arc<Mutex<Option<Patience>>>,
 }
 
 impl Paced {
+    /// Has the requests, those of the connector's transport included, wait no longer than
+    /// `patience` allows.
+    pub(crate) fn lend(&self, patience: Option<Patience>) {
+        *self.patience.lock().unwrap() = patience;
+    }
+
+    /// Whether a request may wait until `at`, or how long it would have waited.
+    fn may_wait(&self, at: jiff::Timestamp) -> Result<(), Held> {
+        match &*self.patience.lock().unwrap() {
+            Some(patience) if !patience.allows(at) => Err(Held::until(at, self.now())),
+            _ => Ok(()),
+        }
+    }
+
     /// The time on the pacing's clock.
     pub(crate) fn now(&self) -> jiff::Timestamp {
         self.pacing.clock().now()
     }
 
-    /// Waits until `origin` is out of its backoff.
-    pub(crate) async fn ready(&self, origin: &str) {
+    /// Waits until `origin` is out of its backoff, if that isn't too long.
+    pub(crate) async fn ready(&self, origin: &str) -> Result<(), Held> {
         let clock = self.pacing.clock();
         while let Some(until) = self.pacing.backoff().until(origin)
             && until > clock.now()
         {
             tracing::debug!(origin, %until, "the origin is backing off");
+            self.may_wait(until)?;
             clock.sleep_until(until).await;
         }
+        Ok(())
     }
 
     /// Waits until `origin` is out of its backoff, then until the bucket's budget lets one
-    /// more request through, and counts it.
-    pub(crate) async fn ticket(&self, origin: &str, bucket: &str) -> Ticket {
-        self.ready(origin).await;
-        self.pacing
-            .budgets()
-            .acquire(&self.instance, &self.credential, bucket)
-            .await
+    /// more request through, and counts it; unless that is longer than it may wait, for the
+    /// request a serial bucket has in flight included.
+    pub(crate) async fn ticket(&self, origin: &str, bucket: &str) -> Result<Ticket, Held> {
+        self.ready(origin).await?;
+        let budgets = self.pacing.budgets();
+        let let_through =
+            budgets.acquire_within(&self.instance, &self.credential, bucket, |until| {
+                self.may_wait(until)
+            });
+        let patience = self.patience.lock().unwrap().clone();
+        let Some(until) = patience.map(|patience| patience.end()) else {
+            return let_through.await;
+        };
+        tokio::select! {
+            biased;
+            ticket = let_through => ticket,
+            () = self.pacing.clock().deadline(until) => {
+                self.may_wait(until)?;
+                Err(Held::until(until, self.now()))
+            }
+        }
     }
 
     /// A transient failure of `origin`: it backs off.
@@ -153,12 +188,13 @@ impl Paced {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use jiff::{SignedDuration, Timestamp};
 
     use super::backoff::{Failure, Schedule};
-    use super::budget::InstanceBudgets;
-    use super::clock::FakeClock;
+    use super::budget::{BucketLimits, InstanceBudgets};
+    use super::clock::{FakeClock, SystemClock};
     use super::*;
 
     #[tokio::test]
@@ -180,7 +216,7 @@ mod tests {
         assert_eq!(pacing.held_until("beta", "c"), None);
 
         // A bucket held until a `Retry-After` holds its credential's requests too.
-        let ticket = beta.ticket("https://beta.example", "api").await;
+        let ticket = beta.ticket("https://beta.example", "api").await.unwrap();
         ticket
             .charge()
             .block_until(start + SignedDuration::from_mins(10));
@@ -191,5 +227,72 @@ mod tests {
         clock.advance(SignedDuration::from_mins(11));
         assert_eq!(pacing.held_until("beta", "c"), None);
         assert!(pacing.held_until("alpha", "c").is_some());
+    }
+
+    /// A request its budget or its origin's backoff would hold past the time it has isn't
+    /// sent, nor counted, and no time passes; one that may wait does (ENG-23).
+    #[tokio::test]
+    async fn a_request_with_too_long_to_wait_is_not_sent() {
+        let start = Timestamp::from_second(1_000_000).unwrap();
+        let clock = FakeClock::at(start);
+        let pacing = Pacing::with_jitter(Arc::new(clock.clone()), Arc::new(|ceiling| ceiling));
+        let origin = "https://beta.example";
+        let paced = pacing.paced("beta", "c", InstanceBudgets::default(), Schedule::default());
+        paced.fail(origin, Failure::Unavailable, None);
+        let backoff = pacing.backoff().until(origin).unwrap();
+
+        let short = Patience::until(backoff);
+        paced.clone().lend(Some(short.clone()));
+        let held = paced.ticket(origin, "api").await.err().unwrap();
+        assert_eq!(held.retry_after, 31);
+        assert!(short.is_spent() && short.is_over(start));
+        assert_eq!(clock.now(), start);
+        assert_eq!(pacing.requests_sent("beta", "api"), 0);
+
+        let long = Patience::until(backoff + SignedDuration::from_secs(1));
+        paced.lend(Some(long.clone()));
+        drop(paced.ticket(origin, "api").await.unwrap());
+        assert!(!long.is_spent());
+        assert_eq!(clock.now(), backoff);
+        assert_eq!(pacing.requests_sent("beta", "api"), 1);
+
+        // A bucket held until a `Retry-After` is no different.
+        let ticket = paced.ticket(origin, "api").await.unwrap();
+        ticket
+            .charge()
+            .block_until(backoff + SignedDuration::from_mins(10));
+        drop(ticket);
+        assert!(paced.ticket(origin, "api").await.is_err());
+        assert!(long.is_spent());
+        assert_eq!(pacing.requests_sent("beta", "api"), 2);
+    }
+
+    /// The one request a serial bucket has in flight, however long it takes, holds another
+    /// no longer than that one may wait.
+    #[tokio::test]
+    async fn a_serial_bucket_s_turn_is_waited_for_no_longer_than_allowed() {
+        let pacing = Pacing::with_jitter(Arc::new(SystemClock), Arc::new(|ceiling| ceiling));
+        let origin = "https://beta.example";
+        let serial = BucketLimits {
+            windows: Vec::new(),
+            serial: true,
+        };
+        let budgets = InstanceBudgets {
+            buckets: [("api".to_string(), serial)].into(),
+            ..InstanceBudgets::default()
+        };
+        let paced = pacing.paced("beta", "c", budgets, Schedule::default());
+        let under_way = paced.ticket(origin, "api").await.unwrap();
+
+        let short = Patience::until(paced.now() + SignedDuration::from_millis(50));
+        paced.lend(Some(short.clone()));
+        let waited = Duration::from_secs(10);
+        let held = tokio::time::timeout(waited, paced.ticket(origin, "api")).await;
+        assert!(held.expect("it waited for the request in flight").is_err());
+        assert!(short.is_spent());
+
+        // Past that time, one that has nothing to wait for goes.
+        drop(under_way);
+        assert!(paced.ticket(origin, "api").await.is_ok());
     }
 }

@@ -44,10 +44,10 @@ async fn forge(root: &Path) -> Forge {
 }
 
 /// Runs a shell script in `dir` with a clean Git configuration and Strait's token as the
-/// header Git and `git-lfs` send to the forge, and returns whether it succeeded, with its
-/// output.
+/// header `git-lfs` sends to the batch API of `acme/widgets`, and returns whether it
+/// succeeded, with its output.
 fn sh(dir: &Path, forge: &Forge, token: Option<&str>, script: &str) -> (bool, String) {
-    let origin = forge.url().as_str().to_string();
+    let batch = format!("{}/info/lfs/objects/batch", widgets_url(forge));
     let mut command = std::process::Command::new("sh");
     command
         .arg("-ec")
@@ -63,7 +63,7 @@ fn sh(dir: &Path, forge: &Forge, token: Option<&str>, script: &str) -> (bool, St
         .env("GIT_CONFIG_COUNT", "2")
         .env("GIT_CONFIG_KEY_0", "credential.helper")
         .env("GIT_CONFIG_VALUE_0", "")
-        .env("GIT_CONFIG_KEY_1", format!("http.{origin}.extraHeader"))
+        .env("GIT_CONFIG_KEY_1", format!("http.{batch}.extraHeader"))
         .env(
             "GIT_CONFIG_VALUE_1",
             token.map_or(String::from("X-Nothing: none"), |token| {
@@ -229,6 +229,10 @@ async fn the_batch_api_answers_per_object_and_an_upload_must_match_its_oid() {
     );
     assert!(objects[1]["actions"]["upload"]["href"].is_string());
 
+    let upload = &objects[1]["actions"]["upload"];
+    let authorization = upload["header"]["Authorization"].as_str().unwrap();
+    assert!(authorization.starts_with("Basic "), "{authorization}");
+
     let wrong = send("PUT", format!("{base}/{missing}"), b"not it\n".to_vec()).await;
     assert_eq!(wrong.status(), 422);
     assert_eq!(forge.lfs_objects("acme", "widgets"), [held].into());
@@ -283,6 +287,9 @@ async fn replica_settings_turn_a_repositorys_lfs_off() {
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off: true,
             signpost: None,
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off,
         }),
         mask: Vec::new(),

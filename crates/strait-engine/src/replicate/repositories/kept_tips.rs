@@ -64,12 +64,13 @@ impl Run<'_> {
             .connected
             .git_remote(&replica.key.path, Side::Destination)
             .await?;
+        let incoming = incoming(&destination.id);
         let fetched = self
             .git
-            .fetch_ref(cache, &remote.url, remote.auth.as_ref(), name, INCOMING_REF)
+            .fetch_ref(cache, &remote.url, remote.auth.as_ref(), name, &incoming)
             .await?;
         drop(remote);
-        self.git.set_ref(cache, INCOMING_REF, None).await?;
+        self.git.set_ref(cache, &incoming, None).await?;
         if fetched != tip {
             return Err(Error::Git(GitError::TipMoved {
                 name: name.to_string(),
@@ -283,8 +284,14 @@ impl Run<'_> {
     }
 }
 
-/// Where a correction brings a replica's tip into the cache, for as long as it is kept.
-const INCOMING_REF: &str = "refs/strait/incoming";
+/// Where a correction brings a replica's tip into the cache, for as long as it is kept:
+/// each destination's queue has its own, as they share the cache.
+fn incoming(destination: &DestinationId) -> String {
+    format!(
+        "refs/strait/arriving/{}/{}",
+        destination.sync, destination.destination
+    )
+}
 
 /// The kinds of kept tips (GIT-16, GIT-17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,7 +440,7 @@ mod tests {
         );
         for not_kept in [
             "refs/strait/replica",
-            "refs/strait/incoming",
+            "refs/strait/arriving/main/home",
             "refs/strait/overwritten/heads/main",
             "refs/strait/overwritten/heads/main/yesterday",
             "refs/strait/elsewhere/heads/main/20260528T202640Z",

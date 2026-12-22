@@ -144,6 +144,7 @@ fn fields(
         archived: None,
         object_format: None,
         default_branch,
+        features_off: None,
         description,
         topics,
     };

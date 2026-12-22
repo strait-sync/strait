@@ -12,8 +12,9 @@ use forgejo_api::structs::{CreateRepoOption, EditRepoOption, ObjectFormatName};
 use http::{Request, Response, StatusCode};
 use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
-    Account, Action, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace, ReplicaKey,
-    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Side, Unreadable, WriteItem,
+    Account, Action, Namespace, NamespaceKind, ObjectPath, Outcome, Presentation, ProbedNamespace,
+    ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Side,
+    Unreadable, WriteItem,
 };
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
@@ -116,6 +117,7 @@ fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
             archived: None,
             object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }),
@@ -138,6 +140,9 @@ fn settings(owner: &str, name: &str) -> WriteItem {
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off: true,
             signpost: Some("https://github.com/acme/widgets".to_string()),
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off: None,
         }),
         mask: Vec::new(),
@@ -377,8 +382,31 @@ async fn the_git_remote_takes_the_token_as_basic_auth() {
         remote.url.as_str(),
         "https://forgejo.example/replicas/wid%20gets.git"
     );
-    assert!(matches!(remote.presentation, Presentation::Basic(_)));
+    assert!(matches!(remote.presentation, Presentation::Basic { .. }));
     assert!(forgejo.git_remote(&path, Side::Source).is_err());
+}
+
+/// `strait replica delete` shows the page of the replica it is about to delete (CLI-21). No
+/// page is a source's: this connector has none.
+#[test]
+fn a_replicas_page_is_its_repositorys() {
+    let forgejo = forgejo(&Replay::new([]));
+    let page = forgejo.url_of(&ObjectPath::Repository {
+        owner: "replicas".into(),
+        name: "wid gets".into(),
+    });
+    assert_eq!(
+        page.unwrap().as_str(),
+        "https://forgejo.example/replicas/wid%20gets"
+    );
+    let issue = ObjectPath::Issue {
+        repository: RepositoryPath {
+            owner: "replicas".into(),
+            name: "widgets".into(),
+        },
+        number: 1,
+    };
+    assert!(forgejo.url_of(&issue).is_err());
 }
 
 #[test]
@@ -447,6 +475,9 @@ fn with_features_left_on_only_the_website_is_written() {
         &ReplicaSettings {
             features_off: false,
             signpost: Some("https://github.com/acme/widgets".to_string()),
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off: Some(true),
         },
     );

@@ -52,6 +52,7 @@ fn create(name: &str, format: ObjectFormat) -> WriteItem {
             archived: None,
             object_format: Some(format),
             default_branch: Some("main".into()),
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }),

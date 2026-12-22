@@ -473,7 +473,9 @@ async fn the_git_remote_presents_basic_auth_as_x_access_token() {
     assert_eq!(remote.url.as_str(), "https://github.com/acme/widgets.git");
     assert_eq!(
         remote.presentation,
-        Presentation::Basic("x-access-token".into())
+        Presentation::Basic {
+            username: "x-access-token".into()
+        }
     );
     assert!(github.git_remote(&path, Side::Destination).is_err());
 }

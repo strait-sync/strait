@@ -187,7 +187,9 @@ impl Run<'_> {
                     Ok(probed) => {
                         self.container_probed(destination, &replica.key, &probed)?;
                         let waits = self.lowered(destination, key, capability)?;
-                        self.report.failures += usize::from(waits);
+                        if waits {
+                            self.failure();
+                        }
                         return Ok(waits);
                     }
                     Err(outcome) => format!("its permissions weren't read: {outcome}"),
@@ -198,7 +200,7 @@ impl Run<'_> {
         if let Some(batch) = &mut self.batch {
             batch.refused = true;
         }
-        self.report.failures += 1;
+        self.failure();
         tracing::warn!(
             repository = %origin.key,
             destination = %destination.id.destination,
@@ -326,7 +328,7 @@ impl Run<'_> {
         replica: &Replica,
         outcome: &Outcome,
     ) -> Result<(), Error> {
-        self.report.failures += 1;
+        self.failure();
         if let Outcome::Refused { token_scopes, .. } = outcome {
             let why = Why::Refused { token_scopes };
             self.downgrade(destination, Some(&replica.key.key), ARCHIVING, why)?;
@@ -354,6 +356,7 @@ impl Run<'_> {
                 archived: Some(archived),
                 object_format: None,
                 default_branch: None,
+                features_off: None,
                 description: None,
                 topics: Vec::new(),
             }),

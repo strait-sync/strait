@@ -3,7 +3,7 @@
 
 # The OCI image, the recommended way to run the daemon (CLI-35). It packages a static
 # binary the release pipeline has built, never builds one: its build context holds
-# `strait`, built for the image's platform, and `LICENSE`. See
+# `strait`, built for the image's platform, `LICENSE` and `NOTICE`. See
 # .github/workflows/release.yml.
 #
 # Alpine's git is 2.41 or later, which Strait needs, and its git-lfs is packaged with it
@@ -20,7 +20,7 @@ RUN apk add --no-cache ca-certificates git git-lfs tini \
     && chown strait:strait /var/lib/strait
 
 COPY strait /usr/local/bin/strait
-COPY LICENSE /usr/share/licenses/strait/LICENSE
+COPY LICENSE NOTICE /usr/share/licenses/strait/
 
 # The configuration file is /etc/strait/strait.toml and the data directory
 # /var/lib/strait in the image (CLI-2): $XDG_STATE_HOME/strait is the data directory.

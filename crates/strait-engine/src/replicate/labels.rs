@@ -9,13 +9,14 @@
 //! looked for in a listing of its repository's labels. Deletions are #39's: a label the
 //! source no longer lists leaves the queue and keeps its copy.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Label, ObjectKind, Snapshot};
 use strait_sdk::protocol::{List, Outcome, ReplicaLabel, ReplicaObject, Swept};
 
 use super::copies::{CopyWrite, Fetched, Wrote};
+use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of};
 use crate::store::{ObjectRecord, ObjectStore, RepositoryStore};
 use crate::{ConnectorOperation, Error};
@@ -30,16 +31,14 @@ const LABEL_FIELDS: [(&str, &str); 3] = [
 /// The labels a pass read from its source, by key, and the repositories whose labels it
 /// listed whole; with the label fields the source's probe declared readable.
 pub(super) struct LabelsRead {
-    labels: BTreeMap<String, Label>,
-    listed: BTreeSet<String>,
+    labels: Listings<Label>,
     readable: BTreeSet<String>,
 }
 
 impl LabelsRead {
     pub(super) fn new(readable: BTreeSet<String>) -> Self {
         LabelsRead {
-            labels: BTreeMap::new(),
-            listed: BTreeSet::new(),
+            labels: Listings::new(),
             readable,
         }
     }
@@ -53,7 +52,7 @@ impl Run<'_> {
         &mut self,
         source: &Connected,
         swept: &Swept,
-        read: &mut LabelsRead,
+        read: &LabelsRead,
     ) -> bool {
         match self.list_labels(source, swept, read).await {
             Ok(complete) => complete,
@@ -62,7 +61,7 @@ impl Run<'_> {
                     repository = %swept.repository.origin.key,
                     "the repository's labels weren't read: {error}"
                 );
-                self.report.failures += 1;
+                self.failure();
                 false
             }
         }
@@ -72,7 +71,7 @@ impl Run<'_> {
         &mut self,
         source: &Connected,
         swept: &Swept,
-        read: &mut LabelsRead,
+        read: &LabelsRead,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let listed = source
@@ -87,7 +86,7 @@ impl Run<'_> {
         let listed = self
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
-        read.listed.insert(repository.key.clone());
+        read.labels.set_listed(&repository.key);
         for snapshot in listed.snapshots {
             match snapshot {
                 Snapshot::Label(label) if label.repository == *repository => {
@@ -115,7 +114,7 @@ impl Run<'_> {
     }
 
     /// Records a label read in this pass, from a listing of labels or of issues (GH-20).
-    pub(super) fn read_label(&mut self, label: Label, read: &mut LabelsRead) -> Result<(), Error> {
+    pub(super) fn read_label(&mut self, label: Label, read: &LabelsRead) -> Result<(), Error> {
         self.record_label(&label)?;
         read.labels.insert(label.origin.key.clone(), label);
         Ok(())
@@ -150,7 +149,7 @@ impl Run<'_> {
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
-        read: &mut LabelsRead,
+        read: &LabelsRead,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self
@@ -165,24 +164,21 @@ impl Run<'_> {
         let (mut complete, mut relisted) = (true, false);
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
-            if self.stop.is_stopped() {
+            if self.stopping() {
                 complete = false;
                 break;
             }
-            if !read.labels.contains_key(&queued.origin.key)
-                && !read.listed.contains(&repository.key)
-                && !relisted
-            {
-                // Not read this pass: its repository's labels are listed, once.
+            if !read.labels.holds(&queued.origin.key) && !relisted {
+                // Not read this pass: its repository's labels are listed, once for every
+                // destination (ENG-24).
                 relisted = true;
-                complete &= self.read_labels(source, swept, read).await;
+                let turn = read.labels.turn(&repository.key);
+                let _turn = turn.lock().await;
+                if !read.labels.listed(&repository.key) {
+                    complete &= self.read_labels(source, swept, read).await;
+                }
             }
-            let fetched = match read.labels.get(&queued.origin.key) {
-                Some(label) => Fetched::Found(label.clone()),
-                None if read.listed.contains(&repository.key) => Fetched::Gone,
-                None => Fetched::Unread,
-            };
-            let label = match fetched {
+            let label = match read.labels.find(&repository.key, &queued.origin.key) {
                 Fetched::Found(label) => label,
                 Fetched::Gone => {
                     // Off the queue; a copy stays until deletions are confirmed (#39).

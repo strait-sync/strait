@@ -164,7 +164,9 @@ impl Connector for GitHub {
         }
         Ok(GitRemote {
             url: self.endpoints.git_remote(repository).to_string(),
-            presentation: Presentation::Basic("x-access-token".into()),
+            presentation: Presentation::Basic {
+                username: "x-access-token".into(),
+            },
         })
     }
 

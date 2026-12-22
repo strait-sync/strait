@@ -21,6 +21,10 @@ pub trait Clock: Send + Sync {
 
     /// Waits until `at`; returns at once when it has passed.
     fn sleep_until(&self, at: Timestamp) -> Sleep<'_>;
+
+    /// Waits until `at` beside requests under way, to go on without them then. A fake
+    /// clock waits for ever: no request takes time on it, so none outlasts `at`.
+    fn deadline(&self, at: Timestamp) -> Sleep<'_>;
 }
 
 /// The system's clock.
@@ -39,6 +43,10 @@ impl Clock for SystemClock {
                 tokio::time::sleep(left).await;
             }
         })
+    }
+
+    fn deadline(&self, at: Timestamp) -> Sleep<'_> {
+        self.sleep_until(at)
     }
 }
 
@@ -74,6 +82,10 @@ impl Clock for FakeClock {
         }
         Box::pin(std::future::ready(()))
     }
+
+    fn deadline(&self, _at: Timestamp) -> Sleep<'_> {
+        Box::pin(std::future::pending())
+    }
 }
 
 #[cfg(test)]
@@ -103,5 +115,19 @@ mod tests {
         assert_eq!(clock.now(), later);
         clock.sleep_until(start).await;
         assert_eq!(clock.now(), later, "a time already passed doesn't move it");
+    }
+
+    #[tokio::test]
+    async fn nothing_under_way_outlasts_a_deadline_on_a_fake_clock() {
+        let start = Timestamp::from_second(1_000).unwrap();
+        let clock = FakeClock::at(start);
+        let mut deadline = clock.deadline(start);
+        let passed = std::future::poll_fn(|context| {
+            std::task::Poll::Ready(deadline.as_mut().poll(context).is_ready())
+        });
+        assert!(!passed.await);
+        assert_eq!(clock.now(), start);
+        // On the system's, it is a sleep.
+        SystemClock.deadline(Timestamp::now()).await;
     }
 }

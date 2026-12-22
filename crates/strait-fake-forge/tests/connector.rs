@@ -287,6 +287,7 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
             archived: None,
             object_format: Some(format),
             default_branch: Some("main".into()),
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }),
@@ -385,6 +386,7 @@ fn update(
             archived,
             object_format: None,
             default_branch: None,
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }),
@@ -548,6 +550,9 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off,
             signpost: signpost.map(str::to_string),
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off: None,
         }),
         mask: Vec::new(),
@@ -600,7 +605,12 @@ async fn git_remotes_and_pages_are_under_the_forges_url() {
             remote.url,
             format!("{}git/acme/widgets.git", world.forge.url())
         );
-        assert_eq!(remote.presentation, Presentation::Basic("strait".into()));
+        assert_eq!(
+            remote.presentation,
+            Presentation::Basic {
+                username: "strait".into()
+            }
+        );
     }
     let detection = connector
         .detect(&organization("acme"), None, &Known::default())
@@ -1367,6 +1377,7 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             archived: Some(false),
             object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }))
