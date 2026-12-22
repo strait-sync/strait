@@ -131,13 +131,7 @@ pub async fn retry(
         .map(|repository| repository.origin);
     let mut retried = Retried::default();
     for id in &destinations {
-        clear_rejections(
-            &mut run,
-            id,
-            repository.as_ref(),
-            object.as_ref(),
-            &mut retried,
-        )?;
+        clear_rejections(&mut run, id, repository.as_ref(), object, &mut retried)?;
         if object.is_none() {
             free_refs(&mut run, id, repository.as_ref(), &mut retried)?;
         }
@@ -155,7 +149,7 @@ fn clear_rejections(
     run: &mut Run<'_>,
     destination: &DestinationId,
     repository: Option<&Origin>,
-    object: Option<&Origin>,
+    object: Option<&str>,
     retried: &mut Retried,
 ) -> Result<(), Error> {
     for (of, rejection) in run.store.rejected_on(destination)? {
@@ -163,7 +157,7 @@ fn clear_rejections(
         let elsewhere = repository.is_some_and(|repository| {
             (&repository.instance, &repository.key) != (&origin.instance, &of)
         });
-        if elsewhere || object.is_some_and(|object| *object != origin) {
+        if elsewhere || object.is_some_and(|object| address::name_of(&origin) != object) {
             continue;
         }
         let copy = run.store.copy(&origin, destination)?;

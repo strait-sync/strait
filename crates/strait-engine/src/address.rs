@@ -71,21 +71,18 @@ pub(crate) fn name_of(origin: &Origin) -> String {
     format!("{}:{}:{}", origin.instance, origin.kind, origin.key)
 }
 
-/// The origin `address` names, in the form [`name_of`] writes. An instance's id may hold a
-/// colon: the first part between two that is a kind is the kind.
-pub(crate) fn object(address: &str) -> Result<Origin, Error> {
+/// Checks that `address` is in the form [`name_of`] writes. It isn't read back into an
+/// origin: an instance's id may hold colons, and so may a key, so an origin is named by
+/// writing its own name and comparing.
+pub(crate) fn object(address: &str) -> Result<&str, Error> {
     let colons = || address.match_indices(':').map(|(at, _)| at);
     colons()
         .zip(colons().skip(1))
-        .find_map(|(first, second)| {
-            let kind = ObjectKind::parse(&address[first + 1..second])?;
-            let (instance, key) = (&address[..first], &address[second + 1..]);
-            (!instance.is_empty() && !key.is_empty()).then(|| Origin {
-                instance: instance.to_string(),
-                kind,
-                key: key.to_string(),
-            })
+        .any(|(first, second)| {
+            let kind = ObjectKind::parse(&address[first + 1..second]);
+            kind.is_some() && first > 0 && second + 1 < address.len()
         })
+        .then_some(address)
         .ok_or_else(|| {
             Error::Usage(format!(
                 "{address} names no object: name one by its origin, <instance>:<kind>:<key>, \
@@ -150,7 +147,7 @@ mod tests {
             key: "42:7".into(),
         };
         assert_eq!(name_of(&issue), "my:forge:issue:42:7");
-        assert_eq!(object("my:forge:issue:42:7").unwrap(), issue);
+        assert!(object("my:forge:issue:42:7").is_ok());
         for wrong in [
             "",
             "issue:42",

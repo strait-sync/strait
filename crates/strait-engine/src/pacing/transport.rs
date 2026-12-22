@@ -461,7 +461,7 @@ mod tests {
     #[tokio::test]
     async fn a_pinned_5xx_reaches_the_connector() {
         let (url, _) = server().await;
-        let (pacing, _) = pacing();
+        let (pacing, clock) = pacing();
         let service = transport(&url, Presentation::Bearer, &pacing);
         let pinning = |statuses: &'static [StatusCode]| {
             let mut request = request(&url.join("down").unwrap(), Some(Bucket("api")));
@@ -472,8 +472,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        // Still sent at once: no backoff holds the origin.
+        // Still sent at once: no backoff holds the origin, which would move the clock.
         assert!(get(&service, &url, "ok", "api").await.is_ok());
+        assert_eq!(clock.now(), T0);
 
         let error = send(&service, pinning(&[StatusCode::INTERNAL_SERVER_ERROR]))
             .await

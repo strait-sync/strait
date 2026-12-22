@@ -237,13 +237,12 @@ impl Run<'_> {
         outcome: &Outcome,
         answered: bool,
     ) -> Result<Sorted, Error> {
-        let class = class(outcome);
-        if class != Class::Transient {
-            // Another answer: its `unavailable`s are no longer in a row.
+        if *outcome != Outcome::Unavailable {
+            // Another answer: its `unavailable`s are no longer in a row (ENG-14).
             self.store
                 .forget_unavailable(write.origin, &destination.id)?;
         }
-        match class {
+        match class(outcome) {
             Class::Rejected => {
                 if matches!(outcome, Outcome::Refused { .. })
                     && self
@@ -257,7 +256,7 @@ impl Run<'_> {
             }
             Class::Transient => {
                 if *outcome != Outcome::Unavailable || !answered {
-                    // The origin's failure, not the copy's: its count stays as it is.
+                    // The origin's failure, not the copy's: it doesn't count.
                 } else if self.poisonous(destination, write)? {
                     self.reject(destination, write, outcome)?;
                     return Ok(Sorted::Rejected);

@@ -196,14 +196,17 @@ impl Run<'_> {
         if !self.ready(destination).await? {
             return Ok(Wrote::Failed);
         }
+        // One deleted there has no copy left to name.
+        let subject = Subject {
+            copy: copy.map(|copy| copy.key.key.as_str()),
+            ..write.subject()
+        };
         let answered = self.answers(destination);
         let written = write_one(&destination.connected, item).await;
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
             Err(outcome) => {
-                let sorted = self
-                    .sort(destination, &write.subject(), &outcome, answered)
-                    .await?;
+                let sorted = self.sort(destination, &subject, &outcome, answered).await?;
                 if sorted == Sorted::Rejected && recreated {
                     // Deleted there and refused again: no copy of it is left.
                     self.forget_deleted(destination, write.origin)?;
@@ -215,9 +218,7 @@ impl Run<'_> {
             let outcome = Outcome::ProtocolError {
                 detail: format!("a {kind}'s write answered no copy"),
             };
-            let sorted = self
-                .sort(destination, &write.subject(), &outcome, answered)
-                .await?;
+            let sorted = self.sort(destination, &subject, &outcome, answered).await?;
             return Ok(wrote(sorted, created));
         };
         let unfinished = match (&written.unfinished, &written.fingerprint) {

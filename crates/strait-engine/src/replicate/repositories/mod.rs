@@ -185,23 +185,30 @@ impl Run<'_> {
         } else {
             Ok(())
         };
-        if replica.authority == Authority::Provisioning || !signposted {
+        // Whether the settings it is to have now are those it last took.
+        let settings =
+            strait_sdk::fingerprint::of(&settings_of(source, destination, swept, &replica)?);
+        let protected = signposted && replica.settings.as_deref() == Some(settings.as_str());
+        // A rejection may be theirs: retried, they go again before it is cleared.
+        let unsettled = rejection.is_some() && !protected;
+        if replica.authority == Authority::Provisioning || !signposted || unsettled {
             if !set_aside {
                 own = self
                     .write_settings(source, destination, swept, &replica)
                     .await?;
             }
             match own {
-                Ok(()) if !signposted => {
+                Ok(()) if !protected => {
+                    let name = &swept.repository.name;
                     self.store
-                        .set_signposted(origin, &destination.id, &swept.repository.name)?;
+                        .set_signposted(origin, &destination.id, name, Some(&settings))?;
                 }
                 Ok(()) => {}
                 Err(Sorted::ReplicaLost) => return Ok(Drained::default()),
                 // A replica's protections come before any of its source's content: one still
                 // provisioning whose settings didn't land gets nothing more (GIT-28, FJ-15).
-                // Its own copy may be set aside for its fields, the settings having landed.
-                Err(Sorted::Rejected) if signposted => {}
+                // Its own copy may be set aside for its fields, these settings having landed.
+                Err(Sorted::Rejected) if protected => {}
                 Err(_) if replica.authority == Authority::Provisioning => {
                     return Ok(Drained::default());
                 }
@@ -223,12 +230,13 @@ impl Run<'_> {
             own = self
                 .write_fields(destination, swept, &replica, &now)
                 .await?;
-            // A success of both, neither left out for a role the account lacks.
-            if rejection.is_some()
-                && settled
+            // A success of both, neither left out for a role the account lacks: only that
+            // ends a run of `unavailable`s, whichever of the two they were for.
+            if settled
                 && own.is_ok()
                 && !self.lowered(destination, Some(&replica.key.key), SETTINGS)?
             {
+                self.store.forget_unavailable(origin, &destination.id)?;
                 let copy = Some(replica.key.key.clone());
                 self.clear_rejection(&destination.id, origin, copy)?;
             }
@@ -399,6 +407,7 @@ impl Run<'_> {
             archived: false,
             named_for: Some(repository.name.clone()),
             signposted_for: None,
+            settings: None,
             fields: Some(fields),
             lfs: destination.lfs,
             lfs_unreported: false,
@@ -487,8 +496,6 @@ impl Run<'_> {
                 return Ok(Err(sorted));
             }
         };
-        // Its rejection, if it has one, is cleared once the fields landed too.
-        self.store.forget_unavailable(origin, &destination.id)?;
         let copy = copy_of(destination, replica);
         self.log_degraded(origin, destination, copy, &written.degraded)?;
         Ok(Ok(()))

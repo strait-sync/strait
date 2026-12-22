@@ -36,9 +36,6 @@ pub(crate) struct Batch {
     /// Whether that unarchive failed, or the replica refuses every write: nothing more is
     /// written to it this cycle.
     refused: bool,
-    /// Whether a refusal had the replica read and probed, and it takes writes: what the
-    /// probe recorded tells the next refusals apart.
-    vetted: bool,
     /// Whether the destination refused a write of the batch that the next cycle tries
     /// again, such as a ref push: the replica's first archiving waits for it.
     owed: bool,
@@ -59,7 +56,6 @@ impl Run<'_> {
             destination: destination.id.clone(),
             unarchived: false,
             refused: false,
-            vetted: false,
             owed: false,
         });
         let Some(replica) = self.store.replica(origin, &destination.id)? else {
@@ -92,7 +88,7 @@ impl Run<'_> {
                 if let Some(batch) = &mut self.batch {
                     batch.refused = true;
                 }
-                self.choreography_failed(destination, (origin, &replica), false, &outcome)?;
+                self.choreography_failed(destination, &replica, &outcome)?;
                 Ok(false)
             }
         }
@@ -143,14 +139,15 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "the archived replica wasn't unarchived to write to it: {outcome}"
                 );
-                self.choreography_failed(destination, (&origin, &replica), false, &outcome)?;
+                self.choreography_failed(destination, &replica, &outcome)?;
                 Ok(false)
             }
         }
     }
 
     /// Whether a write that takes `capability` was refused for what the replica is by now, and
-    /// not for itself (ENG-77). The batch's first refusal reads the replica and probes it:
+    /// not for itself (ENG-77). Each refusal reads the replica and probes it, since either may
+    /// have changed since the last:
     ///
     /// - Someone archived it, or the account lost Write on it since the last probe: the batch
     ///   fails, once, and none of its items is rejected (ENG-79). An archive found is
@@ -168,9 +165,6 @@ impl Run<'_> {
         let Some(batch) = &self.batch else {
             return Ok(false);
         };
-        if batch.vetted {
-            return self.lowered(destination, key, capability);
-        }
         let origin = batch.origin.clone();
         let why = match self.read_replica(destination, replica).await? {
             Ok(current) if current.archived == Some(true) => {
@@ -192,9 +186,6 @@ impl Run<'_> {
                     }
                     Ok(probed) => {
                         self.container_probed(destination, &replica.key, &probed)?;
-                        if let Some(batch) = &mut self.batch {
-                            batch.vetted = true;
-                        }
                         let waits = self.lowered(destination, key, capability)?;
                         self.report.failures += usize::from(waits);
                         return Ok(waits);
@@ -262,7 +253,6 @@ impl Run<'_> {
             destination: destination.id.clone(),
             unarchived: false,
             refused: false,
-            vetted: false,
             owed: false,
         });
     }
@@ -308,37 +298,36 @@ impl Run<'_> {
                     );
                 }
             }
-            // Whether it landed isn't known: the archive stays owed, and the next narrowing
-            // phase restores it from a read.
+            // Whether it landed isn't known, or Strait lifted the one there was: the archive
+            // stays owed, and a later narrowing phase restores it from a read.
             Err(outcome) => {
                 tracing::warn!(
                     repository = %origin.key,
                     destination = %destination.id.destination,
                     "the replica wasn't archived, which a later cycle tries: {outcome}"
                 );
-                self.choreography_failed(destination, (origin, replica), true, &outcome)?;
+                if first && matches!(outcome, Outcome::Refused { .. }) {
+                    // It didn't land, and Strait lifted none: a later batch archives the
+                    // replica once the role is back.
+                    self.store.set_rearchive(origin, &destination.id, false)?;
+                }
+                self.choreography_failed(destination, replica, &outcome)?;
             }
         }
         Ok(())
     }
 
-    /// Classes a failed unarchive, or archive when `archiving`, once for the batch (ENG-79):
-    /// one the destination refuses is a role the account lacks, which downgrades archiving
-    /// until a probe or `strait retry` lifts it; any other is tried again next cycle.
+    /// Classes a failed unarchive or archive, once for the batch (ENG-79): one the
+    /// destination refuses is a role the account lacks, which downgrades archiving until a
+    /// probe or `strait retry` lifts it; any other is tried again next cycle.
     fn choreography_failed(
         &mut self,
         destination: &Destination,
-        (origin, replica): (&Origin, &Replica),
-        archiving: bool,
+        replica: &Replica,
         outcome: &Outcome,
     ) -> Result<(), Error> {
         self.report.failures += 1;
         if let Outcome::Refused { token_scopes, .. } = outcome {
-            if archiving {
-                // It didn't land, and isn't owed: a later batch archives the replica once
-                // the role is back. Owed, it would hold back every other write.
-                self.store.set_rearchive(origin, &destination.id, false)?;
-            }
             let why = Why::Refused { token_scopes };
             self.downgrade(destination, Some(&replica.key.key), ARCHIVING, why)?;
         }

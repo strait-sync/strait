@@ -374,7 +374,8 @@ CREATE TABLE probes (
 /// `unavailable`s in a row (ENG-14). `refused_refs` holds the refs a hook refused, with the
 /// source value they were refused at, none for a deletion, and no `config` once a person
 /// asked to try them again (GIT-33). A copy that is the stub of a rejected issue is marked,
-/// so that it stays queued until the issue is written.
+/// so that it stays queued until the issue is written. `authority.settings` is the
+/// fingerprint of the settings a replica last took, none for one an earlier release wrote.
 pub(super) const V17: &str = "
 CREATE TABLE rejections (
     instance TEXT NOT NULL,
@@ -418,6 +419,7 @@ CREATE TABLE refused_refs (
     PRIMARY KEY (instance, repository, sync, destination, name)
 );
 ALTER TABLE copies ADD COLUMN rejection_stub INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE authority ADD COLUMN settings TEXT;
 ";
 
 #[cfg(test)]

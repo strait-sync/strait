@@ -19,7 +19,7 @@ use crate::Error;
 use crate::replicate::capabilities::SETTINGS;
 use crate::replicate::rejections::{Sorted, Subject};
 use crate::replicate::{Destination, Run, write_one};
-use crate::store::{RefStore, RejectionStore, Replica, RepositoryStore};
+use crate::store::{RefStore, Replica, RepositoryStore};
 
 impl Run<'_> {
     /// Writes the replica's repository fields if they differ from those last written.
@@ -75,7 +75,6 @@ impl Run<'_> {
                 self.log_degraded(origin, destination, copy, &written.degraded)?;
                 self.store
                     .set_fields(origin, &destination.id, &fingerprint)?;
-                self.store.forget_unavailable(origin, &destination.id)?;
                 Ok(Ok(()))
             }
             // The field the destination refused, when it names one of the mask: the others
@@ -88,7 +87,6 @@ impl Run<'_> {
                 self.log_degraded(origin, destination, copy, &refused)?;
                 self.store
                     .set_fields(origin, &destination.id, &fingerprint)?;
-                self.store.forget_unavailable(origin, &destination.id)?;
                 Ok(Ok(()))
             }
             Err(outcome) => Ok(Err(self

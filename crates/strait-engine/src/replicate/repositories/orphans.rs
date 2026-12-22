@@ -251,7 +251,7 @@ impl Run<'_> {
                 // An archive it still owes, which the narrowing phase restores only for a
                 // repository the sweep left out: its source may be back past the window.
                 if let Some(replica) = self.store.replica(&origin, &destination.id)?
-                    && replica.rearchive
+                    && self.rearchives(destination, None, &replica)?
                 {
                     self.restore_archive(destination, &origin, &replica).await?;
                 }
@@ -276,7 +276,7 @@ impl Run<'_> {
         // With signposting off, an orphan takes no write at all.
         if !destination.protections.signposting {
             self.store
-                .set_signposted(origin, &destination.id, location)?;
+                .set_signposted(origin, &destination.id, location, None)?;
             return Ok(());
         }
         let url = source
@@ -323,7 +323,7 @@ impl Run<'_> {
         match written {
             Ok(_) => {
                 self.store
-                    .set_signposted(origin, &destination.id, location)?;
+                    .set_signposted(origin, &destination.id, location, None)?;
                 tracing::info!(
                     repository = %origin.key,
                     destination = %destination.id.destination,

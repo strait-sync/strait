@@ -18,7 +18,7 @@ use strait_sdk::protocol::{
 };
 
 use super::{Standing, copy_of, visibility_dropped};
-use crate::replicate::capabilities::Why;
+use crate::replicate::capabilities::{ARCHIVING, Why};
 use crate::replicate::drift::Access;
 use crate::replicate::{Destination, Run, outcome_error, write_one};
 use crate::store::{Authority, Replica, RepositoryStore, StopReason};
@@ -144,7 +144,28 @@ impl Run<'_> {
             return Ok(false);
         };
         let wanted = destination.final_visibility(&swept.repository).visibility;
-        Ok(rank(loosest(&replica)) > rank(wanted) || replica.rearchive)
+        Ok(rank(loosest(&replica)) > rank(wanted)
+            || self.rearchives(destination, Some(swept), &replica)?)
+    }
+
+    /// Whether the archive a replica is owed is restored now, and holds back every other
+    /// write to it until it is. One the destination refuses waits for the role it takes to
+    /// be back, and holds back nothing (ENG-37, ENG-79); but where the source of `swept`
+    /// isn't archived, a person archived the replica, and it gets nothing before that archive
+    /// is back (ENG-7).
+    pub(super) fn rearchives(
+        &self,
+        destination: &Destination,
+        swept: Option<&Swept>,
+        replica: &Replica,
+    ) -> Result<bool, Error> {
+        if !replica.rearchive {
+            return Ok(false);
+        }
+        if swept.is_some_and(|swept| !swept.repository.archived) {
+            return Ok(true);
+        }
+        Ok(!self.lowered(destination, Some(&replica.key.key), ARCHIVING)?)
     }
 
     /// A sync's narrowing phase (ENG-61, ENG-7): every replica that may be looser than its
@@ -169,7 +190,8 @@ impl Run<'_> {
                     continue;
                 };
                 let wanted = destination.final_visibility(&swept.repository).visibility;
-                let pending = rank(loosest(&replica)) > rank(wanted) || replica.rearchive;
+                let rearchives = self.rearchives(destination, Some(swept), &replica)?;
+                let pending = rank(loosest(&replica)) > rank(wanted) || rearchives;
                 // A replica Strait lost access to, whatever the selection says of it now, is
                 // narrowed once it is readable again (ENG-32).
                 if replica.authority == Authority::Disconnected && pending {
@@ -185,7 +207,7 @@ impl Run<'_> {
                     authority if authority.writes() => {}
                     Authority::Stopped => {}
                     // A halted replica waits for a person, but gets its archive back.
-                    Authority::Halted if replica.rearchive => {
+                    Authority::Halted if rearchives => {
                         self.restore_archive(destination, origin, &replica).await?;
                         continue;
                     }
@@ -209,7 +231,7 @@ impl Run<'_> {
                         }
                         // The replica is private already: what is left is its archive.
                         Change::Unchanged => {
-                            if replica.rearchive {
+                            if rearchives {
                                 self.restore_archive(destination, origin, &replica).await?;
                             }
                         }
@@ -234,7 +256,7 @@ impl Run<'_> {
                             continue;
                         }
                     }
-                } else if replica.rearchive {
+                } else if rearchives {
                     // What an earlier narrowing left unarchived: a narrowing this cycle
                     // tried already.
                     self.restore_archive(destination, origin, &replica).await?;
@@ -287,7 +309,8 @@ impl Run<'_> {
             if matches!(
                 replica.authority,
                 Authority::Disconnected | Authority::Missing
-            ) {
+            ) || !self.rearchives(destination, None, &replica)?
+            {
                 continue;
             }
             self.restore_archive(destination, &origin, &replica).await?;

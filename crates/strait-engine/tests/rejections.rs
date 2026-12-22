@@ -868,7 +868,18 @@ async fn another_answer_between_unavailables_starts_the_count_again() {
     world
         .source
         .create_label("acme", "widgets", "area/ui", "#c5def5");
-    for (status, rejected) in [(503, 0), (503, 0), (404, 0), (503, 0), (503, 0), (503, 1)] {
+    let attempts = [
+        (503, 0),
+        (503, 0),
+        (404, 0),
+        (503, 0),
+        (503, 0),
+        (429, 0),
+        (503, 0),
+        (503, 0),
+        (503, 1),
+    ];
+    for (status, rejected) in attempts {
         world.destination.accept_writes();
         refuse(&world, status, "/labels", "area/ui");
         let report = next(&world).await;
@@ -959,4 +970,183 @@ async fn an_admin_role_lost_leaves_the_repository_fields_waiting() {
     let replica = world.destination.get("replicas", "widgets").unwrap();
     assert_eq!(replica.description.as_deref(), Some("Widgets"));
     assert!(entries(&world).is_empty(), "{:#?}", entries(&world));
+}
+
+/// GIT-28, FJ-15: a new replica gets nothing while the protections it is to have now are
+/// refused, whatever an earlier cycle set, and a retry sends them again before the rejection
+/// is cleared.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_protections_hold_back_a_replica_an_earlier_cycle_signposted() {
+    let mut world =
+        World::with("protections = { signposting = false, features_off = false }").await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "One", None);
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| {
+            widgets.description = Some("Widgets".into());
+        });
+    // No protection to set, so none is missing: only the description is left.
+    refuse(
+        &world,
+        503,
+        "/replicas/widgets",
+        "\"description\":\"Widgets\"",
+    );
+    world.run_once().await;
+
+    let main = world.config.syncs.get_mut("main").unwrap();
+    main.destinations.get_mut("home").unwrap().protections = Default::default();
+    world.destination.accept_writes();
+    refuse(&world, 422, "/replicas/widgets", "website");
+    for rejected in [1, 0] {
+        let report = next(&world).await;
+        assert_eq!(
+            (report.rejected, report.issues_created, report.failures),
+            (rejected, 0, 0),
+            "{report:?}"
+        );
+    }
+
+    world.destination.accept_writes();
+    world.retry(None, None).await.unwrap();
+    let report = next(&world).await;
+    assert_eq!(
+        (report.issues_created, report.failures),
+        (1, 0),
+        "{report:?}"
+    );
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert!(
+        replica.features_off && replica.website.is_some(),
+        "{replica:?}"
+    );
+}
+
+/// ENG-14: a new replica's description that breaks its forge is rejected after three
+/// attempts, though its settings land each time, and the replica gets its issues.
+#[tokio::test(flavor = "multi_thread")]
+async fn repository_fields_unavailable_three_times_are_rejected() {
+    let world = World::new().await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "One", None);
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| {
+            widgets.description = Some("Widgets".into());
+        });
+    refuse(
+        &world,
+        503,
+        "/replicas/widgets",
+        "\"description\":\"Widgets\"",
+    );
+    for (rejected, issues, failures) in [(0, 0, 1), (0, 0, 1), (1, 1, 0)] {
+        let report = next(&world).await;
+        assert_eq!(
+            (report.rejected, report.issues_created, report.failures),
+            (rejected, issues, failures),
+            "{report:?}"
+        );
+    }
+    assert_eq!(entries(&world)[0].after.as_deref(), Some("unavailable"));
+}
+
+/// ENG-25, ENG-79: an archive Strait lifted for a batch stays owed when the destination
+/// refuses it, even once the source is gone: it is restored when the role is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_rearchive_is_restored_after_the_source_is_gone() {
+    let world = World::new().await;
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| widgets.archived = true);
+    world.run_once().await;
+    world.commit_on_source("more");
+    refuse(&world, 403, "/replicas/widgets", "\"archived\":true");
+    let report = next(&world).await;
+    assert_eq!((report.refs_pushed, report.failures), (1, 1), "{report:?}");
+    let archived = |world: &World| {
+        let replica = world.destination.get("replicas", "widgets").unwrap();
+        replica.archived
+    };
+    assert!(!archived(&world));
+
+    // Refused, it isn't sent again, and holds no write back.
+    world.commit_on_source("again");
+    let mut seen = world.destination.requests().len();
+    let report = next(&world).await;
+    assert_eq!((report.refs_pushed, report.failures), (1, 0), "{report:?}");
+    assert_eq!(writes(&world, &mut seen), Vec::<String>::new());
+
+    world.source.delete("acme", "widgets");
+    world.destination.accept_writes();
+    world.retry(None, None).await.unwrap();
+    next(&world).await;
+    assert!(archived(&world));
+}
+
+/// ENG-77: so is a replica archived once a refusal of the same batch was its issue's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_archived_after_a_first_refusal_rejects_no_other_copy() {
+    let world = with_two_issues().await;
+    refuse(&world, 403, "/issues/1", "Uno");
+    let destination = world.destination.clone();
+    world.destination.on_api_request(move |method, path| {
+        if method != Method::GET && path.ends_with("/issues/2") {
+            destination.update_repository("replicas", "widgets", |widgets| {
+                widgets.archived = true;
+            });
+        }
+    });
+    change_four_issues(&world);
+    let report = next(&world).await;
+    assert_eq!((report.rejected, report.failures), (1, 1), "{report:?}");
+
+    world.destination.on_api_request(|_, _| {});
+    let report = next(&world).await;
+    assert_eq!((report.unarchived, report.failures), (1, 0), "{report:?}");
+    assert_eq!(titles(&world), ["One", "Dos", "Tres", "Cuatro"]);
+}
+
+/// ST-26: a copy deleted on the destination, which then refuses to take it again, has no key
+/// left to name in its `rejected` entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_recreation_names_no_copy() {
+    let world = with_two_issues().await;
+    world.destination.delete_issue("replicas", "widgets", 2);
+    world.clock.advance(SignedDuration::from_mins(1));
+    world
+        .source
+        .edit_issue("acme", "widgets", 2, |issue| issue.title = "Dos".into());
+    refuse(&world, 422, "/issues", "Dos");
+    let report = next(&world).await;
+    assert_eq!(report.rejected, 1, "{report:?}");
+    assert_eq!(entries(&world)[0].copy.as_ref().unwrap().key, None);
+}
+
+/// CLI-23: `strait retry` takes back the name it prints, whatever the instance's id holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_printed_object_name_names_that_object() {
+    let mut world = World::new().await;
+    let alpha = world.config.instances.remove("alpha").unwrap();
+    let instance = "alpha:issue:west";
+    world.config.instances.insert(instance.into(), alpha);
+    world.config.credentials.get_mut("ada").unwrap().instance = instance.into();
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "One", None);
+    refuse(&world, 422, "/issues", "One");
+    assert_eq!(world.run_once().await.rejected, 1);
+
+    let key = entries(&world)[0].origin.clone().unwrap().key;
+    let name = format!("alpha:issue:west:issue:{key}");
+    let within = Within {
+        object: Some(&name),
+        ..Within::default()
+    };
+    let retried = world.retry_within(within).await.unwrap();
+    let cleared: Vec<String> = retried.cleared.iter().map(|one| one.object()).collect();
+    assert_eq!(cleared, [name]);
 }
