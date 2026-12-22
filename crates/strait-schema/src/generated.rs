@@ -2510,7 +2510,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 15,
+        minor: 16,
         patch: 0,
     };
     pub use super::types::{
