@@ -3,9 +3,12 @@
 
 //! A mocked GitLab, as a destination sees it: one group, `replicas`, the projects created
 //! in it, and their repositories over smart HTTP. Like GitLab, it protects a project's
-//! default branch on its first push unless it already is, with force pushes refused.
+//! default branch on its first push unless it already is, with force pushes refused; and it
+//! refuses what the role of Strait's account doesn't allow, an Owner's unless a test sets
+//! another.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -19,6 +22,10 @@ use super::{Recorded, git_http_backend, json as answer, serve, sh, status};
 pub const GITLAB_TOKEN: &str = "glpat-SENTINEL-gitlab-token-55d0";
 const GROUP: u64 = 9;
 const ACCOUNT: u64 = 21;
+/// GitLab's access levels.
+pub const REPORTER: u64 = 20;
+pub const MAINTAINER: u64 = 40;
+pub const OWNER: u64 = 50;
 
 pub struct GitLab {
     _dir: tempfile::TempDir,
@@ -31,6 +38,8 @@ struct Shared {
     root: PathBuf,
     requests: Mutex<Vec<Recorded>>,
     projects: Mutex<Vec<Value>>,
+    /// The access level of Strait's account in the group.
+    level: AtomicU64,
 }
 
 impl GitLab {
@@ -43,6 +52,7 @@ impl GitLab {
             root,
             requests: Mutex::default(),
             projects: Mutex::default(),
+            level: AtomicU64::new(OWNER),
         });
         let app = Router::new().fallback(handler).with_state(shared.clone());
         GitLab {
@@ -69,6 +79,11 @@ impl GitLab {
             self.url,
             self.dir.join("token").display(),
         )
+    }
+
+    /// Gives Strait's account another role in the group, by its access level.
+    pub fn set_level(&self, level: u64) {
+        self.shared.level.store(level, Ordering::Relaxed);
     }
 
     pub fn repository(&self, name: &str) -> PathBuf {
@@ -153,6 +168,10 @@ async fn handler(State(shared): State<Arc<Shared>>, request: Request) -> Respons
     }
     let segments: Vec<&str> = path.split('/').collect();
     let body = fields(&recorded);
+    let level = shared.level.load(Ordering::Relaxed);
+    if recorded.method != Method::GET && level < MAINTAINER {
+        return status(StatusCode::FORBIDDEN);
+    }
     match (&recorded.method, segments.as_slice()) {
         (&Method::GET, ["user"]) => answer(
             StatusCode::OK,
@@ -164,19 +183,35 @@ async fn handler(State(shared): State<Arc<Shared>>, request: Request) -> Respons
         ),
         (&Method::GET, ["groups", "9", "members", "all"]) => answer(
             StatusCode::OK,
-            json!([{ "id": ACCOUNT, "access_level": 50 }]),
+            json!([{ "id": ACCOUNT, "access_level": level }]),
         ),
+        (&Method::GET, ["metadata"]) => answer(
+            StatusCode::OK,
+            json!({ "version": "19.6.4", "enterprise": false }),
+        ),
+        (&Method::GET, ["personal_access_tokens", "self"]) => {
+            answer(StatusCode::OK, json!({ "expires_at": "2027-06-30" }))
+        }
         (&Method::POST, ["projects"]) => create(&shared, &body),
         (_, ["projects", id, rest @ ..]) => {
             let mut projects = shared.projects.lock().unwrap();
             let id: u64 = id.parse().unwrap();
             if recorded.method == Method::DELETE && rest.is_empty() {
+                if level < OWNER {
+                    return status(StatusCode::FORBIDDEN);
+                }
                 projects.retain(|project| project["id"] != id);
                 return status(StatusCode::ACCEPTED);
             }
             let Some(project) = projects.iter_mut().find(|project| project["id"] == id) else {
                 return status(StatusCode::NOT_FOUND);
             };
+            let widens = body
+                .get("visibility")
+                .is_some_and(|to| *to != project["visibility"]);
+            if level < OWNER && (widens || matches!(rest, ["archive" | "unarchive"])) {
+                return status(StatusCode::FORBIDDEN);
+            }
             on_project(&shared.root, project, &recorded.method, rest, &body)
         }
         _ => status(StatusCode::NOT_FOUND),

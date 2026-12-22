@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use support::gitlab::{GITLAB_TOKEN, GitLab};
+use support::gitlab::{GITLAB_TOKEN, GitLab, MAINTAINER, OWNER, REPORTER};
 use support::{FORGEJO_TOKEN, GITHUB_TOKEN, Mock, Owner, refs, sh};
 
 const REPOSITORIES: &str = include_str!("fixtures/github-repositories.json");
@@ -1529,6 +1529,60 @@ async fn one_sync_replicates_to_a_forgejo_and_a_gitlab_destination() {
     );
     assert_eq!(lab.project("widgets")["default_branch"], "feature");
     assert_eq!(lab.protected("widgets"), [("feature".to_string(), true)]);
+}
+
+/// The role of Strait's account decides whether a GitLab group is a destination at all: below
+/// Maintainer it is refused, and a Maintainer that isn't Owner is refused under a ceiling
+/// above private, each naming the role, with nothing written and the other destination
+/// served. Under a private one, a Maintainer's replica is complete (GL-7, GL-A2, SCOPE-3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gitlab_group_takes_a_maintainer_under_a_private_ceiling_and_nothing_below() {
+    let run = |level: u64, ceiling: &'static str| async move {
+        let lab = GitLab::serve().await;
+        lab.set_level(level);
+        let world = World::build(Setup {
+            extra: &format!(
+                r#"
+                [syncs.main.destinations.lab]
+                credential = "gl"
+                org = "replicas"
+                ceiling = "{ceiling}"
+                "#
+            ),
+            syncs: &lab.instance(),
+            ..Setup::default()
+        })
+        .await;
+        let output = world.run_once().await;
+        assert!(world.forgejo.holds("replicas/widgets"));
+        (lab, world, output)
+    };
+    for (level, ceiling, refusal) in [
+        (
+            REPORTER,
+            "private",
+            "that takes Maintainer or higher, and its role is Reporter",
+        ),
+        (
+            MAINTAINER,
+            "public",
+            "an Owner of the organization, and its role is Maintainer",
+        ),
+    ] {
+        let (lab, _world, output) = run(level, ceiling).await;
+        assert_eq!(output.status.code(), Some(1), "{}", logs(&output));
+        assert!(logs(&output).contains(refusal), "{}", logs(&output));
+        assert_eq!(lab.writes(), Vec::<String>::new());
+    }
+
+    let (lab, world, output) = run(MAINTAINER, "private").await;
+    assert_success(&output);
+    let source = branches_and_tags(&world.source());
+    assert_eq!(branches_and_tags(&lab.repository("widgets")), source);
+    assert_eq!(lab.project("widgets")["visibility"], "private");
+    let (lab, _world, output) = run(OWNER, "public").await;
+    assert_success(&output);
+    assert!(lab.holds("widgets"));
 }
 
 /// `strait replica delete` names the page of a replica and deletes it, on Forgejo and on

@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use gitlab::api::Endpoint;
 
 use super::*;
+use crate::instance::GetMetadata;
 use crate::milestones::{DeleteMilestone, EditMilestone, GetMilestone, ListMilestones, StateEvent};
+use crate::probe::{FEATURES, access_level_of};
 use crate::projects::{CreateProject, Describe, TurnOff};
 use crate::releases::{DeleteRelease, EditRelease};
 use crate::uploads::{DeleteUpload, ListUploads};
@@ -93,6 +95,7 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
         features_off: true,
     };
     check(&extract, "POST /projects", &create);
+    check(&extract, "GET /metadata", &GetMetadata);
     let turn_off = TurnOff {
         project: 17,
         features: true,
@@ -196,7 +199,6 @@ fn the_structs_read_fields_gitlab_describes() {
         ("default_branch", "string"),
         ("description", "string"),
         ("repository_object_format", "string"),
-        ("issues_access_level", "string"),
         ("marked_for_deletion_on", "string"),
     ];
     for template in [
@@ -214,6 +216,18 @@ fn the_structs_read_fields_gitlab_describes() {
             "string"
         );
     }
+    let levels = FEATURES.map(access_level_of);
+    let levels = levels.each_ref().map(|level| (level.as_str(), "string"));
+    reads(&extract, "GET /projects/{id}", &levels);
+    let metadata = [
+        ("version", "string"),
+        ("enterprise", "boolean"),
+        ("plan", "string"),
+    ];
+    reads(&extract, "GET /metadata", &metadata);
+    let token = [("expires_at", "string")];
+    reads(&extract, "GET /personal_access_tokens/self", &token);
+    reads(&extract, "GET /namespaces/{id}", &[("plan", "string")]);
     let user = [("id", "integer"), ("username", "string")];
     reads(&extract, "GET /user", &user);
     let group = [

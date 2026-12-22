@@ -110,7 +110,15 @@ Whichever it is:
 
 Strait sends the token as GitLab's `PRIVATE-TOKEN` header, and as the password of Git over HTTPS, to the instance's own address only.
 
-**The role decides what Strait can do.** It reads it on every cycle. An Owner does everything. A Maintainer can create replicas and push to them, but GitLab lets only an Owner change a project's visibility, archive it or delete it: with one, replicas stay private whatever the [`ceiling`](configuration.md#destinations), don't follow their source's archiving, and `strait replica delete` is refused. Anything below Maintainer is refused.
+**The role decides what Strait can do.** It reads it on every cycle, inherited roles included.
+
+- **An Owner** does everything.
+- **A Maintainer** can create replicas and push to them, but GitLab lets only an Owner change a project's visibility, archive it or delete it. So Strait takes one only where every replica is private, under the default [`ceiling`](configuration.md#destinations): under `"internal"` or `"public"`, the destination is refused. The replicas don't follow their source's archiving, and `strait replica delete` is refused.
+- **Below Maintainer,** the destination is refused.
+
+A refused destination [gets nothing more](replicas.md#who-may-do-what), and Strait goes on with the sync's others. The log names the role the account has. A custom role counts as the one it is based on.
+
+**Don't take Owner back from the account while replicas are open.** Only an Owner can make one private again: when its source goes private, GitLab refuses the change and the repository is [halted](replicas.md#visibility), its replica still open.
 
 In the configuration, its kind is `token`, and the destination's `org` is the group's full path:
 
