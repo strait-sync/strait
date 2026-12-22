@@ -283,6 +283,9 @@ async fn replica_settings_turn_a_repositorys_lfs_off() {
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off: true,
             signpost: None,
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off,
         }),
         mask: Vec::new(),

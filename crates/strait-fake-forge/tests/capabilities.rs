@@ -144,6 +144,9 @@ async fn the_container_probe_reads_the_replicas_permissions_and_the_forge_enforc
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off: true,
             signpost: None,
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off: None,
         }),
         mask: Vec::new(),
@@ -217,6 +220,9 @@ async fn the_container_probe_reports_the_trackers_state() {
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off: true,
             signpost: None,
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off: None,
         }),
         mask: Vec::new(),
@@ -243,6 +249,7 @@ async fn an_organization_refuses_a_create_to_an_account_it_doesnt_let_create() {
             archived: None,
             object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }),

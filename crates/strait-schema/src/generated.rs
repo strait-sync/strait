@@ -1434,14 +1434,17 @@ pub mod types {
     }
     ///How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
-    #[serde(tag = "kind", content = "username")]
+    #[serde(tag = "kind", deny_unknown_fields)]
     pub enum Presentation {
         ///`Authorization: Bearer <token>`.
         #[serde(rename = "bearer")]
         Bearer,
         ///Basic auth with a fixed username and the token as the password.
         #[serde(rename = "basic")]
-        Basic(::std::string::String),
+        Basic { username: ::std::string::String },
+        ///The token alone in a header the forge names, such as GitLab's `PRIVATE-TOKEN`. For API requests only: a Git remote takes `Authorization`.
+        #[serde(rename = "header")]
+        Header { name: ::std::string::String },
     }
     ///What `probe` found for one credential and one namespace (GH-9, FJ-6). The connector reports; the engine refuses a namespace of another kind than the configured one, and a personal namespace the credential's account isn't.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1758,6 +1761,9 @@ pub mod types {
         ///The source's description. In a mask with no value, it clears the replica's (FJ-19).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub description: ::std::option::Option<::std::string::String>,
+        ///On a create, whether the replica is created with every feature `replica_settings` turns off already off, where the destination takes that in its create request (GL-14). The settings are written all the same. Absent, as false, features are left as the destination creates them; no update or read carries it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub features_off: ::std::option::Option<bool>,
         ///The replica's name in its namespace, its path. An update whose mask names it renames the replica, found by its key, never by its path, and answers the replica's key with its new path; a name another repository holds there is `path_taken` (FJ-17, ENG-62).
         pub name: ::std::string::String,
         ///The destination namespace, which a create needs.
@@ -1782,9 +1788,18 @@ pub mod types {
     pub struct ReplicaSettings {
         ///CI, Pages, packages, the container registry, the wiki and merge or pull requests turned off.
         pub features_off: bool,
+        ///Forking turned off, on a destination whose manifest declares `replica_settings.forking_off`, so that strangers can't open merge requests (GL-15). Absent, as false, forking is left as it is.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub forking_off: ::std::option::Option<bool>,
+        ///The page of the source's issues, each one's own page under it by its number, linked as an external issue tracker on a destination whose manifest declares `replica_settings.issue_tracker` (GL-15).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub issue_tracker: ::std::option::Option<::std::string::String>,
         ///LFS turned off, where the destination has a per-repository switch for it, so that the replica takes LFS pointers as plain files: its destination has `lfs = false` (GIT-24). A destination without such a switch leaves it as it is. Absent, as false, LFS is left as the destination creates it.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub lfs_off: ::std::option::Option<bool>,
+        ///The branch to keep protected, the source's default, with force pushes allowed for Strait's own, on a destination whose manifest declares `replica_settings.protected_branch` (GL-15). It is protected before it is pushed. Absent, no protection is touched.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub protected_branch: ::std::option::Option<::std::string::String>,
         ///The source's URL, written where the destination shows a link (the website field).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub signpost: ::std::option::Option<::std::string::String>,

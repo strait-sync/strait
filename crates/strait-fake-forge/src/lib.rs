@@ -508,7 +508,9 @@ impl Connector for FakeForge {
         let name = format!("{}.git", repository.name);
         Ok(GitRemote {
             url: url_with_segments(&self.url, ["git", &repository.owner, &name]).to_string(),
-            presentation: Presentation::Basic("strait".into()),
+            presentation: Presentation::Basic {
+                username: "strait".into(),
+            },
         })
     }
 

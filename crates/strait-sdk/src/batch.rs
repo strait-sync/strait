@@ -58,6 +58,9 @@ mod tests {
             object: ReplicaObject::ReplicaSettings(ReplicaSettings {
                 features_off: true,
                 signpost: None,
+                forking_off: None,
+                protected_branch: None,
+                issue_tracker: None,
                 lfs_off: None,
             }),
         }

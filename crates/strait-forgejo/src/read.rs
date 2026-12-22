@@ -178,6 +178,7 @@ pub(crate) fn stored_repository(stored: Repository) -> Result<ReplicaRepository,
             ObjectFormatName::Sha256 => ObjectFormat::Sha256,
         }),
         default_branch: stored.default_branch.filter(|branch| !branch.is_empty()),
+        features_off: None,
         description: stored
             .description
             .filter(|description| !description.is_empty()),

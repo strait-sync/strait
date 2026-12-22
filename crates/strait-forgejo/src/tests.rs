@@ -116,6 +116,7 @@ fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
             archived: None,
             object_format: Some(ObjectFormat::Sha1),
             default_branch: Some("main".into()),
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }),
@@ -138,6 +139,9 @@ fn settings(owner: &str, name: &str) -> WriteItem {
         object: ReplicaObject::ReplicaSettings(ReplicaSettings {
             features_off: true,
             signpost: Some("https://github.com/acme/widgets".to_string()),
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off: None,
         }),
         mask: Vec::new(),
@@ -377,7 +381,7 @@ async fn the_git_remote_takes_the_token_as_basic_auth() {
         remote.url.as_str(),
         "https://forgejo.example/replicas/wid%20gets.git"
     );
-    assert!(matches!(remote.presentation, Presentation::Basic(_)));
+    assert!(matches!(remote.presentation, Presentation::Basic { .. }));
     assert!(forgejo.git_remote(&path, Side::Source).is_err());
 }
 
@@ -447,6 +451,9 @@ fn with_features_left_on_only_the_website_is_written() {
         &ReplicaSettings {
             features_off: false,
             signpost: Some("https://github.com/acme/widgets".to_string()),
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
             lfs_off: Some(true),
         },
     );

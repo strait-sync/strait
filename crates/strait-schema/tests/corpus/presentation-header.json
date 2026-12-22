@@ -1,0 +1,10 @@
+{
+  "type": "Presentation",
+  "about": "a header the forge names, GitLab's",
+  "value": {
+    "kind": "header",
+    "name": "PRIVATE-TOKEN"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

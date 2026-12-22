@@ -124,6 +124,7 @@ fn fields(name: &str) -> ReplicaRepository {
         archived: None,
         object_format: None,
         default_branch: None,
+        features_off: None,
         description: None,
         topics: Vec::new(),
     }

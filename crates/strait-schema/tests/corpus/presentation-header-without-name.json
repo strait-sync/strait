@@ -1,0 +1,9 @@
+{
+  "type": "Presentation",
+  "about": "a named header with no name",
+  "value": {
+    "kind": "header"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

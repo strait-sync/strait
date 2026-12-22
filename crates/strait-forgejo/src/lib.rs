@@ -145,7 +145,9 @@ impl Connector for Forgejo {
         }
         Ok(GitRemote {
             url: self.endpoints.git_remote(repository).to_string(),
-            presentation: Presentation::Basic("strait".into()),
+            presentation: Presentation::Basic {
+                username: "strait".into(),
+            },
         })
     }
 

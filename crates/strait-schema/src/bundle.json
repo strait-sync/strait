@@ -1636,6 +1636,23 @@
             "username"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The token alone in a header the forge names, such as GitLab's `PRIVATE-TOKEN`. For API requests only: a Git remote takes `Authorization`.",
+          "properties": {
+            "kind": {
+              "const": "header"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2298,6 +2315,10 @@
           "description": "The source's description. In a mask with no value, it clears the replica's (FJ-19).",
           "type": "string"
         },
+        "features_off": {
+          "description": "On a create, whether the replica is created with every feature `replica_settings` turns off already off, where the destination takes that in its create request (GL-14). The settings are written all the same. Absent, as false, features are left as the destination creates them; no update or read carries it.",
+          "type": "boolean"
+        },
         "name": {
           "description": "The replica's name in its namespace, its path. An update whose mask names it renames the replica, found by its key, never by its path, and answers the replica's key with its new path; a name another repository holds there is `path_taken` (FJ-17, ENG-62).",
           "type": "string"
@@ -2343,9 +2364,22 @@
           "description": "CI, Pages, packages, the container registry, the wiki and merge or pull requests turned off.",
           "type": "boolean"
         },
+        "forking_off": {
+          "description": "Forking turned off, on a destination whose manifest declares `replica_settings.forking_off`, so that strangers can't open merge requests (GL-15). Absent, as false, forking is left as it is.",
+          "type": "boolean"
+        },
+        "issue_tracker": {
+          "description": "The page of the source's issues, each one's own page under it by its number, linked as an external issue tracker on a destination whose manifest declares `replica_settings.issue_tracker` (GL-15).",
+          "format": "uri",
+          "type": "string"
+        },
         "lfs_off": {
           "description": "LFS turned off, where the destination has a per-repository switch for it, so that the replica takes LFS pointers as plain files: its destination has `lfs = false` (GIT-24). A destination without such a switch leaves it as it is. Absent, as false, LFS is left as the destination creates it.",
           "type": "boolean"
+        },
+        "protected_branch": {
+          "description": "The branch to keep protected, the source's default, with force pushes allowed for Strait's own, on a destination whose manifest declares `replica_settings.protected_branch` (GL-15). It is protected before it is pushed. Absent, no protection is touched.",
+          "type": "string"
         },
         "signpost": {
           "description": "The source's URL, written where the destination shows a link (the website field).",

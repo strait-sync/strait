@@ -335,6 +335,7 @@ impl Run<'_> {
                 archived: None,
                 object_format: Some(repository.object_format),
                 default_branch: repository.default_branch.clone(),
+                features_off: None,
                 description: None,
                 topics: Vec::new(),
             }),
@@ -544,6 +545,9 @@ fn replica_settings(
         } else {
             None
         },
+        forking_off: None,
+        protected_branch: None,
+        issue_tracker: None,
         lfs_off: (!lfs).then_some(true),
     }))
 }
@@ -569,6 +573,9 @@ mod tests {
             Some(ReplicaSettings {
                 features_off: true,
                 signpost: Some(source().unwrap().to_string()),
+                forking_off: None,
+                protected_branch: None,
+                issue_tracker: None,
                 lfs_off: None,
             })
         );
@@ -581,6 +588,9 @@ mod tests {
             Some(ReplicaSettings {
                 features_off: true,
                 signpost: None,
+                forking_off: None,
+                protected_branch: None,
+                issue_tracker: None,
                 lfs_off: None,
             })
         );
@@ -595,6 +605,9 @@ mod tests {
             Some(ReplicaSettings {
                 features_off: false,
                 signpost: None,
+                forking_off: None,
+                protected_branch: None,
+                issue_tracker: None,
                 lfs_off: Some(true),
             }),
             "LFS off is written with every protection off"

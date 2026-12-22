@@ -6,8 +6,8 @@
 //!
 //! It refuses a request that names no bucket, waits for the origin's backoff and the
 //! bucket's budget and counts the request before sending it (ENG-4, ENG-13), sets the
-//! User-Agent (CLI-18), and presents the credential only to the instance's origins
-//! (PROTO-23). It never retries and keeps no cache, so a `429` or a `304` reaches the
+//! User-Agent (CLI-18), and presents the credential only to the instance's origins, never
+//! past a redirect to another one (PROTO-23). It never retries and keeps no cache, so a `429` or a `304` reaches the
 //! connector as sent: the engine waits instead, for the `Retry-After` of a `429` or of any
 //! other answer (ENG-5), and for the backoff of an origin that answered a `5xx`, a `429` or
 //! nothing. Every response carries a [`Meter`] for the connector's report of its cost.
@@ -20,7 +20,8 @@ use std::task::{Context, Poll};
 
 use base64::Engine as _;
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
+use http::header::{AUTHORIZATION, PROXY_AUTHORIZATION};
+use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::protocol::Presentation;
 use strait_sdk::transport::{Bucket, Held, HttpService, Meter, RefusedBody, TransportError};
@@ -41,27 +42,36 @@ pub(crate) struct Credential {
 }
 
 impl Credential {
-    /// The `Authorization` value for `url` under `presentation`, or `None` when `url` isn't
-    /// one of the credential's origins.
-    pub(crate) fn authorization(
+    /// The header that presents the credential to `url` under `presentation`, or `None` when
+    /// `url` isn't one of the credential's origins.
+    pub(crate) fn presented(
         &self,
         url: &Url,
         presentation: &Presentation,
-    ) -> Option<HeaderValue> {
+    ) -> Option<(HeaderName, HeaderValue)> {
         if !self.origins.contains(&url.origin()) {
             return None;
         }
         let text = match presentation {
             Presentation::Bearer => format!("Bearer {}", self.secret.expose()),
-            Presentation::Basic(username) => format!(
+            Presentation::Basic { username } => format!(
                 "Basic {}",
                 base64::engine::general_purpose::STANDARD
                     .encode(format!("{username}:{}", self.secret.expose()))
             ),
+            Presentation::Header { .. } => self.secret.expose().to_string(),
         };
         let mut value = HeaderValue::from_str(&text).ok()?;
         value.set_sensitive(true);
-        Some(value)
+        Some((header(presentation)?, value))
+    }
+}
+
+/// The header `presentation` puts the credential in; `None` for one with an invalid name.
+fn header(presentation: &Presentation) -> Option<HeaderName> {
+    match presentation {
+        Presentation::Bearer | Presentation::Basic { .. } => Some(AUTHORIZATION),
+        Presentation::Header { name } => HeaderName::from_bytes(name.as_bytes()).ok(),
     }
 }
 
@@ -98,13 +108,36 @@ impl Transport {
     }
 }
 
-/// The HTTP client every transport shares. It strips `Authorization` on a redirect to
-/// another host.
+/// How many redirects a request follows.
+const REDIRECTS: usize = 10;
+
+/// The HTTP client every transport shares. It follows a redirect inside an origin, and
+/// stops at one to another, which [`Transport::execute`] follows without the credential.
 pub(crate) fn client() -> reqwest::Client {
+    let inside = reqwest::redirect::Policy::custom(|attempt| {
+        let from = attempt.previous().last().map(Url::origin);
+        if attempt.previous().len() > REDIRECTS {
+            attempt.error("too many redirects")
+        } else if from == Some(attempt.url().origin()) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    });
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .redirect(inside)
         .build()
         .expect("the HTTP client builds")
+}
+
+/// Where a response redirects to, if it does.
+fn redirected(response: &reqwest::Response) -> Option<Url> {
+    if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let to = response.headers().get(http::header::LOCATION)?;
+    response.url().join(to.to_str().ok()?).ok()
 }
 
 impl Service<Request<Bytes>> for Transport {
@@ -123,6 +156,35 @@ impl Service<Request<Bytes>> for Transport {
 }
 
 impl Transport {
+    /// Sends the request. A read redirected to another origin is followed there without the
+    /// credential, whatever header carries it (PROTO-23), and never gets it back; a write is
+    /// not, since its body is the instance's: the redirect is its answer.
+    async fn execute(&self, request: reqwest::Request) -> reqwest::Result<reqwest::Response> {
+        let method = request.method().clone();
+        let mut headers = request.headers().clone();
+        for name in self.credential_headers() {
+            headers.remove(name);
+        }
+        let mut response = self.client.execute(request).await?;
+        for _ in 0..REDIRECTS {
+            let Some(to) = redirected(&response).filter(|_| method.is_safe()) else {
+                break;
+            };
+            let mut anonymous = reqwest::Request::new(method.clone(), to);
+            *anonymous.headers_mut() = headers.clone();
+            response = self.client.execute(anonymous).await?;
+        }
+        Ok(response)
+    }
+
+    /// The headers a credential goes in, which a connector never sets: `Authorization`, and
+    /// the one the presentation names.
+    fn credential_headers(&self) -> impl Iterator<Item = HeaderName> {
+        [AUTHORIZATION, PROXY_AUTHORIZATION]
+            .into_iter()
+            .chain(header(&self.presentation))
+    }
+
     async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
         let bucket = *request
             .extensions()
@@ -144,10 +206,11 @@ impl Transport {
             .map_err(|_| TransportError::Invalid("the request's URI isn't absolute".into()))?;
 
         // A connector never chooses where a token goes.
-        parts.headers.remove(http::header::AUTHORIZATION);
-        parts.headers.remove(http::header::PROXY_AUTHORIZATION);
-        if let Some(value) = self.credential.authorization(&url, &self.presentation) {
-            parts.headers.insert(http::header::AUTHORIZATION, value);
+        for name in self.credential_headers() {
+            parts.headers.remove(name);
+        }
+        if let Some((name, value)) = self.credential.presented(&url, &self.presentation) {
+            parts.headers.insert(name, value);
         }
         parts.headers.insert(
             http::header::USER_AGENT,
@@ -168,7 +231,7 @@ impl Transport {
             held.record(waiting.elapsed());
         }
         let charge = ticket.charge();
-        let response = match self.client.execute(request).await {
+        let response = match self.execute(request).await {
             Ok(response) => response,
             Err(_) => {
                 tracing::debug!(%method, %host, bucket = bucket.0, "no response");
@@ -285,6 +348,10 @@ mod tests {
                         .into_response(),
                     "/down" => StatusCode::BAD_GATEWAY.into_response(),
                     "/missing" => StatusCode::NOT_FOUND.into_response(),
+                    "/redirect" => {
+                        let to = request.uri().query().unwrap_or_default().to_string();
+                        (StatusCode::TEMPORARY_REDIRECT, [("location", to)]).into_response()
+                    }
                     _ => StatusCode::OK.into_response(),
                 }
             }
@@ -377,7 +444,9 @@ mod tests {
         let (url, seen) = server().await;
         let service = transport(
             &url,
-            Presentation::Basic("x-access-token".into()),
+            Presentation::Basic {
+                username: "x-access-token".into(),
+            },
             &pacing().0,
         );
         send(&service, request(&url, Some(Bucket("api"))))
@@ -402,6 +471,86 @@ mod tests {
         let (_, headers) = seen.lock().unwrap()[0].clone();
         assert!(!headers.contains_key("authorization"));
         assert_eq!(headers["user-agent"], USER_AGENT);
+    }
+
+    fn private_token() -> Presentation {
+        Presentation::Header {
+            name: "PRIVATE-TOKEN".into(),
+        }
+    }
+
+    /// PROTO-23, GL-4: the token alone in the header the forge names, one the connector set
+    /// itself dropped, and no `Authorization`.
+    #[tokio::test]
+    async fn a_named_header_carries_the_token_alone() {
+        let (url, seen) = server().await;
+        let service = transport(&url, private_token(), &pacing().0);
+        let mut request = request(&url, Some(Bucket("api")));
+        request.headers_mut().insert(
+            "private-token",
+            HeaderValue::from_static("chosen-by-the-connector"),
+        );
+        send(&service, request).await.unwrap();
+        let (_, headers) = seen.lock().unwrap()[0].clone();
+        let tokens: Vec<_> = headers.get_all("private-token").iter().collect();
+        assert_eq!(tokens, ["tok3n"]);
+        assert!(!headers.contains_key("authorization"));
+    }
+
+    /// PROTO-23: neither presentation reaches another origin, asked for or redirected to;
+    /// a redirect inside the instance keeps the credential.
+    #[tokio::test]
+    async fn a_redirect_to_another_origin_goes_without_the_credential() {
+        for presentation in [Presentation::Bearer, private_token()] {
+            let header = match &presentation {
+                Presentation::Header { name } => name.to_ascii_lowercase(),
+                _ => "authorization".to_string(),
+            };
+            let (url, seen) = server().await;
+            let (elsewhere, seen_elsewhere) = server().await;
+            let (pacing, _) = pacing();
+            let service = transport(&url, presentation, &pacing);
+
+            let inside = format!("redirect?{}", url.join("inside").unwrap());
+            let response = get(&service, &url, &inside, "api").await.unwrap();
+            assert_eq!(response.status(), 200);
+            let (path, headers) = seen.lock().unwrap().last().unwrap().clone();
+            assert_eq!(path, "/inside");
+            assert!(
+                headers.contains_key(&header),
+                "{header} inside the instance"
+            );
+
+            // Back to the instance from there, it still goes without.
+            let back = url.join("back").unwrap();
+            let away = elsewhere.join(&format!("redirect?{back}")).unwrap();
+            let response = get(&service, &url, &format!("redirect?{away}"), "api")
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let (_, headers) = seen_elsewhere.lock().unwrap()[0].clone();
+            assert!(!headers.contains_key(&header), "{header} elsewhere");
+            assert_eq!(headers["user-agent"], USER_AGENT);
+            let (path, headers) = seen.lock().unwrap().last().unwrap().clone();
+            assert_eq!(path, "/back");
+            assert!(!headers.contains_key(&header), "{header} on the way back");
+        }
+    }
+
+    /// A write is never sent on to another origin: its body is the instance's.
+    #[tokio::test]
+    async fn a_write_redirected_to_another_origin_stops_there() {
+        let (url, _) = server().await;
+        let (elsewhere, seen_elsewhere) = server().await;
+        let service = transport(&url, private_token(), &pacing().0);
+        let to = elsewhere.join("taken").unwrap();
+        let mut request = Request::post(url.join(&format!("redirect?{to}")).unwrap().as_str())
+            .body(Bytes::from_static(b"{}"))
+            .unwrap();
+        request.extensions_mut().insert(Bucket("api"));
+        let response = send(&service, request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert!(seen_elsewhere.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

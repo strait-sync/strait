@@ -75,8 +75,9 @@ impl Connected {
         })?;
         let auth = self
             .credential
-            .authorization(&url, &remote.presentation)
-            .and_then(|value| Some(GitAuth::new(&url, value.to_str().ok()?)));
+            .presented(&url, &remote.presentation)
+            .filter(|(name, _)| name == http::header::AUTHORIZATION)
+            .and_then(|(_, value)| Some(GitAuth::new(&url, value.to_str().ok()?)));
         let origin = url.origin().ascii_serialization();
         let ticket = if self.git_bucket {
             Some(self.paced.ticket(&origin, GIT_BUCKET).await)

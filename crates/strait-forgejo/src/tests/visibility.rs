@@ -30,6 +30,7 @@ fn update(visibility: Visibility, archived: Option<bool>, mask: &[&str]) -> Writ
             archived,
             object_format: None,
             default_branch: None,
+            features_off: None,
             description: None,
             topics: Vec::new(),
         }),
