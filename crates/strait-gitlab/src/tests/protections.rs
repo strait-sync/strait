@@ -222,14 +222,78 @@ async fn a_default_branch_unprotected_or_set_already_moves_nothing() {
     assert_eq!(replay.sent(), ["GET /projects/17"]);
 }
 
+/// GitLab's answer to a default branch it doesn't know.
+fn unknown_branch() -> Response<Bytes> {
+    respond(
+        400,
+        json!({ "message": { "base": ["Could not change HEAD: branch 'trunk' does not exist"] } }),
+    )
+}
+
+fn branch() -> Response<Bytes> {
+    respond(200, json!({ "name": "trunk" }))
+}
+
 #[tokio::test]
 async fn a_default_branch_the_replica_lacks_is_degraded() {
     let replay = Replay::new([
         project(json!({})),
         not_found(),
+        unknown_branch(),
+        not_found(),
+    ]);
+    let written = write_one(&replay, default_branch("trunk")).await.unwrap();
+    assert_eq!(written.degraded, ["default_branch"]);
+    assert_eq!(
+        replay.sent().last().unwrap(),
+        "GET /projects/17/repository/branches/trunk"
+    );
+}
+
+/// GitLab lists a branch just pushed only once a job of its own ran, and until then refuses
+/// it as the default: it is asked again, for as long as such a job takes.
+#[tokio::test(start_paused = true)]
+async fn a_default_branch_gitlab_hasnt_listed_yet_is_asked_for_again() {
+    let replay = Replay::new([
+        project(json!({})),
+        not_found(),
+        unknown_branch(),
+        branch(),
+        unknown_branch(),
+        branch(),
+        project(json!({ "default_branch": "trunk" })),
+    ]);
+    let written = write_one(&replay, default_branch("trunk")).await.unwrap();
+    assert!(written.degraded.is_empty());
+    assert_eq!(replay.sent().len(), 7, "{:?}", replay.sent());
+}
+
+/// One GitLab still doesn't list then isn't a value it can't hold: the write fails, and
+/// comes again next cycle.
+#[tokio::test(start_paused = true)]
+async fn a_default_branch_gitlab_never_lists_fails_the_write() {
+    let refusals = (0..4).flat_map(|_| [unknown_branch(), branch()]);
+    let replay = Replay::new(
+        [project(json!({})), not_found()]
+            .into_iter()
+            .chain(refusals),
+    );
+    let outcome = write_one(&replay, default_branch("trunk"))
+        .await
+        .unwrap_err();
+    assert_eq!(outcome, Outcome::from(Unreadable::Status { status: 400 }));
+    assert_eq!(replay.sent().len(), 10, "{:?}", replay.sent());
+}
+
+/// A refusal of anything else is the branch's own: it is degraded, and not asked again.
+#[tokio::test]
+async fn a_default_branch_refused_for_another_reason_is_degraded() {
+    let replay = Replay::new([
+        project(json!({})),
+        not_found(),
         respond(
             400,
-            json!({ "message": { "base": ["Could not change HEAD: branch 'trunk' does not exist"] } }),
+            json!({ "message": { "default_branch": ["is invalid"] } }),
         ),
     ]);
     let written = write_one(&replay, default_branch("trunk")).await.unwrap();

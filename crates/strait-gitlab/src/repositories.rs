@@ -5,14 +5,17 @@
 //! deleted, always by its id once it exists, so that a project that took its path is never
 //! touched (GL-14 to GL-20, ENG-32).
 
+use std::time::Duration;
+
 use gitlab::api::common::VisibilityLevel;
+use gitlab::api::projects::repository::branches::Branch;
 use gitlab::api::projects::{
     ArchiveProject, DeleteProject, EditProject, Project as GetProject, UnarchiveProject,
 };
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{
-    Namespace, NamespaceKind, Outcome, ReplicaKey, ReplicaRepository, Written,
+    Namespace, NamespaceKind, Outcome, ReplicaKey, ReplicaRepository, Unreadable, Written,
 };
 
 use crate::client::Client;
@@ -26,6 +29,14 @@ pub(crate) const DESCRIPTION_LIMIT: usize = 2000;
 
 /// The longest topic GitLab takes, in characters.
 const TOPIC_LIMIT: usize = 255;
+
+/// The pauses before a default branch GitLab doesn't list yet is asked for again: 7 seconds
+/// in all, where an idle instance takes under one.
+const CATCHING_UP: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
 
 /// Creates the replica in one request, private unless the item asks for another visibility,
 /// which the engine does only for a replica created at its final one (GIT-30), with every
@@ -246,6 +257,11 @@ async fn set_visibility(
 /// protected could never follow its source, and a write cut short anywhere ends the same
 /// once it is replayed. Only a protection open to force pushes moves, as Strait leaves one:
 /// GitLab's own stays where it is where Strait is told to leave it alone (ENG-67).
+///
+/// GitLab looks a new default up in a list of branches that it renews in a job of its own
+/// after a push, and refuses one it doesn't list yet: a branch the repository has is asked
+/// for again until [`CATCHING_UP`] ends, and then fails the write, which comes again next
+/// cycle.
 async fn set_default_branch(client: &Client, id: u64, branch: &str) -> Result<Project, Outcome> {
     let project = get(client, id).await?;
     if project.default_branch.as_deref() == Some(branch) {
@@ -261,10 +277,34 @@ async fn set_default_branch(client: &Client, id: u64, branch: &str) -> Result<Pr
         .project(id)
         .default_branch(branch)
         .build();
-    match client.get(&built(edit)?).await {
-        Ok(project) => Ok(project),
-        // A branch the replica lacks, refused with the source's other refs.
-        Err(refusal) if matches!(refusal.outcome, Outcome::Validation { .. }) => Ok(project),
+    let edit = built(edit)?;
+    let mut pauses = CATCHING_UP.into_iter();
+    loop {
+        let refusal = match client.get(&edit).await {
+            Ok(project) => return Ok(project),
+            Err(refusal) => refusal,
+        };
+        if !matches!(refusal.outcome, Outcome::Validation { .. }) {
+            return Err(refusal.into());
+        }
+        // A branch the replica lacks, refused with the source's other refs, or one GitLab
+        // doesn't take: the default stays.
+        if !refusal.names("base") || !holds(client, id, branch).await? {
+            return Ok(project);
+        }
+        let Some(pause) = pauses.next() else {
+            return Err(Outcome::from(Unreadable::Status { status: 400 }));
+        };
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// Whether the project's repository has `branch`, read from the repository itself.
+async fn holds(client: &Client, id: u64, branch: &str) -> Result<bool, Outcome> {
+    let read = Branch::builder().project(id).branch(branch).build();
+    match client.call(&built(read)?).await {
+        Ok(_) => Ok(true),
+        Err(refusal) if refusal.outcome == Outcome::NotFound => Ok(false),
         Err(refusal) => Err(refusal.into()),
     }
 }
