@@ -3,6 +3,7 @@
   "about": "a duplicate in a list whose items are unique",
   "value": {
     "id": "github",
+    "version": "0.1.0",
     "roles": [
       "source",
       "source"

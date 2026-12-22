@@ -88,7 +88,7 @@ A new authority state, per repository and destination: **the source repository i
 
 - **Force pushes and ref deletions at the source** propagate to replicas, with the lease (ADR 0002).
 - **Tags are pushed before releases are created** on destinations.
-- **Each ref succeeds or fails on its own,** with no `--atomic`. A ref a destination still rejects (a protection someone added, a push rule) is reported, and the rest of the sync goes on (research note, private).
+- **Each ref succeeds or fails on its own,** with no `--atomic`. A ref a destination still rejects (a protection someone added, a push rule) is reported, and the rest of the sync goes on (research note, private). _Amended by [ADR 0015](0015-rejected-objects.md#refused-refs-amends-adr-0009): the refusal is remembered, and the ref is pushed again, on its own, only when something changes or a day has passed._
 
 ### Kept tips
 

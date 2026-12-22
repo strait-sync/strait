@@ -3,6 +3,7 @@
   "about": "a manifest naming its forge for attribution lines",
   "value": {
     "id": "github",
+    "version": "0.1.0",
     "name": "GitHub",
     "roles": [
       "source"

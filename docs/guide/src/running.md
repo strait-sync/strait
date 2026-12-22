@@ -168,10 +168,10 @@ Strait logs to standard error: one line per event, a `cycle done` line at the en
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The run went through, or the daemon was stopped by a SIGINT or a SIGTERM. |
-| `1` | Something failed: the configuration, a credential, a forge, or some objects (`N failures during the run`). The log says what. The daemon goes on through a sync's failures, counting them in its `cycle done` line, and exits `1` only when it can't go on, such as when its data directory fails. |
+| `1` | Something failed: the configuration, a credential, a forge, or a write tried again on the next run (`N failures during the run`). The log says what. An object Forgejo [refuses](replicas.md#what-forgejo-refuses) isn't a failure: it is counted in `rejected`, and a branch or tag in `refs_refused`. The daemon goes on through a sync's failures, counting them in its `cycle done` line, and exits `1` only when it can't go on, such as when its data directory fails. |
 | `3` | A usage error: an unknown flag or command, a malformed argument, or a command on something it can't act on, such as a repository name two repositories share. |
 
-For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run. A repository that [halts](replicas.md#visibility) doesn't fail the run: alert on a `halted` count above zero in those lines too, and on an `orphaned` one, which waits for your [decision](#deciding-on-a-replica). The count covers only the repositories that halted in that cycle, so the next line says zero while the replica is still more open than its source: keep the alert until you have made the replica private. The sync log's `halted` entry says which replica it is.
+For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run. A repository that [halts](replicas.md#visibility) doesn't fail the run: alert on a `halted` count above zero in those lines too, and on an `orphaned` one, which waits for your [decision](#deciding-on-a-replica). The count covers only the repositories that halted in that cycle, so the next line says zero while the replica is still more open than its source: keep the alert until you have made the replica private. The sync log's `halted` entry says which replica it is. A count of `rejected` or `refs_refused` above zero is worth a look too: it covers what Forgejo refused in that cycle, so a later line can say zero while an object, a branch or a tag is still refused.
 
 ## Deciding on a replica
 
@@ -191,15 +191,21 @@ A command on a replica that waits for no decision is refused with what state the
 
 ## After fixing a refusal
 
-When Forgejo refuses a write for a reason no check of Strait's shows, above all a token lacking a scope ([Credentials](credentials.md#a-forgejo-organization)), Strait stops writing what was refused where it applies: a token's scope, for the whole organization. It doesn't try again by itself, since every cycle would be refused the same way. Once you have fixed the cause, tell it:
+Strait doesn't send again every cycle what Forgejo refused, since it would be refused the same way:
+
+- **A right its account lacks,** above all a token's scope ([Credentials](credentials.md#a-forgejo-organization)): Strait stops writing what was refused where it applies, such as the whole organization for a scope.
+- **An object or a branch** Forgejo refuses for itself: Strait [sets it aside](replicas.md#what-forgejo-refuses) until something changes.
+
+Once you have fixed the cause, such as a scope or a branch protection, tell it:
 
 ```sh
-strait retry                          # everything refused
-strait retry --destination forgejo    # what was refused on one destination
-strait retry acme/api                 # what was refused on that repository's replicas
+strait retry                               # everything refused
+strait retry --destination forgejo         # what was refused on one destination
+strait retry acme/api                      # what was refused on that repository's replicas
+strait retry --object github:issue:4242    # one rejected object
 ```
 
-It prints what it lifted, with why each was refused, and the next run or cycle writes what waited. It reads nothing on the forges by itself, and lifts only what lies wholly within what you name: a token's scope is refused for the organization, so `strait retry acme/api` doesn't lift it, and what holds for a whole Forgejo instance only a bare `strait retry` lifts. What Strait's own checks find, such as a replica it lacks Admin on, isn't lifted: [the next check](replicas.md#who-may-do-what) that finds it otherwise is.
+It prints what it found, with why each right or object was refused, and the next run or cycle tries it again. An object is named by its origin, as `strait retry` prints it: the GitHub instance's id in the configuration, the object's kind and its id on GitHub, which isn't its number. It reads nothing on the forges by itself, and lifts a right only when it lies wholly within what you name: a token's scope is refused for the organization, so `strait retry acme/api` doesn't lift it, and what holds for a whole Forgejo instance only a bare `strait retry` lifts. What Strait's own checks find, such as a replica it lacks Admin on, isn't lifted: [the next check](replicas.md#who-may-do-what) that finds it otherwise is.
 
 ## Removing a commit from the replicas
 

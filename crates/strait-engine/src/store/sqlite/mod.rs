@@ -13,6 +13,7 @@ mod objects;
 mod orphans;
 mod pacing;
 mod refs;
+mod rejections;
 mod repositories;
 mod schedule;
 mod selection;

@@ -108,7 +108,8 @@ impl Kind {
 pub struct CopyOf {
     pub sync: String,
     pub destination: String,
-    pub key: String,
+    /// None for a copy the destination refused to create.
+    pub key: Option<String>,
 }
 
 /// One entry (ST-24). What it names depends on its kind: a ref correction names the ref,
@@ -124,11 +125,11 @@ pub struct Entry {
     pub scope: Option<String>,
     /// The Git ref, for an entry about one.
     pub r#ref: Option<String>,
-    /// The field, for a `degraded` or a `rejected` entry.
+    /// The field, for a `degraded`, a `rejected` or a `cleared` entry.
     pub field: Option<String>,
-    /// The fingerprint, or the commit, before.
+    /// The fingerprint or the commit before, or the outcome a `cleared` rejection had.
     pub before: Option<String>,
-    /// The fingerprint, or the commit, after.
+    /// The fingerprint or the commit after, or the outcome of a `rejected` entry.
     pub after: Option<String>,
     /// The overwritten content, if any.
     pub content: Option<String>,
@@ -197,7 +198,7 @@ impl SyncLog {
                 origin.map(|origin| &origin.key),
                 copy.map(|copy| &copy.sync),
                 copy.map(|copy| &copy.destination),
-                copy.map(|copy| &copy.key),
+                copy.and_then(|copy| copy.key.as_ref()),
                 entry.scope,
                 entry.r#ref,
                 entry.field,
@@ -255,12 +256,11 @@ impl SyncLog {
                 let copy = match (
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
                 ) {
-                    (Some(sync), Some(destination), Some(key)) => Some(CopyOf {
+                    (Some(sync), Some(destination)) => Some(CopyOf {
                         sync,
                         destination,
-                        key,
+                        key: row.get(8)?,
                     }),
                     _ => None,
                 };
@@ -314,7 +314,7 @@ mod tests {
             copy: Some(CopyOf {
                 sync: "main".into(),
                 destination: "home".into(),
-                key: "12".into(),
+                key: Some("12".into()),
             }),
             r#ref: Some("refs/heads/main".into()),
             before: Some("a".repeat(40)),

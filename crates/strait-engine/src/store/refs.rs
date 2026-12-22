@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Branches and tags: a repository's source refs as Strait last fetched them, the refs it
-//! pushed to each replica with the pushes it intended, and when each replica's kept tips
-//! were last listed (ST-15, GIT-12, GIT-18).
+//! pushed to each replica with the pushes it intended, those a destination's hook refused,
+//! and when each replica's kept tips were last listed (ST-15, GIT-12, GIT-18, GIT-33).
 
 use std::collections::BTreeMap;
 
@@ -27,6 +27,20 @@ pub(crate) struct SourceRefs {
 pub(crate) struct Intent {
     pub(crate) pushed: Option<String>,
     pub(crate) intended: Option<String>,
+}
+
+/// A ref a destination's hook refused, and what it was refused at (GIT-33). Never the hook's
+/// message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RefusedRef {
+    /// The source's value, `None` for a deletion.
+    pub(crate) source: Option<String>,
+    /// The hash of the destination's section of the configuration; `None` once a person
+    /// asked to try the ref again.
+    pub(crate) config: Option<String>,
+    /// When it was first refused, and last.
+    pub(crate) first: Timestamp,
+    pub(crate) last: Timestamp,
 }
 
 pub(crate) trait RefStore {
@@ -69,6 +83,38 @@ pub(crate) trait RefStore {
     ) -> Result<()>;
     /// Settles an intent whose push didn't land: the ref keeps the value last pushed.
     fn clear_intent(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<()>;
+
+    /// The refs of a replica a hook refused, by name (GIT-33).
+    fn refused_refs(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<BTreeMap<String, RefusedRef>>;
+    /// Every ref a hook of a destination refused, with its repository.
+    fn refused_on(&self, destination: &DestinationId) -> Result<Vec<(Origin, String)>>;
+    /// Has a refused ref tried again whatever it was refused at, its record kept so that it
+    /// goes in a push of its own.
+    fn free_refused_ref(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<()>;
+    /// Records a ref a hook refused, in place of its earlier record if there is one.
+    fn record_refused_ref(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+        refused: &RefusedRef,
+    ) -> Result<()>;
+    /// Deletes the record of a ref a hook refused.
+    fn forget_refused_ref(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,

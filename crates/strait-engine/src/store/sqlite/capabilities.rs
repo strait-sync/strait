@@ -200,6 +200,17 @@ impl CapabilityStore for Sqlite {
             .map(Option::flatten)
     }
 
+    fn probe_hash(&self, scope: &str) -> Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT hash FROM probes WHERE scope = ?1",
+                params![scope],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+    }
+
     fn known(&mut self, scope: &str, at: Timestamp) -> Result<()> {
         self.connection.execute(
             "INSERT INTO probes (scope, hash, at) VALUES (?1, NULL, ?2)

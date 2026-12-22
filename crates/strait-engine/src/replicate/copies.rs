@@ -3,7 +3,8 @@
 
 //! Writing one object's copy inside a replica, whatever its kind: read before an update and
 //! compared with what Strait last wrote (ENG-29 to ENG-32), then recorded from the write's
-//! re-read (ST-7, FJ-35, ENG-83).
+//! re-read (ST-7, FJ-35, ENG-83). What the destination answers instead of a result is sorted
+//! in `rejections` (ENG-77).
 
 use serde::Serialize;
 use strait_sdk::field_mask::FieldMask;
@@ -12,10 +13,11 @@ use strait_sdk::protocol::{Action, CopyKey, Outcome, ReplicaObject, WriteItem};
 
 use super::capabilities::Why;
 use super::drift::Found;
-use super::{Destination, Run, outcome_error, write_one};
+use super::rejections::{Sorted, Subject};
+use super::{Destination, Run, write_one};
+use crate::Error;
 use crate::render::RENDERING_VERSION;
 use crate::store::{CopyRecord, ObjectStore, RecordedCopy, Replica};
-use crate::{ConnectorOperation, Error};
 
 /// One copy to bring up to date.
 pub(super) struct CopyWrite<'a, T> {
@@ -38,6 +40,9 @@ pub(super) struct CopyWrite<'a, T> {
     pub(super) source_fingerprint: &'a str,
     /// The fields the rendering itself degraded, such as a `compose` fallback (ENG-39).
     pub(super) degraded: Vec<String>,
+    /// Whether it is the stub standing in for an issue the destination refused: the issue
+    /// stays rejected, and queued, until it is written itself (ENG-81).
+    pub(super) stands_in: bool,
 }
 
 /// What a source `read` of one queued object answered.
@@ -58,21 +63,42 @@ pub(super) enum Wrote {
     /// Created or updated, and recorded.
     Written { created: bool },
     /// Created, then a later call of the item failed: recorded with no written fingerprint,
-    /// it is written again next pass as an update, never created again (ENG-83).
-    Unfinished { created: bool },
-    /// The destination refused it or couldn't be reached: nothing recorded.
+    /// it is written again as an update, never created again (ENG-83): next pass, or, when
+    /// the destination `rejected` that call, once something changes (ENG-78).
+    Unfinished { created: bool, rejected: bool },
+    /// The destination refused it, and it is set aside until something changes (ENG-78):
+    /// `missing` when there is no copy of it there, its create refused.
+    Rejected { missing: bool },
+    /// The destination couldn't be reached, or can't take it yet: nothing recorded, and it
+    /// is tried again next pass.
     Failed,
     /// Its replica can't be read or is gone, and is `disconnected` or `missing` now: nothing
     /// more is written to it (ENG-32).
     ReplicaLost,
 }
 
+impl<T> CopyWrite<'_, T> {
+    /// What its outcomes are sorted for.
+    pub(super) fn subject(&self) -> Subject<'_> {
+        Subject {
+            origin: self.origin,
+            repository: self.repository,
+            replica: self.replica,
+            copy: self.copy.map(|copy| copy.key.key.as_str()),
+            mask: self.mask,
+            source_fingerprint: self.source_fingerprint,
+            capability: self.origin.kind.as_str(),
+            stands_in: self.stands_in,
+        }
+    }
+}
+
 impl Run<'_> {
     /// Writes one copy if its rendering isn't what Strait last wrote, and records it. An
     /// update is read first: a copy found as rendered is only recorded, drift is logged
     /// before it is overwritten, and a copy deleted on the destination is created again
-    /// (ENG-29 to ENG-32). A failure is logged and counted, and the caller decides what
-    /// waits behind it.
+    /// (ENG-29 to ENG-32). What the destination refuses is set aside, and a failure is logged
+    /// and counted (ENG-77); the caller decides what waits behind it.
     pub(super) async fn write_copy<T: Serialize + Clone>(
         &mut self,
         destination: &Destination,
@@ -109,6 +135,7 @@ impl Run<'_> {
                 &destination.id,
                 &record(destination, &write, &copy.key, Some(&expected)),
             )?;
+            self.accepted(destination, &write.subject(), &copy.key.key)?;
             return Ok(Wrote::Unchanged);
         }
         let mut copy = write.copy;
@@ -133,6 +160,7 @@ impl Run<'_> {
                         &destination.id,
                         &record(destination, &write, &recorded.key, Some(&fingerprint)),
                     )?;
+                    self.accepted(destination, &write.subject(), &recorded.key.key)?;
                     return Ok(Wrote::Unchanged);
                 }
                 Found::AsWritten => {}
@@ -148,8 +176,7 @@ impl Run<'_> {
                     copy = None;
                     recreated = true;
                 }
-                Found::ReplicaLost => return Ok(Wrote::ReplicaLost),
-                Found::Unread => return Ok(Wrote::Failed),
+                Found::Failed(sorted) => return Ok(wrote(sorted, false)),
             }
         }
         let created = copy.is_none();
@@ -169,75 +196,51 @@ impl Run<'_> {
         if !self.ready(destination).await? {
             return Ok(Wrote::Failed);
         }
+        // One deleted there has no copy left to name.
+        let subject = Subject {
+            copy: copy.map(|copy| copy.key.key.as_str()),
+            ..write.subject()
+        };
+        let answered = self.answers(destination);
         let written = write_one(&destination.connected, item).await;
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
-            // A refusal naming the token scopes it lacks: the account can't write the kind
-            // there, and the capability waits, not the copy (ENG-77, FJ-6).
-            Err(Outcome::Refused { token_scopes, .. }) if !token_scopes.is_empty() => {
-                let why = Why::Refused {
-                    token_scopes: &token_scopes,
-                };
-                if self.downgrade(destination, Some(&replica_key), kind.as_str(), why)? {
-                    self.report.failures += 1;
-                }
-                return Ok(Wrote::Failed);
-            }
             Err(outcome) => {
-                tracing::warn!(
-                    object = %write.origin.key,
-                    %kind,
-                    destination = %destination.id.destination,
-                    "the copy wasn't written: {outcome}"
-                );
-                self.report.failures += 1;
-                return Ok(Wrote::Failed);
+                let sorted = self.sort(destination, &subject, &outcome, answered).await?;
+                if sorted == Sorted::Rejected && recreated {
+                    // Deleted there and refused again: no copy of it is left.
+                    self.forget_deleted(destination, write.origin)?;
+                }
+                return Ok(wrote(sorted, created));
             }
         };
-        let unfinished = match written.unfinished.clone() {
-            Some(outcome) => {
-                let outcome = self
-                    .settle(&destination.connected, Err::<(), _>(outcome))?
-                    .unwrap_err();
-                tracing::warn!(
-                    object = %write.origin.key,
-                    %kind,
-                    destination = %destination.id.destination,
-                    "the copy was written, not finished: {outcome}"
-                );
-                self.report.failures += 1;
-                true
+        let Some(written_copy) = &written.copy else {
+            let outcome = Outcome::ProtocolError {
+                detail: format!("a {kind}'s write answered no copy"),
+            };
+            let sorted = self.sort(destination, &subject, &outcome, answered).await?;
+            return Ok(wrote(sorted, created));
+        };
+        let unfinished = match (&written.unfinished, &written.fingerprint) {
+            (Some(outcome), None) => {
+                let settled = self.settle(&destination.connected, Err::<(), _>(outcome.clone()))?;
+                Some(settled.unwrap_err())
             }
-            None => false,
+            (None, Some(_)) => None,
+            _ => Some(Outcome::ProtocolError {
+                detail: format!(
+                    "a {kind}'s write answered a fingerprint and unfinished, or neither"
+                ),
+            }),
         };
-        let (Some(written_copy), written_fingerprint) = (&written.copy, &written.fingerprint)
-        else {
-            return Err(outcome_error(
-                ConnectorOperation::Write,
-                Outcome::ProtocolError {
-                    detail: format!("a {kind}'s write answered no copy"),
-                },
-            ));
+        let fingerprint = match unfinished {
+            Some(_) => None,
+            None => written.fingerprint.as_deref(),
         };
-        if written_fingerprint.is_none() != unfinished {
-            return Err(outcome_error(
-                ConnectorOperation::Write,
-                Outcome::ProtocolError {
-                    detail: format!(
-                        "a {kind}'s write answered a fingerprint and unfinished, or neither"
-                    ),
-                },
-            ));
-        }
         self.store.record_copy(
             write.origin,
             &destination.id,
-            &record(
-                destination,
-                &write,
-                written_copy,
-                written_fingerprint.as_deref(),
-            ),
+            &record(destination, &write, written_copy, fingerprint),
         )?;
         if recreated && kind == ObjectKind::Issue {
             // Its comments went with it: they are created again under the new copy.
@@ -247,6 +250,24 @@ impl Run<'_> {
         if let Some(highest) = highest {
             self.report_native_numbers(destination, write.origin, highest, written_copy)?;
         }
+        // Its later call failed: the copy is there, and waits as any other (ENG-83).
+        let rejected = match &unfinished {
+            Some(outcome) => {
+                let subject = Subject {
+                    copy: Some(&written_copy.key),
+                    ..write.subject()
+                };
+                match self.sort(destination, &subject, outcome, answered).await? {
+                    Sorted::Waits => false,
+                    Sorted::Rejected => true,
+                    Sorted::ReplicaLost => return Ok(Wrote::ReplicaLost),
+                }
+            }
+            None => {
+                self.accepted(destination, &write.subject(), &written_copy.key)?;
+                false
+            }
+        };
         let mut degraded = written.degraded.clone();
         degraded.extend(write.degraded);
         let copy = destination.copy_of(&written_copy.key);
@@ -258,11 +279,30 @@ impl Run<'_> {
             let capability = format!("{kind}.{field}");
             self.downgrade(destination, Some(&replica_key), &capability, Why::Dropped)?;
         }
-        Ok(if unfinished {
-            Wrote::Unfinished { created }
+        Ok(if unfinished.is_some() {
+            Wrote::Unfinished { created, rejected }
         } else {
             Wrote::Written { created }
         })
+    }
+
+    /// Forgets a copy deleted on the destination that it refused to take again, and an
+    /// issue's comments with it, which went with it.
+    fn forget_deleted(&mut self, destination: &Destination, origin: &Origin) -> Result<(), Error> {
+        if origin.kind == ObjectKind::Issue {
+            self.store.forget_comment_copies(origin, &destination.id)?;
+        }
+        Ok(self.store.forget_copy(origin, &destination.id)?)
+    }
+}
+
+/// What a write came to, once what the destination answered is sorted; `missing` when no
+/// copy of the object is there.
+fn wrote(sorted: Sorted, missing: bool) -> Wrote {
+    match sorted {
+        Sorted::Waits => Wrote::Failed,
+        Sorted::Rejected => Wrote::Rejected { missing },
+        Sorted::ReplicaLost => Wrote::ReplicaLost,
     }
 }
 
@@ -282,5 +322,6 @@ fn record<'a, T>(
         field_mask: write.mask.join(","),
         source_fingerprint: write.source_fingerprint,
         rendering_version: RENDERING_VERSION,
+        rejection_stub: write.stands_in,
     }
 }

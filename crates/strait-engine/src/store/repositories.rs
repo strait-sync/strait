@@ -130,6 +130,9 @@ pub(crate) struct Replica {
     /// The source name the replica's signposting names, once written: a source rename
     /// moves away from it, and the settings are written again (ENG-62).
     pub(crate) signposted_for: Option<String>,
+    /// The fingerprint of the replica settings last written for that name: none where they
+    /// aren't known to hold.
+    pub(crate) settings: Option<String>,
     /// The fingerprint of the repository fields last written to the replica (FJ-19).
     pub(crate) fields: Option<String>,
     /// Whether it takes LFS objects, as its destination's `lfs` was when it was created;
@@ -203,12 +206,14 @@ pub(crate) trait RepositoryStore {
         destination: &DestinationId,
         archived: bool,
     ) -> Result<()>;
-    /// Records that a replica's signposting names the source name `name`.
+    /// Records that a replica's signposting names the source name `name`, and the fingerprint
+    /// of the `settings` written with it, none where only its link was.
     fn set_signposted(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         name: &str,
+        settings: Option<&str>,
     ) -> Result<()>;
     /// Records the fingerprint of the repository fields written to a replica.
     fn set_fields(

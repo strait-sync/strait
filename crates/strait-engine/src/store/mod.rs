@@ -13,6 +13,7 @@ mod objects;
 mod orphans;
 mod pacing;
 mod refs;
+mod rejections;
 mod repositories;
 mod schedule;
 mod selection;
@@ -27,7 +28,8 @@ pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvis
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
 pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
 pub(crate) use pacing::PacingStore;
-pub(crate) use refs::{Intent, RefStore, SourceRefs};
+pub(crate) use refs::{Intent, RefStore, RefusedRef, SourceRefs};
+pub(crate) use rejections::{Keys, Rejection, RejectionStore};
 pub(crate) use repositories::{Authority, Lookup, Replica, RepositoryStore, StopReason};
 pub(crate) use schedule::ScheduleStore;
 pub(crate) use selection::SelectionStore;
@@ -56,6 +58,7 @@ pub(crate) trait Store:
     + ScheduleStore
     + SelectionStore
     + CapabilityStore
+    + RejectionStore
     + NotProvisionedStore
     + LfsStore
 {
@@ -71,6 +74,7 @@ impl<T> Store for T where
         + ScheduleStore
         + SelectionStore
         + CapabilityStore
+        + RejectionStore
         + NotProvisionedStore
         + LfsStore
 {

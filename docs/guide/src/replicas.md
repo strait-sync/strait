@@ -44,7 +44,7 @@ A key names the repository on GitHub by its full name, case ignored, or by `id:`
 
 Strait chooses a path once, when it provisions the replica, and again only when the source is renamed. A later release of Strait that derives paths differently doesn't move your replicas.
 
-**A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working until another repository is created at the old path or renamed to it, which ends the redirect. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
+**A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working until another repository is created at the old path or renamed to it, which ends the redirect. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, or Forgejo refuses it, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
 
 Issues and comments copied before a rename still link to the old GitHub URL in their header, until they next change. GitHub redirects it meanwhile ([the limits](limits.md#what-isnt-copied-yet)).
 
@@ -57,6 +57,32 @@ A repository Forgejo can't host isn't provisioned there, and the end of a run co
 - **A full namespace.** A Forgejo instance can cap how many repositories a user or an organization holds, and Codeberg caps each at 100. A new repository Forgejo refuses for that isn't provisioned, and Strait tries no other create there until the next cycle. Free a slot or have the cap raised, and the next cycle provisions what waited.
 - **No LFS server.** A Forgejo whose administrator turned its LFS server off, `LFS_START_SERVER = false`, can't hold LFS objects. A repository whose branches and tags reach some isn't provisioned there, `no_lfs_server`, unless the destination has [`lfs = false`](#git-lfs). Strait reads it from Forgejo's settings every cycle: once the server runs, the repository is provisioned.
 - **A push too big for one go.** A push Forgejo refuses with Git's `pack exceeds maximum allowed size`, as one whose administrator set Git's `receive.maxInputSize` does, goes again in chunks: each branch's commits in turn, in a smaller step after each refusal. A single commit too big for it can't be cut: its branch stays at the commit before, counted in `refs_refused`, and is tried again next cycle. A chunk never takes a branch back from the commit the replica held, and a branch isn't cut while Forgejo refuses to keep the commit a source force push replaced on it ([`keep_rewritten_tips`](configuration.md)): either way the branch stays, refused, until the next cycle.
+
+## What Forgejo refuses
+
+**An issue, comment, label or milestone Forgejo refuses** is set aside, and Strait goes on with the others. It is *rejected*: Strait doesn't send it again every cycle, since it would be refused the same way. It tries again when something the refusal depended on changes:
+
+- the object itself, on GitHub;
+- Strait's version;
+- Forgejo's version, or what Strait's account may do there;
+- the destination's section of the configuration;
+- or when you ask, with [`strait retry`](running.md#after-fixing-a-refusal).
+
+An object that makes Forgejo fail three times in a row, while it answers everything else, is rejected too, and tried again every [`rejected_retry_interval`](configuration.md), a day by default.
+
+Meanwhile:
+
+- **A rejected change** leaves the copy as it was before it.
+- **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift.
+- **A rejected label or milestone** is left off the issues that use it.
+- **Rejected settings** of a new replica, such as its website field, keep the replica empty: [its protections](#the-settings-strait-sets) come before anything of its source.
+- **A rejected description, topics or default branch** stays as it was on the replica, and everything else is copied.
+
+**When the replica itself takes no writes,** none of its objects is rejected: someone archived it on Forgejo, or Strait's account lost its rights there. The run counts one failure and the writes wait. On the next cycle Strait unarchives a replica whose source isn't archived; lost rights are yours to give back.
+
+Each rejection is one warning in the log, one more in the `rejected` count, and a `rejected` entry in the sync log with what kind of refusal it was, never Forgejo's words nor the object's text. A `cleared` entry follows once the object is written or you ask for a retry.
+
+**A branch or tag a protection refuses,** or any other hook of the Forgejo repository, is counted in `refs_refused` and named in the log. Strait pushes it again when it changes on GitHub, when the destination's section of the configuration changes, on `strait retry`, and every `rejected_retry_interval`, each time in a push of its own, so that the other branches and tags land. A refusal of any other kind is tried again next cycle.
 
 ## Git LFS
 
@@ -75,7 +101,7 @@ With **`lfs = false`** on a destination, Strait copies no LFS object: the replic
 
 ## Following the source repository
 
-- **Archiving.** A repository archived on GitHub is archived on its replica, once Strait has written what it still owed it. One unarchived on GitHub is unarchived first, then copied as before. Forgejo refuses pushes and issue writes on an archived repository, so a write Strait still owes an archived replica unarchives it, writes, and archives it again, once for the whole batch of that repository's writes. If Strait stops in between, the next cycle archives it again first. The end of a run counts these as `archived` and `unarchived`.
+- **Archiving.** A repository archived on GitHub is archived on its replica, once Strait has written what it still owed it. One unarchived on GitHub is unarchived first, then copied as before. Forgejo refuses pushes and issue writes on an archived repository, so a write Strait still owes an archived replica unarchives it, writes, and archives it again, once for the whole batch of that repository's writes. If Strait stops in between, the next cycle archives it again first. When Forgejo refuses to archive the replica, the run counts one failure and Strait goes on copying to it, unarchived: it archives it once its daily check finds its rights there changed, or after [`strait retry`](running.md#after-fixing-a-refusal). The end of a run counts these as `archived` and `unarchived`.
 - **Default branch.** A new default branch on GitHub is pushed first, then made the replica's default.
 - **Description and topics** are copied when they change. Forgejo takes a topic of at most 35 characters, starting with a letter or a digit, then letters, digits, `-` and `.`, and at most 25 of them. Strait writes the topics Forgejo takes, and reports `topics` as `degraded`, once per change, when it had to leave one out. A description over 2,048 characters is cut, and reported the same way. GitHub's homepage field isn't copied: the website field holds signposting.
 

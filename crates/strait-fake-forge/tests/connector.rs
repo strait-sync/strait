@@ -1157,7 +1157,9 @@ async fn an_unreadable_issue_is_incomplete_never_an_issue_with_no_author() {
 async fn a_refused_create_is_a_validation_outcome() {
     let world = World::new();
     let connector = world.connector(BOT_TOKEN);
-    world.forge.refuse_issue_creates("acme", "widgets", 1);
+    world
+        .forge
+        .refuse_writes(422, |_, path, _| path.ends_with("/issues"));
     let item = || WriteItem {
         action: Action::Create,
         replica: Some(ReplicaKey {
@@ -1180,6 +1182,7 @@ async fn a_refused_create_is_a_validation_outcome() {
     let refused = connector.write(vec![item()]).await.remove(0).unwrap_err();
     assert_eq!(refused, Outcome::Validation { field: None });
     assert!(world.forge.issues("acme", "widgets").is_empty());
+    world.forge.accept_writes();
     assert!(connector.write(vec![item()]).await.remove(0).is_ok());
 }
 

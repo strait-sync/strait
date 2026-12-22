@@ -406,6 +406,47 @@ async fn strait_retry_lifts_what_a_token_lacking_a_scope_downgraded() {
     );
 }
 
+/// A rejected object is named by its origin as `strait retry` prints it, and `--object`
+/// clears its rejection alone; an address of another form is a usage error (CLI-23, CLI-24).
+#[tokio::test(flavor = "multi_thread")]
+async fn strait_retry_clears_one_rejected_object() {
+    let deployment = Deployment::new().await;
+    for name in ["area/one", "area/two"] {
+        deployment
+            .source
+            .create_label("acme", "widgets", name, "#c5def5");
+    }
+    deployment
+        .destination
+        .refuse_writes(422, |_, path, _| path.ends_with("/labels"));
+    let output = deployment.strait(&["run", "--once"]).await;
+    assert!(output.status.success(), "{}", logs(&output));
+    assert!(logs(&output).contains("rejected=2"), "{}", logs(&output));
+
+    let output = deployment.strait(&["retry", "--object", "area/one"]).await;
+    assert_eq!(output.status.code(), Some(3), "{}", logs(&output));
+
+    let output = deployment.strait(&["retry"]).await;
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(said.contains("Cleared 2 rejection(s)"), "{said}");
+    let named = said
+        .lines()
+        .find_map(|line| line.trim().split_once(" on main.home: validation"))
+        .unwrap_or_else(|| panic!("{said}"))
+        .0
+        .to_string();
+    assert!(named.starts_with("alpha:label:"), "{said}");
+
+    let output = deployment.strait(&["run", "--once"]).await;
+    assert!(logs(&output).contains("rejected=2"), "{}", logs(&output));
+    let output = deployment.strait(&["retry", "--object", &named]).await;
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("Cleared 1 rejection(s)"), "{said}");
+    let output = deployment.strait(&["retry", "--object", &named]).await;
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("Nothing to retry"), "{said}");
+}
+
 /// A name two repositories share is refused with both listed, `id:<n>` reaches each, and a
 /// renamed repository answers to its new name only (CLI-23, CLI-A6).
 #[tokio::test(flavor = "multi_thread")]

@@ -12,6 +12,7 @@ mod lfs;
 mod orphans;
 mod paths;
 mod refs;
+mod refused;
 mod selection;
 mod visibility;
 
@@ -24,10 +25,13 @@ use strait_sdk::protocol::{
     WriteItem, Written,
 };
 
-use super::capabilities::{SETTINGS, Why};
+use super::capabilities::SETTINGS;
+use super::rejections::{Sorted, Subject};
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::config::Protections;
-use crate::store::{Authority, NotProvisionedReason, RefStore, Replica, RepositoryStore};
+use crate::store::{
+    Authority, NotProvisionedReason, RefStore, RejectionStore, Replica, RepositoryStore,
+};
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
@@ -168,18 +172,47 @@ impl Run<'_> {
         }
         // Signposting names the source's path, which a rename moved.
         let signposted = replica.signposted_for.as_deref() == Some(&swept.repository.name);
-        if replica.authority == Authority::Provisioning || !signposted {
-            let written = self
-                .write_settings(source, destination, swept, &replica)
-                .await?;
-            if written && !signposted {
-                self.store
-                    .set_signposted(origin, &destination.id, &swept.repository.name)?;
+        let rejection = self.store.rejection(origin, &destination.id)?;
+        let set_aside = match &rejection {
+            Some(rejection) => {
+                let now = self.own_fingerprint(source, destination, swept, &replica)?;
+                !self.retried(destination, origin, &replica, rejection, &now)?
             }
-            // A replica's protections come before any of its source's content: one still
-            // provisioning whose settings didn't land gets nothing more (GIT-28, FJ-15).
-            if !written && replica.authority == Authority::Provisioning {
-                return Ok(Drained::default());
+            None => false,
+        };
+        let mut own = if set_aside {
+            Err(Sorted::Rejected)
+        } else {
+            Ok(())
+        };
+        // Whether the settings it is to have now are those it last took.
+        let settings =
+            strait_sdk::fingerprint::of(&settings_of(source, destination, swept, &replica)?);
+        let protected = signposted && replica.settings.as_deref() == Some(settings.as_str());
+        // A rejection may be theirs: retried, they go again before it is cleared.
+        let unsettled = rejection.is_some() && !protected;
+        if replica.authority == Authority::Provisioning || !signposted || unsettled {
+            if !set_aside {
+                own = self
+                    .write_settings(source, destination, swept, &replica)
+                    .await?;
+            }
+            match own {
+                Ok(()) if !protected => {
+                    let name = &swept.repository.name;
+                    self.store
+                        .set_signposted(origin, &destination.id, name, Some(&settings))?;
+                }
+                Ok(()) => {}
+                Err(Sorted::ReplicaLost) => return Ok(Drained::default()),
+                // A replica's protections come before any of its source's content: one still
+                // provisioning whose settings didn't land gets nothing more (GIT-28, FJ-15).
+                // Its own copy may be set aside for its fields, these settings having landed.
+                Err(Sorted::Rejected) if protected => {}
+                Err(_) if replica.authority == Authority::Provisioning => {
+                    return Ok(Drained::default());
+                }
+                Err(_) => {}
             }
         }
         let mut lfs = LfsWait::default();
@@ -191,9 +224,26 @@ impl Run<'_> {
         }
         // Within the cycle whether or not the refs were: a default branch is set only once
         // the replica holds it.
-        let fields = self.write_fields(destination, swept, &replica).await?;
+        if own != Err(Sorted::Rejected) {
+            let settled = own.is_ok();
+            let now = self.own_fingerprint(source, destination, swept, &replica)?;
+            own = self
+                .write_fields(destination, swept, &replica, &now)
+                .await?;
+            // A success of both, neither left out for a role the account lacks: only that
+            // ends a run of `unavailable`s, whichever of the two they were for.
+            if settled
+                && own.is_ok()
+                && !self.lowered(destination, Some(&replica.key.key), SETTINGS)?
+            {
+                self.store.forget_unavailable(origin, &destination.id)?;
+                let copy = Some(replica.key.key.clone());
+                self.clear_rejection(&destination.id, origin, copy)?;
+            }
+        }
+        let own = matches!(own, Ok(()) | Err(Sorted::Rejected));
         Ok(Drained {
-            done: refs_current && fields && !lfs.any(),
+            done: refs_current && own && !lfs.any(),
             lfs,
         })
     }
@@ -357,6 +407,7 @@ impl Run<'_> {
             archived: false,
             named_for: Some(repository.name.clone()),
             signposted_for: None,
+            settings: None,
             fields: Some(fields),
             lfs: destination.lfs,
             lfs_unreported: false,
@@ -378,31 +429,42 @@ impl Run<'_> {
         Ok(Some(replica))
     }
 
+    /// The source fingerprint of a repository's own copy, which its settings and its fields
+    /// make up: they are set aside together, and a change to either retries them (ENG-78).
+    fn own_fingerprint(
+        &self,
+        source: &Connected,
+        destination: &Destination,
+        swept: &Swept,
+        replica: &Replica,
+    ) -> Result<String, Error> {
+        let settings = settings_of(source, destination, swept, replica)?;
+        let fields = self.fields_of(destination, swept)?;
+        Ok(strait_sdk::fingerprint::of(&(settings, fields)))
+    }
+
     /// Replica settings, computed from policy (ENG-67): every feature off, the source's URL
-    /// as signposting, and LFS off on a replica that takes no LFS objects (GIT-24). Whether
-    /// they were written, or there are none to write: not when an archived replica
-    /// couldn't be unarchived for them.
+    /// as signposting, and LFS off on a replica that takes no LFS objects (GIT-24). Written,
+    /// or none to write; or what becomes of them, which wait where an archived replica
+    /// couldn't be unarchived for them. Settings the destination refuses are rejected as the
+    /// repository's own copy, until something changes (ENG-77, ENG-78).
     async fn write_settings(
         &mut self,
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
         replica: &Replica,
-    ) -> Result<bool, Error> {
-        let Some(settings) = replica_settings(&destination.protections, replica.lfs, || {
-            source
-                .connector
-                .url_of(&repository_path(&swept.repository))
-                .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
-        })?
-        else {
-            return Ok(true);
+    ) -> Result<Result<(), Sorted>, Error> {
+        let origin = &swept.repository.origin;
+        let Some(settings) = settings_of(source, destination, swept, replica)? else {
+            return Ok(Ok(()));
         };
         // Without Admin on the replica, its settings are not held: they are written once a
         // probe or `strait retry` lifts that (FJ-6, ENG-38).
         if self.lowered(destination, Some(&replica.key.key), SETTINGS)? {
-            return Ok(false);
+            return Ok(Err(Sorted::Waits));
         }
+        let fingerprint = self.own_fingerprint(source, destination, swept, replica)?;
         let item = WriteItem {
             action: Action::Update,
             replica: Some(replica.key.clone()),
@@ -412,32 +474,31 @@ impl Run<'_> {
             object: ReplicaObject::ReplicaSettings(settings),
         };
         if !self.ready(destination).await? {
-            return Ok(false);
+            return Ok(Err(Sorted::Waits));
         }
+        let mask = ["features_off", "signpost", "lfs_off"].map(str::to_string);
+        let subject = Subject {
+            origin,
+            repository: origin,
+            replica,
+            copy: Some(&replica.key.key),
+            mask: &mask,
+            source_fingerprint: &fingerprint,
+            capability: SETTINGS,
+            stands_in: false,
+        };
+        let answered = self.answers(destination);
         let written = write_one(&destination.connected, item).await;
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
-            // A token lacking a scope downgrades the settings for the organization (ENG-37,
-            // FJ-6); another refusal, with Admin probed present, is the object's own (#28).
-            Err(Outcome::Refused { token_scopes, .. }) if !token_scopes.is_empty() => {
-                let why = Why::Refused {
-                    token_scopes: &token_scopes,
-                };
-                if self.downgrade(destination, Some(&replica.key.key), SETTINGS, why)? {
-                    self.report.failures += 1;
-                }
-                return Ok(false);
+            Err(outcome) => {
+                let sorted = self.sort(destination, &subject, &outcome, answered).await?;
+                return Ok(Err(sorted));
             }
-            Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
         };
         let copy = copy_of(destination, replica);
-        self.log_degraded(
-            &swept.repository.origin,
-            destination,
-            copy,
-            &written.degraded,
-        )?;
-        Ok(true)
+        self.log_degraded(origin, destination, copy, &written.degraded)?;
+        Ok(Ok(()))
     }
 }
 
@@ -449,6 +510,21 @@ pub(crate) fn visibility_dropped(written: &Written) -> bool {
 /// A replica, as a sync-log entry names its copy.
 pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
     destination.copy_of(&replica.key.key)
+}
+
+/// The settings a replica of a swept repository takes, signposted to its source's URL.
+fn settings_of(
+    source: &Connected,
+    destination: &Destination,
+    swept: &Swept,
+    replica: &Replica,
+) -> Result<Option<ReplicaSettings>, Error> {
+    replica_settings(&destination.protections, replica.lfs, || {
+        source
+            .connector
+            .url_of(&repository_path(&swept.repository))
+            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
+    })
 }
 
 /// The replica settings a destination's protections call for, with LFS off on a replica

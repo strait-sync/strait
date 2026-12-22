@@ -145,7 +145,10 @@ async fn a_copy_edited_on_the_destination_is_restored_on_its_next_source_change_
     assert_eq!(issue_entry.origin.as_ref().unwrap().key, {
         world.source.issues("acme", "widgets")[0].id.to_string()
     });
-    assert_eq!(issue_entry.copy.as_ref().unwrap().key, copy.id.to_string());
+    assert_eq!(
+        issue_entry.copy.as_ref().unwrap().key,
+        Some(copy.id.to_string())
+    );
     assert!(
         issue_entry
             .content

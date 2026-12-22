@@ -28,7 +28,7 @@ use strait_sdk::protocol::{
     ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem,
     Written,
 };
-use strait_sdk::transport::{Bucket, HttpService, send};
+use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
 use strait_sdk::{Connector, ConnectorContext};
 
 pub use endpoints::{ROUTES, Template, route_of};
@@ -49,6 +49,7 @@ pub const GIT: Bucket = Bucket("git");
 pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         name: Some("Forgejo".to_string()),
         roles: vec![Role::Destination],
         credential_kinds: vec![CredentialKind {
@@ -158,9 +159,12 @@ impl Connector for Forgejo {
 
 /// Sends a request; any 2xx is success.
 async fn call(transport: &HttpService, request: Request<Bytes>) -> Result<Bytes, Outcome> {
+    let pinned = request.extensions().get::<RefusedBody>().copied();
     let response = send(transport, request).await?;
     if response.status().is_success() {
         Ok(response.into_body())
+    } else if pinned.is_some_and(|pinned| pinned.0.contains(&response.status())) {
+        Err(Outcome::Validation { field: None })
     } else {
         Err(outcome::from_response(
             response.status(),

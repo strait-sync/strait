@@ -209,9 +209,8 @@ async fn each_changed_issues_comments_are_read_once_and_an_edit_updates_its_copy
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_comment_stops_the_creates_after_it_and_both_land_in_order_next_pass() {
+async fn a_failed_comment_stops_the_creates_after_it_and_both_land_in_order_next_pass() {
     let world = World::new().await;
-    // The replica first, for the destination to refuse on.
     world.run_once().await;
     world.clock.advance(SignedDuration::from_mins(1));
     let issue = world
@@ -222,9 +221,7 @@ async fn a_refused_comment_stops_the_creates_after_it_and_both_land_in_order_nex
         world.source.comment("acme", "widgets", issue, "ada", text);
     }
     world.clock.advance(SignedDuration::from_mins(1));
-    world
-        .destination
-        .refuse_comment_creates("replicas", "widgets", 1);
+    world.break_creates("/comments", "one\"");
 
     let report = world.run_once().await;
     assert_eq!(
@@ -239,6 +236,7 @@ async fn a_refused_comment_stops_the_creates_after_it_and_both_land_in_order_nex
             .is_empty()
     );
 
+    world.destination.accept_writes();
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
     assert_eq!(
@@ -266,9 +264,7 @@ async fn a_comment_waits_for_its_issues_copy() {
         .source
         .comment("acme", "widgets", issue, "ada", "Waiting");
     world.clock.advance(SignedDuration::from_mins(1));
-    world
-        .destination
-        .refuse_issue_creates("replicas", "widgets", 1);
+    world.break_creates("/issues", "Widgets");
 
     let report = world.run_once().await;
     assert_eq!(
@@ -278,6 +274,7 @@ async fn a_comment_waits_for_its_issues_copy() {
     );
 
     // The issue lands on the next pass, then its comment, without a new read of either.
+    world.destination.accept_writes();
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
     assert_eq!(
@@ -361,9 +358,7 @@ async fn a_comment_gone_before_its_copy_leaves_the_queue_and_the_creates_after_i
         ids.push(world.source.comment("acme", "widgets", issue, "ada", text));
     }
     world.clock.advance(SignedDuration::from_mins(1));
-    world
-        .destination
-        .refuse_comment_creates("replicas", "widgets", 1);
+    world.break_creates("/comments", "one\"");
     let report = world.run_once().await;
     assert_eq!(
         (report.comments_created, report.failures),
@@ -372,6 +367,7 @@ async fn a_comment_gone_before_its_copy_leaves_the_queue_and_the_creates_after_i
     );
 
     world.source.delete_comment("acme", "widgets", ids[1]);
+    world.destination.accept_writes();
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
     assert_eq!(

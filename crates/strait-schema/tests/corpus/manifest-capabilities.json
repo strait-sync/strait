@@ -3,6 +3,7 @@
   "about": "a manifest stating the scope of each capability it names",
   "value": {
     "id": "forgejo",
+    "version": "0.1.0",
     "roles": [
       "destination"
     ],

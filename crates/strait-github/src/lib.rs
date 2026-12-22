@@ -52,6 +52,7 @@ pub const KIND: &str = "github";
 pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         name: Some("GitHub".to_string()),
         roles: vec![Role::Source],
         credential_kinds: vec![CredentialKind {

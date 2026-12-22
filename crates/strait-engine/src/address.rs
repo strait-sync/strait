@@ -4,9 +4,10 @@
 //! How a command names a repository (CLI-23): by its source full name, resolved against the
 //! state's last-known source name, or by `id:<n>`, its source id. A name two repositories
 //! share, such as a repository recreated under the name of one the source deleted, is
-//! refused with both listed.
+//! refused with both listed. And how it names an object, by its origin:
+//! `<instance>:<kind>:<key>`.
 
-use strait_sdk::model::Origin;
+use strait_sdk::model::{ObjectKind, Origin};
 
 use crate::Error;
 use crate::store::{Lookup, Store};
@@ -65,10 +66,35 @@ pub(crate) fn resolve(store: &impl Store, address: &str) -> Result<Repository, E
     }
 }
 
+/// An origin as a command names it, `<instance>:<kind>:<key>`.
+pub(crate) fn name_of(origin: &Origin) -> String {
+    format!("{}:{}:{}", origin.instance, origin.kind, origin.key)
+}
+
+/// Checks that `address` is in the form [`name_of`] writes. It isn't read back into an
+/// origin: an instance's id may hold colons, and so may a key, so an origin is named by
+/// writing its own name and comparing.
+pub(crate) fn object(address: &str) -> Result<&str, Error> {
+    let colons = || address.match_indices(':').map(|(at, _)| at);
+    colons()
+        .zip(colons().skip(1))
+        .any(|(first, second)| {
+            let kind = ObjectKind::parse(&address[first + 1..second]);
+            kind.is_some() && first > 0 && second + 1 < address.len()
+        })
+        .then_some(address)
+        .ok_or_else(|| {
+            Error::Usage(format!(
+                "{address} names no object: name one by its origin, <instance>:<kind>:<key>, \
+                 such as github:issue:4242"
+            ))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use strait_sdk::model::{ObjectKind, Visibility};
+    use strait_sdk::model::Visibility;
 
     use super::*;
     use crate::store::{RepositoryStore, Sqlite};
@@ -111,6 +137,26 @@ mod tests {
             resolve(&store, "id:9"),
             Err(Error::Address(AddressError::Unknown(_)))
         ));
+    }
+
+    #[test]
+    fn an_object_is_named_by_its_origin() {
+        let issue = Origin {
+            instance: "my:forge".into(),
+            kind: ObjectKind::Issue,
+            key: "42:7".into(),
+        };
+        assert_eq!(name_of(&issue), "my:forge:issue:42:7");
+        assert!(object("my:forge:issue:42:7").is_ok());
+        for wrong in [
+            "",
+            "issue:42",
+            ":issue:42",
+            "alpha:issue:",
+            "alpha:thing:42",
+        ] {
+            assert!(matches!(object(wrong), Err(Error::Usage(_))), "{wrong}");
+        }
     }
 
     #[test]

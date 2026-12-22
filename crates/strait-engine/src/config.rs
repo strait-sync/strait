@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{Namespace, NamespaceKind};
 use url::Url;
@@ -195,7 +195,7 @@ pub struct Endpoint {
 
 /// A destination: a namespace on a forge, reached with a credential, and how Strait
 /// protects the replicas it creates there (CLI-9).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Destination {
     pub credential: String,
@@ -272,7 +272,7 @@ fn on() -> bool {
 
 /// How long kept tips of one kind stay on a replica; `None` keeps none (GIT-16, GIT-17).
 /// Written as a duration (`"90d"`), `0` or `false` for none, or `true` for 90 days.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct KeepTips(pub Option<SignedDuration>);
 
 impl KeepTips {
@@ -397,7 +397,7 @@ fn namespace(org: &Option<String>, user: &Option<String>) -> Option<Namespace> {
 /// The protections of the replicas Strait creates, each on unless switched off for the
 /// destination (ENG-67, ENG-68, CLI-9). These are the ones a Forgejo replica gets;
 /// `forking_off` and `branch_protection` come with the destinations they protect.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Protections {
     /// The source's URL where the replica shows a link: Forgejo's website field.

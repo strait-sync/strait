@@ -199,6 +199,9 @@ impl Run<'_> {
                 lease: Some(value.clone()),
             });
         }
+        if !self.ready(destination).await? {
+            return Ok(false);
+        }
         let results = self.push(destination, cache, replica, &pruned).await?;
         let done = pruned
             .iter()
@@ -252,6 +255,9 @@ impl Run<'_> {
             .collect();
         let cache = self.cache(origin);
         if !deletions.is_empty() {
+            if !self.ready(destination).await? {
+                return Ok(());
+            }
             let results = self.push(destination, &cache, replica, &deletions).await?;
             for deletion in &deletions {
                 if results.get(&deletion.name) != Some(&Pushed::Done) {

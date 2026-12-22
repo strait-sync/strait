@@ -23,7 +23,7 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::protocol::Presentation;
-use strait_sdk::transport::{Bucket, Held, HttpService, Meter, TransportError};
+use strait_sdk::transport::{Bucket, Held, HttpService, Meter, RefusedBody, TransportError};
 use tower::Service;
 use tower::util::BoxCloneSyncService;
 use url::Url;
@@ -135,6 +135,10 @@ impl Transport {
             )));
         }
         let held = request.extensions().get::<Held>().cloned();
+        let refusals = request
+            .extensions()
+            .get::<RefusedBody>()
+            .map_or(&[][..], |pinned| pinned.0);
         let (mut parts, body) = request.into_parts();
         let url = Url::parse(&parts.uri.to_string())
             .map_err(|_| TransportError::Invalid("the request's URI isn't absolute".into()))?;
@@ -179,14 +183,15 @@ impl Transport {
         if let Some(wait) = retry_after {
             charge.block_until(now.saturating_add(wait).expect("a wait stays in range"));
         }
-        // The engine assigns `unavailable` to every 5xx, before a connector sees it (ADR 0015).
-        if status.is_server_error() {
+        // The engine assigns `unavailable` to a 5xx before a connector sees it (ADR 0015),
+        // but for one the connector pins as a refusal of this body: the forge is up.
+        if status.is_server_error() && !refusals.contains(&status) {
             self.paced.fail(&origin, Failure::Unavailable, retry_after);
             return Err(TransportError::Unavailable);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             self.paced.fail(&origin, Failure::RateLimited, retry_after);
-        } else if !status.is_client_error() {
+        } else if !status.is_client_error() && !status.is_server_error() {
             self.paced.succeed(&origin);
         }
         for header in ["deprecation", "sunset"] {
@@ -449,6 +454,32 @@ mod tests {
         assert_eq!(error, TransportError::Unavailable);
         assert_eq!(seen.lock().unwrap().len(), 1, "sent once, not retried");
         assert_eq!(pacing.requests_sent("home", "api"), 1);
+    }
+
+    /// PROTO-25: a `5xx` a connector pins as the forge refusing the request's body reaches
+    /// it as a response, and doesn't back its origin off; any other stays `unavailable`.
+    #[tokio::test]
+    async fn a_pinned_5xx_reaches_the_connector() {
+        let (url, _) = server().await;
+        let (pacing, clock) = pacing();
+        let service = transport(&url, Presentation::Bearer, &pacing);
+        let pinning = |statuses: &'static [StatusCode]| {
+            let mut request = request(&url.join("down").unwrap(), Some(Bucket("api")));
+            request.extensions_mut().insert(RefusedBody(statuses));
+            request
+        };
+        let response = send(&service, pinning(&[StatusCode::BAD_GATEWAY]))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        // Still sent at once: no backoff holds the origin, which would move the clock.
+        assert!(get(&service, &url, "ok", "api").await.is_ok());
+        assert_eq!(clock.now(), T0);
+
+        let error = send(&service, pinning(&[StatusCode::INTERNAL_SERVER_ERROR]))
+            .await
+            .unwrap_err();
+        assert_eq!(error, TransportError::Unavailable);
     }
 
     #[tokio::test]

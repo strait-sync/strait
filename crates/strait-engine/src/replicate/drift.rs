@@ -16,10 +16,11 @@ use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Outcome, ReadCopy, ReplicaObject};
 
 use super::copies::CopyWrite;
-use super::{Destination, Run, outcome_error};
+use super::rejections::Sorted;
+use super::{Destination, Run};
+use crate::Error;
 use crate::store::{Authority, RecordedCopy, Replica, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
-use crate::{ConnectorOperation, Error};
 
 /// What a read before write found of a copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,11 +36,8 @@ pub(super) enum Found {
     Drifted(Overwritten),
     /// Deleted on the destination, its replica readable: created again (ENG-32).
     Deleted,
-    /// The replica can't be read, or is gone: its authority changed, and nothing more is
-    /// written to it this pass.
-    ReplicaLost,
-    /// The read failed, which is logged and counted: the copy waits for the next pass.
-    Unread,
+    /// The read failed, which is logged, and what becomes of the copy.
+    Failed(Sorted),
 }
 
 /// What a correction overwrites: the copy's fingerprint over the recorded mask, and those
@@ -69,6 +67,7 @@ impl Run<'_> {
         write: &CopyWrite<'_, T>,
         copy: &RecordedCopy,
     ) -> Result<Found, Error> {
+        let answered = self.answers(destination);
         let read = destination
             .connected
             .connector
@@ -87,7 +86,7 @@ impl Run<'_> {
                     .await?;
                 return Ok(match (access, outcome) {
                     (Access::Readable, Outcome::NotFound) => Found::Deleted,
-                    (Access::Lost, _) => Found::ReplicaLost,
+                    (Access::Lost, _) => Found::Failed(Sorted::ReplicaLost),
                     (Access::Readable, _) => {
                         tracing::warn!(
                             object = %write.origin.key,
@@ -96,20 +95,16 @@ impl Run<'_> {
                             "the copy answered no access, and its replica reads: retried"
                         );
                         self.report.failures += 1;
-                        Found::Unread
+                        Found::Failed(Sorted::Waits)
                     }
-                    (Access::Unknown, _) => Found::Unread,
+                    (Access::Unknown, _) => Found::Failed(Sorted::Waits),
                 });
             }
             Err(outcome) => {
-                tracing::warn!(
-                    object = %write.origin.key,
-                    kind = %write.origin.kind,
-                    destination = %destination.id.destination,
-                    "the copy wasn't read before its update: {outcome}"
-                );
-                self.report.failures += 1;
-                return Ok(Found::Unread);
+                let sorted = self
+                    .sort(destination, &write.subject(), &outcome, answered)
+                    .await?;
+                return Ok(Found::Failed(sorted));
             }
         };
         let expected = (write.object)(write.rendered.clone());
@@ -117,12 +112,15 @@ impl Run<'_> {
             (Some((kind, stored)), Some((expected_kind, rendered))) if kind == expected_kind => {
                 Ok(compare(&rendered, &stored, copy, write.mask))
             }
-            _ => Err(outcome_error(
-                ConnectorOperation::Read,
-                Outcome::ProtocolError {
+            _ => {
+                let outcome = Outcome::ProtocolError {
                     detail: format!("a {}'s read answered another kind", write.origin.kind),
-                },
-            )),
+                };
+                let sorted = self
+                    .sort(destination, &write.subject(), &outcome, answered)
+                    .await?;
+                Ok(Found::Failed(sorted))
+            }
         }
     }
 
@@ -378,6 +376,7 @@ mod tests {
             },
             written_fingerprint: Some(FieldMask::new(&mask(fields)).fingerprint(written)),
             field_mask: mask(fields),
+            rejection_stub: false,
         }
     }
 

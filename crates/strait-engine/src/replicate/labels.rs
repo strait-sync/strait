@@ -17,7 +17,6 @@ use strait_sdk::protocol::{List, Outcome, ReplicaLabel, ReplicaObject, Swept};
 
 use super::copies::{CopyWrite, Fetched, Wrote};
 use super::{Connected, Destination, Run, mask, outcome_error, path_of};
-use crate::render::RENDERING_VERSION;
 use crate::store::{ObjectRecord, ObjectStore, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
@@ -145,7 +144,7 @@ impl Run<'_> {
     /// Brings a replica's labels on one destination up to date: each whose copy is missing
     /// or behind, written with its fields native and recorded from the write's re-read
     /// (FJ-32, FJ-35). Only once the replica exists. Returns whether every label's copy is
-    /// up to date: provisioning completes only then (GIT-28).
+    /// up to date, or set aside: provisioning completes only then (GIT-28).
     pub(super) async fn drain_labels(
         &mut self,
         source: &Connected,
@@ -161,15 +160,10 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let queue = self.store.queue(
-            repository,
-            ObjectKind::Label,
-            &destination.id,
-            RENDERING_VERSION,
-        )?;
+        let due = self.due(destination, repository, &replica, ObjectKind::Label)?;
         let mask = mask(&LABEL_FIELDS, &read.readable);
         let (mut complete, mut relisted) = (true, false);
-        for queued in queue {
+        for queued in due.queued {
             // Stopping: what is left stays queued in the state.
             if self.stop.is_stopped() {
                 complete = false;
@@ -221,16 +215,19 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded: Vec::new(),
+                        stands_in: false,
                     },
                 )
                 .await?;
             match wrote {
                 Wrote::Unchanged => {}
                 Wrote::Written { created } => self.report.count_written(ObjectKind::Label, created),
-                Wrote::Unfinished { created } => {
+                Wrote::Unfinished { created, rejected } => {
                     self.report.count_written(ObjectKind::Label, created);
-                    complete = false;
+                    complete &= rejected;
                 }
+                // Set aside: the issues using it are written without it (ENG-80).
+                Wrote::Rejected { .. } => {}
                 Wrote::Failed => complete = false,
                 Wrote::ReplicaLost => return Ok(false),
             }

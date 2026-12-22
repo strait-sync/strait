@@ -53,17 +53,22 @@ enum Command {
         #[command(subcommand)]
         command: ReplicaCommand,
     },
-    /// Lift the capabilities a destination's answers downgraded, once you fixed what it
-    /// refused (a token's scopes, a setting): the next cycle writes what waited on them.
-    /// Without arguments, every one; reads nothing by itself.
+    /// Try again what a destination refused, once you fixed why (a token's scopes, a
+    /// setting, a protection): the capabilities its answers downgraded, the objects it
+    /// rejected and the refs its hooks refused. The next cycle writes them. Without
+    /// arguments, everything; reads nothing by itself.
     Retry {
-        /// Only the downgrades of this repository's replicas: its source full name, or
-        /// id:<n> for its source id.
+        /// Only this repository's replicas: its source full name, or id:<n> for its source
+        /// id.
         repository: Option<String>,
-        /// Only the downgrades within this destination, its organization's and its
-        /// replicas': its key in the configuration, or <sync>.<key>.
+        /// Only this destination, its organization and its replicas: its key in the
+        /// configuration, or <sync>.<key>.
         #[arg(long, value_name = "DESTINATION")]
         destination: Option<String>,
+        /// Only this rejected object, by its source origin as this command prints it:
+        /// <instance>:<kind>:<key>. It lifts no capability and pushes no ref.
+        #[arg(long, value_name = "ORIGIN")]
+        object: Option<String>,
     },
 }
 
@@ -263,34 +268,16 @@ async fn run(cli: Cli) -> Result<(), Error> {
         Command::Retry {
             repository,
             destination,
+            object,
         } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
-            let lifted = retry::retry(
-                &config,
-                &data,
-                &registry(),
-                &pacing(),
-                repository.as_deref(),
-                destination.as_deref(),
-            )
-            .await?;
-            if lifted.is_empty() {
-                println!("Nothing to retry: no capability is downgraded there.");
-                return Ok(());
-            }
-            println!(
-                "Lifted {} downgrade(s); the next cycle writes what waited on them:",
-                lifted.len()
-            );
-            for lifted in &lifted {
-                let lacking = lifted.lacking.as_ref().map_or(String::new(), |scopes| {
-                    format!(", the token lacking {scopes}")
-                });
-                println!(
-                    "  {} on {}: {}{lacking}",
-                    lifted.capability, lifted.scope, lifted.reason
-                );
-            }
+            let within = retry::Within {
+                repository: repository.as_deref(),
+                destination: destination.as_deref(),
+                object: object.as_deref(),
+            };
+            let retried = retry::retry(&config, &data, &registry(), &pacing(), within).await?;
+            print_retried(&retried);
             Ok(())
         }
         Command::Run { once: true } => {
@@ -302,6 +289,63 @@ async fn run(cli: Cli) -> Result<(), Error> {
             }
             Ok(())
         }
+    }
+}
+
+/// What `strait retry` has the next cycle try again.
+fn print_retried(retried: &retry::Retried) {
+    if retried.is_empty() {
+        println!(
+            "Nothing to retry: no capability is downgraded there, and no object or ref is \
+             refused."
+        );
+        return;
+    }
+    if !retried.lifted.is_empty() {
+        println!(
+            "Lifted {} downgrade(s); the next cycle writes what waited on them:",
+            retried.lifted.len()
+        );
+    }
+    for lifted in &retried.lifted {
+        let lacking = lifted.lacking.as_ref().map_or(String::new(), |scopes| {
+            format!(", the token lacking {scopes}")
+        });
+        println!(
+            "  {} on {}: {}{lacking}",
+            lifted.capability, lifted.scope, lifted.reason
+        );
+    }
+    if !retried.cleared.is_empty() {
+        println!(
+            "Cleared {} rejection(s); the next cycle writes the objects again:",
+            retried.cleared.len()
+        );
+    }
+    for cleared in &retried.cleared {
+        let field = cleared
+            .field
+            .as_ref()
+            .map_or(String::new(), |field| format!(" ({field})"));
+        println!(
+            "  {} on {}.{}: {}{field}",
+            cleared.object(),
+            cleared.sync,
+            cleared.destination,
+            cleared.outcome
+        );
+    }
+    if !retried.refs.is_empty() {
+        println!(
+            "Freed {} refused ref(s); the next cycle pushes each again:",
+            retried.refs.len()
+        );
+    }
+    for freed in &retried.refs {
+        println!(
+            "  {} of id:{} on {}.{}",
+            freed.name, freed.repository.key, freed.sync, freed.destination
+        );
     }
 }
 
@@ -624,14 +668,15 @@ mod tests {
             cli.command,
             Command::Retry {
                 repository: None,
-                destination: None
+                destination: None,
+                object: None
             }
         ));
         let cli = Cli::try_parse_from(["strait", "retry", "acme/api", "--destination", "forgejo"])
             .unwrap();
         assert!(matches!(
             cli.command,
-            Command::Retry { repository: Some(ref repository), destination: Some(ref destination) }
+            Command::Retry { repository: Some(ref repository), destination: Some(ref destination), object: None }
                 if repository == "acme/api" && destination == "forgejo"
         ));
         let error = Cli::try_parse_from(["strait", "retry", "a", "b"]).unwrap_err();

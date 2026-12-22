@@ -94,18 +94,19 @@ fn no_value_is_written_as_absent_never_as_null() {
     assert_eq!(serde_json::to_value(Known::default()).unwrap(), json!({}));
     let manifest: Manifest = read(json!({
         "id": "org.example.forge",
+        "version": "0.1.0",
         "roles": ["source"],
         "credential_kinds": null,
         "buckets": null
     }));
     assert_eq!(
         serde_json::to_value(&manifest).unwrap(),
-        json!({ "id": "org.example.forge", "roles": ["source"] })
+        json!({ "id": "org.example.forge", "version": "0.1.0", "roles": ["source"] })
     );
 }
 
 #[test]
 fn a_required_list_is_never_null() {
-    let manifest = json!({ "id": "github", "roles": null });
+    let manifest = json!({ "id": "github", "version": "0.1.0", "roles": null });
     assert!(serde_json::from_value::<Manifest>(manifest).is_err());
 }

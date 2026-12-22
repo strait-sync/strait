@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Request, Response};
+use http::{Request, Response, StatusCode};
 use jiff::Timestamp;
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
@@ -25,6 +25,13 @@ pub type HttpService = BoxCloneSyncService<Request<Bytes>, Response<Bytes>, Tran
 /// extension; the engine refuses a request without one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Bucket(pub &'static str);
+
+/// The `5xx` statuses the conformance kit pins as the forge refusing this request's body
+/// (KIT-C5), set as a request extension. The engine hands such an answer to the connector,
+/// which reclassifies it as `validation`; it assigns `unavailable` to every other `5xx`
+/// (PROTO-25).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefusedBody(pub &'static [StatusCode]);
 
 /// Why the engine's transport answered no response.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

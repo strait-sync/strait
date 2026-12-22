@@ -183,7 +183,8 @@ impl Run<'_> {
     /// depending on it queued again, to be rewritten with the field's rendering or without
     /// it, and recorded once. A field dropped varies at the scope the manifest states, the
     /// instance where it states none; a kind a token's scope refused, at the organization,
-    /// as the token's scopes do. Whether it was full before.
+    /// as the token's scopes do; and one refused for a role, at the scope the manifest
+    /// states, the replica where it states none. Whether it was full before.
     pub(crate) fn downgrade(
         &mut self,
         destination: &Destination,
@@ -197,10 +198,15 @@ impl Run<'_> {
                 "dropped",
                 None,
             ),
+            Why::Refused { token_scopes: [] } => (
+                destination.scope_of(capability, replica, CapabilityScopeKind::Repository),
+                "refused",
+                None,
+            ),
             Why::Refused { token_scopes } => (
                 destination.organization(),
                 "refused",
-                (!token_scopes.is_empty()).then(|| token_scopes.join(" ")),
+                Some(token_scopes.join(" ")),
             ),
         };
         let row = Lowered {
@@ -378,7 +384,13 @@ impl Run<'_> {
                     )));
                 }
             };
-            self.container_probed(destination, named, &replica, &scope, probed)?;
+            if probed.push == Some(false) {
+                return Err(Error::Namespace(NamespaceError::NoPush {
+                    at: named.clone(),
+                    replica: format!("{}/{}", replica.path.owner, replica.path.name),
+                }));
+            }
+            self.container_probed(destination, &replica, &probed)?;
         }
         if due {
             let trigger = Trigger {
@@ -392,20 +404,17 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn container_probed(
+    /// Records what a container probe found of a replica the account can write to.
+    pub(super) fn container_probed(
         &mut self,
         destination: &Destination,
-        named: &ConfiguredNamespace,
         replica: &ReplicaKey,
-        scope: &Scope,
-        probed: ProbedContainer,
+        probed: &ProbedContainer,
     ) -> Result<(), Error> {
-        if probed.push == Some(false) {
-            return Err(Error::Namespace(NamespaceError::NoPush {
-                at: named.clone(),
-                replica: format!("{}/{}", replica.path.owner, replica.path.name),
-            }));
-        }
+        let scope = Scope::Repository {
+            instance: destination.connected.instance.clone(),
+            key: replica.key.clone(),
+        };
         let lower: Vec<_> = probed
             .lower
             .iter()
@@ -422,8 +431,8 @@ impl Run<'_> {
             .cloned()
             .collect();
         // A plain struct of the protocol: it always serializes.
-        let result = serde_json::to_value(&probed).unwrap_or_default();
-        self.record(scope, result, &lower)
+        let result = serde_json::to_value(probed).unwrap_or_default();
+        self.record(&scope, result, &lower)
     }
 
     /// A replica Strait just created: its creator holds every role on it (FJ-6), so its

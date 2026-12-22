@@ -95,13 +95,6 @@ impl Forge {
         let repository = state.repository_id(owner, name);
         state.comments_on(repository, number)
     }
-
-    /// Refuses the next `count` comment creates on `owner/name` with `422`.
-    pub fn refuse_comment_creates(&self, owner: &str, name: &str, count: usize) {
-        let mut state = self.state();
-        let repository = state.repository_id(owner, name);
-        *state.refused_comments.entry(repository).or_default() += count;
-    }
 }
 
 impl ForgeState {
@@ -194,12 +187,6 @@ pub(super) async fn create_comment(
     };
     let now = forge.now();
     let mut state = forge.state();
-    if let Some(refused) = state.refused_comments.get_mut(&repository)
-        && *refused > 0
-    {
-        *refused -= 1;
-        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
-    }
     let author = Some(api::User {
         id: account.id,
         login: account.login,

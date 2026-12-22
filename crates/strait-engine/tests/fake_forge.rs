@@ -155,7 +155,7 @@ async fn a_value_dependent_loss_logs_one_degraded_entry_for_its_object() {
         ("main", "home")
     );
     assert_eq!(
-        copy.key,
+        copy.key.clone().unwrap(),
         world
             .destination
             .get("replicas", long)

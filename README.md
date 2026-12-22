@@ -36,7 +36,7 @@ Strait 0.0.x is a preview of the first milestone, published so you can try it. I
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
 - **Forgejo destinations only.**
 - **No GitLab,** neither as a destination nor as a source.
-- **A rejected object may fail the run,** rather than be set aside and reported.
+- **A rejected object shows only in the logs:** an issue, comment, label or milestone Forgejo refuses is set aside without failing the run, and nothing else says so yet.
 - **The destination must be reachable without an access proxy,** such as Cloudflare Access ([#60](https://github.com/strait-sync/strait/issues/60)).
 - **A personal Forgejo destination needs its owner's token with `write:user`,** which Strait uses only on its closed route list.
 - **Renaming the GitHub or Forgejo account isn't handled yet** ([#65](https://github.com/strait-sync/strait/issues/65)): update the login in the file.

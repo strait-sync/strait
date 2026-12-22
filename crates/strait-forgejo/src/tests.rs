@@ -312,6 +312,40 @@ async fn statuses_map_to_outcomes() {
     }
 }
 
+/// FJ-A8 (part): a `5xx` is `validation` only on a route whose request pins it (FJ-37). No
+/// route pins one yet, so every `5xx` stays the engine's `unavailable`.
+#[tokio::test]
+async fn a_5xx_is_validation_only_where_it_is_pinned() {
+    let widgets = RepositoryPath {
+        owner: "replicas".into(),
+        name: "widgets".into(),
+    };
+    assert!(
+        every_route(&widgets)
+            .iter()
+            .all(|route| route.refused_body().is_empty())
+    );
+
+    let mut request = Request::new(Bytes::new());
+    request
+        .extensions_mut()
+        .insert(RefusedBody(&[StatusCode::INTERNAL_SERVER_ERROR]));
+    let replay = Replay::new([respond(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        serde_json::json!({}),
+    )]);
+    assert_eq!(
+        crate::call(&replay.service(), request).await,
+        Err(Outcome::Validation { field: None })
+    );
+
+    // Unpinned, the engine's transport answers no response at all.
+    let results = forgejo(&Replay::default())
+        .write(vec![settings("replicas", "widgets")])
+        .await;
+    assert_eq!(results, [Err(Outcome::Unavailable)]);
+}
+
 #[tokio::test]
 async fn a_batch_answers_one_result_per_item_in_order() {
     let replay = Replay::new([

@@ -1,0 +1,12 @@
+{
+  "type": "Manifest",
+  "about": "a manifest that doesn't state its connector's version",
+  "value": {
+    "id": "github",
+    "roles": [
+      "source"
+    ]
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

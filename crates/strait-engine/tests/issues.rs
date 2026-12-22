@@ -176,10 +176,10 @@ fn numbered(titles: &[&str]) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// A create the destination refuses stops the creates after it, so copies keep the source's
-/// order (FJ-20), and the next run creates them all in order.
+/// A create that fails, and may land on the next run, stops the creates after it, so copies
+/// keep the source's order (FJ-20), and that run creates them all in order.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_create_stops_the_creates_after_it() {
+async fn a_failed_create_stops_the_creates_after_it() {
     let world = World::new().await;
     world.run_once().await;
     for title in ["One", "Two", "Three"] {
@@ -187,9 +187,7 @@ async fn a_refused_create_stops_the_creates_after_it() {
             .source
             .open_issue("acme", "widgets", "ada", title, None);
     }
-    world
-        .destination
-        .refuse_issue_creates("replicas", "widgets", 1);
+    world.break_creates("/issues", "One");
     let report = world.run_once().await;
     assert_eq!(
         (report.issues_created, report.failures),
@@ -198,6 +196,7 @@ async fn a_refused_create_stops_the_creates_after_it() {
     );
     assert!(copies(&world).is_empty());
 
+    world.destination.accept_writes();
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
     assert_eq!(
@@ -269,9 +268,7 @@ async fn an_issue_that_cant_be_read_holds_the_creates_after_it() {
             .open_issue("acme", "widgets", "ada", title, None);
     }
     world.clock.advance(SignedDuration::from_mins(1));
-    world
-        .destination
-        .refuse_issue_creates("replicas", "widgets", 1);
+    world.break_creates("/issues", "One");
     let report = world.run_once().await;
     assert_eq!(
         (report.issues_read, report.issues_created),
@@ -283,6 +280,7 @@ async fn an_issue_that_cant_be_read_holds_the_creates_after_it() {
     world
         .source
         .set_issue_unreadable("acme", "widgets", 1, true);
+    world.destination.accept_writes();
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
     assert_eq!(report.issues_created, 0, "{report:?}");
@@ -416,7 +414,6 @@ async fn a_deleted_issue_flags_its_repository_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_issue_gone_before_its_copy_is_a_stub_and_the_creates_after_it_go_on() {
     let world = World::new().await;
-    // The replica first, for the destination to refuse on.
     world.run_once().await;
     world.clock.advance(SignedDuration::from_mins(1));
     for title in ["First", "Opened by mistake", "Third"] {
@@ -425,9 +422,7 @@ async fn an_issue_gone_before_its_copy_is_a_stub_and_the_creates_after_it_go_on(
             .open_issue("acme", "widgets", "ada", title, Some("Body text"));
     }
     world.clock.advance(SignedDuration::from_mins(1));
-    world
-        .destination
-        .refuse_issue_creates("replicas", "widgets", 1);
+    world.break_creates("/issues", "First");
     let report = world.run_once().await;
     assert_eq!(
         (report.issues_created, report.failures),
@@ -437,6 +432,7 @@ async fn an_issue_gone_before_its_copy_is_a_stub_and_the_creates_after_it_go_on(
 
     // Deleted a minute later, before any copy of it was written.
     world.source.delete_issue("acme", "widgets", 2);
+    world.destination.accept_writes();
     world.clock.advance(SignedDuration::from_mins(5));
     let report = world.run_once().await;
     assert_eq!(

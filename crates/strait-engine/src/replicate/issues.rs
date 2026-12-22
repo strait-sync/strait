@@ -20,8 +20,8 @@ use super::capabilities::MILESTONE;
 use super::copies::{CopyWrite, Fetched, Wrote};
 use super::labels::LabelsRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
-use crate::render::{self, RENDERING_VERSION};
-use crate::store::{ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
+use crate::render;
+use crate::store::{ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
@@ -58,6 +58,15 @@ impl IssuesRead {
             comment_readable,
         }
     }
+}
+
+/// What a stub in an issue's place stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stub {
+    /// The source reports the issue not found.
+    Deleted,
+    /// The destination refused the issue.
+    Rejected,
 }
 
 impl Run<'_> {
@@ -243,10 +252,11 @@ impl Run<'_> {
     ///
     /// Copies keep the source's order (FJ-20): when this pass's listing left an issue of the
     /// repository unrecorded, nothing is created; and an issue that can't be read or
-    /// created stops the creates after it. Updates go on either way.
+    /// created yet stops the creates after it. One the destination refuses to create gets a
+    /// stub in its place, and the creates after it go on (ENG-81). Updates go on either way.
     ///
-    /// Returns whether every issue's copy is up to date: provisioning completes only then
-    /// (GIT-28).
+    /// Returns whether every issue's copy is up to date, or set aside: provisioning
+    /// completes only then (GIT-28).
     pub(super) async fn drain_issues(
         &mut self,
         source: &Connected,
@@ -262,16 +272,11 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let queue = self.store.queue(
-            repository,
-            ObjectKind::Issue,
-            &destination.id,
-            RENDERING_VERSION,
-        )?;
+        let due = self.due(destination, repository, &replica, ObjectKind::Issue)?;
         let mask = issue_mask(&read.readable, destination.protections.lock_issues);
         let mut creating = !read.held.contains(&repository.key);
         let mut complete = creating;
-        for queued in queue {
+        for queued in due.queued {
             // Stopping: what is left stays queued in the state.
             if self.stop.is_stopped() {
                 complete = false;
@@ -279,6 +284,14 @@ impl Run<'_> {
             }
             let copy = queued.copy.as_ref();
             if copy.is_none() && !creating {
+                continue;
+            }
+            if due.stubs.contains(&queued.origin.key) {
+                let place = (repository, &replica, copy);
+                let stub = (&queued, Stub::Rejected);
+                creating &= self
+                    .write_stub(destination, place, stub, &mut complete)
+                    .await?;
                 continue;
             }
             let fetched = match read.issues.get(&queued.origin.key) {
@@ -290,10 +303,11 @@ impl Run<'_> {
                 Fetched::Gone if copy.is_none() => {
                     // Gone before any copy: a stub takes its number, and the creates after
                     // it go on (ENG-92).
-                    let stub = self
-                        .write_stub(destination, repository, &replica, &queued, &mut complete)
+                    let place = (repository, &replica, None);
+                    let stub = (&queued, Stub::Deleted);
+                    creating &= self
+                        .write_stub(destination, place, stub, &mut complete)
                         .await?;
-                    creating &= stub;
                     continue;
                 }
                 Fetched::Gone | Fetched::Unread => {
@@ -323,15 +337,25 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded: fallbacks,
+                        stands_in: false,
                     },
                 )
                 .await?;
             match wrote {
                 Wrote::Unchanged => {}
                 Wrote::Written { created } => self.report.count_written(ObjectKind::Issue, created),
-                Wrote::Unfinished { created } => {
+                Wrote::Unfinished { created, rejected } => {
                     self.report.count_written(ObjectKind::Issue, created);
-                    complete = false;
+                    complete &= rejected;
+                }
+                Wrote::Rejected { missing: false } => {}
+                // A stub takes its number, and the creates after it go on (ENG-81).
+                Wrote::Rejected { missing: true } => {
+                    let place = (repository, &replica, None);
+                    let stub = (&queued, Stub::Rejected);
+                    creating &= self
+                        .write_stub(destination, place, stub, &mut complete)
+                        .await?;
                 }
                 Wrote::Failed => {
                     creating &= copy.is_some();
@@ -343,19 +367,24 @@ impl Run<'_> {
         Ok(complete)
     }
 
-    /// Writes a "Deleted at the source" stub in place of an issue the source reports not
-    /// found before any copy of it was written, so that the destination's numbers keep the
-    /// source's: Forgejo numbers issues in creation order (ENG-92, FJ-20). Returns whether
-    /// it was created, for the creates after it to go on.
+    /// Writes a stub in place of an issue with no copy on a destination, so that its numbers
+    /// keep the source's: Forgejo numbers issues in creation order (FJ-20). One stands for
+    /// an issue the source reports not found before any copy of it was written (ENG-92),
+    /// another for one the destination refused (ENG-81); GitLab with Owner, where the gap
+    /// stays instead, comes with its connector. `copy` is the stub itself where an earlier
+    /// write created it and was cut short: it is finished. Returns whether the creates after
+    /// it go on: they do when the destination refuses the stub too, and later numbers shift.
     async fn write_stub(
         &mut self,
         destination: &Destination,
-        repository: &Origin,
-        replica: &Replica,
-        queued: &Queued,
+        (repository, replica, copy): (&Origin, &Replica, Option<&RecordedCopy>),
+        (queued, stub): (&Queued, Stub),
         complete: &mut bool,
     ) -> Result<bool, Error> {
-        let stub = render::deleted_issue_stub(&queued.origin);
+        let object = match stub {
+            Stub::Deleted => render::deleted_issue_stub(&queued.origin),
+            Stub::Rejected => render::rejected_issue_stub(&queued.origin),
+        };
         let mask = ISSUE_FIELDS.map(|(field, _)| field.to_string());
         let wrote = self
             .write_copy(
@@ -365,27 +394,40 @@ impl Run<'_> {
                     repository,
                     replica,
                     number: queued.number,
-                    copy: None,
+                    copy,
                     parent: None,
-                    rendered: &stub,
+                    rendered: &object,
                     object: ReplicaObject::Issue,
                     mask: &mask,
                     source_fingerprint: &queued.fingerprint,
                     degraded: Vec::new(),
+                    stands_in: stub == Stub::Rejected,
                 },
             )
             .await?;
         Ok(match wrote {
-            Wrote::Unchanged | Wrote::Written { .. } => {
-                self.report.stubs_created += 1;
+            Wrote::Unchanged => true,
+            Wrote::Written { created } => {
+                self.report.stubs_created += usize::from(created);
                 true
             }
-            Wrote::Unfinished { .. } => {
-                self.report.stubs_created += 1;
+            Wrote::Unfinished { created, rejected } => {
+                self.report.stubs_created += usize::from(created);
+                *complete &= rejected;
+                true
+            }
+            Wrote::Rejected { .. } => {
+                if stub == Stub::Deleted {
+                    self.no_stub(destination, repository, &queued.origin)?;
+                }
+                true
+            }
+            // One created already keeps its number.
+            Wrote::Failed => {
                 *complete = false;
-                true
+                copy.is_some()
             }
-            Wrote::Failed | Wrote::ReplicaLost => {
+            Wrote::ReplicaLost => {
                 *complete = false;
                 false
             }

@@ -10,7 +10,7 @@
 //! public repositories only. Its `ceiling` is the loosest visibility its replicas take,
 //! `private` by default, and a Codeberg destination must state `public` (ENG-60).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use strait_sdk::model::{Repository, Visibility};
 
 use super::{Destination, Instance};
@@ -19,7 +19,7 @@ use super::{Destination, Instance};
 const CODEBERG: &str = "codeberg.org";
 
 /// One `include` or `exclude` rule: the fields it names, each of which must match.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     /// A glob on the repository's name, case ignored: `*` stands for any run of
