@@ -6,9 +6,9 @@
 //!
 //! No selection yet, so every repository a source namespace owns is provisioned.
 //!
-//! A sync's cycle runs in phases, in `pass`: probe its namespaces, sweep the source, work
-//! the source backlog of `backlog` in priority order, then drain. Each object kind has its
-//! own module with a read phase, which records what the source changed, and a drain phase,
+//! A sync's cycle runs in phases, in `pass`: probe its namespaces and sweep the source, then
+//! work the source backlog of `backlog` in priority order, both in `sweep`, then drain, in
+//! `drain`. Each object kind has its own module with a read phase, which records what the source changed, and a drain phase,
 //! which brings one repository's replica on one destination up to date: `repositories`
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
 //! `milestones`, `issues` and `comments`, whose read is their issues' and whose copies are
@@ -21,6 +21,7 @@ pub(crate) mod capabilities;
 mod comments;
 mod connect;
 mod copies;
+mod drain;
 mod drift;
 mod issues;
 mod labels;
@@ -29,6 +30,7 @@ mod namespaces;
 mod pass;
 mod rejections;
 pub(crate) mod repositories;
+mod sweep;
 
 pub(crate) use backlog::{Pending, Until};
 pub(crate) use connect::{Connected, Destination};
