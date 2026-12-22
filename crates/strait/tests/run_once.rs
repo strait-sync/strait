@@ -58,6 +58,7 @@ struct World {
     github: std::sync::Arc<Mock>,
     forgejo: std::sync::Arc<Mock>,
     github_url: String,
+    forgejo_url: String,
 }
 
 impl World {
@@ -182,14 +183,20 @@ impl World {
             github,
             forgejo,
             github_url,
+            forgejo_url,
         }
     }
 
     /// Runs `strait run --once`. Over every run, every Forgejo request is on the route
     /// list (FJ-A11).
     async fn run_once(&self) -> Output {
+        self.strait(&["run", "--once"]).await
+    }
+
+    async fn strait(&self, arguments: &[&str]) -> Output {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_strait"))
-            .args(["run", "--once", "--config"])
+            .args(arguments)
+            .arg("--config")
             .arg(self.dir.join("strait.toml"))
             .arg("--data-dir")
             .arg(self.dir.join("data"))
@@ -1522,4 +1529,54 @@ async fn one_sync_replicates_to_a_forgejo_and_a_gitlab_destination() {
     );
     assert_eq!(lab.project("widgets")["default_branch"], "feature");
     assert_eq!(lab.protected("widgets"), [("feature".to_string(), true)]);
+}
+
+/// `strait replica delete` names the page of a replica and deletes it, on Forgejo and on
+/// GitLab: a repository its source deleted leaves nothing behind (CLI-21, FJ-6, GL-20).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_replicas_of_a_deleted_source_are_deleted_on_a_forgejo_and_on_a_gitlab() {
+    let lab = GitLab::serve().await;
+    let world = World::build(Setup {
+        extra: r#"
+            [syncs.main.destinations.lab]
+            credential = "gl"
+            org = "replicas"
+            "#,
+        syncs: &lab.instance(),
+        ..Setup::default()
+    })
+    .await;
+    assert_success(&world.run_once().await);
+    lab.project("widgets");
+    world
+        .github
+        .repositories
+        .lock()
+        .unwrap()
+        .get_mut("acme")
+        .unwrap()
+        .clear();
+    assert_success(&world.run_once().await);
+
+    for (destination, page) in [
+        ("home", format!("{}replicas/widgets", world.forgejo_url)),
+        ("lab", format!("{}replicas/widgets", lab.url)),
+    ] {
+        let delete = [
+            "replica",
+            "delete",
+            "acme/widgets",
+            "--destination",
+            destination,
+            "--yes",
+        ];
+        let output = world.strait(&delete).await;
+        assert_success(&output);
+        let shown = String::from_utf8_lossy(&output.stdout);
+        assert!(shown.contains(&format!("({page})")), "{shown}");
+        let again = world.strait(&delete).await;
+        assert_eq!(again.status.code(), Some(3), "forgotten: {}", logs(&again));
+    }
+    assert!(!lab.holds("widgets"));
+    assert!(!world.forgejo.holds("replicas/widgets"));
 }

@@ -143,7 +143,8 @@ pub trait Connector: Send + Sync {
     }
 
     /// Source: the URL of an object on the source, for signposting, link forms and the
-    /// attribution line (GH-39, ENG-47).
+    /// attribution line (GH-39, ENG-47). Destination: the page of a replica, a repository,
+    /// which `strait replica delete` shows before it deletes it (CLI-21).
     fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         let _ = object;
         Err(not_in_role("url_of"))

@@ -28,11 +28,12 @@ use async_trait::async_trait;
 use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
     Action, CapabilityDeclaration, CapabilityScopeKind, CredentialKind, DerivePath, DerivedPath,
-    GitRemote, Manifest, Namespace, Outcome, Presentation, Probe, ProbeContainer, ProbedContainer,
-    ReadCopy, ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
+    GitRemote, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe, ProbeContainer,
+    ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
 };
 use strait_sdk::transport::Bucket;
 use strait_sdk::{Connector, ConnectorContext};
+use url::Url;
 
 use client::Client;
 use probe::Groups;
@@ -176,6 +177,14 @@ impl Connector for GitLab {
     fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
         let name = repositories::derive_path(&arguments.name)?;
         Ok(DerivedPath { name })
+    }
+
+    /// A replica's page, which `strait replica delete` shows (CLI-21).
+    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+        let ObjectPath::Repository { owner, name } = object else {
+            return Err(Outcome::refused("the source role"));
+        };
+        Ok(self.client.under(owner.split('/').chain([name.as_str()])))
     }
 
     /// A replica's Git remote, under its group's full path. GitLab takes a token as the

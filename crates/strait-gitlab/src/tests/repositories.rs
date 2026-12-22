@@ -490,3 +490,28 @@ fn a_name_gitlab_refuses_derives_a_path() {
         );
     }
 }
+
+/// `strait replica delete` shows the page of the replica it is about to delete (CLI-21). No
+/// page is a source's: this connector has none.
+#[test]
+fn a_replicas_page_is_its_projects() {
+    let gitlab = gitlab(&Replay::new([]));
+    let page = |owner: &str, name: &str| {
+        gitlab.url_of(&ObjectPath::Repository {
+            owner: owner.into(),
+            name: name.into(),
+        })
+    };
+    assert_eq!(
+        page("acme/replicas", "wid gets").unwrap().as_str(),
+        "https://gitlab.example/acme/replicas/wid%20gets"
+    );
+    let issue = ObjectPath::Issue {
+        repository: RepositoryPath {
+            owner: "acme/replicas".into(),
+            name: "widgets".into(),
+        },
+        number: 1,
+    };
+    assert!(gitlab.url_of(&issue).is_err());
+}

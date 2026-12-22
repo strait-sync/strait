@@ -159,6 +159,11 @@ impl Mock {
         }
     }
 
+    /// Forgejo: whether it holds the repository created as `full_name`.
+    pub fn holds(&self, full_name: &str) -> bool {
+        self.created_id(full_name).is_some()
+    }
+
     /// Forgejo: the id of the repository created as `full_name`.
     fn created_id(&self, full_name: &str) -> Option<usize> {
         let created = self.created.lock().unwrap();
@@ -272,8 +277,8 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
 }
 
 /// A repository's issues, every state, updated at or after `since`, oldest update first,
-/// on one page; one issue by its number, with `closed_by`; and the rate limit, which
-/// `cursor_now` asks for the server's time.
+/// on one page; one issue by its number, with `closed_by`; an owner; and the rate limit,
+/// which `cursor_now` asks for the server's time.
 fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let segments: Vec<&str> = path.split('/').collect();
@@ -283,6 +288,10 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
             StatusCode::OK,
             serde_json::json!({ "resources": {}, "rate": {} }),
         ),
+        // What tells a repository deleted from one the credential lost.
+        (&Method::GET, ["users", login]) if mock.owners.lock().unwrap().contains_key(*login) => {
+            json(StatusCode::OK, serde_json::json!({ "login": login }))
+        }
         (&Method::GET, ["repos", owner, name, "issues"]) => {
             let since = query
                 .split('&')
@@ -582,6 +591,15 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             mock.event(&format!("api edit {owner}/{name}"));
             // Forgejo answers some PATCHes with 201: any 2xx is success.
             json(StatusCode::CREATED, forgejo_repository(id, owner, name))
+        }
+        (&Method::DELETE, ["api", "v1", "repos", owner, name]) => {
+            // Its place stays, so that no other repository takes its id.
+            let full_name = format!("{owner}/{name}");
+            let mut created = mock.created.lock().unwrap();
+            for created in created.iter_mut().filter(|created| **created == full_name) {
+                created.clear();
+            }
+            status(StatusCode::NO_CONTENT)
         }
         (&Method::PUT, ["api", "v1", "repos", owner, name, "topics"]) => {
             mock.event(&format!("api topics {owner}/{name}"));

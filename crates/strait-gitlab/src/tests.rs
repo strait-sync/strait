@@ -12,7 +12,7 @@ use http::{Request, Response, StatusCode};
 use serde_json::{Value, json};
 use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
-    NamespaceKind, ReplicaKey, ReplicaRepository, ReplicaSettings, Unreadable,
+    NamespaceKind, ObjectPath, ReplicaKey, ReplicaRepository, ReplicaSettings, Unreadable,
 };
 use strait_sdk::transport::{Cost, HttpService, Meter, TransportError};
 use tower::service_fn;

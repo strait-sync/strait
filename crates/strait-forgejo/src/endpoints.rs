@@ -353,6 +353,11 @@ impl Endpoints {
         request
     }
 
+    /// A repository's page.
+    pub(crate) fn page(&self, owner: &str, name: &str) -> Url {
+        url_with_segments(&self.web, [owner, name])
+    }
+
     pub(crate) fn git_remote(&self, repository: &RepositoryPath) -> Url {
         url_with_segments(
             &self.web,

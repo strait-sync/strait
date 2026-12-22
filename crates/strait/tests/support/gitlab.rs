@@ -103,6 +103,11 @@ impl GitLab {
         project.expect("the project was created").clone()
     }
 
+    pub fn holds(&self, name: &str) -> bool {
+        let projects = self.shared.projects.lock().unwrap();
+        projects.iter().any(|project| project["path"] == name)
+    }
+
     /// The branches of a project protected, each with whether it takes force pushes.
     pub fn protected(&self, name: &str) -> Vec<(String, bool)> {
         let mut protected: Vec<_> = std::fs::read_dir(self.repository(name).join("protected"))
@@ -165,6 +170,10 @@ async fn handler(State(shared): State<Arc<Shared>>, request: Request) -> Respons
         (_, ["projects", id, rest @ ..]) => {
             let mut projects = shared.projects.lock().unwrap();
             let id: u64 = id.parse().unwrap();
+            if recorded.method == Method::DELETE && rest.is_empty() {
+                projects.retain(|project| project["id"] != id);
+                return status(StatusCode::ACCEPTED);
+            }
             let Some(project) = projects.iter_mut().find(|project| project["id"] == id) else {
                 return status(StatusCode::NOT_FOUND);
             };

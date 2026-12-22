@@ -12,8 +12,9 @@ use forgejo_api::structs::{CreateRepoOption, EditRepoOption, ObjectFormatName};
 use http::{Request, Response, StatusCode};
 use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
-    Account, Action, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace, ReplicaKey,
-    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Side, Unreadable, WriteItem,
+    Account, Action, Namespace, NamespaceKind, ObjectPath, Outcome, Presentation, ProbedNamespace,
+    ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Side,
+    Unreadable, WriteItem,
 };
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
@@ -383,6 +384,29 @@ async fn the_git_remote_takes_the_token_as_basic_auth() {
     );
     assert!(matches!(remote.presentation, Presentation::Basic { .. }));
     assert!(forgejo.git_remote(&path, Side::Source).is_err());
+}
+
+/// `strait replica delete` shows the page of the replica it is about to delete (CLI-21). No
+/// page is a source's: this connector has none.
+#[test]
+fn a_replicas_page_is_its_repositorys() {
+    let forgejo = forgejo(&Replay::new([]));
+    let page = forgejo.url_of(&ObjectPath::Repository {
+        owner: "replicas".into(),
+        name: "wid gets".into(),
+    });
+    assert_eq!(
+        page.unwrap().as_str(),
+        "https://forgejo.example/replicas/wid%20gets"
+    );
+    let issue = ObjectPath::Issue {
+        repository: RepositoryPath {
+            owner: "replicas".into(),
+            name: "widgets".into(),
+        },
+        number: 1,
+    };
+    assert!(forgejo.url_of(&issue).is_err());
 }
 
 #[test]
