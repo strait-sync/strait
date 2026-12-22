@@ -58,6 +58,29 @@ A repository Forgejo can't host isn't provisioned there, and the end of a run co
 - **No LFS server.** A Forgejo whose administrator turned its LFS server off, `LFS_START_SERVER = false`, can't hold LFS objects. A repository whose branches and tags reach some isn't provisioned there, `no_lfs_server`, unless the destination has [`lfs = false`](#git-lfs). Strait reads it from Forgejo's settings every cycle: once the server runs, the repository is provisioned.
 - **A push too big for one go.** A push Forgejo refuses with Git's `pack exceeds maximum allowed size`, as one whose administrator set Git's `receive.maxInputSize` does, goes again in chunks: each branch's commits in turn, in a smaller step after each refusal. A single commit too big for it can't be cut: its branch stays at the commit before, counted in `refs_refused`, and is tried again next cycle. A chunk never takes a branch back from the commit the replica held, and a branch isn't cut while Forgejo refuses to keep the commit a source force push replaced on it ([`keep_rewritten_tips`](configuration.md)): either way the branch stays, refused, until the next cycle.
 
+## What Forgejo refuses
+
+**An issue, comment, label or milestone Forgejo refuses** is set aside, and Strait goes on with the others. It is *rejected*: Strait doesn't send it again every cycle, since it would be refused the same way. It tries again when something the refusal depended on changes:
+
+- the object itself, on GitHub;
+- Strait's version;
+- Forgejo's version, or what Strait's account may do there;
+- the destination's section of the configuration;
+- or when you ask, with [`strait retry`](running.md#after-fixing-a-refusal).
+
+An object that makes Forgejo fail three times in a row, while it answers everything else, is rejected too, and tried again every [`rejected_retry_interval`](configuration.md), a day by default.
+
+Meanwhile:
+
+- **A rejected change** leaves the copy as it was before it.
+- **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift.
+- **A rejected label or milestone** is left off the issues that use it.
+- **Rejected settings** of a new replica, such as its website field, keep the replica empty: [its protections](#the-settings-strait-sets) come before anything of its source.
+
+Each rejection is one warning in the log, one more in the `rejected` count, and a `rejected` entry in the sync log with what kind of refusal it was, never Forgejo's words nor the object's text. A `cleared` entry follows once the object is written or you ask for a retry.
+
+**A branch or tag a protection refuses,** or any other hook of the Forgejo repository, is counted in `refs_refused` and named in the log. Strait pushes it again when it changes on GitHub, when the destination's section of the configuration changes, on `strait retry`, and every `rejected_retry_interval`, each time in a push of its own, so that the other branches and tags land. A refusal of any other kind is tried again next cycle.
+
 ## Git LFS
 
 A file Git LFS tracks is a small pointer file in Git, and its content, the LFS object, sits on the forge's LFS server. Strait downloads each object once, into its cache, with `git-lfs`, and uploads it to Forgejo's LFS server before it pushes any branch or tag that needs it. A branch or a tag never reaches a replica as pointers alone: a ref whose objects Strait can't copy waits, and everything else goes on.
