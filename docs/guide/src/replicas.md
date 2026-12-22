@@ -129,7 +129,7 @@ A repository deleted on GitHub, or transferred to another organization or accoun
 
 An orphaned replica is kept as it is: Strait writes nothing more to it, except
 
-- **signposting**: after a transfer, its website field points to the repository's new address. After a deletion it keeps the old address, which no longer leads anywhere;
+- **signposting**: after a transfer, its website field, or its issue tracker link on GitLab, points to the repository's new address. After a deletion it keeps the old address, which no longer leads anywhere;
 - **an archive**, with [`archive_orphaned`](configuration.md#destinations) on: the replica is archived on the cycle it goes orphaned.
 
 **The same repository coming back within 90 days recovers its replica by itself.** GitHub restores a deleted repository within 90 days with its id, and a repository transferred back keeps its id too: Strait recognises it by that id, under whatever name it comes back, and the end of the run counts it as `recovered`. Its signposting points to the source again, an archived replica is unarchived, and Strait copies what changed meanwhile from where it stopped reading.
@@ -147,7 +147,7 @@ Both also work before the 90 days are up. **Keeping the replica of a deleted rep
 
 A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. **It holds no issues, comments, labels or milestones yet:** those come later, and a replica counts as complete without them. What else differs:
 
-- **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
+- **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. A person who is Maintainer of the group can turn CI/CD back on, and the replica then runs the source's pipelines on Strait's next push: keep Maintainer and Owner to Strait's account, and give people Reporter at most. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
 - **The default branch is protected,** as GitLab protects one, so that nobody below Maintainer pushes to it. Strait opens that protection to force pushes, so that a branch rewritten on GitHub is rewritten on the replica, and moves it when the default branch changes. With [`protections.branch_protection`](configuration.md#destinations) off, Strait doesn't touch GitLab's own protection, which refuses a force push: a default branch rewritten on GitHub then stays behind, counted in `refs_refused`.
 - **Signposting is the issue tracker link.** A GitLab project has no website field. Strait sets the project's *Custom issue tracker* integration to the source's issues, so the project's menu links there.
 - **Paths.** GitLab takes ASCII letters and digits with one `-`, `_` or `.` between two of them. For any other name, each run of other characters becomes one, those at either end are dropped, a `.git` or `.atom` ending becomes `-git` or `-atom`, and a word GitLab reserves gets `-repo`: `.github` becomes `github`, `a..b` becomes `a.b`, and `blob` becomes `blob-repo`.

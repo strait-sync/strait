@@ -4,7 +4,7 @@
 
 Strait keeps your repositories, issues, pull requests and releases in sync across GitHub, GitLab, Forgejo, Gitea and other forges. Not a one-time migration: once two forges are linked, they stay in sync. A repository created on one appears on the others, an issue opened on one is mirrored to the others.
 
-> **Status: preview, ahead of the first milestone.** Strait 0.0.x copies GitHub to Forgejo and is experimental: read [its limits](#the-preview) before trying it. The milestone's design decisions are in [`docs/adr/`](docs/adr/), its spec in [`docs/spec/`](docs/spec/), and the project's vocabulary in [`CONTEXT.md`](CONTEXT.md).
+> **Status: preview, ahead of the first milestone.** Strait 0.0.x copies GitHub to Forgejo, and its repositories to GitLab, and is experimental: read [its limits](#the-preview) before trying it. The milestone's design decisions are in [`docs/adr/`](docs/adr/), its spec in [`docs/spec/`](docs/spec/), and the project's vocabulary in [`CONTEXT.md`](CONTEXT.md).
 
 ## Why
 
