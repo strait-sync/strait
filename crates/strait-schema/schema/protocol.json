@@ -49,10 +49,14 @@
       "description": "What a connector declares it can ever do (PROTO-30). Static.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "roles"],
+      "required": ["id", "version", "roles"],
       "properties": {
         "id": {
           "description": "The `kind` of the instances it serves.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The connector's own version: another one retries what a destination refused under this one (ST-8, ADR 0015).",
           "type": "string"
         },
         "name": {

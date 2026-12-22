@@ -1018,6 +1018,8 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub name: ::std::option::Option<::std::string::String>,
         pub roles: ::std::vec::Vec<Role>,
+        ///The connector's own version: another one retries what a destination refused under this one (ST-8, ADR 0015).
+        pub version: ::std::string::String,
     }
     ///A text as its source wrote it, raw, with its dialect: references and mentions are resolved at render time (ADR 0004, ADR 0007).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2489,7 +2491,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 14,
+        minor: 15,
         patch: 0,
     };
     pub use super::types::{

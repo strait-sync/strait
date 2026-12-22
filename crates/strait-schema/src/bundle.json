@@ -1014,10 +1014,15 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "version": {
+          "description": "The connector's own version: another one retries what a destination refused under this one (ST-8, ADR 0015).",
+          "type": "string"
         }
       },
       "required": [
         "id",
+        "version",
         "roles"
       ],
       "type": "object"

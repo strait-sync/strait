@@ -3,6 +3,7 @@
   "about": "null for a required list",
   "value": {
     "id": "github",
+    "version": "0.1.0",
     "roles": null
   },
   "validator": "reject",

@@ -3,6 +3,7 @@
   "about": "an empty list where the schema asks for one item at least",
   "value": {
     "id": "github",
+    "version": "0.1.0",
     "roles": []
   },
   "validator": "reject",

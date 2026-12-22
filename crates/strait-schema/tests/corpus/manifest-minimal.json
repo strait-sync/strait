@@ -3,6 +3,7 @@
   "about": "a manifest with its lists absent",
   "value": {
     "id": "org.example.forge",
+    "version": "0.1.0",
     "roles": [
       "source",
       "destination"

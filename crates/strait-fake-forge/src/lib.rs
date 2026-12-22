@@ -64,6 +64,7 @@ pub const GIT: Bucket = Bucket("git");
 pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         name: Some("Fake Forge".to_string()),
         roles: vec![Role::Source, Role::Destination],
         credential_kinds: vec![CredentialKind {

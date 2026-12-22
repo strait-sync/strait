@@ -3,6 +3,7 @@
   "about": "the GitHub connector's manifest",
   "value": {
     "id": "github",
+    "version": "0.1.0",
     "roles": [
       "source"
     ],
