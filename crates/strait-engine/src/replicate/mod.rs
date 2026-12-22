@@ -4,8 +4,6 @@
 //! Replication: what a sync does each cycle, for the daemon and `strait run --once` alike
 //! (CLI-15).
 //!
-//! No selection yet, so every repository a source namespace owns is provisioned.
-//!
 //! A sync's cycle runs in phases, in `pass`: probe its namespaces and sweep the source, then
 //! work the source backlog of `backlog` in priority order, both in `sweep`, then drain, in
 //! `drain`, each destination by a queue of its own, `queues`. Each object kind has its own

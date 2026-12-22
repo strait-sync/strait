@@ -7,10 +7,12 @@
 //! It refuses a request that names no bucket, waits for the origin's backoff and the
 //! bucket's budget and counts the request before sending it (ENG-4, ENG-13), sets the
 //! User-Agent (CLI-18), and presents the credential only to the instance's origins, never
-//! past a redirect to another one (PROTO-23). It never retries and keeps no cache, so a `429` or a `304` reaches the
-//! connector as sent: the engine waits instead, for the `Retry-After` of a `429` or of any
-//! other answer (ENG-5), and for the backoff of an origin that answered a `5xx`, a `429` or
-//! nothing. A request that would wait longer than its work has isn't sent (ENG-23). Every response carries a [`Meter`] for the connector's report of its cost.
+//! past a redirect to another one (PROTO-23). It never retries and keeps no cache, so a
+//! `429` or a `304` reaches the connector as sent: the engine waits instead, for the
+//! `Retry-After` of a `429` or of any other answer (ENG-5), and for the backoff of an
+//! origin that answered a `5xx`, a `429` or nothing. A request that would wait longer than
+//! its work has isn't sent (ENG-23). Every response carries a [`Meter`] for the connector's
+//! report of its cost.
 //! Nothing it logs holds a token, a path or a query.
 
 use std::future::Future;
