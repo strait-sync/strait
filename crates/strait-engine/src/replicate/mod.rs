@@ -12,7 +12,8 @@
 //! which brings one repository's replica on one destination up to date: `repositories`
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
 //! `milestones`, `issues` and `comments`, whose read is their issues' and whose copies are
-//! written through `copies`, which sets a refused one aside through `rejections`. What a drain writes to one replica goes as a batch, `batch`.
+//! written through `copies`, which sets a refused one aside through `rejections`. What a
+//! drain writes to one replica goes as a batch, `batch`.
 
 mod backlog;
 mod batch;

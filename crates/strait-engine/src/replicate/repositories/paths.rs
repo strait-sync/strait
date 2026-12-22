@@ -13,6 +13,8 @@ use strait_sdk::protocol::{
 };
 
 use super::copy_of;
+use crate::replicate::capabilities::{SETTINGS, Why};
+use crate::replicate::rejections::{Class, class};
 use crate::replicate::{Destination, Run, outcome_error, write_one};
 use crate::store::{Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
@@ -113,7 +115,10 @@ impl Run<'_> {
             }
             return Ok(replica);
         };
-        if !self.ready(destination).await? {
+        // A rename takes Admin on the replica, as its settings do: it waits for it (FJ-6).
+        if self.lowered(destination, Some(&replica.key.key), SETTINGS)?
+            || !self.ready(destination).await?
+        {
             return Ok(replica);
         }
         let item = WriteItem {
@@ -155,11 +160,27 @@ impl Run<'_> {
                     self.log_degraded(origin, destination, copy, &["path".into()])?;
                 }
             }
-            Err(outcome @ (Outcome::PathTaken | Outcome::Validation { .. })) => {
-                let renamed = source_renamed && !chosen.overridden;
-                self.keep_path(destination, swept, &replica, &outcome, renamed)?;
-            }
-            Err(outcome) => return Err(outcome_error(ConnectorOperation::Write, outcome)),
+            Err(outcome) => match class(&outcome) {
+                // Refused for what the replica is now: the rename waits for it to change.
+                Class::Rejected
+                    if matches!(outcome, Outcome::Refused { .. })
+                        && self
+                            .replica_refuses(destination, &replica, SETTINGS)
+                            .await? => {}
+                Class::Rejected => {
+                    let renamed = source_renamed && !chosen.overridden;
+                    self.keep_path(destination, swept, &replica, &outcome, renamed)?;
+                }
+                Class::Capability { token_scopes } => {
+                    let why = Why::Refused { token_scopes };
+                    if self.downgrade(destination, Some(&replica.key.key), SETTINGS, why)? {
+                        self.report.failures += 1;
+                    }
+                }
+                Class::Transient | Class::Repository => {
+                    return Err(outcome_error(ConnectorOperation::Write, outcome));
+                }
+            },
         }
         Ok(replica)
     }

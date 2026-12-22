@@ -327,9 +327,12 @@ impl RefStore for Sqlite {
         refused: &RefusedRef,
     ) -> Result<()> {
         self.connection.execute(
-            "INSERT OR REPLACE INTO refused_refs
+            "INSERT INTO refused_refs
                  (instance, repository, sync, destination, name, source, config, first, last)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (instance, repository, sync, destination, name) DO UPDATE SET
+                 source = excluded.source, config = excluded.config,
+                 first = excluded.first, last = excluded.last",
             params![
                 repository.instance,
                 repository.key,

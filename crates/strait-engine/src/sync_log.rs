@@ -125,11 +125,11 @@ pub struct Entry {
     pub scope: Option<String>,
     /// The Git ref, for an entry about one.
     pub r#ref: Option<String>,
-    /// The field, for a `degraded` or a `rejected` entry.
+    /// The field, for a `degraded`, a `rejected` or a `cleared` entry.
     pub field: Option<String>,
-    /// The fingerprint, or the commit, before.
+    /// The fingerprint or the commit before, or the outcome a `cleared` rejection had.
     pub before: Option<String>,
-    /// The fingerprint, or the commit, after.
+    /// The fingerprint or the commit after, or the outcome of a `rejected` entry.
     pub after: Option<String>,
     /// The overwritten content, if any.
     pub content: Option<String>,

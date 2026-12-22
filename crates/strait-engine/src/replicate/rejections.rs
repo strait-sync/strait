@@ -20,7 +20,8 @@ use super::{Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
 use crate::store::{
-    CapabilityStore, DestinationId, Keys, ObjectStore, Queued, Rejection, RejectionStore, Replica,
+    CapabilityStore, DestinationId, Keys, ObjectStore, Queued, RecordedCopy, Rejection,
+    RejectionStore, Replica,
 };
 use crate::sync_log::{CopyOf, Entry, Kind};
 
@@ -30,28 +31,32 @@ const POISON: u64 = 3;
 
 /// The class the engine sorts an outcome on a copy into (ENG-77).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(super) enum Class<'a> {
     /// The instance's origin waits, and the copy is tried again next cycle.
     Transient,
     /// That copy, on that destination, waits for a retry trigger.
     Rejected,
-    /// The capability the account lacks waits, for its scope (ENG-37).
-    Capability,
+    /// The capability the account lacks waits, for its scope (ENG-37): the token scopes the
+    /// refusal named.
+    Capability { token_scopes: &'a [String] },
     /// The repository on that destination waits, once an access check finds it lost.
     Repository,
 }
 
 /// The fixed table (ENG-77). A `not_found` whose replica reads is a copy deleted on the
 /// destination, drift the next read before write finds. `path_taken` and `namespace_full`
-/// are the repository's on provisioning, which sorts its own outcomes. The outcomes a
+/// are the repository's on provisioning, which sorts its own outcomes. A `refused` naming no
+/// scope is the copy's own once [`Run::replica_refuses`] found the role there. The outcomes a
 /// destination has no reason to answer for a copy are a connector's bug, set aside like
 /// `protocol_error`.
-fn class(outcome: &Outcome) -> Class {
+pub(super) fn class(outcome: &Outcome) -> Class<'_> {
     match outcome {
         Outcome::Unavailable | Outcome::UnreadableResponse { .. } | Outcome::RateLimited { .. } => {
             Class::Transient
         }
-        Outcome::Refused { token_scopes, .. } if !token_scopes.is_empty() => Class::Capability,
+        Outcome::Refused { token_scopes, .. } if !token_scopes.is_empty() => {
+            Class::Capability { token_scopes }
+        }
         Outcome::NoAccess | Outcome::NotFound => Class::Repository,
         Outcome::Validation { .. }
         | Outcome::Refused { .. }
@@ -85,8 +90,8 @@ pub(super) struct Subject<'a> {
 /// nothing changed for.
 pub(super) struct Due {
     pub(super) queued: Vec<Queued>,
-    /// Of those, the issues still rejected that no stub stands in for yet: they are owed the
-    /// stub alone (ENG-81).
+    /// Of those, the issues still rejected that no stub stands in for yet, or one whose
+    /// write was cut short: they are owed the stub alone (ENG-81).
     pub(super) stubs: BTreeSet<String>,
 }
 
@@ -134,7 +139,9 @@ impl Run<'_> {
                 &queued.fingerprint,
             )? {
                 due.queued.push(queued);
-            } else if kind == ObjectKind::Issue && queued.copy.is_none() && !rejection.stub_refused
+            } else if kind == ObjectKind::Issue
+                && !rejection.stub_refused
+                && queued.copy.as_ref().is_none_or(unfinished_stub)
             {
                 due.stubs.insert(queued.origin.key.clone());
                 due.queued.push(queued);
@@ -165,9 +172,7 @@ impl Run<'_> {
             return Ok(true);
         }
         let waited = self.clock.now().duration_since(rejection.last);
-        if rejection.outcome == Outcome::Unavailable.name()
-            && waited >= self.config.rejected_retry_interval()
-        {
+        if rejection.is_poison() && waited >= self.config.rejected_retry_interval() {
             return Ok(true);
         }
         if keys.probes != rejection.keys.probes {
@@ -205,7 +210,7 @@ impl Run<'_> {
             rendering_version: RENDERING_VERSION,
             connector_version: destination.connected.connector.manifest().version,
             probes,
-            config: destination.section.clone(),
+            config: destination.section_hash.clone(),
         })
     }
 
@@ -232,8 +237,21 @@ impl Run<'_> {
         outcome: &Outcome,
         answered: bool,
     ) -> Result<Sorted, Error> {
-        match class(outcome) {
+        let class = class(outcome);
+        if class != Class::Transient {
+            // Another answer: its `unavailable`s are no longer in a row.
+            self.store
+                .forget_unavailable(write.origin, &destination.id)?;
+        }
+        match class {
             Class::Rejected => {
+                if matches!(outcome, Outcome::Refused { .. })
+                    && self
+                        .replica_refuses(destination, write.replica, write.capability)
+                        .await?
+                {
+                    return Ok(Sorted::Waits);
+                }
                 self.reject(destination, write, outcome)?;
                 return Ok(Sorted::Rejected);
             }
@@ -247,11 +265,7 @@ impl Run<'_> {
             }
             // The account can't write the kind there: the capability waits, not the copy
             // (FJ-6).
-            Class::Capability => {
-                let token_scopes = match outcome {
-                    Outcome::Refused { token_scopes, .. } => token_scopes.as_slice(),
-                    _ => &[],
-                };
+            Class::Capability { token_scopes } => {
                 let why = Why::Refused { token_scopes };
                 let replica = Some(write.replica.key.key.as_str());
                 if self.downgrade(destination, replica, write.capability, why)? {
@@ -287,7 +301,7 @@ impl Run<'_> {
     fn poisonous(&mut self, destination: &Destination, write: &Subject<'_>) -> Result<bool, Error> {
         if !write.stands_in {
             let earlier = self.store.rejection(write.origin, &destination.id)?;
-            if earlier.is_some_and(|earlier| earlier.outcome == Outcome::Unavailable.name()) {
+            if earlier.is_some_and(|earlier| earlier.is_poison()) {
                 return Ok(true);
             }
         }
@@ -326,7 +340,7 @@ impl Run<'_> {
             let key = write.copy.map(str::to_string);
             let entry = Entry {
                 origin: Some(write.origin.clone()),
-                copy: Some(on(&destination.id, key)),
+                copy: Some(copy_on(&destination.id, key)),
                 field: field.clone(),
                 after: Some(outcome.name().to_string()),
                 ..Entry::new(Kind::Rejected, now)
@@ -402,7 +416,7 @@ impl Run<'_> {
         };
         let entry = Entry {
             origin: Some(origin.clone()),
-            copy: Some(on(destination, copy)),
+            copy: Some(copy_on(destination, copy)),
             field: rejection.field,
             before: Some(rejection.outcome),
             ..Entry::new(Kind::Cleared, self.clock.now())
@@ -413,8 +427,13 @@ impl Run<'_> {
     }
 }
 
-/// The copy an entry about a rejection names: none yet for a refused create.
-fn on(destination: &DestinationId, key: Option<String>) -> CopyOf {
+/// Whether a copy is a rejection stub whose write was cut short, such as before its lock.
+fn unfinished_stub(copy: &RecordedCopy) -> bool {
+    copy.rejection_stub && copy.written_fingerprint.is_none()
+}
+
+/// A copy on a destination as a sync-log entry names it: no key yet for a refused create.
+pub(super) fn copy_on(destination: &DestinationId, key: Option<String>) -> CopyOf {
     CopyOf {
         sync: destination.sync.clone(),
         destination: destination.destination.clone(),
@@ -476,12 +495,18 @@ mod tests {
                 },
                 Class::Rejected,
             ),
-            (scoped, Class::Capability),
             (Outcome::NoAccess, Class::Repository),
             (Outcome::NotFound, Class::Repository),
         ] {
             assert_eq!(class(&outcome), expected, "{outcome}");
         }
+        let token_scopes = ["write:issue".to_string()];
+        assert_eq!(
+            class(&scoped),
+            Class::Capability {
+                token_scopes: &token_scopes
+            }
+        );
     }
 
     /// ST-8, ST-A8: a field that isn't one Strait wrote is never kept.

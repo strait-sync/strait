@@ -610,8 +610,8 @@ pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
     })
 }
 
-/// The outcome a non-2xx status stands for. A `5xx` never reaches a connector: the engine
-/// assigns it `unavailable`. A `429` is `rate_limited`, the engine waiting for its
+/// The outcome a non-2xx status stands for. The engine assigns a `5xx` `unavailable` before
+/// a connector sees it, but for one the connector pinned as an answer about the item. A `429` is `rate_limited`, the engine waiting for its
 /// `Retry-After` itself. A `403` for a missing token scope names the scopes, each from the
 /// forge's closed list, never anything else of its answer.
 pub(crate) fn outcome_of(status: StatusCode, headers: &http::HeaderMap, body: &[u8]) -> Outcome {

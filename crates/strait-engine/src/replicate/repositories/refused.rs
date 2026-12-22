@@ -6,7 +6,9 @@
 //! replica's pushes until that value or the destination's section of the configuration
 //! changes, a person asks, or a day has passed: a protection lifted on the forge is a fix
 //! nothing else detects. It then goes in a push of its own, so that it can't fail the
-//! others', until one lands. Any other refusal is tried again next cycle, with the rest.
+//! others', until one lands. Any other refusal is tried again next cycle, with the rest; so
+//! is the deletion of the branch that is still the replica's default, which forges refuse by
+//! their hook: the new default is set after the push that brings it.
 
 use std::collections::BTreeSet;
 
@@ -16,7 +18,7 @@ use super::refs::summary;
 use crate::Error;
 use crate::git::{RefUpdate, refused_by_hook};
 use crate::replicate::{Destination, Run};
-use crate::store::{RefStore, RefusedRef};
+use crate::store::{RefStore, RefusedRef, Replica};
 
 impl Run<'_> {
     /// Takes out of `updates` the refs a hook refused that nothing changed for, and names
@@ -39,7 +41,7 @@ impl Run<'_> {
                 continue;
             };
             let changed = refused.source != updates[at].new
-                || refused.config.as_ref() != Some(&destination.section);
+                || refused.config.as_ref() != Some(&destination.section_hash);
             let waited = now.duration_since(refused.last) >= self.config.rejected_retry_interval();
             if changed || waited || interrupted.contains(&name) {
                 apart.insert(name);
@@ -68,10 +70,10 @@ impl Run<'_> {
     /// Reports a ref push the destination refused, by name, and settles its intent. One a
     /// hook refused is remembered, and holds nothing back; any other is owed to the next
     /// cycle.
-    pub(super) fn ref_refused(
+    pub(super) async fn ref_refused(
         &mut self,
         destination: &Destination,
-        origin: &Origin,
+        (origin, replica): (&Origin, &Replica),
         update: &RefUpdate,
         why: &str,
     ) -> Result<(), Error> {
@@ -86,7 +88,7 @@ impl Run<'_> {
             summary(why)
         );
         self.report.refs_refused += 1;
-        if !refused_by_hook(why) {
+        if !refused_by_hook(why) || self.still_default(destination, replica, update).await? {
             self.left_owed();
             return Ok(());
         }
@@ -97,12 +99,29 @@ impl Run<'_> {
         let now = self.clock.now();
         let refused = RefusedRef {
             source: update.new.clone(),
-            config: Some(destination.section.clone()),
+            config: Some(destination.section_hash.clone()),
             first: earlier.map_or(now, |earlier| earlier.first),
             last: now,
         };
         Ok(self
             .store
             .record_refused_ref(origin, &destination.id, &update.name, &refused)?)
+    }
+
+    /// Whether `update` deletes the branch the replica has as its default, or may: a replica
+    /// that can't be read doesn't say.
+    async fn still_default(
+        &mut self,
+        destination: &Destination,
+        replica: &Replica,
+        update: &RefUpdate,
+    ) -> Result<bool, Error> {
+        let (None, Some(branch)) = (&update.new, update.name.strip_prefix("refs/heads/")) else {
+            return Ok(false);
+        };
+        Ok(match self.read_replica(destination, replica).await? {
+            Ok(current) => current.default_branch.as_deref() == Some(branch),
+            Err(_) => true,
+        })
     }
 }

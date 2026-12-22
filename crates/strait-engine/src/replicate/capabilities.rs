@@ -384,7 +384,13 @@ impl Run<'_> {
                     )));
                 }
             };
-            self.container_probed(destination, named, &replica, &scope, probed)?;
+            if probed.push == Some(false) {
+                return Err(Error::Namespace(NamespaceError::NoPush {
+                    at: named.clone(),
+                    replica: format!("{}/{}", replica.path.owner, replica.path.name),
+                }));
+            }
+            self.container_probed(destination, &replica, &probed)?;
         }
         if due {
             let trigger = Trigger {
@@ -398,20 +404,17 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn container_probed(
+    /// Records what a container probe found of a replica the account can write to.
+    pub(super) fn container_probed(
         &mut self,
         destination: &Destination,
-        named: &ConfiguredNamespace,
         replica: &ReplicaKey,
-        scope: &Scope,
-        probed: ProbedContainer,
+        probed: &ProbedContainer,
     ) -> Result<(), Error> {
-        if probed.push == Some(false) {
-            return Err(Error::Namespace(NamespaceError::NoPush {
-                at: named.clone(),
-                replica: format!("{}/{}", replica.path.owner, replica.path.name),
-            }));
-        }
+        let scope = Scope::Repository {
+            instance: destination.connected.instance.clone(),
+            key: replica.key.clone(),
+        };
         let lower: Vec<_> = probed
             .lower
             .iter()
@@ -428,8 +431,8 @@ impl Run<'_> {
             .cloned()
             .collect();
         // A plain struct of the protocol: it always serializes.
-        let result = serde_json::to_value(&probed).unwrap_or_default();
-        self.record(scope, result, &lower)
+        let result = serde_json::to_value(probed).unwrap_or_default();
+        self.record(&scope, result, &lower)
     }
 
     /// A replica Strait just created: its creator holds every role on it (FJ-6), so its

@@ -449,7 +449,7 @@ impl Run<'_> {
     }
 
     /// Reads the replica, as the destination holds it.
-    pub(super) async fn read_replica(
+    pub(crate) async fn read_replica(
         &mut self,
         destination: &Destination,
         replica: &Replica,

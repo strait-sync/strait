@@ -373,8 +373,8 @@ CREATE TABLE probes (
 /// each capability scope's probe result, as JSON. `unavailable_attempts` counts a copy's
 /// `unavailable`s in a row (ENG-14). `refused_refs` holds the refs a hook refused, with the
 /// source value they were refused at, none for a deletion, and no `config` once a person
-/// asked to try them again (GIT-33). A copy that is the stub
-/// of a rejected issue is marked, so that it stays queued until the issue is written.
+/// asked to try them again (GIT-33). A copy that is the stub of a rejected issue is marked,
+/// so that it stays queued until the issue is written.
 pub(super) const V17: &str = "
 CREATE TABLE rejections (
     instance TEXT NOT NULL,

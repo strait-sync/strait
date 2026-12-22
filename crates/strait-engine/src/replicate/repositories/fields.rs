@@ -6,7 +6,9 @@
 //! replica holds that branch, so that a new default branch is pushed first, and set once
 //! its push lands. They are written when they differ from what was last written; a topic
 //! the destination refuses is degraded, once per change, and so are fields it refuses
-//! altogether, which are then left alone until they change on the source.
+//! altogether, which are then left alone until they change on the source. With the settings,
+//! they are the repository's own copy: any other refusal sets it aside like any copy
+//! (ENG-77).
 
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::Visibility;
@@ -14,37 +16,34 @@ use strait_sdk::protocol::{Action, Outcome, ReplicaObject, ReplicaRepository, Sw
 
 use super::copy_of;
 use crate::Error;
+use crate::replicate::capabilities::SETTINGS;
+use crate::replicate::rejections::{Sorted, Subject};
 use crate::replicate::{Destination, Run, write_one};
-use crate::store::{RefStore, Replica, RepositoryStore};
+use crate::store::{RefStore, RejectionStore, Replica, RepositoryStore};
 
 impl Run<'_> {
     /// Writes the replica's repository fields if they differ from those last written.
-    /// Whether they are up to date: not when the write failed, which the next cycle tries
-    /// again.
+    /// Up to date, or what becomes of them. Changing them takes Admin on the replica, as its
+    /// settings do: without it, they are left as they are (FJ-6). `source_fingerprint` is the
+    /// repository's own copy's.
     pub(super) async fn write_fields(
         &mut self,
         destination: &Destination,
         swept: &Swept,
         replica: &Replica,
-    ) -> Result<bool, Error> {
-        let repository = &swept.repository;
-        let origin = &repository.origin;
-        let pushed = self.store.pushed_refs(origin, &destination.id)?;
-        let branch = repository
-            .default_branch
-            .as_ref()
-            .filter(|branch| pushed.contains_key(&format!("refs/heads/{branch}")));
-        let (mut fields, mask) = fields(
-            repository.description.clone(),
-            repository.topics.clone(),
-            branch.cloned(),
-        );
+        source_fingerprint: &str,
+    ) -> Result<Result<(), Sorted>, Error> {
+        let origin = &swept.repository.origin;
+        let (mut fields, mask) = self.fields_of(destination, swept)?;
         let fingerprint = FieldMask::new(&mask).fingerprint(&fields);
         if replica.fields.as_deref() == Some(fingerprint.as_str()) {
-            return Ok(true);
+            return Ok(Ok(()));
+        }
+        if self.lowered(destination, Some(&replica.key.key), SETTINGS)? {
+            return Ok(Ok(()));
         }
         if !self.ready(destination).await? {
-            return Ok(false);
+            return Ok(Err(Sorted::Waits));
         }
         fields.name = replica.key.path.name.clone();
         fields.visibility = replica.visibility;
@@ -56,6 +55,17 @@ impl Run<'_> {
             mask: mask.clone(),
             object: ReplicaObject::Repository(fields),
         };
+        let subject = Subject {
+            origin,
+            repository: origin,
+            replica,
+            copy: Some(&replica.key.key),
+            mask: &mask,
+            source_fingerprint,
+            capability: SETTINGS,
+            stands_in: false,
+        };
+        let answered = self.answers(destination);
         let written = write_one(&destination.connected, item).await;
         let copy = copy_of(destination, replica);
         match self.settle(&destination.connected, written)? {
@@ -65,31 +75,48 @@ impl Run<'_> {
                 self.log_degraded(origin, destination, copy, &written.degraded)?;
                 self.store
                     .set_fields(origin, &destination.id, &fingerprint)?;
-                Ok(true)
+                self.store.forget_unavailable(origin, &destination.id)?;
+                Ok(Ok(()))
             }
             // The field the destination refused, when it names one of the mask: the others
             // landed. Otherwise none did.
             Err(Outcome::Validation { field }) => {
                 let refused = match field {
                     Some(field) if mask.contains(&field) => vec![field],
-                    _ => mask,
+                    _ => mask.clone(),
                 };
                 self.log_degraded(origin, destination, copy, &refused)?;
                 self.store
                     .set_fields(origin, &destination.id, &fingerprint)?;
-                Ok(true)
+                self.store.forget_unavailable(origin, &destination.id)?;
+                Ok(Ok(()))
             }
-            Err(outcome) => {
-                tracing::warn!(
-                    repository = %origin.key,
-                    destination = %destination.id.destination,
-                    "the replica's description, topics and default branch weren't written: \
-                     {outcome}"
-                );
-                self.report.failures += 1;
-                Ok(false)
-            }
+            Err(outcome) => Ok(Err(self
+                .sort(destination, &subject, &outcome, answered)
+                .await?)),
         }
+    }
+
+    /// The fields the source gives its replica, and their mask: its default branch once the
+    /// replica holds it.
+    pub(super) fn fields_of(
+        &self,
+        destination: &Destination,
+        swept: &Swept,
+    ) -> Result<(ReplicaRepository, Vec<String>), Error> {
+        let repository = &swept.repository;
+        let pushed = self
+            .store
+            .pushed_refs(&repository.origin, &destination.id)?;
+        let branch = repository
+            .default_branch
+            .as_ref()
+            .filter(|branch| pushed.contains_key(&format!("refs/heads/{branch}")));
+        Ok(fields(
+            repository.description.clone(),
+            repository.topics.clone(),
+            branch.cloned(),
+        ))
     }
 }
 

@@ -224,3 +224,39 @@ async fn strait_retry_has_refused_refs_pushed_again() {
     next(&world).await;
     assert_eq!(pushes(&world), Vec::<String>::new());
 }
+
+/// GIT-33, GIT-15: a forge's hook refuses to delete a repository's default branch, which
+/// Strait changes once the new one is pushed. That refusal lasts no longer than the old
+/// default: the next cycle deletes the branch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_default_branch_is_deleted_on_the_next_cycle() {
+    let world = World::new().await;
+    world.run_once().await;
+    sh(
+        &world.replica(),
+        "cat > hooks/pre-receive <<'HOOK'
+#!/bin/sh
+default=$(git symbolic-ref HEAD)
+while read -r old new name; do
+    case \"$new\" in *[!0]*) ;; *) [ \"$name\" = \"$default\" ] && exit 1;; esac
+done
+exit 0
+HOOK
+         chmod +x hooks/pre-receive",
+    );
+    let widgets = world.source.path("acme", "widgets").display().to_string();
+    world.push(&format!(
+        "git branch -m main trunk && git push -q {widgets} trunk
+         git -C {widgets} symbolic-ref HEAD refs/heads/trunk && git push -q {widgets} :main"
+    ));
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| {
+            widgets.default_branch = Some("trunk".into());
+        });
+    let report = next(&world).await;
+    assert_eq!((report.refs_pushed, report.refs_refused), (1, 1));
+    let report = next(&world).await;
+    assert_eq!((report.refs_deleted, report.refs_refused), (1, 0));
+    assert!(!refs(&world.replica()).contains_key("refs/heads/main"));
+}

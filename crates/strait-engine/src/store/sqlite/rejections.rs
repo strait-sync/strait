@@ -113,11 +113,18 @@ impl RejectionStore for Sqlite {
         let keys = &rejection.keys;
         let transaction = self.connection.transaction()?;
         transaction.execute(
-            "INSERT OR REPLACE INTO rejections
+            "INSERT INTO rejections
                  (instance, kind, key, sync, destination, repository, outcome, field,
                   source_fingerprint, rendering_version, connector_version, probes, config,
                   first, last, stub_refused)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT (instance, kind, key, sync, destination) DO UPDATE SET
+                 repository = excluded.repository, outcome = excluded.outcome,
+                 field = excluded.field, source_fingerprint = excluded.source_fingerprint,
+                 rendering_version = excluded.rendering_version,
+                 connector_version = excluded.connector_version, probes = excluded.probes,
+                 config = excluded.config, first = excluded.first, last = excluded.last,
+                 stub_refused = excluded.stub_refused",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -151,8 +158,8 @@ impl RejectionStore for Sqlite {
         transaction.commit()
     }
 
-    fn clear_rejection(&mut self, origin: &Origin, destination: &DestinationId) -> Result<bool> {
-        let deleted = self.connection.execute(
+    fn clear_rejection(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()> {
+        self.connection.execute(
             "DELETE FROM rejections
              WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4 AND destination = ?5",
             params![
@@ -163,7 +170,7 @@ impl RejectionStore for Sqlite {
                 destination.destination
             ],
         )?;
-        Ok(deleted > 0)
+        Ok(())
     }
 
     fn count_unavailable(&mut self, origin: &Origin, destination: &DestinationId) -> Result<u64> {
@@ -261,8 +268,8 @@ mod tests {
                 .unwrap(),
             BTreeMap::from([("7".to_string(), again)])
         );
-        assert!(store.clear_rejection(&issue("7"), &destination()).unwrap());
-        assert!(!store.clear_rejection(&issue("7"), &destination()).unwrap());
+        store.clear_rejection(&issue("7"), &destination()).unwrap();
+        assert_eq!(store.rejection(&issue("7"), &destination()).unwrap(), None);
     }
 
     /// ENG-14: attempts are counted in a row, per copy, and a rejection starts them over.

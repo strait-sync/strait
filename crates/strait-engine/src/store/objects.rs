@@ -94,10 +94,11 @@ pub(crate) trait ObjectStore {
     /// in one transaction. An Actor no object credits any more leaves the state.
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
     /// The objects of `kind` in a repository whose copy on a destination is missing,
-    /// behind, unfinished or a rejection stub, by number, then by when the source created them, then in the
-    /// order they were first recorded: a comment's number is its issue's, so an issue's
-    /// comments queue in the order the source created them, whatever pass recorded each
-    /// (ENG-22, ENG-83). Labels, which have no number, queue in the order first recorded.
+    /// behind, unfinished or a rejection stub, by number, then by when the source created
+    /// them, then in the order they were first recorded: a comment's number is its issue's,
+    /// so an issue's comments queue in the order the source created them, whatever pass
+    /// recorded each (ENG-22, ENG-83). Labels, which have no number, queue in the order
+    /// first recorded.
     fn queue(
         &self,
         repository: &Origin,

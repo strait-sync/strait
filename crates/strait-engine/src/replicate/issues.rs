@@ -21,7 +21,7 @@ use super::copies::{CopyWrite, Fetched, Wrote};
 use super::labels::LabelsRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render;
-use crate::store::{ObjectRecord, ObjectStore, Queued, Replica, RepositoryStore};
+use crate::store::{ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
@@ -287,11 +287,11 @@ impl Run<'_> {
                 continue;
             }
             if due.stubs.contains(&queued.origin.key) {
-                let place = (repository, &replica, &queued);
-                let stub = self
-                    .write_stub(destination, place, Stub::Rejected, &mut complete)
+                let place = (repository, &replica, copy);
+                let stub = (&queued, Stub::Rejected);
+                creating &= self
+                    .write_stub(destination, place, stub, &mut complete)
                     .await?;
-                creating &= stub;
                 continue;
             }
             let fetched = match read.issues.get(&queued.origin.key) {
@@ -303,11 +303,11 @@ impl Run<'_> {
                 Fetched::Gone if copy.is_none() => {
                     // Gone before any copy: a stub takes its number, and the creates after
                     // it go on (ENG-92).
-                    let place = (repository, &replica, &queued);
-                    let stub = self
-                        .write_stub(destination, place, Stub::Deleted, &mut complete)
+                    let place = (repository, &replica, None);
+                    let stub = (&queued, Stub::Deleted);
+                    creating &= self
+                        .write_stub(destination, place, stub, &mut complete)
                         .await?;
-                    creating &= stub;
                     continue;
                 }
                 Fetched::Gone | Fetched::Unread => {
@@ -351,11 +351,11 @@ impl Run<'_> {
                 Wrote::Rejected { missing: false } => {}
                 // A stub takes its number, and the creates after it go on (ENG-81).
                 Wrote::Rejected { missing: true } => {
-                    let place = (repository, &replica, &queued);
-                    let stub = self
-                        .write_stub(destination, place, Stub::Rejected, &mut complete)
+                    let place = (repository, &replica, None);
+                    let stub = (&queued, Stub::Rejected);
+                    creating &= self
+                        .write_stub(destination, place, stub, &mut complete)
                         .await?;
-                    creating &= stub;
                 }
                 Wrote::Failed => {
                     creating &= copy.is_some();
@@ -371,13 +371,14 @@ impl Run<'_> {
     /// keep the source's: Forgejo numbers issues in creation order (FJ-20). One stands for
     /// an issue the source reports not found before any copy of it was written (ENG-92),
     /// another for one the destination refused (ENG-81); GitLab with Owner, where the gap
-    /// stays instead, comes with its connector. Returns whether the creates after it go on:
-    /// they do when the destination refuses the stub too, and later numbers shift.
+    /// stays instead, comes with its connector. `copy` is the stub itself where an earlier
+    /// write created it and was cut short: it is finished. Returns whether the creates after
+    /// it go on: they do when the destination refuses the stub too, and later numbers shift.
     async fn write_stub(
         &mut self,
         destination: &Destination,
-        (repository, replica, queued): (&Origin, &Replica, &Queued),
-        stub: Stub,
+        (repository, replica, copy): (&Origin, &Replica, Option<&RecordedCopy>),
+        (queued, stub): (&Queued, Stub),
         complete: &mut bool,
     ) -> Result<bool, Error> {
         let object = match stub {
@@ -393,7 +394,7 @@ impl Run<'_> {
                     repository,
                     replica,
                     number: queued.number,
-                    copy: None,
+                    copy,
                     parent: None,
                     rendered: &object,
                     object: ReplicaObject::Issue,
@@ -405,12 +406,13 @@ impl Run<'_> {
             )
             .await?;
         Ok(match wrote {
-            Wrote::Unchanged | Wrote::Written { .. } => {
-                self.report.stubs_created += 1;
+            Wrote::Unchanged => true,
+            Wrote::Written { created } => {
+                self.report.stubs_created += usize::from(created);
                 true
             }
-            Wrote::Unfinished { rejected, .. } => {
-                self.report.stubs_created += 1;
+            Wrote::Unfinished { created, rejected } => {
+                self.report.stubs_created += usize::from(created);
                 *complete &= rejected;
                 true
             }
@@ -420,7 +422,12 @@ impl Run<'_> {
                 }
                 true
             }
-            Wrote::Failed | Wrote::ReplicaLost => {
+            // One created already keeps its number.
+            Wrote::Failed => {
+                *complete = false;
+                copy.is_some()
+            }
+            Wrote::ReplicaLost => {
                 *complete = false;
                 false
             }

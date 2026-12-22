@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::protocol::Outcome;
 
 use super::{DestinationId, Result};
 
@@ -62,6 +63,14 @@ pub(crate) struct Rejection {
     pub(crate) stub_refused: bool,
 }
 
+impl Rejection {
+    /// Whether it was set aside for getting `unavailable` from a forge that answers: nothing
+    /// else would find that fixed, so its age retries it too (ENG-14).
+    pub(crate) fn is_poison(&self) -> bool {
+        self.outcome == Outcome::Unavailable.name()
+    }
+}
+
 pub(crate) trait RejectionStore {
     /// The rejected copies of a repository's objects of `kind` on a destination, by their
     /// source key.
@@ -87,8 +96,8 @@ pub(crate) trait RejectionStore {
         rejection: &Rejection,
     ) -> Result<()>;
 
-    /// Deletes a copy's rejection record; whether there was one.
-    fn clear_rejection(&mut self, origin: &Origin, destination: &DestinationId) -> Result<bool>;
+    /// Deletes a copy's rejection record.
+    fn clear_rejection(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
 
     /// Counts one more `unavailable` in a row for a copy, and returns how many that makes.
     fn count_unavailable(&mut self, origin: &Origin, destination: &DestinationId) -> Result<u64>;

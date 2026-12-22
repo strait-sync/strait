@@ -14,6 +14,7 @@ use strait_sdk::protocol::{Namespace, Outcome, RepositoryPath, Side};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
+use super::rejections::copy_on;
 use super::repositories::Standing;
 use super::{Run, outcome_error};
 use crate::config::{Protections, Selection, origins_error};
@@ -154,7 +155,7 @@ pub(crate) struct Destination {
     pub(crate) namespace_id: Option<u64>,
     /// The hash of its section of the configuration, a change of which retries what it
     /// refused (ENG-78).
-    pub(crate) section: String,
+    pub(crate) section_hash: String,
     pub(crate) connected: Connected,
 }
 
@@ -167,11 +168,7 @@ impl Destination {
 
     /// The copy with destination key `key` on this destination, as a sync-log entry names it.
     pub(crate) fn copy_of(&self, key: &str) -> CopyOf {
-        CopyOf {
-            sync: self.id.sync.clone(),
-            destination: self.id.destination.clone(),
-            key: Some(key.to_string()),
-        }
+        copy_on(&self.id, Some(key.to_string()))
     }
 }
 
@@ -211,7 +208,7 @@ impl Run<'_> {
             lfs_server: None,
             full: AtomicBool::new(false),
             namespace_id: None,
-            section: strait_sdk::fingerprint::of(destination),
+            section_hash: strait_sdk::fingerprint::of(destination),
             connected: self.connect(&destination.credential)?,
         })
     }

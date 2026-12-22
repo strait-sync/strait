@@ -172,6 +172,11 @@ impl Run<'_> {
         if updates.is_empty() {
             return Ok(lfs);
         }
+        // An archived replica takes no push: what it is owed waits (ENG-25).
+        if !self.ready(destination).await? {
+            self.left_owed();
+            return Ok(lfs);
+        }
         let backups = self
             .rewritten_backups(destination, replica, &cache, &updates)
             .await?;
@@ -213,7 +218,10 @@ impl Run<'_> {
                     }
                 }
                 Pushed::Stale => stale.push(update),
-                Pushed::Refused(why) => self.ref_refused(destination, origin, &update, why)?,
+                Pushed::Refused(why) => {
+                    self.ref_refused(destination, (origin, replica), &update, why)
+                        .await?;
+                }
             }
         }
         if !stale.is_empty() {
@@ -298,7 +306,10 @@ impl Run<'_> {
                     self.report.failures += 1;
                 }
                 // The drift stays, as the restore was refused.
-                Pushed::Refused(why) => self.ref_refused(destination, origin, &restore, why)?,
+                Pushed::Refused(why) => {
+                    self.ref_refused(destination, (origin, replica), &restore, why)
+                        .await?;
+                }
             }
         }
         Ok(())
