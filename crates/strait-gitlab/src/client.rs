@@ -20,7 +20,7 @@ use crate::outcome::Refusal;
 use crate::{API, cost};
 
 /// GitLab's REST API, under an instance's root.
-const REST: [&str; 2] = ["api", "v4"];
+pub(crate) const REST: [&str; 2] = ["api", "v4"];
 
 /// One GitLab instance, reached through the engine's transport.
 pub(crate) struct Client {

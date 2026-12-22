@@ -18,7 +18,7 @@ use serde::Deserialize;
 use strait_sdk::protocol::Outcome;
 
 use crate::UPLOADS;
-use crate::client::{Client, decode};
+use crate::client::{Client, REST, decode};
 use crate::outcome::Refusal;
 
 /// A file just uploaded.
@@ -47,7 +47,7 @@ pub(crate) async fn upload(
     content: &[u8],
 ) -> Result<Upload, Refusal> {
     let project = project.to_string();
-    let url = client.under(["api", "v4", "projects", &project, "uploads"]);
+    let url = client.under(REST.into_iter().chain(["projects", &project, "uploads"]));
     let (boundary, body) = multipart(filename, content);
     let request = Request::post(url.as_str())
         .header(

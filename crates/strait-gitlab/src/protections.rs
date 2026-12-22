@@ -93,9 +93,10 @@ pub(crate) async fn protect(client: &Client, id: u64, branch: &str) -> Result<()
     }
 }
 
-/// Whether `branch` is protected by its own name.
-pub(crate) async fn is_protected(client: &Client, id: u64, branch: &str) -> Result<bool, Outcome> {
-    Ok(protection(client, id, branch).await?.is_some())
+/// Whether `branch` is protected by its own name, and open to force pushes.
+pub(crate) async fn is_open(client: &Client, id: u64, branch: &str) -> Result<bool, Outcome> {
+    let protection = protection(client, id, branch).await?;
+    Ok(protection.is_some_and(|protection| protection.allow_force_push))
 }
 
 /// Lifts the protection of `branch`; one it has no more is as asked for.

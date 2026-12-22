@@ -187,6 +187,26 @@ async fn the_protection_moves_to_a_new_default_branch() {
     assert_eq!(replay.form(5), pairs(&[("default_branch", "trunk")]));
 }
 
+/// A protection closed to force pushes is GitLab's own or a person's: where Strait is told
+/// to leave branch protection alone, a new default branch changes none (ENG-67).
+#[tokio::test]
+async fn a_protection_strait_never_opened_stays_where_it_is() {
+    let replay = Replay::new([
+        project(json!({})),
+        protection(200, "main", false),
+        project(json!({ "default_branch": "trunk" })),
+    ]);
+    write_one(&replay, default_branch("trunk")).await.unwrap();
+    assert_eq!(
+        replay.sent(),
+        [
+            "GET /projects/17",
+            "GET /projects/17/protected_branches/main",
+            "PUT /projects/17",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_default_branch_unprotected_or_set_already_moves_nothing() {
     let replay = Replay::new([

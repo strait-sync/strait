@@ -244,14 +244,15 @@ async fn set_visibility(
 /// it (GL-15). The new branch is protected first and the old one released before the
 /// default changes: GitLab refuses to delete a protected branch, so an old one left
 /// protected could never follow its source, and a write cut short anywhere ends the same
-/// once it is replayed. A project whose default isn't protected keeps none.
+/// once it is replayed. Only a protection open to force pushes moves, as Strait leaves one:
+/// GitLab's own stays where it is where Strait is told to leave it alone (ENG-67).
 async fn set_default_branch(client: &Client, id: u64, branch: &str) -> Result<Project, Outcome> {
     let project = get(client, id).await?;
     if project.default_branch.as_deref() == Some(branch) {
         return Ok(project);
     }
     if let Some(old) = project.default_branch.as_deref()
-        && protections::is_protected(client, id, old).await?
+        && protections::is_open(client, id, old).await?
     {
         protections::protect(client, id, branch).await?;
         protections::release(client, id, old).await?;
