@@ -10,8 +10,8 @@ use strait_sdk::protocol::{Outcome, Unreadable};
 /// Whether a refused repository create says its namespace holds as many repositories as
 /// it may (FJ-42): Forgejo's `ErrReachLimitOfRepo`, "user has reached maximum limit of
 /// repositories [limit: N]", for an organization as for a user. The kit pins its status
-/// (KIT-C24); until then a `403` and a `422` with that message are both read so. A `5xx`
-/// never reaches the connector (PROTO-27). The message is only matched, never kept.
+/// (KIT-C24); until then a `403` and a `422` with that message are both read so. The message
+/// is only matched, never kept.
 pub(crate) fn namespace_full(status: StatusCode, body: &[u8]) -> bool {
     #[derive(serde::Deserialize)]
     struct Answer {
@@ -87,8 +87,8 @@ pub(crate) fn lacking_scopes(body: &[u8]) -> Vec<String> {
 }
 
 /// The outcome a non-2xx response stands for, its body read only for the token scopes a
-/// refusal names (FJ-6). A `5xx` never reaches the connector: the engine assigns it
-/// `unavailable` (PROTO-27).
+/// refusal names (FJ-6). A `5xx` reaches the connector only where its route pins it (FJ-37):
+/// the engine assigns `unavailable` to any other.
 pub(crate) fn from_response(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> Outcome {
     match from_status(status, headers) {
         Outcome::Refused { lacking, .. } if status == StatusCode::FORBIDDEN => Outcome::Refused {
@@ -99,13 +99,16 @@ pub(crate) fn from_response(status: StatusCode, headers: &HeaderMap, body: &[u8]
     }
 }
 
+/// What a `403` says the account lacks, when it names no token scope.
+pub(crate) const PERMISSION: &str = "a permission";
+
 /// The outcome a non-2xx response's status stands for.
 pub(crate) fn from_status(status: StatusCode, headers: &HeaderMap) -> Outcome {
     match status {
         StatusCode::CONFLICT => Outcome::PathTaken,
         StatusCode::UNPROCESSABLE_ENTITY => Outcome::Validation { field: None },
         StatusCode::UNAUTHORIZED => Outcome::NoAccess,
-        StatusCode::FORBIDDEN => Outcome::refused("a permission"),
+        StatusCode::FORBIDDEN => Outcome::refused(PERMISSION),
         // A write inside an archived repository, which the engine unarchives first
         // (FJ-18, ENG-25).
         StatusCode::LOCKED => Outcome::refused("an unarchived repository"),

@@ -28,7 +28,7 @@ use strait_sdk::protocol::{
     ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem,
     Written,
 };
-use strait_sdk::transport::{Bucket, HttpService, send};
+use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
 use strait_sdk::{Connector, ConnectorContext};
 
 pub use endpoints::{ROUTES, Template, route_of};
@@ -159,9 +159,12 @@ impl Connector for Forgejo {
 
 /// Sends a request; any 2xx is success.
 async fn call(transport: &HttpService, request: Request<Bytes>) -> Result<Bytes, Outcome> {
+    let pinned = request.extensions().get::<RefusedBody>().copied();
     let response = send(transport, request).await?;
     if response.status().is_success() {
         Ok(response.into_body())
+    } else if pinned.is_some_and(|pinned| pinned.0.contains(&response.status())) {
+        Err(Outcome::Validation { field: None })
     } else {
         Err(outcome::from_response(
             response.status(),

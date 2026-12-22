@@ -11,9 +11,10 @@
 //! segment (FJ-2).
 
 use bytes::Bytes;
-use http::{Method, Request};
+use http::{Method, Request, StatusCode};
 use strait_sdk::protocol::RepositoryPath;
 use strait_sdk::request::url_with_segments;
+use strait_sdk::transport::RefusedBody;
 use url::Url;
 
 use crate::API;
@@ -186,6 +187,13 @@ pub(crate) enum Route<'a> {
 }
 
 impl Route<'_> {
+    /// The `5xx` answers the conformance kit pins as Forgejo refusing the body sent to this
+    /// route, which are `validation` and not `unavailable` (FJ-37). KIT-C5 has pinned none
+    /// so far: a status is added here, on its route alone, with the case that produces it.
+    pub(crate) fn refused_body(&self) -> &'static [StatusCode] {
+        &[]
+    }
+
     pub(crate) fn template(&self) -> Template {
         match self {
             Route::CurrentUser => CURRENT_USER,
@@ -339,6 +347,9 @@ impl Endpoints {
             .body(Bytes::from(body.unwrap_or_default()))
             .expect("a valid request");
         request.extensions_mut().insert(API);
+        request
+            .extensions_mut()
+            .insert(RefusedBody(route.refused_body()));
         request
     }
 
