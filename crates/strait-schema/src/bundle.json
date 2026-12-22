@@ -172,7 +172,7 @@
         "instance_setting",
         "version",
         "unproven_version",
-        "unsupported"
+        "connector"
       ],
       "type": "string"
     },

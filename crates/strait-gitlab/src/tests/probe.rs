@@ -48,7 +48,7 @@ fn lower(probe: &Probe) -> Vec<(&str, CapabilityLevel, CapabilityReason)> {
     probe
         .lower
         .iter()
-        .filter(|lower| lower.reason != CapabilityReason::Unsupported)
+        .filter(|lower| lower.reason != CapabilityReason::Connector)
         .map(|lower| (lower.capability.as_str(), lower.level, lower.reason))
         .collect()
 }
@@ -119,7 +119,7 @@ async fn the_kinds_not_written_yet_are_not_held() {
         .lower
         .iter()
         .filter(|lower| {
-            lower.level == CapabilityLevel::NotHeld && lower.reason == CapabilityReason::Unsupported
+            lower.level == CapabilityLevel::NotHeld && lower.reason == CapabilityReason::Connector
         })
         .map(|lower| lower.capability.as_str())
         .collect();

@@ -128,7 +128,7 @@ pub(crate) async fn probe(
             lowered(
                 kind.as_str(),
                 CapabilityLevel::NotHeld,
-                CapabilityReason::Unsupported,
+                CapabilityReason::Connector,
             )
         })
         .collect();

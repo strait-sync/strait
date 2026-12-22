@@ -262,8 +262,8 @@ pub mod types {
         Version,
         #[serde(rename = "unproven_version")]
         UnprovenVersion,
-        #[serde(rename = "unsupported")]
-        Unsupported,
+        #[serde(rename = "connector")]
+        Connector,
     }
     impl ::std::fmt::Display for CapabilityReason {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -273,7 +273,7 @@ pub mod types {
                 Self::InstanceSetting => f.write_str("instance_setting"),
                 Self::Version => f.write_str("version"),
                 Self::UnprovenVersion => f.write_str("unproven_version"),
-                Self::Unsupported => f.write_str("unsupported"),
+                Self::Connector => f.write_str("connector"),
             }
         }
     }
@@ -288,7 +288,7 @@ pub mod types {
                 "instance_setting" => Ok(Self::InstanceSetting),
                 "version" => Ok(Self::Version),
                 "unproven_version" => Ok(Self::UnprovenVersion),
-                "unsupported" => Ok(Self::Unsupported),
+                "connector" => Ok(Self::Connector),
                 _ => Err("invalid value".into()),
             }
         }
