@@ -50,7 +50,7 @@ Each protection is on by default and can be switched off per destination:
 
 - **Lock every synced issue:** at creation on GitLab, with a second call on Forgejo. Only members (GitLab) or writers (Forgejo) can still comment. Mirroring a reopen on GitLab takes three writes: unlock, reopen, lock. _Amended by [ADR 0014](0014-destination-rules.md): on Forgejo the lock carries a fixed signposting reason, "Replica: comment on the source"; the source's lock and its reason show on the header's fields line._
 - **Turn off forking on GitLab**, so strangers can't open merge requests.
-- **Signposting:** the website field points to the source repository. On GitLab, a custom issue tracker link points to the source's issues. The description stays as the source has it.
+- **Signposting:** the website field points to the source repository. On GitLab, a custom issue tracker link points to the source's issues. The description stays as the source has it. _Amended after [the milestone spec](../spec/README.md): a GitLab project has no website field, so on GitLab the issue tracker link is the only signpost._
 
 **Not enforced: roles.** Strait doesn't manage members in the first milestone. The docs recommend that humans get Reporter or below on GitLab, and read-only on Forgejo. With those roles, nobody but Strait can push. _Amended by [ADR 0017](0017-personal-namespaces.md): in a personal namespace the human is the owner, so protections bind everyone but them; the owner's edits are drift, corrected and recorded like anyone's._
 
