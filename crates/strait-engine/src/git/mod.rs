@@ -6,8 +6,8 @@
 //!
 //! Every command runs without the user's or the system's Git configuration and never
 //! prompts. A credential reaches Git as an `http.<origin>.extraHeader`, scoped to the
-//! instance's Git origin (GIT-3), passed in the environment: never in an argument, a remote
-//! URL or a log line.
+//! instance's Git origin (GIT-3), or to the one address `git-lfs` needs it at, passed in the
+//! environment: never in an argument, a remote URL or a log line.
 
 mod chunks;
 mod lfs;
@@ -45,19 +45,27 @@ const SILENCE_TIMEOUT: u32 = 300;
 /// Refspecs per `git push`, to stay far below any command-line limit.
 const PUSH_CHUNK: usize = 200;
 
-/// The `Authorization` header Git sends to one origin.
+/// The `Authorization` header Git sends to one origin, or to one address of it.
 #[derive(Debug, Clone)]
 pub(crate) struct GitAuth {
-    /// The origin with a trailing `/`, as Git's `http.<url>.*` matching wants it.
-    origin: String,
+    /// What Git's `http.<url>.*` matching takes: an origin, with a trailing `/`, or a URL.
+    scope: String,
     header: Secret,
 }
 
 impl GitAuth {
     pub(crate) fn new(url: &Url, authorization: &str) -> Self {
         GitAuth {
-            origin: format!("{}/", url.origin().ascii_serialization()),
+            scope: format!("{}/", url.origin().ascii_serialization()),
             header: Secret::new(format!("Authorization: {authorization}")),
+        }
+    }
+
+    /// The same header, sent to `url` alone.
+    fn only_to(&self, url: String) -> Self {
+        GitAuth {
+            scope: url,
+            header: self.header.clone(),
         }
     }
 }
@@ -124,7 +132,7 @@ impl Git {
         ];
         if let Some(auth) = auth {
             config.push((
-                format!("http.{}.extraHeader", auth.origin),
+                format!("http.{}.extraHeader", auth.scope),
                 auth.header.expose().to_string(),
             ));
         }
@@ -931,7 +939,7 @@ HOOK
             &Url::parse("https://github.com/a/b.git").unwrap(),
             "Basic c2VjcmV0",
         );
-        assert_eq!(auth.origin, "https://github.com/");
+        assert_eq!(auth.scope, "https://github.com/");
         assert!(!format!("{auth:?}").contains("c2VjcmV0"));
     }
 }
