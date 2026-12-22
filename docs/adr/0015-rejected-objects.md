@@ -170,6 +170,7 @@ Pending rows cover creates (ADR 0006), and an expected rendering is never drift 
 - **ADR 0011, conformance kit.** It also pins: each forge's `5xx` answers that mean `validation`; that GitLab accepts an explicit `iid` below the current highest and that a native issue never fills a gap; GitLab's project uploads listing, the version it appeared in and the role it needs.
 - **ADR 0013, refused removals.** A refused deletion stays `pending-delete` with a rejection record. A refused fail-closed removal halts the repository.
 - **ADR 0014, milestone title.** A title an ancestor group's milestone uses is a `validation` rejection; issues are written without the milestone.
+- **ADR 0016, lag.** A ref a hook refused enters neither lag nor backlog while it waits for a retry trigger ([Refused refs](#refused-refs-amends-adr-0009)).
 
 ## Considered options
 

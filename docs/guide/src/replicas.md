@@ -44,7 +44,7 @@ A key names the repository on GitHub by its full name, case ignored, or by `id:`
 
 Strait chooses a path once, when it provisions the replica, and again only when the source is renamed. A later release of Strait that derives paths differently doesn't move your replicas.
 
-**A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working until another repository is created at the old path or renamed to it, which ends the redirect. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
+**A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working until another repository is created at the old path or renamed to it, which ends the redirect. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, or Forgejo refuses it, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
 
 Issues and comments copied before a rename still link to the old GitHub URL in their header, until they next change. GitHub redirects it meanwhile ([the limits](limits.md#what-isnt-copied-yet)).
 
@@ -76,6 +76,9 @@ Meanwhile:
 - **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift.
 - **A rejected label or milestone** is left off the issues that use it.
 - **Rejected settings** of a new replica, such as its website field, keep the replica empty: [its protections](#the-settings-strait-sets) come before anything of its source.
+- **A rejected description, topics or default branch** stays as it was on the replica, and everything else is copied.
+
+**When the replica itself takes no writes,** none of its objects is rejected: someone archived it on Forgejo, or Strait's account lost its rights there. The run counts one failure and the writes wait. On the next cycle Strait unarchives a replica whose source isn't archived; lost rights are yours to give back.
 
 Each rejection is one warning in the log, one more in the `rejected` count, and a `rejected` entry in the sync log with what kind of refusal it was, never Forgejo's words nor the object's text. A `cleared` entry follows once the object is written or you ask for a retry.
 

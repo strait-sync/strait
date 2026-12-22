@@ -205,7 +205,7 @@ strait retry acme/api                      # what was refused on that repository
 strait retry --object github:issue:4242    # one rejected object
 ```
 
-It prints what it found, with why each was refused, and the next run or cycle tries it again. An object is named by its origin, as `strait retry` prints it: the GitHub instance's id in the configuration, the object's kind and its id on GitHub, which isn't its number. It reads nothing on the forges by itself, and lifts a right only when it lies wholly within what you name: a token's scope is refused for the organization, so `strait retry acme/api` doesn't lift it, and what holds for a whole Forgejo instance only a bare `strait retry` lifts. What Strait's own checks find, such as a replica it lacks Admin on, isn't lifted: [the next check](replicas.md#who-may-do-what) that finds it otherwise is.
+It prints what it found, with why each right or object was refused, and the next run or cycle tries it again. An object is named by its origin, as `strait retry` prints it: the GitHub instance's id in the configuration, the object's kind and its id on GitHub, which isn't its number. It reads nothing on the forges by itself, and lifts a right only when it lies wholly within what you name: a token's scope is refused for the organization, so `strait retry acme/api` doesn't lift it, and what holds for a whole Forgejo instance only a bare `strait retry` lifts. What Strait's own checks find, such as a replica it lacks Admin on, isn't lifted: [the next check](replicas.md#who-may-do-what) that finds it otherwise is.
 
 ## Removing a commit from the replicas
 

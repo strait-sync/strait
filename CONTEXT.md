@@ -161,7 +161,7 @@ What remains of an origin that no longer exists at its forge: either deleted, or
 _Avoid_: Deleted object, redirect
 
 **Stub**:
-The copy of an issue whose origin is gone or redacted, kept on the replica with its number and none of its content.
+The copy of an issue whose origin is gone or redacted, or that the destination rejected, kept on the replica with its number and none of its content.
 _Avoid_: Placeholder, empty issue
 
 **Sync state**:
