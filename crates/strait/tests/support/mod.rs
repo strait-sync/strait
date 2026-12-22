@@ -5,6 +5,8 @@
 //! shapes and its issues in REST, a mocked Forgejo API, and both serving local bare
 //! repositories over smart HTTP through `git http-backend`.
 
+pub mod gitlab;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

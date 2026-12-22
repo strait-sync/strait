@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use support::gitlab::{GITLAB_TOKEN, GitLab};
 use support::{FORGEJO_TOKEN, GITHUB_TOKEN, Mock, Owner, refs, sh};
 
 const REPOSITORIES: &str = include_str!("fixtures/github-repositories.json");
@@ -1373,4 +1374,152 @@ async fn an_issue_carrying_a_label_and_a_milestone_shows_both_natively_on_forgej
         .expect("the milestone's copy is edited");
     let option: serde_json::Value = serde_json::from_slice(&edit.body).unwrap();
     assert_eq!(option["due_on"], "9999-12-31T23:59:59Z");
+}
+
+/// One sync with a Forgejo and a GitLab destination replicates the same repository and refs
+/// to both. GitLab's replica gets GitLab's own protections before any of the source's
+/// content, and is complete without the kinds its connector doesn't write (SCOPE-4, ENG-23,
+/// GL-14, GL-15).
+#[tokio::test(flavor = "multi_thread")]
+async fn one_sync_replicates_to_a_forgejo_and_a_gitlab_destination() {
+    let lab = GitLab::serve().await;
+    let world = World::build(Setup {
+        extra: r#"
+            ceiling = "private"
+
+            [syncs.main.destinations.lab]
+            credential = "gl"
+            org = "replicas"
+            ceiling = "public"
+            "#,
+        syncs: &lab.instance(),
+        ..Setup::default()
+    })
+    .await;
+    world
+        .github
+        .repositories
+        .lock()
+        .unwrap()
+        .get_mut("acme")
+        .unwrap()[0]["visibility"] = "PUBLIC".into();
+    world.open_issue(1, "It rattles", "A lot.", "2026-12-02T09:00:00Z");
+
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_no_token_logged(&output);
+    assert!(!logs(&output).contains(GITLAB_TOKEN));
+    let replica = lab.repository("widgets");
+    let expected = branches_and_tags(&world.source());
+    assert_eq!(branches_and_tags(&world.replica()), expected);
+    assert_eq!(branches_and_tags(&replica), expected);
+    assert!(refs(&replica).contains_key("refs/strait/replica"));
+    // Fetched once for both.
+    assert_eq!(
+        logs(&output)
+            .matches("fetching the source repository into the cache")
+            .count(),
+        1
+    );
+
+    // Created private and with every feature off, protected before it is pushed to, and
+    // widened last.
+    let project = lab.project("widgets");
+    let requests = lab.requests();
+    let create = requests
+        .iter()
+        .find(|request| request.method == "POST" && request.path == "/api/v4/projects")
+        .unwrap();
+    let create: serde_json::Value = serde_json::from_slice(&create.body).unwrap();
+    assert_eq!(create["visibility"], "private");
+    assert_eq!(create["repository_object_format"], "sha1");
+    for feature in [
+        "builds_access_level",
+        "pages_access_level",
+        "package_registry_access_level",
+        "container_registry_access_level",
+        "wiki_access_level",
+        "merge_requests_access_level",
+    ] {
+        assert_eq!(create[feature], "disabled", "{feature}");
+    }
+    let writes = lab.writes();
+    let place = |write: &str| {
+        let at = writes.iter().position(|sent| sent.starts_with(write));
+        at.unwrap_or_else(|| panic!("no {write} among {writes:#?}"))
+    };
+    let pushes: Vec<usize> = (0..writes.len())
+        .filter(|at| writes[*at].contains("git-receive-pack"))
+        .collect();
+    // The marker first, then what the source holds.
+    assert_eq!(pushes.len(), 2, "{writes:#?}");
+    assert!(pushes[0] < place("PUT /api/v4/projects/71"));
+    assert!(place("POST /api/v4/projects/71/protected_branches") < pushes[1]);
+    assert!(place("PUT /api/v4/projects/71/integrations/custom-issue-tracker") < pushes[1]);
+    assert_eq!(writes.last().unwrap(), "PUT /api/v4/projects/71");
+    assert_eq!(project["visibility"], "public");
+    assert_eq!(project["forking_access_level"], "disabled");
+    assert_eq!(lab.protected("widgets"), [("main".to_string(), true)]);
+    let issues = format!("{}acme/widgets/issues", world.github_url);
+    assert_eq!(project["issue_tracker"]["project_url"], issues);
+    assert_eq!(
+        project["issue_tracker"]["issues_url"],
+        format!("{issues}/:id")
+    );
+    // The issue is copied where the connector writes issues.
+    assert_eq!(world.copies().len(), 1);
+
+    // Each forge sees only its own token.
+    for request in &requests {
+        let everything = format!("{:?} {:?}", request.headers, request.body);
+        for other in [GITHUB_TOKEN, FORGEJO_TOKEN] {
+            assert!(!everything.contains(other), "{}", request.path);
+        }
+    }
+    for request in world.forgejo.requests() {
+        assert!(!format!("{:?}", request.headers).contains(GITLAB_TOKEN));
+    }
+
+    // Nothing changed: nothing is written.
+    lab.clear();
+    world.forgejo.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(lab.writes(), Vec::<String>::new());
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+
+    // The default branch is rewritten, then another becomes the default: both follow, and
+    // GitLab's protection moves with it.
+    sh(
+        &world.dir,
+        "cd work && git checkout -q main && git commit -q --amend -m rewritten
+         git push -q --force ../github/acme/widgets.git main",
+    );
+    world.move_pushed_at("2026-12-02T10:00:00Z");
+    assert_success(&world.run_once().await);
+    let expected = branches_and_tags(&world.source());
+    assert_eq!(branches_and_tags(&world.replica()), expected);
+    assert_eq!(branches_and_tags(&replica), expected);
+
+    sh(
+        &world.dir,
+        "git -C github/acme/widgets.git symbolic-ref HEAD refs/heads/feature
+         git -C github/acme/widgets.git update-ref -d refs/heads/main",
+    );
+    world.move_pushed_at("2026-12-02T11:00:00Z");
+    world
+        .github
+        .repositories
+        .lock()
+        .unwrap()
+        .get_mut("acme")
+        .unwrap()[0]["defaultBranchRef"]["name"] = "feature".into();
+    for _ in 0..2 {
+        assert_success(&world.run_once().await);
+    }
+    assert_eq!(
+        branches_and_tags(&replica),
+        branches_and_tags(&world.source())
+    );
+    assert_eq!(lab.project("widgets")["default_branch"], "feature");
+    assert_eq!(lab.protected("widgets"), [("feature".to_string(), true)]);
 }

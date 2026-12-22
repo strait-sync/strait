@@ -39,6 +39,7 @@ serde_json.workspace = true
 strait-fake-forge = { workspace = true, features = ["forge"] }
 tempfile.workspace = true
 tokio.workspace = true
+url.workspace = true
 
 # `strait run --once` with the example connector, which only a build with it can run.
 [[test]]
