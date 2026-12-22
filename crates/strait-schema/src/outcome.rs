@@ -8,6 +8,29 @@ use std::fmt;
 
 use crate::protocol::{Outcome, Unreadable};
 
+impl Outcome {
+    /// The outcome's name, as the protocol writes it: what a rejection record and a
+    /// sync-log entry keep of one (ST-8).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Outcome::NotFound => "not_found",
+            Outcome::NoAccess => "no_access",
+            Outcome::Moved => "moved",
+            Outcome::Deleted => "deleted",
+            Outcome::Incomplete { .. } => "incomplete",
+            Outcome::Validation { .. } => "validation",
+            Outcome::RateLimited { .. } => "rate_limited",
+            Outcome::CursorUnusable => "cursor_unusable",
+            Outcome::PathTaken => "path_taken",
+            Outcome::NamespaceFull => "namespace_full",
+            Outcome::Refused { .. } => "refused",
+            Outcome::UnreadableResponse { .. } => "unreadable_response",
+            Outcome::ProtocolError { .. } => "protocol_error",
+            Outcome::Unavailable => "unavailable",
+        }
+    }
+}
+
 impl fmt::Display for Outcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -70,6 +93,34 @@ impl std::error::Error for Unreadable {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outcomes_name_is_its_schema_value() {
+        for outcome in [
+            Outcome::NotFound,
+            Outcome::NoAccess,
+            Outcome::Moved,
+            Outcome::Deleted,
+            Outcome::Incomplete {
+                fields: Vec::new(),
+                reason: "a page".into(),
+            },
+            Outcome::Validation { field: None },
+            Outcome::RateLimited { retry_after: None },
+            Outcome::CursorUnusable,
+            Outcome::PathTaken,
+            Outcome::NamespaceFull,
+            Outcome::refused("a permission"),
+            Outcome::from(Unreadable::Truncated),
+            Outcome::ProtocolError {
+                detail: "a detail".into(),
+            },
+            Outcome::Unavailable,
+        ] {
+            let written = serde_json::to_value(&outcome).unwrap();
+            assert_eq!(written["kind"], outcome.name());
+        }
+    }
 
     #[test]
     fn a_refusal_names_the_token_scopes_the_forge_named() {
