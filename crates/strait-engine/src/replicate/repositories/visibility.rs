@@ -17,7 +17,7 @@ use strait_sdk::protocol::{
     Action, Outcome, ReadCopy, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
 };
 
-use super::{Standing, copy_of, visibility_dropped};
+use super::{copy_of, visibility_dropped};
 use crate::replicate::capabilities::{ARCHIVING, Why};
 use crate::replicate::drift::Access;
 use crate::replicate::{Destination, Run, outcome_error, write_one};
@@ -175,21 +175,26 @@ impl Run<'_> {
     /// repository left the selection is stopped. A narrowing that fails for good halts the
     /// repository; one the forge failing kept from landing is written next cycle, and its
     /// repository isn't stopped before it.
+    ///
+    /// On a destination whose queue is still at an earlier cycle's write, that queue keeps
+    /// what it may be in the middle of: the archive it lifted, and a widening it asked for,
+    /// which the state still names once the replica is narrowed.
     pub(crate) async fn narrow(
         &mut self,
         destination: &Destination,
         repositories: &[Swept],
     ) -> Result<(), Error> {
-        for swept in repositories {
+        let busy = destination.reach.is_busy();
+        for (place, swept) in repositories.iter().enumerate() {
             if self.stopping() {
-                return Ok(());
+                return self.narrowings_wait(destination, &repositories[place..]);
             }
             let origin = &swept.repository.origin;
             let Some(mut replica) = self.store.replica(origin, &destination.id)? else {
                 continue;
             };
             let wanted = destination.final_visibility(&swept.repository).visibility;
-            let rearchives = self.rearchives(destination, Some(swept), &replica)?;
+            let rearchives = !busy && self.rearchives(destination, Some(swept), &replica)?;
             let pending = rank(loosest(&replica)) > rank(wanted) || rearchives;
             // A replica Strait lost access to, whatever the selection says of it now, is
             // narrowed once it is readable again (ENG-32).
@@ -239,7 +244,7 @@ impl Run<'_> {
                         tracing::warn!(
                             repository = %origin.key,
                             destination = %destination.id.destination,
-                            "the narrowing is written next cycle: {outcome}"
+                            "the narrowing hasn't landed, and is tried again: {outcome}"
                         );
                         self.failure();
                         continue;
@@ -260,7 +265,9 @@ impl Run<'_> {
                 // tried already.
                 self.restore_archive(destination, origin, &replica).await?;
             }
-            let left = destination.standings.get(&origin.key) == Some(&Standing::NotSelected);
+            // One its queue may be writing to is stopped only for what it was narrowed for,
+            // which later cycles couldn't tell.
+            let left = !destination.selection.selects(&swept.repository) && (narrowed || !busy);
             if left && replica.authority.writes() {
                 let reason = if narrowed {
                     StopReason::CannotHold
@@ -278,7 +285,50 @@ impl Run<'_> {
                 );
             }
         }
+        if busy {
+            return Ok(());
+        }
         self.restore_unswept(destination, repositories).await
+    }
+
+    /// Says how many of `repositories` have a replica left more open than its source once
+    /// the narrowing phase ran out of time: its destination's drain starts with them, or
+    /// the next cycle does.
+    fn narrowings_wait(
+        &self,
+        destination: &Destination,
+        repositories: &[Swept],
+    ) -> Result<(), Error> {
+        let mut replicas = 0;
+        for swept in repositories {
+            let replica = self
+                .store
+                .replica(&swept.repository.origin, &destination.id)?;
+            let wanted = destination.final_visibility(&swept.repository).visibility;
+            let open = |replica: Replica| {
+                replica.authority != Authority::Halted && rank(loosest(&replica)) > rank(wanted)
+            };
+            replicas += usize::from(replica.is_some_and(open));
+        }
+        if replicas > 0 {
+            tracing::warn!(
+                sync = %destination.id.sync,
+                destination = %destination.id.destination,
+                replicas,
+                "replicas stay more open than their source until their narrowing is written: \
+                 the cycle left no time for it"
+            );
+        }
+        Ok(())
+    }
+
+    /// Forgets a replica's widening, whose outcome is known now, unless the destination's
+    /// queue may still be asking for it: once that is done, the next cycle reads it again.
+    fn widening_known(&mut self, destination: &Destination, origin: &Origin) -> Result<(), Error> {
+        if !destination.reach.is_busy() {
+            self.store.set_widening(origin, &destination.id, None)?;
+        }
+        Ok(())
     }
 
     /// Restores the archives owed on `destination` for repositories its sweep no longer
@@ -426,7 +476,7 @@ impl Run<'_> {
         if there {
             self.store
                 .set_visibility(origin, &destination.id, current.visibility)?;
-            self.store.set_widening(origin, &destination.id, None)?;
+            self.widening_known(destination, origin)?;
             return Ok(Change::Unchanged);
         }
         let archived = current.archived == Some(true);
@@ -447,18 +497,18 @@ impl Run<'_> {
         let changed = self
             .update_replica(destination, replica, wanted, None)
             .await?;
-        if archived || replica.rearchive {
+        if archived || (replica.rearchive && !destination.reach.is_busy()) {
             self.archive_again(destination, origin, replica, wanted)
                 .await?;
         }
         match changed {
             Ok(written) if visibility_dropped(&written) => {
-                self.store.set_widening(origin, &destination.id, None)?;
+                self.widening_known(destination, origin)?;
                 Ok(Change::Dropped)
             }
             Ok(_) => {
                 self.store.set_visibility(origin, &destination.id, wanted)?;
-                self.store.set_widening(origin, &destination.id, None)?;
+                self.widening_known(destination, origin)?;
                 Ok(Change::Done)
             }
             Err(outcome) => {

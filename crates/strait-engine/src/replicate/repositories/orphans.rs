@@ -29,7 +29,6 @@ use strait_sdk::protocol::{
 
 use super::settings::{signposting, url_of};
 use super::visibility_dropped;
-use crate::replicate::connect::Reach;
 use crate::replicate::{Connected, Destination, Run, outcome_error, write_one};
 use crate::store::{
     Authority, Lookup, OrphanReason, OrphanStore, Replica, RepositoryStore, SelectionStore,
@@ -63,7 +62,7 @@ impl Run<'_> {
         // A queue still at work on one is left to it: the next sweep tells the same.
         let settled = destinations
             .iter()
-            .filter(|destination| destination.reach != Reach::Busy);
+            .filter(|destination| !destination.reach.is_busy());
         for destination in settled {
             for origin in self.store.replicas_on(&destination.id)? {
                 if origin.instance != source.instance || swept.contains(origin.key.as_str()) {

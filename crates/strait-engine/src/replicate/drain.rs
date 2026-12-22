@@ -170,9 +170,10 @@ impl Run<'_> {
             done &= self.drained("comments", destination, swept, drained);
         }
         // A replica is widened last, once everything else landed, its source's reads
-        // included; its provisioning ends with that widening (GIT-28).
+        // included; its provisioning ends with that widening (GIT-28). Past the cycle's end
+        // a later sweep may know the source as private: the next drain widens it (ENG-61).
         if done {
-            if sweep.reads_waiting.contains(repository) {
+            if sweep.reads_waiting.contains(repository) || self.stopping() {
                 done &= self.widened(destination, swept)?;
             } else {
                 let widened = self.widen(destination, swept).await;

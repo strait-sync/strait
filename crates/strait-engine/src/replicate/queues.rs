@@ -27,7 +27,7 @@ use std::task::Poll;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use strait_sdk::protocol::{NamespaceKind, Outcome};
 
 use super::backlog::Until;
@@ -75,7 +75,10 @@ fn served(config: &Config, sweeps: &[impl Borrow<Sweep>]) -> Vec<Served> {
     let mut queues: Vec<Served> = Vec::new();
     for (sweep, swept) in sweeps.iter().map(Borrow::borrow).enumerate() {
         for (place, destination) in swept.destinations.iter().enumerate() {
-            if matches!(destination.reach, Reach::Away | Reach::Busy) {
+            if matches!(
+                destination.reach,
+                Reach::Away | Reach::Busy { probed: false }
+            ) {
                 continue;
             }
             let key = QueueKey::of(config, &swept.key, &destination.id.destination);
@@ -138,9 +141,12 @@ pub(crate) struct Queues<'a> {
 /// the next one starts without them.
 const GRACE: i32 = 10;
 
-/// The part of a cycle its probes and its narrowings may take, waits included, before the
-/// sources are read.
+/// The part of a cycle its probes and its narrowings may each take, waits included, before
+/// the sources are read; and the least that is left for what comes after them.
 const FRONT: i32 = 5;
+
+/// The least a destination has to answer its probe in, however short the cycle.
+const PROBE: SignedDuration = SignedDuration::from_secs(30);
 
 impl<'a> Queues<'a> {
     pub(super) fn busy(&self) -> &BTreeSet<QueueKey> {
@@ -194,12 +200,20 @@ impl Queues<'_> {
 }
 
 impl Until {
-    /// When the front of a cycle that starts now is over: its probes and narrowings, which
-    /// wait for no budget past it.
+    /// When the probes, or the narrowings, that start now are to be over: they wait for no
+    /// budget past it.
     pub(super) fn front(self, now: Timestamp, config: &Config) -> Option<Timestamp> {
         match self {
             Until::Done => None,
-            Until::Deadline(end) => Some(end.min(now + config.cycle() / FRONT)),
+            Until::Deadline(_) => Some(now + config.cycle() / FRONT),
+        }
+    }
+
+    /// The same end, or a later one that leaves what starts now a part of a cycle.
+    pub(super) fn leaving_time(self, now: Timestamp, config: &Config) -> Until {
+        match (self, self.front(now, config)) {
+            (Until::Deadline(end), Some(front)) => Until::Deadline(end.max(front)),
+            _ => self,
         }
     }
 
@@ -271,8 +285,9 @@ impl<'a> Run<'a> {
 
     /// Probes a sync's destinations side by side, and says what part each takes in the
     /// cycle, with why each refused one is. One that fails is logged and counted, and holds
-    /// back no other; one whose probe would wait past `front` waits for a later cycle. The
-    /// sync fails only when all of them do, for what doesn't pass by itself.
+    /// back no other, nor does one that takes too long to answer; one whose probe would wait
+    /// past `front` waits for a later cycle. The sync fails only when all of them do, for
+    /// what doesn't pass by itself.
     pub(super) async fn probe_destinations(
         &mut self,
         sync: &str,
@@ -291,32 +306,48 @@ impl<'a> Run<'a> {
                     continue;
                 }
             };
-            if busy.contains(&QueueKey::of(config, sync, name)) {
+            let busy = busy.contains(&QueueKey::of(config, sync, name));
+            if busy {
                 tracing::info!(
                     sync,
                     destination = %name,
-                    "the destination is still at work on an earlier cycle's writes"
+                    "the destination is still at work on an earlier cycle's writes: it gets \
+                     what narrows alone"
                 );
-                destination.reach = Reach::Busy;
-                passing = true;
-                destinations.push(destination);
-                continue;
             }
             let mut queue = self.fork(front)?;
             destination.connected.paced.lend(queue.patience.clone());
+            let answer = front.map(|_| self.clock.now() + PROBE.max(config.cycle() / FRONT));
+            let clock = self.clock;
             probes.push(async move {
-                let probed = queue.probe_destination(&mut destination).await;
-                (queue, destination, probed)
+                let late = async {
+                    match answer {
+                        Some(answer) => clock.deadline(answer).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                let probed = tokio::select! {
+                    biased;
+                    probed = queue.probe_destination(&mut destination) => Some(probed),
+                    () = late => None,
+                };
+                let probed = probed.unwrap_or_else(|| {
+                    // Its instance backs off, for the other syncs that write to it too.
+                    destination.connected.unreadable();
+                    let late = NamespaceError::NotProbed(destination.named(), Outcome::Unavailable);
+                    Err(Error::Namespace(late))
+                });
+                (queue, destination, busy, probed)
             });
         }
-        for (queue, mut destination, probed) in join_all(probes).await {
+        for (queue, mut destination, busy, probed) in join_all(probes).await {
             let waits = queue.patience.as_ref().is_some_and(Patience::is_spent);
             self.take_in(queue);
-            match probed {
-                Ok(()) => destination.reach = Reach::Ready,
+            let reach = match probed {
+                Ok(()) => Reach::Ready,
                 Err(error @ Error::Namespace(NamespaceError::NoRole(_))) => {
-                    destination.reach = Reach::Refused;
                     refused.push(error);
+                    Reach::Refused
                 }
                 Err(error) if waits => {
                     tracing::warn!(
@@ -325,26 +356,37 @@ impl<'a> Run<'a> {
                         "the destination waits for its instance: {error}"
                     );
                     passing = true;
+                    Reach::Away
                 }
                 Err(error) => {
                     passing |= passes(&error);
                     failed.push(error);
+                    Reach::Away
                 }
-            }
+            };
+            passing |= busy;
+            destination.reach = if busy {
+                let probed = reach != Reach::Away;
+                Reach::Busy { probed }
+            } else {
+                reach
+            };
             destinations.push(destination);
         }
         let taken = passing || !refused.is_empty() || {
             let ready = |destination: &Destination| destination.reach == Reach::Ready;
             destinations.iter().any(ready)
         };
-        if !taken && !failed.is_empty() {
-            return Err(failed.swap_remove(0));
-        }
+        // The sync's own failure is the last one's; each of the others is counted here.
+        let last = if taken { None } else { failed.pop() };
         for error in failed {
             tracing::error!(sync, "the destination gets nothing this cycle: {error}");
             self.failure();
         }
-        Ok((destinations, refused))
+        match last {
+            Some(error) => Err(error),
+            None => Ok((destinations, refused)),
+        }
     }
 
     /// Probes one destination's namespace, and records its capabilities for each scope the
@@ -418,7 +460,7 @@ impl<'a> Run<'a> {
         }
         let mut first = Vec::new();
         for (sweep, destination) in shares {
-            if destination.reach == Reach::Refused {
+            if destination.reach != Reach::Ready {
                 first.push(First::Done);
                 continue;
             }

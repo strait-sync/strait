@@ -147,15 +147,27 @@ impl Paced {
     }
 
     /// Waits until `origin` is out of its backoff, then until the bucket's budget lets one
-    /// more request through, and counts it; unless that is longer than it may wait.
+    /// more request through, and counts it; unless that is longer than it may wait, for the
+    /// request a serial bucket has in flight included.
     pub(crate) async fn ticket(&self, origin: &str, bucket: &str) -> Result<Ticket, Held> {
         self.ready(origin).await?;
-        self.pacing
-            .budgets()
-            .acquire_within(&self.instance, &self.credential, bucket, |until| {
+        let budgets = self.pacing.budgets();
+        let let_through =
+            budgets.acquire_within(&self.instance, &self.credential, bucket, |until| {
                 self.may_wait(until)
-            })
-            .await
+            });
+        let patience = self.patience.lock().unwrap().clone();
+        let Some(until) = patience.map(|patience| patience.end()) else {
+            return let_through.await;
+        };
+        tokio::select! {
+            biased;
+            ticket = let_through => ticket,
+            () = self.pacing.clock().deadline(until) => {
+                self.may_wait(until)?;
+                Err(Held::until(until, self.now()))
+            }
+        }
     }
 
     /// A transient failure of `origin`: it backs off.
@@ -176,12 +188,13 @@ impl Paced {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use jiff::{SignedDuration, Timestamp};
 
     use super::backoff::{Failure, Schedule};
-    use super::budget::InstanceBudgets;
-    use super::clock::FakeClock;
+    use super::budget::{BucketLimits, InstanceBudgets};
+    use super::clock::{FakeClock, SystemClock};
     use super::*;
 
     #[tokio::test]
@@ -252,5 +265,34 @@ mod tests {
         assert!(paced.ticket(origin, "api").await.is_err());
         assert!(long.is_spent());
         assert_eq!(pacing.requests_sent("beta", "api"), 2);
+    }
+
+    /// The one request a serial bucket has in flight, however long it takes, holds another
+    /// no longer than that one may wait.
+    #[tokio::test]
+    async fn a_serial_bucket_s_turn_is_waited_for_no_longer_than_allowed() {
+        let pacing = Pacing::with_jitter(Arc::new(SystemClock), Arc::new(|ceiling| ceiling));
+        let origin = "https://beta.example";
+        let serial = BucketLimits {
+            windows: Vec::new(),
+            serial: true,
+        };
+        let budgets = InstanceBudgets {
+            buckets: [("api".to_string(), serial)].into(),
+            ..InstanceBudgets::default()
+        };
+        let paced = pacing.paced("beta", "c", budgets, Schedule::default());
+        let under_way = paced.ticket(origin, "api").await.unwrap();
+
+        let short = Patience::until(paced.now() + SignedDuration::from_millis(50));
+        paced.lend(Some(short.clone()));
+        let waited = Duration::from_secs(10);
+        let held = tokio::time::timeout(waited, paced.ticket(origin, "api")).await;
+        assert!(held.expect("it waited for the request in flight").is_err());
+        assert!(short.is_spent());
+
+        // Past that time, one that has nothing to wait for goes.
+        drop(under_way);
+        assert!(paced.ticket(origin, "api").await.is_ok());
     }
 }

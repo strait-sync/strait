@@ -72,6 +72,9 @@ impl<'a> Run<'a> {
         }
         // A sync all of whose destinations are refused gets nothing past its narrowings.
         sweeps.retain(|sweep| !sweep.is_refused());
+        // Sweeps that took the cycle leave the rest a part of one, so that a slow forge
+        // delays the work of the others and never starves it (ENG-23).
+        let until = until.leaving_time(self.clock.now(), self.config);
 
         // A budget holds back what every sweep drawing on it costs, whichever credential of
         // its account they use, and an instance's pace is what all its syncs' work spent

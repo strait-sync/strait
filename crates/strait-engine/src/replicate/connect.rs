@@ -117,8 +117,15 @@ pub(crate) enum Reach {
     Refused,
     /// Its probe didn't pass: it gets nothing, and what it misses stays in the state.
     Away,
-    /// Its queue still writes what an earlier cycle left it.
-    Busy,
+    /// Its queue still writes what an earlier cycle left it: it gets its narrowings beside
+    /// that, if its probe passed, and nothing else (ENG-61).
+    Busy { probed: bool },
+}
+
+impl Reach {
+    pub(crate) fn is_busy(self) -> bool {
+        matches!(self, Reach::Busy { .. })
+    }
 }
 
 /// One destination of a sync.

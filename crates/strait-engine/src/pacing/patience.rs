@@ -27,6 +27,10 @@ impl Patience {
         }
     }
 
+    pub(crate) fn end(&self) -> Timestamp {
+        self.until
+    }
+
     /// Whether a request may wait until `at`. One that may not ends the work.
     pub(crate) fn allows(&self, at: Timestamp) -> bool {
         let allowed = at < self.until;

@@ -78,7 +78,7 @@ impl Run<'_> {
             // source is read for the replicas it has, which catch up from the state, and
             // for no repository it would get for the first time, which is read whole once
             // it takes part again (ENG-23, ENG-59).
-            if matches!(destination.reach, Reach::Away | Reach::Busy) {
+            if destination.reach == Reach::Away || destination.reach.is_busy() {
                 for swept in repositories {
                     let origin = &swept.repository.origin;
                     if destination.selection.selects(&swept.repository)
