@@ -106,7 +106,7 @@ Whichever it is:
 
 1. **Token name:** such as `strait`.
 2. **Expiration:** a date, a year away at most unless the group or the instance allows more. Note it, since the preview doesn't warn before it passes, and Strait's writes to the group fail once it has.
-3. **Scopes:** `api`, for projects and their settings, and `write_repository`, for Git and Git LFS. Nothing else.
+3. **Scopes:** `api`, and nothing else. It covers projects and their settings, and Git and Git LFS over HTTPS too: GitLab needs no `write_repository` beside it.
 
 Strait sends the token as GitLab's `PRIVATE-TOKEN` header, and as the password of Git over HTTPS, to the instance's own address only.
 
