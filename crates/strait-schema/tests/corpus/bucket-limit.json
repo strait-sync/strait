@@ -1,0 +1,11 @@
+{
+  "type": "BucketLimit",
+  "about": "5,000 requests an hour",
+  "value": {
+    "bucket": "api",
+    "limit": 5000,
+    "period": 3600
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

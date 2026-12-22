@@ -74,6 +74,11 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
         // A source writes nothing: no role is read, and nothing of a destination's.
         namespace_owner: None,
         can_create: None,
+        role: None,
+        // The token's expiry comes with the warning before it (#44).
+        expires_at: None,
+        tier: None,
+        bucket_limits: Vec::new(),
         version: None,
         keys_only: None,
         drift_check: None,
@@ -84,6 +89,7 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
         object_formats: Vec::new(),
         lfs: None,
         attachments: None,
+        asset_size_limit: None,
         title_limit: None,
         readable: vec![
             Readable {

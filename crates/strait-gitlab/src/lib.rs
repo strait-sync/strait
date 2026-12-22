@@ -14,6 +14,7 @@
 
 mod client;
 mod cost;
+mod instance;
 mod milestones;
 mod outcome;
 mod probe;
@@ -75,12 +76,11 @@ pub fn manifest() -> Manifest {
 
 /// The scope each capability the connector names varies at (PROTO-30, ADR 0014): what takes
 /// Owner, per group; a replica's settings, per project, those only GitLab takes named each
-/// (GL-15); and the kinds it doesn't write yet, wherever it is.
+/// (GL-15), which are the protections it has for one (GL-12); and what depends on the version
+/// (SCOPE-11), with the kinds it doesn't write yet, per instance.
 fn capabilities() -> Vec<CapabilityDeclaration> {
-    let named = [
-        (probe::VISIBILITY, CapabilityScopeKind::Organization),
-        (probe::ARCHIVING, CapabilityScopeKind::Organization),
-        (probe::DELETE, CapabilityScopeKind::Organization),
+    let owners = probe::TAKING_OWNER.map(|(name, _)| (name, CapabilityScopeKind::Organization));
+    let settings = [
         ("replica_settings", CapabilityScopeKind::Repository),
         (
             "replica_settings.forking_off",
@@ -95,11 +95,21 @@ fn capabilities() -> Vec<CapabilityDeclaration> {
             CapabilityScopeKind::Repository,
         ),
     ];
+    let versions = [
+        instance::ASSET_BYTES,
+        instance::ATTACHMENTS,
+        instance::UPLOAD_DELETE,
+        instance::UPLOAD_LIST,
+        instance::NEUTRALISATION,
+    ]
+    .map(|name| (name, CapabilityScopeKind::Instance));
     let unwritten = probe::UNWRITTEN
         .iter()
         .map(|kind| (kind.as_str(), CapabilityScopeKind::Instance));
-    named
+    owners
         .into_iter()
+        .chain(settings)
+        .chain(versions)
         .chain(unwritten)
         .map(|(name, scope)| CapabilityDeclaration {
             name: name.to_string(),

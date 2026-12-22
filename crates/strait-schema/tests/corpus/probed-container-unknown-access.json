@@ -1,0 +1,14 @@
+{
+  "type": "ProbedContainer",
+  "about": "an access level the protocol doesn't have",
+  "value": {
+    "features": [
+      {
+        "feature": "issues",
+        "access": "internal"
+      }
+    ]
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

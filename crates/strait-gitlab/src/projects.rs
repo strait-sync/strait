@@ -27,7 +27,6 @@ pub(crate) struct Project {
     pub(crate) topics: Vec<String>,
     /// Left out by a GitLab that has no SHA-256 repositories.
     pub(crate) repository_object_format: Option<String>,
-    pub(crate) issues_access_level: Option<String>,
     /// When the project was marked for deletion: GitLab keeps it a while, under another
     /// path.
     pub(crate) marked_for_deletion_on: Option<String>,

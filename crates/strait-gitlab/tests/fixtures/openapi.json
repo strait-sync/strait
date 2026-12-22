@@ -45,6 +45,21 @@
    ],
    "status": 200
   },
+  "GET /metadata": {
+   "query": [],
+   "response": "APIEntitiesMetadata",
+   "status": 200
+  },
+  "GET /namespaces/{id}": {
+   "query": [],
+   "response": "APIEntitiesNamespace",
+   "status": 200
+  },
+  "GET /personal_access_tokens/self": {
+   "query": [],
+   "response": "APIEntitiesPersonalAccessToken",
+   "status": 200
+  },
   "GET /projects/{id}": {
    "query": [
     "custom_attributes",
@@ -101,11 +116,6 @@
   "GET /user": {
    "query": [],
    "response": "APIEntitiesUserPublic",
-   "status": 200
-  },
-  "GET /version": {
-   "query": [],
-   "response": "APIEntitiesMetadata",
    "status": 200
   },
   "PATCH /projects/{id}/protected_branches/{name}": {
@@ -216,6 +226,11 @@
    "visibility": "string",
    "web_url": "string"
   },
+  "APIEntitiesCiMinutesUsage": {
+   "monthly_minutes_used": "integer",
+   "purchased_minutes_used": "integer",
+   "total_minutes_used": "integer"
+  },
   "APIEntitiesCommit": {
    "author_email": "string",
    "author_name": "string",
@@ -247,6 +262,14 @@
   "APIEntitiesCustomAttribute": {
    "key": "string",
    "value": "string"
+  },
+  "APIEntitiesGranularScope": {
+   "access": "string",
+   "group_id": "integer",
+   "permissions": [
+    "any"
+   ],
+   "project_id": "integer"
   },
   "APIEntitiesGroupAccess": {
    "access_level": "string",
@@ -551,6 +574,32 @@
    "updated_at": "string",
    "web_url": "string"
   },
+  "APIEntitiesNamespace": {
+   "additional_purchased_storage_ends_on": "string",
+   "additional_purchased_storage_size": "integer",
+   "avatar_url": "string",
+   "billable_members_count": "integer",
+   "ci_minutes_usage": "APIEntitiesCiMinutesUsage",
+   "end_date": "string",
+   "extra_shared_runners_minutes_limit": "integer",
+   "full_path": "string",
+   "id": "integer",
+   "kind": "string",
+   "max_seats_used": "integer",
+   "max_seats_used_changed_at": "string",
+   "members_count_with_descendants": "integer",
+   "name": "string",
+   "parent_id": "integer",
+   "path": "string",
+   "plan": "string",
+   "projects_count": "integer",
+   "root_repository_size": "integer",
+   "seats_in_use": "integer",
+   "shared_runners_minutes_limit": "integer",
+   "trial": "boolean",
+   "trial_ends_on": "string",
+   "web_url": "string"
+  },
   "APIEntitiesNamespaceBasic": {
    "avatar_url": "string",
    "full_path": "string",
@@ -574,6 +623,27 @@
    "storage_size": "integer",
    "uploads_size": "integer",
    "wiki_size": "integer"
+  },
+  "APIEntitiesPersonalAccessToken": {
+   "active": "boolean",
+   "created_at": "string",
+   "description": "string",
+   "expires_at": "string",
+   "granular": "boolean",
+   "granular_scopes": [
+    "APIEntitiesGranularScope"
+   ],
+   "id": "integer",
+   "last_used_at": "string",
+   "last_used_ips": [
+    "string"
+   ],
+   "name": "string",
+   "revoked": "boolean",
+   "scopes": [
+    "any"
+   ],
+   "user_id": "integer"
   },
   "APIEntitiesProject": {
    "_links": {

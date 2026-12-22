@@ -7,6 +7,9 @@
 //! draws on (GL-5). The crate's own client is never used, nor its error texts: a refusal is
 //! read here, into an [`Outcome`] that holds none of GitLab's words (ADR 0016).
 
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use gitlab::api::{self, ApiError, AsyncClient, AsyncQuery, Endpoint, RestClient};
@@ -27,6 +30,9 @@ pub(crate) struct Client {
     /// The instance's root, a relative one included, with no trailing segment.
     root: Url,
     transport: HttpService,
+    /// The limit GitLab last stated for the `api` bucket, in requests a minute; 0 until it
+    /// states one.
+    api_limit: AtomicU64,
 }
 
 impl Client {
@@ -35,7 +41,23 @@ impl Client {
         if let Ok(mut segments) = root.path_segments_mut() {
             segments.pop_if_empty();
         }
-        Client { root, transport }
+        Client {
+            root,
+            transport,
+            api_limit: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether the instance is GitLab.com, whose limits are published and whose plans are its
+    /// groups', not the instance's.
+    pub(crate) fn is_gitlab_com(&self) -> bool {
+        self.root.host_str() == Some("gitlab.com")
+    }
+
+    /// The limit GitLab last stated for the `api` bucket, in requests a minute (GL-5): its
+    /// headers count by the minute, whatever period its administrator set.
+    pub(crate) fn api_limit(&self) -> Option<NonZeroU64> {
+        NonZeroU64::new(self.api_limit.load(Ordering::Relaxed))
     }
 
     /// The instance's root with `segments` under it, each encoded for its place (GL-3).
@@ -88,7 +110,11 @@ impl Client {
         let response = send(&self.transport, request)
             .await
             .map_err(|error| Refusal::from(Outcome::from(error)))?;
-        report(&response, cost::of(bucket, response.headers()));
+        let cost = cost::of(bucket, response.headers());
+        if let Some(limit) = cost.limit {
+            self.api_limit.store(limit, Ordering::Relaxed);
+        }
+        report(&response, cost);
         if response.status().is_success() {
             Ok(response)
         } else {

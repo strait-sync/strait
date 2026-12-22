@@ -94,11 +94,18 @@ pub fn valid_topic(topic: &str) -> bool {
 /// An account's role in a namespace: whether it owns it, as its personal namespace or as an
 /// owner of the organization, and whether it may create repositories there, as Forgejo's
 /// `can_create_repository`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Role {
     pub owner: bool,
     #[serde(default)]
     pub can_create: bool,
+    /// Whether the forge lets it change no repository's visibility, as GitLab lets an owner
+    /// alone.
+    #[serde(default)]
+    pub cannot_change_visibility: bool,
+    /// The organization's tier, where the forge has one and tells it to the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
 }
 
 /// The token's account's permissions on one repository: `push` to write inside it, `admin`
@@ -120,6 +127,19 @@ pub struct Access {
     pub issues: bool,
     #[serde(flatten)]
     pub permissions: Permissions,
+}
+
+impl Permissions {
+    /// The forge's name for the role they make.
+    pub fn role(&self) -> &'static str {
+        if self.admin {
+            "Admin"
+        } else if self.push {
+            "Write"
+        } else {
+            "Read"
+        }
+    }
 }
 
 impl Default for Permissions {

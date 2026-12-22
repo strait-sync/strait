@@ -192,8 +192,27 @@
           "description": "On a destination, whether the account owns the namespace: it is the personal namespace, or an Owner of the organization (FJ-6). Such an account can't lose access to a repository there, so one its forge answers `not_found` for is deleted (ENG-32). Absent when the probe read no role.",
           "type": "boolean"
         },
+        "role": {
+          "description": "On a destination, the account's role in the namespace, and the least one the connector takes there (GL-6, SCOPE-3): a refusal names both. Absent when the probe read no role, or the forge names none.",
+          "$ref": "protocol.json#/$defs/AccountRole"
+        },
+        "expires_at": {
+          "description": "When the credential's token expires (GL-6, ADR 0010). Absent when it doesn't, or the probe couldn't read it.",
+          "$ref": "model.json#/$defs/Timestamp"
+        },
+        "tier": {
+          "description": "On a destination, the plan or licence the namespace runs under, by the forge's own name for it, from the connector's list (GL-6, GL-13). Absent when the forge has none, or doesn't tell it to this account: that is an answer, and a probe whose request for it got none fails instead (ENG-38).",
+          "type": "string"
+        },
+        "bucket_limits": {
+          "description": "The limits of each budget bucket, as the forge states them for this instance and account (GL-6, ADR 0011). A bucket with several windows is listed once per window; one it doesn't list has none the probe could read.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/BucketLimit" } },
+            { "type": "null" }
+          ]
+        },
         "repository_size_limit": {
-          "description": "On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the probe read no limit (GIT-18, GIT-26).",
+          "description": "On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the forge states none, which is an answer, as for `tier` (GIT-18, GIT-26).",
           "type": "integer",
           "minimum": 0
         },
@@ -216,6 +235,11 @@
         "attachments": {
           "description": "On a destination, what it takes as issue and comment attachments (FJ-10); absent when the probe read nothing on them.",
           "$ref": "protocol.json#/$defs/AttachmentLimits"
+        },
+        "asset_size_limit": {
+          "description": "On a destination, the largest release asset it takes, in bytes; absent when the probe read no limit, or its assets' bytes aren't written at all (GL-10, ADR 0014).",
+          "type": "integer",
+          "minimum": 1
         },
         "title_limit": {
           "description": "On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).",
@@ -291,6 +315,17 @@
           "description": "Whether the account administers it: its settings, visibility, archiving and name (FJ-6, FJ-18). Absent when the probe read no role.",
           "type": "boolean"
         },
+        "role": {
+          "description": "The account's role on the replica, and the least one that pushes to it (FJ-6, SCOPE-3): a refusal names both. Absent when the probe read no role, or the account's role in the namespace holds in each of its replicas.",
+          "$ref": "protocol.json#/$defs/AccountRole"
+        },
+        "features": {
+          "description": "The access level of each of its features, where the forge sets one per feature (GL-13).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/FeatureAccess" } },
+            { "type": "null" }
+          ]
+        },
         "issues": {
           "description": "Whether its issue tracker is on (FJ-13).",
           "type": "boolean"
@@ -307,6 +342,55 @@
           ]
         }
       }
+    },
+    "AccountRole": {
+      "description": "A role of the account, and the least one needed where it stands. Each is a name the forge itself gives a role, from the connector's own list: never the name of a role a person defined (ADR 0016).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["needed"],
+      "properties": {
+        "held": {
+          "description": "The role the account has; absent when it has none.",
+          "type": "string"
+        },
+        "needed": { "type": "string" }
+      }
+    },
+    "BucketLimit": {
+      "description": "One window of a budget bucket: how many requests, or points, the forge takes in a period (GL-5, ADR 0008).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bucket", "limit", "period"],
+      "properties": {
+        "bucket": {
+          "description": "A bucket of the manifest.",
+          "type": "string"
+        },
+        "limit": { "type": "integer", "minimum": 1 },
+        "period": {
+          "description": "In seconds.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "FeatureAccess": {
+      "description": "Who one feature of a replica is open to (GL-13).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feature", "access"],
+      "properties": {
+        "feature": {
+          "description": "The feature, by the forge's own name for it, from the connector's list.",
+          "type": "string"
+        },
+        "access": { "$ref": "protocol.json#/$defs/FeatureAccessLevel" }
+      }
+    },
+    "FeatureAccessLevel": {
+      "description": "Off, open to the replica's members, to everyone who can see it, or to anyone, whatever the replica's visibility (GL-13).",
+      "type": "string",
+      "enum": ["disabled", "private", "enabled", "public"]
     },
     "AttachmentLimits": {
       "description": "What a destination takes as issue and comment attachments: whether it takes any, the largest, and the types it allows (FJ-10).",

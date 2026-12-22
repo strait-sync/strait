@@ -1,0 +1,38 @@
+{
+  "type": "Probe",
+  "about": "a destination whose probe read the account's role, its token's expiry, the group's tier and what each bucket takes",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "namespace": {
+      "kind": "organization",
+      "login": "replicas",
+      "id": 3
+    },
+    "namespace_owner": false,
+    "can_create": true,
+    "role": {
+      "held": "Maintainer",
+      "needed": "Maintainer"
+    },
+    "expires_at": "2027-06-30T00:00:00Z",
+    "tier": "free",
+    "asset_size_limit": 104857600,
+    "bucket_limits": [
+      {
+        "bucket": "api",
+        "limit": 100,
+        "period": 60
+      },
+      {
+        "bucket": "api",
+        "limit": 5000,
+        "period": 3600
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

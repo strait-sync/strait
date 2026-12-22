@@ -1,0 +1,15 @@
+{
+  "type": "Probe",
+  "about": "an account with no role where the connector needs one",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "role": {
+      "needed": "Maintainer"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

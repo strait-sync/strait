@@ -5,7 +5,8 @@
 
 use std::fmt;
 
-use strait_sdk::protocol::{Namespace, NamespaceKind, Outcome, Side};
+use strait_sdk::model::Visibility;
+use strait_sdk::protocol::{AccountRole, Namespace, NamespaceKind, Outcome, Side};
 
 use crate::address::AddressError;
 
@@ -161,12 +162,23 @@ pub enum NamespaceError {
         account: u64,
     },
     /// An organization destination whose account is no Owner and may create no repository
-    /// there (FJ-6).
-    NoRole(ConfiguredNamespace),
+    /// there (FJ-6, GL-7).
+    NoRole {
+        at: ConfiguredNamespace,
+        role: Option<Box<AccountRole>>,
+    },
+    /// An organization destination whose account can't change a repository's visibility for
+    /// want of Owner, under a ceiling that lets replicas be more than private (GL-7).
+    NoOwner {
+        at: ConfiguredNamespace,
+        ceiling: Visibility,
+        role: Option<Box<AccountRole>>,
+    },
     /// A destination whose account can't push to a replica it already has (FJ-6).
     NoPush {
         at: ConfiguredNamespace,
         replica: String,
+        role: Option<Box<AccountRole>>,
     },
 }
 
@@ -211,21 +223,46 @@ impl fmt::Display for NamespaceError {
                     "{at} {rule}, and credentials.{credential} is another account (id {account})"
                 )
             }
-            NamespaceError::NoRole(at) => write!(
+            NamespaceError::NoRole { at, role } => write!(
                 f,
                 "{at}: the account is no Owner of the organization and may create no \
-                 repository in it; nothing but narrowings was written"
+                 repository in it{}; nothing but narrowings was written",
+                needed_and_held(role)
             ),
-            NamespaceError::NoPush { at, replica } => write!(
+            NamespaceError::NoOwner { at, ceiling, role } => {
+                let held = role.as_ref().and_then(|role| role.held.as_deref());
+                let held = held.map_or(String::new(), |held| format!(", and its role is {held}"));
+                write!(
+                    f,
+                    "{at}: ceiling = \"{ceiling}\" needs an account that can change a \
+                     repository's visibility, an Owner of the organization{held}: make it an \
+                     Owner, or set ceiling = \"private\"; nothing was written"
+                )
+            }
+            NamespaceError::NoPush { at, replica, role } => write!(
                 f,
-                "{at}: the account can't push to {replica}, a replica it already has; \
-                 nothing but narrowings was written"
+                "{at}: the account can't push to {replica}, a replica it already has{}; \
+                 nothing but narrowings was written",
+                needed_and_held(role)
             ),
         }
     }
 }
 
 impl std::error::Error for NamespaceError {}
+
+/// The least role a refusal asks for and the one the account has, where the probe named
+/// them (SCOPE-3).
+fn needed_and_held(role: &Option<Box<AccountRole>>) -> String {
+    match role {
+        Some(role) => {
+            let needed = &role.needed;
+            let held = role.held.as_deref().unwrap_or("none");
+            format!(": that takes {needed} or higher, and its role is {held}")
+        }
+        None => String::new(),
+    }
+}
 
 fn with_article(kind: NamespaceKind) -> &'static str {
     match kind {
@@ -336,4 +373,73 @@ pub enum ConfigRule {
     CredentialKind { connector: String, kind: String },
     #[error("a {connector} instance has no bucket {bucket:?}")]
     NoBucket { connector: String, bucket: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at() -> ConfiguredNamespace {
+        ConfiguredNamespace {
+            side: Side::Destination,
+            key: "syncs.main.destinations.lab".into(),
+            namespace: Namespace {
+                kind: NamespaceKind::Organization,
+                login: "acme".into(),
+            },
+        }
+    }
+
+    fn role(held: Option<&str>, needed: &str) -> Option<Box<AccountRole>> {
+        Some(Box::new(AccountRole {
+            held: held.map(str::to_string),
+            needed: needed.into(),
+        }))
+    }
+
+    /// SCOPE-3, GL-7: a destination refused for its account's role names it, and the one it
+    /// takes.
+    #[test]
+    fn a_refusal_for_a_role_names_it_and_the_one_needed() {
+        let no_role = |role| NamespaceError::NoRole { at: at(), role }.to_string();
+        let no_push = |role| {
+            let replica = "acme/widgets".to_string();
+            let at = at();
+            NamespaceError::NoPush { at, replica, role }.to_string()
+        };
+        let no_owner = |role| {
+            let ceiling = Visibility::Public;
+            let at = at();
+            NamespaceError::NoOwner { at, ceiling, role }.to_string()
+        };
+        let lab = "syncs.main.destinations.lab (org \"acme\")";
+        assert_eq!(
+            no_role(role(Some("Reporter"), "Maintainer")),
+            format!(
+                "{lab}: the account is no Owner of the organization and may create no \
+                 repository in it: that takes Maintainer or higher, and its role is Reporter; \
+                 nothing but narrowings was written"
+            )
+        );
+        assert!(no_role(role(None, "Maintainer")).contains("and its role is none;"));
+        assert_eq!(
+            no_push(role(Some("Read"), "Write")),
+            format!(
+                "{lab}: the account can't push to acme/widgets, a replica it already has: that \
+                 takes Write or higher, and its role is Read; nothing but narrowings was written"
+            )
+        );
+        assert_eq!(
+            no_owner(role(Some("Maintainer"), "Maintainer")),
+            format!(
+                "{lab}: ceiling = \"public\" needs an account that can change a repository's \
+                 visibility, an Owner of the organization, and its role is Maintainer: make it \
+                 an Owner, or set ceiling = \"private\"; nothing was written"
+            )
+        );
+        // A connector that names no role leaves the refusal without one.
+        for refusal in [no_role(None), no_push(None), no_owner(None)] {
+            assert!(!refusal.contains("its role is"), "{refusal}");
+        }
+    }
 }

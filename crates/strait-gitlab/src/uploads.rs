@@ -25,8 +25,9 @@ use crate::outcome::Refusal;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Upload {
     pub(crate) id: Option<u64>,
-    /// Its path under the instance, by the project's id: it outlives a rename. A GitLab
-    /// before 17.1 has none.
+    /// Its path under the instance. By the project's id from GitLab 17.1 on, it outlives a
+    /// rename; an older one answers it by the project's path, which doesn't: whoever writes
+    /// it in a link goes by the capability the probe reports (SCOPE-11).
     pub(crate) full_path: Option<String>,
 }
 

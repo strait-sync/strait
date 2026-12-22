@@ -26,12 +26,13 @@
 
 use forgejo_api::structs::{
     GeneralAttachmentSettings, GeneralRepoSettings, Organization, OrganizationPermissions,
-    Repository, ServerVersion, User,
+    Permission, Repository, ServerVersion, User,
 };
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    Account, AttachmentLimits, CapabilityLevel, CapabilityReason, KindFields, LowerCapability,
-    Namespace, NamespaceKind, Outcome, Probe, ProbeContainer, ProbedContainer, ProbedNamespace,
+    Account, AccountRole, AttachmentLimits, CapabilityLevel, CapabilityReason, KindFields,
+    LowerCapability, Namespace, NamespaceKind, Outcome, Probe, ProbeContainer, ProbedContainer,
+    ProbedNamespace,
 };
 use strait_sdk::transport::HttpService;
 
@@ -93,6 +94,14 @@ pub(crate) async fn probe(
         namespace: found,
         namespace_owner: role.map(|role| role.owner),
         can_create: role.map(|role| role.create),
+        // A team may let its members create repositories whatever their role: none is the
+        // least one that does.
+        role: None,
+        // A Forgejo token never expires, and no endpoint states a tier or a rate limit
+        // (FJ-4, ADR 0010).
+        expires_at: None,
+        tier: None,
+        bucket_limits: Vec::new(),
         version,
         // Forgejo's REST lists full objects (FJ-11); a replica can be read whole, so a drift
         // check is possible, and the engine never runs one (ENG-34).
@@ -110,6 +119,7 @@ pub(crate) async fn probe(
         object_formats: vec![ObjectFormat::Sha1, ObjectFormat::Sha256],
         lfs,
         attachments,
+        asset_size_limit: None,
         title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.
         readable: Vec::new(),
@@ -302,12 +312,31 @@ pub(crate) async fn container(
     Ok(ProbedContainer {
         push,
         admin,
+        role: permissions.map(|permissions| role_on(&permissions)),
+        // Its features are on or off, with no level of their own.
+        features: Vec::new(),
         issues: repository.has_issues,
         issue_dependencies: repository
             .internal_tracker
             .and_then(|tracker| tracker.enable_issue_dependencies),
         lower,
     })
+}
+
+/// The account's role on a repository, by Forgejo's name for its highest permission, and the
+/// least one that pushes to it (SCOPE-3).
+fn role_on(permissions: &Permission) -> AccountRole {
+    let held = [
+        (permissions.admin, "Admin"),
+        (permissions.push, "Write"),
+        (permissions.pull, "Read"),
+    ]
+    .into_iter()
+    .find_map(|(granted, role)| (granted == Some(true)).then_some(role));
+    AccountRole {
+        held: held.map(str::to_string),
+        needed: "Write".to_string(),
+    }
 }
 
 /// The instance's limits, from its settings (FJ-10): whether it runs an LFS server, and its

@@ -27,7 +27,9 @@ OUTPUT = (
 # Every endpoint the connector requests, the crate's and its own.
 ENDPOINTS = [
     "GET /user",
-    "GET /version",
+    "GET /metadata",
+    "GET /personal_access_tokens/self",
+    "GET /namespaces/{id}",
     "GET /groups/{id}",
     "GET /groups/{id}/members/all",
     "POST /projects",

@@ -1,0 +1,15 @@
+{
+  "type": "Probe",
+  "about": "a role names the least one needed, so that a refusal can",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "role": {
+      "held": "Reporter"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

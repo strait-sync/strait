@@ -530,11 +530,18 @@ pub(super) async fn edit(
     headers: HeaderMap,
     Json(edit): Json<api::EditRepository>,
 ) -> Response {
-    if let Err(response) = authenticated(&forge, &headers) {
-        return response;
-    }
+    let account = match authenticated(&forge, &headers) {
+        Ok(account) => account,
+        Err(response) => return response,
+    };
     let mut state = forge.state();
-    let (force_private, refuse_visibility) = (state.force_private, state.refuse_visibility);
+    let cannot_change_visibility = state.namespace(&owner).is_some_and(|namespace| {
+        state
+            .role(&namespace, &account.login)
+            .cannot_change_visibility
+    });
+    let force_private = state.force_private;
+    let refuse_visibility = state.refuse_visibility || cannot_change_visibility;
     let Some(repository) = state.repositories.get(&(owner.clone(), name.clone())) else {
         return StatusCode::NOT_FOUND.into_response();
     };

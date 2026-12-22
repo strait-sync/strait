@@ -519,6 +519,93 @@ async fn a_refused_destination_still_narrows_what_its_source_made_private() {
     assert_eq!(replica_main(), before);
 }
 
+/// GL-7, SCOPE-3: where only an owner changes a repository's visibility, an account that isn't
+/// one is taken under a private ceiling alone: under a public one, the destination is refused
+/// before anything but a narrowing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ceiling_above_private_takes_an_account_that_can_change_visibility() {
+    let refused = World::with("ceiling = \"public\"").await;
+    let taken = World::with("ceiling = \"private\"").await;
+    for world in [&refused, &taken] {
+        world.destination.set_visibility_for_owners(true);
+        world.destination.set_owner("replicas", "strait-bot", false);
+    }
+    let report = refused.run_once().await;
+    assert_eq!(report.failures, 1, "{report:?}");
+    assert!(refused.destination.get("replicas", "widgets").is_none());
+    assert_eq!(capabilities(&refused), []);
+
+    let report = taken.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    let replica = taken.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(replica.visibility, Visibility::Private);
+
+    // Owner again: the next cycle takes the destination.
+    refused
+        .destination
+        .set_owner("replicas", "strait-bot", true);
+    let report = next(&refused).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    let replica = refused.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(replica.visibility, Visibility::Public);
+}
+
+/// GL-8, GL-13, ENG-38: a forge may tell a namespace's tier to its owners alone. An account
+/// that loses Owner loses the tier with it, and what the role held is still recorded as not
+/// held; Owner back lifts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_lost_with_the_tier_it_read_is_recorded() {
+    let world = World::new().await;
+    world.destination.set_tier_for_owners(Some("free"));
+    world.run_once().await;
+    assert_eq!(capabilities(&world), []);
+
+    world.destination.set_owner("replicas", "strait-bot", false);
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    let namespace = format!("beta:namespace:{}", world.destination.id("replicas"));
+    let lowered = row(&namespace, "repository.delete", "degraded", "probe", "role");
+    assert_eq!(capabilities(&world), [lowered]);
+
+    world.destination.set_owner("replicas", "strait-bot", true);
+    next(&world).await;
+    assert_eq!(capabilities(&world), []);
+}
+
+/// GL-13, ENG-38: a repository limit that goes, as a group's does when its plan changes, is
+/// another result for the namespace, not one that couldn't be read: it lifts what an outcome
+/// lowered there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_limit_that_goes_is_another_result() {
+    let world = World::new().await;
+    world
+        .destination
+        .set_repository_size_limit(Some(1024 * 1024 * 1024));
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Widgets break", None);
+    world.destination.set_missing_scope(Some("write:issue"));
+    world.run_once().await;
+    let namespace = format!("beta:namespace:{}", world.destination.id("replicas"));
+    let lowered = capabilities(&world);
+    assert_eq!(lowered.len(), 1, "{lowered:?}");
+    assert_eq!(
+        (&lowered[0].0, lowered[0].1.as_str()),
+        (&namespace, "issue")
+    );
+
+    // The same limit lifts nothing.
+    world.destination.set_missing_scope(None);
+    next(&world).await;
+    assert_eq!(capabilities(&world), lowered);
+
+    world.destination.set_repository_size_limit(None);
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(capabilities(&world), []);
+    assert_eq!(world.destination.issues("replicas", "widgets").len(), 1);
+}
+
 /// GIT-28, FJ-15: a replica's settings come before its content. A new replica whose
 /// settings a token lacking a scope can't write gets nothing more, its refs included,
 /// until `strait retry` lifts the downgrade.

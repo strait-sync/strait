@@ -1,0 +1,19 @@
+{
+  "type": "Probe",
+  "about": "a bucket's window takes at least one request: a bucket with no limit isn't listed",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "bucket_limits": [
+      {
+        "bucket": "api",
+        "limit": 0,
+        "period": 60
+      }
+    ]
+  },
+  "validator": "reject",
+  "serde": "reject"
+}
