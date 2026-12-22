@@ -35,6 +35,7 @@ CRATE_ROLES = {
     "strait-fake-forge": BUILDING_CONNECTORS,  # the example connector (PROTO-34)
     "strait-engine": PERFORMING_SYNC,
     "strait-github": PERFORMING_SYNC,  # core connector
+    "strait-gitlab": PERFORMING_SYNC,  # core connector
     "strait-forgejo": PERFORMING_SYNC,  # core connector
     "strait": PERFORMING_SYNC,  # the CLI, which embeds the engine
     "xtask": REPOSITORY_TOOLING,  # its output, the schema's generated types, is Apache-2.0

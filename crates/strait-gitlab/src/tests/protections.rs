@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! GL-15 (part of GL-A3): a replica's settings, and the protection that follows its default
+//! branch.
+
+use super::*;
+
+fn settings() -> ReplicaSettings {
+    ReplicaSettings {
+        features_off: true,
+        signpost: Some("https://github.com/acme/widgets".into()),
+        forking_off: Some(true),
+        protected_branch: Some("main".into()),
+        issue_tracker: Some("https://github.com/acme/widgets/issues".into()),
+        lfs_off: None,
+    }
+}
+
+fn write(settings: ReplicaSettings) -> WriteItem {
+    WriteItem {
+        action: Action::Update,
+        replica: Some(widgets()),
+        copy: None,
+        parent: None,
+        object: ReplicaObject::ReplicaSettings(settings),
+        mask: Vec::new(),
+    }
+}
+
+/// A branch's protection, as GitLab answers one.
+fn protection(status: u16, branch: &str, allow_force_push: bool) -> Response<Bytes> {
+    let maintainers = json!([{ "id": 1, "access_level": 40 }]);
+    respond(
+        status,
+        json!({
+            "id": 1,
+            "name": branch,
+            "push_access_levels": maintainers,
+            "merge_access_levels": maintainers,
+            "allow_force_push": allow_force_push,
+        }),
+    )
+}
+
+fn pairs(form: &[(&str, &str)]) -> Vec<(String, String)> {
+    form.iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn settings_turn_features_and_forking_off_then_protect_then_signpost() {
+    let replay = Replay::new([
+        project(json!({})),
+        not_found(),
+        protection(201, "main", true),
+        respond(200, json!({ "slug": "custom-issue-tracker" })),
+    ]);
+    let written = write_one(&replay, write(settings())).await.unwrap();
+    assert_eq!(written.key, widgets());
+    assert!(written.degraded.is_empty());
+
+    assert_eq!(
+        replay.sent(),
+        [
+            "PUT /projects/17",
+            "GET /projects/17/protected_branches/main",
+            "POST /projects/17/protected_branches",
+            "PUT /projects/17/integrations/custom-issue-tracker",
+        ]
+    );
+    let features = replay.body(0);
+    assert_eq!(features["forking_access_level"], "disabled");
+    assert_eq!(features["builds_access_level"], "disabled");
+    assert_eq!(features["packages_enabled"], false);
+    assert_eq!(features.get("lfs_enabled"), None);
+    assert_eq!(features.get("visibility"), None, "nothing else is touched");
+    assert_eq!(
+        replay.form(2),
+        pairs(&[
+            ("name", "main"),
+            ("push_access_level", "40"),
+            ("merge_access_level", "40"),
+            ("allow_force_push", "true"),
+        ])
+    );
+    assert_eq!(
+        replay.body(3),
+        json!({
+            "project_url": "https://github.com/acme/widgets/issues",
+            "issues_url": "https://github.com/acme/widgets/issues/:id",
+            "new_issue_url": "https://github.com/acme/widgets/issues/new",
+            "push_events": false,
+        })
+    );
+}
+
+/// A protection that is there keeps who may push: it is only opened to force pushes.
+#[tokio::test]
+async fn a_branch_protected_already_is_opened_to_force_pushes_once() {
+    let protect = ReplicaSettings {
+        features_off: false,
+        signpost: None,
+        forking_off: None,
+        protected_branch: Some("release/1.x".into()),
+        issue_tracker: None,
+        lfs_off: None,
+    };
+    let replay = Replay::new([
+        project(json!({})),
+        protection(200, "release/1.x", false),
+        protection(200, "release/1.x", true),
+    ]);
+    write_one(&replay, write(protect.clone())).await.unwrap();
+    assert_eq!(
+        replay.sent(),
+        [
+            "GET /projects/17",
+            "GET /projects/17/protected_branches/release%2F1.x",
+            "PATCH /projects/17/protected_branches/release%2F1.x",
+        ]
+    );
+    assert_eq!(replay.body(2), json!({ "allow_force_push": true }));
+
+    let replay = Replay::new([project(json!({})), protection(200, "release/1.x", true)]);
+    write_one(&replay, write(protect)).await.unwrap();
+    assert_eq!(replay.sent().len(), 2, "nothing left to do");
+}
+
+/// GitLab has no website field: with no issue tracker to link, a replica has no signpost.
+#[tokio::test]
+async fn a_signpost_with_no_issue_tracker_is_degraded() {
+    let replay = Replay::new([project(json!({ "lfs_enabled": false }))]);
+    let written = write_one(
+        &replay,
+        write(ReplicaSettings {
+            features_off: false,
+            forking_off: None,
+            protected_branch: None,
+            issue_tracker: None,
+            lfs_off: Some(true),
+            ..settings()
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(written.degraded, ["signpost"]);
+    assert_eq!(replay.body(0), json!({ "lfs_enabled": false }));
+}
+
+fn default_branch(branch: &str) -> WriteItem {
+    update(
+        ReplicaRepository {
+            default_branch: Some(branch.into()),
+            ..fields("widgets")
+        },
+        &["default_branch"],
+    )
+}
+
+/// GL-15: the protection moves with the default branch, the old branch released before the
+/// default changes, so that a write replayed from any point ends the same.
+#[tokio::test]
+async fn the_protection_moves_to_a_new_default_branch() {
+    let replay = Replay::new([
+        project(json!({})),
+        protection(200, "main", true),
+        not_found(),
+        protection(201, "trunk", true),
+        no_content(),
+        project(json!({ "default_branch": "trunk" })),
+    ]);
+    let written = write_one(&replay, default_branch("trunk")).await.unwrap();
+    assert!(written.degraded.is_empty());
+    assert_eq!(
+        replay.sent(),
+        [
+            "GET /projects/17",
+            "GET /projects/17/protected_branches/main",
+            "GET /projects/17/protected_branches/trunk",
+            "POST /projects/17/protected_branches",
+            "DELETE /projects/17/protected_branches/main",
+            "PUT /projects/17",
+        ]
+    );
+    assert_eq!(replay.form(5), pairs(&[("default_branch", "trunk")]));
+}
+
+#[tokio::test]
+async fn a_default_branch_unprotected_or_set_already_moves_nothing() {
+    let replay = Replay::new([
+        project(json!({})),
+        not_found(),
+        project(json!({ "default_branch": "trunk" })),
+    ]);
+    write_one(&replay, default_branch("trunk")).await.unwrap();
+    assert_eq!(replay.sent().len(), 3, "{:?}", replay.sent());
+
+    let replay = Replay::new([project(json!({}))]);
+    write_one(&replay, default_branch("main")).await.unwrap();
+    assert_eq!(replay.sent(), ["GET /projects/17"]);
+}
+
+#[tokio::test]
+async fn a_default_branch_the_replica_lacks_is_degraded() {
+    let replay = Replay::new([
+        project(json!({})),
+        not_found(),
+        respond(
+            400,
+            json!({ "message": { "base": ["Could not change HEAD: branch 'trunk' does not exist"] } }),
+        ),
+    ]);
+    let written = write_one(&replay, default_branch("trunk")).await.unwrap();
+    assert_eq!(written.degraded, ["default_branch"]);
+}

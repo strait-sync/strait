@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! GL-1, GL-2: the connector's own endpoints and structs, checked against the names and
+//! types of GitLab's pinned API description (`scripts/gitlab-spec`), and that none of its
+//! text came along.
+
+use std::collections::BTreeSet;
+
+use gitlab::api::Endpoint;
+
+use super::*;
+use crate::milestones::{DeleteMilestone, EditMilestone, GetMilestone, ListMilestones, StateEvent};
+use crate::projects::{CreateProject, Describe, TurnOff};
+use crate::releases::{DeleteRelease, EditRelease};
+use crate::uploads::{DeleteUpload, ListUploads};
+
+/// The names, types, paths and enumerated values extracted from the description.
+const EXTRACT: &str = include_str!("../../tests/fixtures/openapi.json");
+const NOTICE: &str = include_str!("../../NOTICE");
+
+fn extract() -> Value {
+    serde_json::from_str(EXTRACT).unwrap()
+}
+
+/// The fields of a schema named in the extract.
+fn schema<'a>(extract: &'a Value, name: &Value) -> &'a Value {
+    let name = name.as_str().unwrap_or_else(|| panic!("no schema: {name}"));
+    &extract["schemas"][name]
+}
+
+/// Checks that an endpoint is one GitLab describes, at `template`, and that every parameter
+/// it sends is one it takes, of the type and among the values it takes.
+fn check(extract: &Value, template: &str, endpoint: &dyn Endpoint) {
+    let described = &extract["endpoints"][template];
+    assert!(described.is_object(), "{template} isn't described");
+    let (method, path) = template.split_once(' ').unwrap();
+    assert_eq!(endpoint.method().as_str(), method);
+    let sent = endpoint.endpoint();
+    let (sent, path): (Vec<_>, Vec<_>) = (
+        sent.split('/').collect(),
+        path.trim_start_matches('/').split('/').collect(),
+    );
+    assert_eq!(sent.len(), path.len(), "{template}: {sent:?}");
+    for (sent, described) in sent.iter().zip(&path) {
+        assert!(
+            described.starts_with('{') || sent == described,
+            "{template}: {sent}"
+        );
+    }
+    let mut url = Url::parse("https://gitlab.example").unwrap();
+    endpoint.parameters().add_to_url(&mut url);
+    for (name, _) in url.query_pairs() {
+        assert!(
+            described["query"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name)),
+            "{template}: ?{name}"
+        );
+    }
+    let Some((mime, body)) = endpoint.body().unwrap() else {
+        return;
+    };
+    assert_eq!(mime, "application/json", "{template}");
+    let taken = schema(extract, &described["body"]);
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    for (name, value) in body.as_object().unwrap() {
+        let taken = &taken[name];
+        let fits = match (value, taken) {
+            (Value::String(value), Value::Object(taken)) => {
+                taken["enum"].as_array().unwrap().contains(&json!(value))
+            }
+            (Value::String(_), taken) => taken == "string",
+            (Value::Bool(_), taken) => taken == "boolean",
+            (Value::Number(_), taken) => taken == "integer",
+            (Value::Array(_), taken) => taken == &json!(["string"]),
+            _ => false,
+        };
+        assert!(fits, "{template}: {name}={value} isn't {taken}");
+    }
+}
+
+#[test]
+fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
+    let extract = extract();
+    let create = CreateProject {
+        namespace_id: 9,
+        path: "widgets",
+        visibility: Visibility::Internal,
+        object_format: ObjectFormat::Sha256,
+        default_branch: Some("main"),
+        features_off: true,
+    };
+    check(&extract, "POST /projects", &create);
+    let turn_off = TurnOff {
+        project: 17,
+        features: true,
+        forking: true,
+        lfs: true,
+    };
+    check(&extract, "PUT /projects/{id}", &turn_off);
+    let topics = ["sync".to_string()];
+    let describe = Describe {
+        project: 17,
+        description: Some("Widgets"),
+        topics: Some(&topics),
+    };
+    check(&extract, "PUT /projects/{id}", &describe);
+    for endpoint in crate::protections::by_hand() {
+        let template = match endpoint.method().as_str() {
+            "PATCH" => "PATCH /projects/{id}/protected_branches/{name}",
+            _ => "PUT /projects/{id}/integrations/custom-issue-tracker",
+        };
+        check(&extract, template, endpoint.as_ref());
+    }
+
+    let (project, milestone, page, per_page) = (17, 12, 1, 100);
+    let list = ListMilestones {
+        project,
+        page,
+        per_page,
+    };
+    check(&extract, "GET /projects/{id}/milestones", &list);
+    let one = "/projects/{id}/milestones/{milestone_id}";
+    let get = GetMilestone { project, milestone };
+    check(&extract, &format!("GET {one}"), &get);
+    for state_event in [StateEvent::Close, StateEvent::Activate] {
+        let edit = EditMilestone {
+            project,
+            milestone,
+            title: Some("v1"),
+            description: Some("First"),
+            due_date: Some("2026-06-30"),
+            state_event: Some(state_event),
+        };
+        check(&extract, &format!("PUT {one}"), &edit);
+    }
+    let delete = DeleteMilestone { project, milestone };
+    check(&extract, &format!("DELETE {one}"), &delete);
+
+    let release = "/projects/{id}/releases/{tag_name}";
+    let tag_name = "v1";
+    let edit = EditRelease {
+        project,
+        tag_name,
+        name: Some("One"),
+        description: Some("Notes"),
+        released_at: Some(jiff::Timestamp::UNIX_EPOCH),
+    };
+    check(&extract, &format!("PUT {release}"), &edit);
+    let delete = DeleteRelease { project, tag_name };
+    check(&extract, &format!("DELETE {release}"), &delete);
+
+    let list = ListUploads {
+        project,
+        page,
+        per_page,
+    };
+    check(&extract, "GET /projects/{id}/uploads", &list);
+    let delete = DeleteUpload { project, upload: 5 };
+    check(
+        &extract,
+        "DELETE /projects/{id}/uploads/{upload_id}",
+        &delete,
+    );
+    let upload = &extract["endpoints"]["POST /projects/{id}/uploads"];
+    assert_eq!(upload["status"], 201);
+    assert_eq!(
+        schema(&extract, &upload["body"]),
+        &json!({ "file": "string" })
+    );
+}
+
+/// Checks that a struct reads fields GitLab describes in the answer of `template`, each of
+/// its type: `sample` holds each field it reads, as the tests answer it.
+fn reads(extract: &Value, template: &str, fields: &[(&str, &str)]) {
+    let response = &extract["endpoints"][template]["response"];
+    let response = response.as_array().map_or(response, |list| &list[0]);
+    let described = schema(extract, response);
+    for (field, kind) in fields {
+        let held = &described[*field];
+        let fits = held == *kind || (held.is_object() && *kind == "string");
+        assert!(fits, "{template}: {field} is {held}, not {kind}");
+    }
+}
+
+#[test]
+fn the_structs_read_fields_gitlab_describes() {
+    let extract = extract();
+    let project = [
+        ("id", "integer"),
+        ("path", "string"),
+        ("visibility", "string"),
+        ("archived", "boolean"),
+        ("default_branch", "string"),
+        ("description", "string"),
+        ("repository_object_format", "string"),
+        ("issues_access_level", "string"),
+        ("marked_for_deletion_on", "string"),
+    ];
+    for template in [
+        "POST /projects",
+        "GET /projects/{id}",
+        "PUT /projects/{id}",
+        "POST /projects/{id}/archive",
+        "POST /projects/{id}/unarchive",
+    ] {
+        reads(&extract, template, &project);
+        let answer = schema(&extract, &extract["endpoints"][template]["response"]);
+        assert_eq!(answer["topics"], json!(["string"]));
+        assert_eq!(
+            schema(&extract, &answer["namespace"])["full_path"],
+            "string"
+        );
+    }
+    let user = [("id", "integer"), ("username", "string")];
+    reads(&extract, "GET /user", &user);
+    let group = [
+        ("id", "integer"),
+        ("full_path", "string"),
+        ("lfs_enabled", "boolean"),
+    ];
+    reads(&extract, "GET /groups/{id}", &group);
+    // The description calls a member's access level a string: GitLab answers the number its
+    // documentation lists.
+    let member = [("id", "integer"), ("access_level", "string")];
+    reads(&extract, "GET /groups/{id}/members/all", &member);
+    reads(
+        &extract,
+        "GET /projects/{id}/protected_branches/{name}",
+        &[("allow_force_push", "boolean")],
+    );
+    let milestone = [
+        ("id", "integer"),
+        ("title", "string"),
+        ("description", "string"),
+        ("state", "string"),
+        ("due_date", "string"),
+    ];
+    reads(&extract, "GET /projects/{id}/milestones", &milestone);
+    let release = [
+        ("tag_name", "string"),
+        ("name", "string"),
+        ("description", "string"),
+        ("released_at", "string"),
+    ];
+    reads(&extract, "PUT /projects/{id}/releases/{tag_name}", &release);
+    let upload = [("id", "integer"), ("full_path", "string")];
+    reads(&extract, "POST /projects/{id}/uploads", &upload);
+    let listed = [
+        ("id", "integer"),
+        ("size", "integer"),
+        ("filename", "string"),
+        ("created_at", "string"),
+    ];
+    reads(&extract, "GET /projects/{id}/uploads", &listed);
+}
+
+/// Every string of a JSON value, its keys included.
+fn strings<'a>(value: &'a Value, into: &mut BTreeSet<&'a str>) {
+    match value {
+        Value::String(text) => {
+            into.insert(text);
+        }
+        Value::Array(values) => values.iter().for_each(|value| strings(value, into)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                into.insert(name);
+                strings(value, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// GL-2: the extract holds words, never a sentence of GitLab's, and the NOTICE credits
+/// GitLab Inc. and names the commit the extract was made from.
+#[test]
+fn the_extract_holds_no_prose_and_the_notice_names_its_commit() {
+    let extract = extract();
+    let mut held = BTreeSet::new();
+    strings(&extract, &mut held);
+    for text in &held {
+        // An endpoint is a method and a path.
+        let words = text.split_whitespace().count();
+        let endpoint = extract["endpoints"].get(*text).is_some();
+        assert!(words == 1 || (endpoint && words == 2), "{text:?}");
+    }
+    for key in ["summary", "example"] {
+        assert!(!held.contains(key), "{key}");
+    }
+    let commit = extract["commit"].as_str().unwrap();
+    assert_eq!(commit.len(), 40);
+    assert!(NOTICE.contains(&format!("commit {commit}")));
+    assert!(NOTICE.contains("GitLab Inc."));
+    assert!(NOTICE.contains("CC BY-SA 4.0"));
+}

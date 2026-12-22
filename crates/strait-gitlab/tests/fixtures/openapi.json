@@ -1,0 +1,2037 @@
+{
+ "commit": "73923d277b865e0eb2463c9e362ac9eb819bf2f2",
+ "endpoints": {
+  "DELETE /projects/{id}": {
+   "query": [],
+   "status": 202
+  },
+  "DELETE /projects/{id}/milestones/{milestone_id}": {
+   "query": [],
+   "status": 204
+  },
+  "DELETE /projects/{id}/protected_branches/{name}": {
+   "query": [],
+   "status": 204
+  },
+  "DELETE /projects/{id}/releases/{tag_name}": {
+   "query": [],
+   "response": "APIEntitiesRelease",
+   "status": 200
+  },
+  "DELETE /projects/{id}/uploads/{upload_id}": {
+   "query": [],
+   "status": 204
+  },
+  "GET /groups/{id}": {
+   "query": [
+    "custom_attributes",
+    "with_custom_attributes",
+    "with_projects"
+   ],
+   "response": "APIEntitiesGroupDetail",
+   "status": 200
+  },
+  "GET /groups/{id}/members/all": {
+   "query": [
+    "page",
+    "per_page",
+    "query",
+    "show_seat_info",
+    "state",
+    "user_ids"
+   ],
+   "response": [
+    "APIEntitiesMember"
+   ],
+   "status": 200
+  },
+  "GET /projects/{id}": {
+   "query": [
+    "custom_attributes",
+    "license",
+    "statistics",
+    "with_custom_attributes"
+   ],
+   "response": "APIEntitiesProjectsWithAccessAndCatalogSetting",
+   "status": 200
+  },
+  "GET /projects/{id}/milestones": {
+   "query": [
+    "containing_date",
+    "end_date",
+    "iids",
+    "include_ancestors",
+    "include_parent_milestones",
+    "page",
+    "per_page",
+    "search",
+    "search_title",
+    "sort",
+    "start_date",
+    "state",
+    "title",
+    "updated_after",
+    "updated_before"
+   ],
+   "response": [
+    "APIEntitiesMilestone"
+   ],
+   "status": 200
+  },
+  "GET /projects/{id}/milestones/{milestone_id}": {
+   "query": [],
+   "response": "APIEntitiesMilestone",
+   "status": 200
+  },
+  "GET /projects/{id}/protected_branches/{name}": {
+   "query": [],
+   "response": "APIEntitiesProtectedBranch",
+   "status": 200
+  },
+  "GET /projects/{id}/uploads": {
+   "query": [
+    "page",
+    "per_page"
+   ],
+   "response": [
+    "APIEntitiesMarkdownUploadAdmin"
+   ],
+   "status": 200
+  },
+  "GET /user": {
+   "query": [],
+   "response": "APIEntitiesUserPublic",
+   "status": 200
+  },
+  "GET /version": {
+   "query": [],
+   "response": "APIEntitiesMetadata",
+   "status": 200
+  },
+  "PATCH /projects/{id}/protected_branches/{name}": {
+   "body": "patchApiV4ProjectsIdProtectedBranchesNameRequest",
+   "query": [],
+   "response": "APIEntitiesProtectedBranch",
+   "status": 200
+  },
+  "POST /projects": {
+   "body": "postApiV4ProjectsRequest",
+   "query": [],
+   "response": "APIEntitiesProject",
+   "status": 201
+  },
+  "POST /projects/{id}/archive": {
+   "query": [],
+   "response": "APIEntitiesProject",
+   "status": 201
+  },
+  "POST /projects/{id}/protected_branches": {
+   "body": "postApiV4ProjectsIdProtectedBranchesRequest",
+   "query": [],
+   "response": "APIEntitiesProtectedBranch",
+   "status": 201
+  },
+  "POST /projects/{id}/unarchive": {
+   "query": [],
+   "response": "APIEntitiesProject",
+   "status": 201
+  },
+  "POST /projects/{id}/uploads": {
+   "body": "postApiV4ProjectsIdUploadsRequest",
+   "query": [],
+   "response": "APIEntitiesProjectUpload",
+   "status": 201
+  },
+  "PUT /projects/{id}": {
+   "body": "putApiV4ProjectsIdRequest",
+   "query": [],
+   "response": "APIEntitiesProjectsWithCatalogSetting",
+   "status": 200
+  },
+  "PUT /projects/{id}/integrations/custom-issue-tracker": {
+   "body": "putApiV4ProjectsIdIntegrationsCustomIssueTrackerRequest",
+   "query": [],
+   "response": "APIEntitiesIntegrationBasic",
+   "status": 200
+  },
+  "PUT /projects/{id}/milestones/{milestone_id}": {
+   "body": "putApiV4ProjectsIdMilestonesMilestoneIdRequest",
+   "query": [],
+   "response": "APIEntitiesMilestone",
+   "status": 200
+  },
+  "PUT /projects/{id}/releases/{tag_name}": {
+   "body": "putApiV4ProjectsIdReleasesTagNameRequest",
+   "query": [],
+   "response": "APIEntitiesRelease",
+   "status": 200
+  }
+ },
+ "schemas": {
+  "APIEntitiesAiSettings": {
+   "ai_catalog_restricted_to_group_hierarchy": "boolean",
+   "ai_usage_data_collection_enabled": "boolean",
+   "allow_all_unix_sockets": "boolean",
+   "allow_project_extension": "boolean",
+   "duo_agent_platform_enabled": "boolean",
+   "duo_workflow_file_attachments_enabled": "boolean",
+   "duo_workflow_mcp_enabled": "boolean",
+   "foundational_agents_default_enabled": "boolean",
+   "include_recommended_allowed": "boolean",
+   "minimum_access_level_enable_on_projects": "string",
+   "minimum_access_level_execute": "string",
+   "minimum_access_level_execute_async": "string",
+   "minimum_access_level_manage": "string",
+   "prompt_injection_protection_level": "string",
+   "require_sandbox": "boolean",
+   "web_search_enabled": "boolean"
+  },
+  "APIEntitiesBasicProjectDetails": {
+   "avatar_url": "string",
+   "created_at": "string",
+   "custom_attributes": "APIEntitiesCustomAttribute",
+   "default_branch": "string",
+   "description": "string",
+   "forks_count": "integer",
+   "http_url_to_repo": "string",
+   "id": "integer",
+   "last_activity_at": "string",
+   "license": "APIEntitiesLicenseBasic",
+   "license_url": "string",
+   "name": "string",
+   "name_with_namespace": "string",
+   "namespace": "APIEntitiesNamespaceBasic",
+   "path": "string",
+   "path_with_namespace": "string",
+   "readme_url": "string",
+   "repository_storage": "string",
+   "ssh_url_to_repo": "string",
+   "star_count": "integer",
+   "tag_list": [
+    "string"
+   ],
+   "topics": [
+    "string"
+   ],
+   "visibility": "string",
+   "web_url": "string"
+  },
+  "APIEntitiesCommit": {
+   "author_email": "string",
+   "author_name": "string",
+   "authored_date": "string",
+   "committed_date": "string",
+   "committer_email": "string",
+   "committer_name": "string",
+   "created_at": "string",
+   "extended_trailers": "object",
+   "id": "string",
+   "message": "string",
+   "parent_ids": [
+    "string"
+   ],
+   "short_id": "string",
+   "title": "string",
+   "trailers": "object",
+   "web_url": "string"
+  },
+  "APIEntitiesContainerExpirationPolicy": {
+   "cadence": "string",
+   "enabled": "boolean",
+   "keep_n": "integer",
+   "name_regex": "string",
+   "name_regex_keep": "string",
+   "next_run_at": "string",
+   "older_than": "string"
+  },
+  "APIEntitiesCustomAttribute": {
+   "key": "string",
+   "value": "string"
+  },
+  "APIEntitiesGroupAccess": {
+   "access_level": "string",
+   "notification_level": "string"
+  },
+  "APIEntitiesGroupDetail": {
+   "ai_settings": "APIEntitiesAiSettings",
+   "allow_merge_on_skipped_pipeline": "string",
+   "allow_personal_snippets": "string",
+   "allowed_email_domains_list": "string",
+   "archived": "boolean",
+   "auto_ban_user_on_excessive_projects_download": "string",
+   "auto_devops_enabled": "string",
+   "auto_duo_code_review_enabled": "string",
+   "avatar_url": "string",
+   "built_in_project_templates_enabled": "boolean",
+   "created_at": "string",
+   "crm_enabled": "boolean",
+   "custom_attributes": [
+    "APIEntitiesCustomAttribute"
+   ],
+   "default_branch": "string",
+   "default_branch_protection": "integer",
+   "default_branch_protection_defaults": "string",
+   "description": "string",
+   "duo_code_review_decisions_enabled": "string",
+   "duo_code_review_default_depth": "string",
+   "duo_code_review_depth_allowed": "boolean",
+   "duo_core_features_enabled": "boolean",
+   "duo_features_enabled": "boolean",
+   "duo_namespace_access_rules": "string",
+   "duo_remote_flows_enabled": "boolean",
+   "emails_disabled": "boolean",
+   "emails_enabled": "boolean",
+   "enabled_git_access_protocol": "string",
+   "experiment_features_enabled": "boolean",
+   "extra_shared_runners_minutes_limit": "string",
+   "file_template_project_id": "string",
+   "full_name": "string",
+   "full_path": "string",
+   "id": "integer",
+   "ip_restriction_ranges": "string",
+   "ldap_access": "string",
+   "ldap_cn": "string",
+   "ldap_group_links": [
+    "APIEntitiesLdapGroupLink"
+   ],
+   "lfs_enabled": "boolean",
+   "lock_built_in_project_templates_enabled": "boolean",
+   "lock_duo_features_enabled": "boolean",
+   "lock_duo_remote_flows_enabled": "boolean",
+   "lock_math_rendering_limits_enabled": "boolean",
+   "lock_require_sha_for_merge": "boolean",
+   "lock_resource_access_token_notify_inherited": "boolean",
+   "marked_for_deletion_on": "string",
+   "math_rendering_limits_enabled": "boolean",
+   "max_artifacts_size": "integer",
+   "membership_lock": "string",
+   "mentions_disabled": "string",
+   "name": "string",
+   "only_allow_merge_if_all_discussions_are_resolved": "string",
+   "only_allow_merge_if_pipeline_succeeds": "string",
+   "organization_id": "integer",
+   "parent_id": "string",
+   "path": "string",
+   "prevent_forking_outside_group": "string",
+   "prevent_sharing_groups_outside_hierarchy": "boolean",
+   "project_creation_level": "string",
+   "projects": [
+    "APIEntitiesProject"
+   ],
+   "repository_storage": "string",
+   "request_access_enabled": "boolean",
+   "require_sha_for_merge": "boolean",
+   "require_two_factor_authentication": "boolean",
+   "require_two_factor_authentication_from_ancestor": "boolean",
+   "resource_access_token_notify_inherited": "boolean",
+   "root_storage_statistics": "APIEntitiesNamespaceRootStorageStatistics",
+   "runners_token": "string",
+   "saml_group_links": [
+    "APIEntitiesSamlGroupLink"
+   ],
+   "service_access_tokens_expiration_enforced": "string",
+   "share_with_group_lock": "boolean",
+   "shared_projects": [
+    "APIEntitiesProject"
+   ],
+   "shared_runners_minutes_limit": "string",
+   "shared_runners_setting": "string",
+   "shared_with_groups": [
+    "object"
+   ],
+   "show_diff_preview_in_email": "boolean",
+   "statistics": {
+    "job_artifacts_size": "string",
+    "lfs_objects_size": "string",
+    "packages_size": "string",
+    "pipeline_artifacts_size": "string",
+    "repository_size": "string",
+    "snippets_size": "string",
+    "storage_size": "string",
+    "uploads_size": "string",
+    "wiki_size": "string"
+   },
+   "step_up_auth_required_oauth_provider": "string",
+   "subgroup_creation_level": "string",
+   "two_factor_grace_period": "integer",
+   "unique_project_download_limit": "string",
+   "unique_project_download_limit_alertlist": "string",
+   "unique_project_download_limit_allowlist": "string",
+   "unique_project_download_limit_interval_in_seconds": "string",
+   "visibility": "string",
+   "web_based_commit_signing_enabled": "string",
+   "web_url": "string",
+   "wiki_access_level": "string"
+  },
+  "APIEntitiesIdentity": {
+   "extern_uid": "string",
+   "provider": "string",
+   "saml_provider_id": "integer"
+  },
+  "APIEntitiesIntegrationBasic": {
+   "active": "boolean",
+   "alert_events": "boolean",
+   "comment_on_event_enabled": "boolean",
+   "commit_events": "boolean",
+   "confidential_issues_events": "boolean",
+   "confidential_note_events": "boolean",
+   "created_at": "string",
+   "deployment_events": "boolean",
+   "id": "integer",
+   "incident_events": "boolean",
+   "inherited": "boolean",
+   "issues_events": "boolean",
+   "job_events": "boolean",
+   "merge_requests_events": "boolean",
+   "note_events": "boolean",
+   "pipeline_events": "boolean",
+   "push_events": "boolean",
+   "slug": "string",
+   "tag_push_events": "boolean",
+   "title": "string",
+   "updated_at": "string",
+   "vulnerability_events": "boolean",
+   "wiki_page_events": "boolean"
+  },
+  "APIEntitiesLdapGroupLink": {
+   "cn": "string",
+   "filter": "string",
+   "group_access": "integer",
+   "member_role_id": "integer",
+   "provider": "string"
+  },
+  "APIEntitiesLicenseBasic": {
+   "html_url": "string",
+   "key": "string",
+   "name": "string",
+   "nickname": "string",
+   "source_url": "string"
+  },
+  "APIEntitiesMarkdownUploadAdmin": {
+   "created_at": "string",
+   "filename": "string",
+   "id": "integer",
+   "size": "integer",
+   "uploaded_by": "APIEntitiesUserSafe"
+  },
+  "APIEntitiesMember": {
+   "access_level": "string",
+   "avatar_path": "string",
+   "avatar_url": "string",
+   "created_at": "string",
+   "created_by": "APIEntitiesUserBasic",
+   "custom_attributes": [
+    "APIEntitiesCustomAttribute"
+   ],
+   "email": "string",
+   "expires_at": "string",
+   "group_saml_identity": "APIEntitiesIdentity",
+   "group_scim_identity": "APIEntitiesScimIdentity",
+   "id": "integer",
+   "is_using_seat": "string",
+   "locked": "boolean",
+   "member_role": "APIEntitiesMemberRole",
+   "membership_state": "string",
+   "name": "string",
+   "override": "string",
+   "public_email": "string",
+   "state": "string",
+   "two_factor_enabled": "boolean",
+   "username": "string",
+   "web_url": "string"
+  },
+  "APIEntitiesMemberRole": {
+   "admin_ai_catalog_item": "boolean",
+   "admin_ai_catalog_item_consumer": "boolean",
+   "admin_cicd_variables": "boolean",
+   "admin_compliance_framework": "boolean",
+   "admin_group_member": "boolean",
+   "admin_integrations": "boolean",
+   "admin_merge_request": "boolean",
+   "admin_protected_branch": "boolean",
+   "admin_protected_environments": "boolean",
+   "admin_push_rules": "boolean",
+   "admin_runners": "boolean",
+   "admin_security_attributes": "boolean",
+   "admin_terraform_state": "boolean",
+   "admin_vulnerability": "boolean",
+   "admin_web_hook": "boolean",
+   "apply_security_scan_profiles": "boolean",
+   "archive_project": "boolean",
+   "archive_subgroup": "boolean",
+   "base_access_level": {
+    "enum": [
+     5,
+     10,
+     15,
+     20,
+     25,
+     30,
+     40
+    ]
+   },
+   "create_security_scan_profiles": "boolean",
+   "delete_security_scan_profiles": "boolean",
+   "description": "string",
+   "destroy_package": "boolean",
+   "group_id": "integer",
+   "id": "integer",
+   "manage_deploy_tokens": "boolean",
+   "manage_group_access_tokens": "boolean",
+   "manage_merge_request_settings": "boolean",
+   "manage_project_access_tokens": "boolean",
+   "manage_security_policy_link": "boolean",
+   "name": "string",
+   "pull_container_image": "boolean",
+   "push_container_image": "boolean",
+   "read_admin_cicd": "boolean",
+   "read_admin_groups": "boolean",
+   "read_admin_monitoring": "boolean",
+   "read_admin_projects": "boolean",
+   "read_admin_subscription": "boolean",
+   "read_admin_users": "boolean",
+   "read_agent_artifacts": "boolean",
+   "read_code": "boolean",
+   "read_compliance_dashboard": "boolean",
+   "read_crm_contact": "boolean",
+   "read_dependency": "boolean",
+   "read_runners": "boolean",
+   "read_security_attribute": "boolean",
+   "read_security_scan_profiles": "boolean",
+   "read_virtual_registry": "boolean",
+   "read_vulnerability": "boolean",
+   "remove_group": "boolean",
+   "remove_project": "boolean",
+   "update_sec_ai_workflow_settings": "boolean",
+   "update_security_scan_profiles": "boolean"
+  },
+  "APIEntitiesMetadata": {
+   "enterprise": "boolean",
+   "kas": {
+    "enabled": "boolean",
+    "externalK8sProxyUrl": "string",
+    "externalUrl": "string",
+    "version": "string"
+   },
+   "plan": "string",
+   "revision": "string",
+   "version": "string"
+  },
+  "APIEntitiesMilestone": {
+   "created_at": "string",
+   "description": "string",
+   "due_date": "string",
+   "expired": "boolean",
+   "group_id": "string",
+   "id": "integer",
+   "iid": "integer",
+   "project_id": "integer",
+   "start_date": "string",
+   "state": "string",
+   "title": "string",
+   "updated_at": "string",
+   "web_url": "string"
+  },
+  "APIEntitiesMilestoneWithStats": {
+   "created_at": "string",
+   "description": "string",
+   "due_date": "string",
+   "expired": "boolean",
+   "group_id": "string",
+   "id": "integer",
+   "iid": "integer",
+   "issue_stats": {
+    "closed": "integer",
+    "total": "integer"
+   },
+   "project_id": "integer",
+   "start_date": "string",
+   "state": "string",
+   "title": "string",
+   "updated_at": "string",
+   "web_url": "string"
+  },
+  "APIEntitiesNamespaceBasic": {
+   "avatar_url": "string",
+   "full_path": "string",
+   "id": "integer",
+   "kind": "string",
+   "name": "string",
+   "parent_id": "integer",
+   "path": "string",
+   "web_url": "string"
+  },
+  "APIEntitiesNamespaceRootStorageStatistics": {
+   "build_artifacts_size": "integer",
+   "container_registry_size": "integer",
+   "container_registry_size_is_estimated": "boolean",
+   "dependency_proxy_size": "integer",
+   "lfs_objects_size": "integer",
+   "packages_size": "integer",
+   "pipeline_artifacts_size": "integer",
+   "repository_size": "integer",
+   "snippets_size": "integer",
+   "storage_size": "integer",
+   "uploads_size": "integer",
+   "wiki_size": "integer"
+  },
+  "APIEntitiesProject": {
+   "_links": {
+    "cluster_agents": "string",
+    "events": "string",
+    "issues": "string",
+    "labels": "string",
+    "members": "string",
+    "merge_requests": "string",
+    "repo_branches": "string",
+    "self": "string"
+   },
+   "allow_merge_on_skipped_pipeline": "boolean",
+   "allow_pipeline_trigger_approve_deployment": "boolean",
+   "analytics_access_level": "string",
+   "approvals_before_merge": "string",
+   "archived": "boolean",
+   "auto_cancel_pending_pipelines": "string",
+   "auto_devops_deploy_strategy": "string",
+   "auto_devops_enabled": "boolean",
+   "auto_duo_code_review_enabled": "string",
+   "autoclose_referenced_issues": "boolean",
+   "automatic_rebase_enabled": "boolean",
+   "avatar_url": "string",
+   "build_git_strategy": "string",
+   "build_timeout": "integer",
+   "builds_access_level": "string",
+   "can_create_merge_request_in": "boolean",
+   "ci_allow_fork_pipelines_to_run_in_parent_project": "boolean",
+   "ci_config_path": "string",
+   "ci_default_git_depth": "integer",
+   "ci_delete_pipelines_in_seconds": "integer",
+   "ci_display_pipeline_variables": "boolean",
+   "ci_forward_deployment_enabled": "boolean",
+   "ci_forward_deployment_rollback_allowed": "boolean",
+   "ci_id_token_sub_claim_components": [
+    "string"
+   ],
+   "ci_job_token_scope_enabled": "boolean",
+   "ci_pipeline_variables_minimum_override_role": "string",
+   "ci_push_repository_for_job_token_allowed": "boolean",
+   "ci_restrict_pipeline_cancellation_role": "string",
+   "ci_separated_caches": "boolean",
+   "ci_skip_branch_pipelines_for_mrs": "boolean",
+   "compliance_frameworks": "string",
+   "container_expiration_policy": "APIEntitiesContainerExpirationPolicy",
+   "container_registry_access_level": "string",
+   "container_registry_enabled": "boolean",
+   "container_registry_image_prefix": "string",
+   "created_at": "string",
+   "creator_id": "integer",
+   "custom_attributes": "APIEntitiesCustomAttribute",
+   "default_branch": "string",
+   "description": "string",
+   "description_html": "string",
+   "duo_code_review_decisions_enabled": "string",
+   "duo_code_review_default_depth": "string",
+   "duo_code_review_depth_allowed": "boolean",
+   "duo_dependency_bump_breaking_changes_enabled": "string",
+   "duo_foundational_flows_enabled": "string",
+   "duo_remote_flows_enabled": "string",
+   "duo_sast_fp_detection_enabled": "string",
+   "duo_sast_vr_workflow_enabled": "string",
+   "duo_scheduled_automations_enabled": "string",
+   "duo_secret_detection_fp_enabled": "string",
+   "emails_disabled": "boolean",
+   "emails_enabled": "boolean",
+   "empty_repo": "boolean",
+   "enforce_auth_checks_on_uploads": "boolean",
+   "environments_access_level": "string",
+   "external_authorization_classification_label": "string",
+   "feature_flags_access_level": "string",
+   "forked_from_project": "APIEntitiesBasicProjectDetails",
+   "forking_access_level": "string",
+   "forks_count": "integer",
+   "group_runners_enabled": "boolean",
+   "http_url_to_repo": "string",
+   "id": "integer",
+   "import_error": "string",
+   "import_status": "string",
+   "import_type": "string",
+   "import_url": "string",
+   "infrastructure_access_level": "string",
+   "issue_branch_template": "string",
+   "issues_access_level": "string",
+   "issues_enabled": "boolean",
+   "issues_template": "string",
+   "jobs_enabled": "boolean",
+   "keep_latest_artifact": "boolean",
+   "last_activity_at": "string",
+   "lfs_enabled": "boolean",
+   "license": "APIEntitiesLicenseBasic",
+   "license_url": "string",
+   "marked_for_deletion_at": "string",
+   "marked_for_deletion_on": "string",
+   "max_artifacts_size": "integer",
+   "max_pipelines_per_merge_train": "string",
+   "merge_commit_template": "string",
+   "merge_method": "string",
+   "merge_pipelines_enabled": "string",
+   "merge_request_title_regex": "string",
+   "merge_request_title_regex_description": "string",
+   "merge_requests_access_level": "string",
+   "merge_requests_enabled": "boolean",
+   "merge_requests_template": "string",
+   "merge_train_enforcement": "string",
+   "merge_trains_enabled": "string",
+   "merge_trains_skip_train_allowed": "string",
+   "mirror": "string",
+   "mirror_overwrites_diverged_branches": "string",
+   "mirror_trigger_builds": "string",
+   "mirror_user_id": "string",
+   "model_experiments_access_level": "string",
+   "model_registry_access_level": "string",
+   "monitor_access_level": "string",
+   "mr_default_target_self": "boolean",
+   "mr_default_title_template": "string",
+   "name": "string",
+   "name_with_namespace": "string",
+   "namespace": "APIEntitiesNamespaceBasic",
+   "only_allow_merge_if_all_discussions_are_resolved": "boolean",
+   "only_allow_merge_if_all_status_checks_passed": "string",
+   "only_allow_merge_if_pipeline_succeeds": "boolean",
+   "only_mirror_protected_branches": "string",
+   "open_issues_count": "integer",
+   "owner": "APIEntitiesUserBasic",
+   "package_registry_access_level": "string",
+   "packages_enabled": "boolean",
+   "pages_access_level": "string",
+   "path": "string",
+   "path_with_namespace": "string",
+   "pre_receive_secret_detection_enabled": "boolean",
+   "prevent_merge_without_jira_issue": "string",
+   "printing_merge_request_link_enabled": "boolean",
+   "protect_merge_request_pipelines": "boolean",
+   "public_jobs": "boolean",
+   "readme_url": "string",
+   "releases_access_level": "string",
+   "remove_source_branch_after_merge": "boolean",
+   "repository_access_level": "string",
+   "repository_object_format": "string",
+   "repository_storage": "string",
+   "request_access_enabled": "boolean",
+   "requirements_access_level": "string",
+   "requirements_enabled": "string",
+   "resolve_outdated_diff_discussions": "boolean",
+   "resource_group_default_process_mode": "string",
+   "restrict_user_defined_variables": "boolean",
+   "reviewer_assignment_strategy": "string",
+   "runner_token_expiration_interval": "integer",
+   "runners_token": "string",
+   "secret_push_protection_enabled": "boolean",
+   "security_and_compliance_access_level": "string",
+   "security_and_compliance_enabled": "string",
+   "security_policy_pipeline_must_succeed": "boolean",
+   "service_desk_address": "string",
+   "service_desk_enabled": "boolean",
+   "shared_runners_enabled": "boolean",
+   "shared_with_groups": [
+    "object"
+   ],
+   "show_diff_preview_in_email": "boolean",
+   "snippets_access_level": "string",
+   "snippets_enabled": "boolean",
+   "spp_repository_pipeline_access": "boolean",
+   "squash_commit_template": "string",
+   "squash_option": "string",
+   "ssh_url_to_repo": "string",
+   "star_count": "integer",
+   "statistics": "APIEntitiesProjectStatistics",
+   "suggestion_commit_message": "string",
+   "tag_list": [
+    "string"
+   ],
+   "topics": [
+    "string"
+   ],
+   "updated_at": "string",
+   "visibility": "string",
+   "warn_about_potentially_unwanted_characters": "boolean",
+   "web_based_commit_signing_enabled": "string",
+   "web_url": "string",
+   "wiki_access_level": "string",
+   "wiki_enabled": "boolean"
+  },
+  "APIEntitiesProjectAccess": {
+   "access_level": "string",
+   "notification_level": "string"
+  },
+  "APIEntitiesProjectStatistics": {
+   "commit_count": "integer",
+   "container_registry_size": "integer",
+   "job_artifacts_size": "integer",
+   "lfs_objects_size": "integer",
+   "packages_size": "integer",
+   "pipeline_artifacts_size": "integer",
+   "repository_size": "integer",
+   "snippets_size": "integer",
+   "storage_size": "integer",
+   "uploads_size": "integer",
+   "wiki_size": "integer"
+  },
+  "APIEntitiesProjectUpload": {
+   "alt": "string",
+   "full_path": "string",
+   "id": "integer",
+   "markdown": "string",
+   "url": "string"
+  },
+  "APIEntitiesProjectsWithAccessAndCatalogSetting": {
+   "_links": {
+    "cluster_agents": "string",
+    "events": "string",
+    "issues": "string",
+    "labels": "string",
+    "members": "string",
+    "merge_requests": "string",
+    "repo_branches": "string",
+    "self": "string"
+   },
+   "allow_merge_on_skipped_pipeline": "boolean",
+   "allow_pipeline_trigger_approve_deployment": "boolean",
+   "analytics_access_level": "string",
+   "approvals_before_merge": "string",
+   "archived": "boolean",
+   "auto_cancel_pending_pipelines": "string",
+   "auto_devops_deploy_strategy": "string",
+   "auto_devops_enabled": "boolean",
+   "auto_duo_code_review_enabled": "string",
+   "autoclose_referenced_issues": "boolean",
+   "automatic_rebase_enabled": "boolean",
+   "avatar_url": "string",
+   "build_git_strategy": "string",
+   "build_timeout": "integer",
+   "builds_access_level": "string",
+   "can_create_merge_request_in": "boolean",
+   "ci_allow_fork_pipelines_to_run_in_parent_project": "boolean",
+   "ci_config_path": "string",
+   "ci_default_git_depth": "integer",
+   "ci_delete_pipelines_in_seconds": "integer",
+   "ci_display_pipeline_variables": "boolean",
+   "ci_forward_deployment_enabled": "boolean",
+   "ci_forward_deployment_rollback_allowed": "boolean",
+   "ci_id_token_sub_claim_components": [
+    "string"
+   ],
+   "ci_job_token_scope_enabled": "boolean",
+   "ci_pipeline_variables_minimum_override_role": "string",
+   "ci_push_repository_for_job_token_allowed": "boolean",
+   "ci_restrict_pipeline_cancellation_role": "string",
+   "ci_separated_caches": "boolean",
+   "ci_skip_branch_pipelines_for_mrs": "boolean",
+   "cicd_catalog_enabled": "boolean",
+   "compliance_frameworks": "string",
+   "container_expiration_policy": "APIEntitiesContainerExpirationPolicy",
+   "container_registry_access_level": "string",
+   "container_registry_enabled": "boolean",
+   "container_registry_image_prefix": "string",
+   "created_at": "string",
+   "creator_id": "integer",
+   "custom_attributes": "APIEntitiesCustomAttribute",
+   "default_branch": "string",
+   "description": "string",
+   "description_html": "string",
+   "duo_code_review_decisions_enabled": "string",
+   "duo_code_review_default_depth": "string",
+   "duo_code_review_depth_allowed": "boolean",
+   "duo_dependency_bump_breaking_changes_enabled": "string",
+   "duo_foundational_flows_enabled": "string",
+   "duo_remote_flows_enabled": "string",
+   "duo_sast_fp_detection_enabled": "string",
+   "duo_sast_vr_workflow_enabled": "string",
+   "duo_scheduled_automations_enabled": "string",
+   "duo_secret_detection_fp_enabled": "string",
+   "emails_disabled": "boolean",
+   "emails_enabled": "boolean",
+   "empty_repo": "boolean",
+   "enforce_auth_checks_on_uploads": "boolean",
+   "environments_access_level": "string",
+   "external_authorization_classification_label": "string",
+   "feature_flags_access_level": "string",
+   "forked_from_project": "APIEntitiesBasicProjectDetails",
+   "forking_access_level": "string",
+   "forks_count": "integer",
+   "group_runners_enabled": "boolean",
+   "http_url_to_repo": "string",
+   "id": "integer",
+   "import_error": "string",
+   "import_status": "string",
+   "import_type": "string",
+   "import_url": "string",
+   "infrastructure_access_level": "string",
+   "issue_branch_template": "string",
+   "issues_access_level": "string",
+   "issues_enabled": "boolean",
+   "issues_template": "string",
+   "jobs_enabled": "boolean",
+   "keep_latest_artifact": "boolean",
+   "last_activity_at": "string",
+   "lfs_enabled": "boolean",
+   "license": "APIEntitiesLicenseBasic",
+   "license_url": "string",
+   "marked_for_deletion_at": "string",
+   "marked_for_deletion_on": "string",
+   "max_artifacts_size": "integer",
+   "max_pipelines_per_merge_train": "string",
+   "merge_commit_template": "string",
+   "merge_method": "string",
+   "merge_pipelines_enabled": "string",
+   "merge_request_title_regex": "string",
+   "merge_request_title_regex_description": "string",
+   "merge_requests_access_level": "string",
+   "merge_requests_enabled": "boolean",
+   "merge_requests_template": "string",
+   "merge_train_enforcement": "string",
+   "merge_trains_enabled": "string",
+   "merge_trains_skip_train_allowed": "string",
+   "mirror": "string",
+   "mirror_overwrites_diverged_branches": "string",
+   "mirror_trigger_builds": "string",
+   "mirror_user_id": "string",
+   "model_experiments_access_level": "string",
+   "model_registry_access_level": "string",
+   "monitor_access_level": "string",
+   "mr_default_target_self": "boolean",
+   "mr_default_title_template": "string",
+   "name": "string",
+   "name_with_namespace": "string",
+   "namespace": "APIEntitiesNamespaceBasic",
+   "only_allow_merge_if_all_discussions_are_resolved": "boolean",
+   "only_allow_merge_if_all_status_checks_passed": "string",
+   "only_allow_merge_if_pipeline_succeeds": "boolean",
+   "only_mirror_protected_branches": "string",
+   "open_issues_count": "integer",
+   "owner": "APIEntitiesUserBasic",
+   "package_registry_access_level": "string",
+   "packages_enabled": "boolean",
+   "pages_access_level": "string",
+   "path": "string",
+   "path_with_namespace": "string",
+   "permissions": {
+    "group_access": "APIEntitiesGroupAccess",
+    "project_access": "APIEntitiesProjectAccess"
+   },
+   "pre_receive_secret_detection_enabled": "boolean",
+   "prevent_merge_without_jira_issue": "string",
+   "printing_merge_request_link_enabled": "boolean",
+   "protect_merge_request_pipelines": "boolean",
+   "public_jobs": "boolean",
+   "readme_url": "string",
+   "releases_access_level": "string",
+   "remove_source_branch_after_merge": "boolean",
+   "repository_access_level": "string",
+   "repository_object_format": "string",
+   "repository_storage": "string",
+   "request_access_enabled": "boolean",
+   "requirements_access_level": "string",
+   "requirements_enabled": "string",
+   "resolve_outdated_diff_discussions": "boolean",
+   "resource_group_default_process_mode": "string",
+   "restrict_user_defined_variables": "boolean",
+   "reviewer_assignment_strategy": "string",
+   "runner_token_expiration_interval": "integer",
+   "runners_token": "string",
+   "secret_push_protection_enabled": "boolean",
+   "security_and_compliance_access_level": "string",
+   "security_and_compliance_enabled": "string",
+   "security_policy_pipeline_must_succeed": "boolean",
+   "service_desk_address": "string",
+   "service_desk_enabled": "boolean",
+   "shared_runners_enabled": "boolean",
+   "shared_with_groups": [
+    "object"
+   ],
+   "show_diff_preview_in_email": "boolean",
+   "snippets_access_level": "string",
+   "snippets_enabled": "boolean",
+   "spp_repository_pipeline_access": "boolean",
+   "squash_commit_template": "string",
+   "squash_option": "string",
+   "ssh_url_to_repo": "string",
+   "star_count": "integer",
+   "statistics": "APIEntitiesProjectStatistics",
+   "suggestion_commit_message": "string",
+   "tag_list": [
+    "string"
+   ],
+   "topics": [
+    "string"
+   ],
+   "updated_at": "string",
+   "visibility": "string",
+   "warn_about_potentially_unwanted_characters": "boolean",
+   "web_based_commit_signing_enabled": "string",
+   "web_url": "string",
+   "wiki_access_level": "string",
+   "wiki_enabled": "boolean"
+  },
+  "APIEntitiesProjectsWithCatalogSetting": {
+   "_links": {
+    "cluster_agents": "string",
+    "events": "string",
+    "issues": "string",
+    "labels": "string",
+    "members": "string",
+    "merge_requests": "string",
+    "repo_branches": "string",
+    "self": "string"
+   },
+   "allow_merge_on_skipped_pipeline": "boolean",
+   "allow_pipeline_trigger_approve_deployment": "boolean",
+   "analytics_access_level": "string",
+   "approvals_before_merge": "string",
+   "archived": "boolean",
+   "auto_cancel_pending_pipelines": "string",
+   "auto_devops_deploy_strategy": "string",
+   "auto_devops_enabled": "boolean",
+   "auto_duo_code_review_enabled": "string",
+   "autoclose_referenced_issues": "boolean",
+   "automatic_rebase_enabled": "boolean",
+   "avatar_url": "string",
+   "build_git_strategy": "string",
+   "build_timeout": "integer",
+   "builds_access_level": "string",
+   "can_create_merge_request_in": "boolean",
+   "ci_allow_fork_pipelines_to_run_in_parent_project": "boolean",
+   "ci_config_path": "string",
+   "ci_default_git_depth": "integer",
+   "ci_delete_pipelines_in_seconds": "integer",
+   "ci_display_pipeline_variables": "boolean",
+   "ci_forward_deployment_enabled": "boolean",
+   "ci_forward_deployment_rollback_allowed": "boolean",
+   "ci_id_token_sub_claim_components": [
+    "string"
+   ],
+   "ci_job_token_scope_enabled": "boolean",
+   "ci_pipeline_variables_minimum_override_role": "string",
+   "ci_push_repository_for_job_token_allowed": "boolean",
+   "ci_restrict_pipeline_cancellation_role": "string",
+   "ci_separated_caches": "boolean",
+   "ci_skip_branch_pipelines_for_mrs": "boolean",
+   "cicd_catalog_enabled": "boolean",
+   "compliance_frameworks": "string",
+   "container_expiration_policy": "APIEntitiesContainerExpirationPolicy",
+   "container_registry_access_level": "string",
+   "container_registry_enabled": "boolean",
+   "container_registry_image_prefix": "string",
+   "created_at": "string",
+   "creator_id": "integer",
+   "custom_attributes": "APIEntitiesCustomAttribute",
+   "default_branch": "string",
+   "description": "string",
+   "description_html": "string",
+   "duo_code_review_decisions_enabled": "string",
+   "duo_code_review_default_depth": "string",
+   "duo_code_review_depth_allowed": "boolean",
+   "duo_dependency_bump_breaking_changes_enabled": "string",
+   "duo_foundational_flows_enabled": "string",
+   "duo_remote_flows_enabled": "string",
+   "duo_sast_fp_detection_enabled": "string",
+   "duo_sast_vr_workflow_enabled": "string",
+   "duo_scheduled_automations_enabled": "string",
+   "duo_secret_detection_fp_enabled": "string",
+   "emails_disabled": "boolean",
+   "emails_enabled": "boolean",
+   "empty_repo": "boolean",
+   "enforce_auth_checks_on_uploads": "boolean",
+   "environments_access_level": "string",
+   "external_authorization_classification_label": "string",
+   "feature_flags_access_level": "string",
+   "forked_from_project": "APIEntitiesBasicProjectDetails",
+   "forking_access_level": "string",
+   "forks_count": "integer",
+   "group_runners_enabled": "boolean",
+   "http_url_to_repo": "string",
+   "id": "integer",
+   "import_error": "string",
+   "import_status": "string",
+   "import_type": "string",
+   "import_url": "string",
+   "infrastructure_access_level": "string",
+   "issue_branch_template": "string",
+   "issues_access_level": "string",
+   "issues_enabled": "boolean",
+   "issues_template": "string",
+   "jobs_enabled": "boolean",
+   "keep_latest_artifact": "boolean",
+   "last_activity_at": "string",
+   "lfs_enabled": "boolean",
+   "license": "APIEntitiesLicenseBasic",
+   "license_url": "string",
+   "marked_for_deletion_at": "string",
+   "marked_for_deletion_on": "string",
+   "max_artifacts_size": "integer",
+   "max_pipelines_per_merge_train": "string",
+   "merge_commit_template": "string",
+   "merge_method": "string",
+   "merge_pipelines_enabled": "string",
+   "merge_request_title_regex": "string",
+   "merge_request_title_regex_description": "string",
+   "merge_requests_access_level": "string",
+   "merge_requests_enabled": "boolean",
+   "merge_requests_template": "string",
+   "merge_train_enforcement": "string",
+   "merge_trains_enabled": "string",
+   "merge_trains_skip_train_allowed": "string",
+   "mirror": "string",
+   "mirror_overwrites_diverged_branches": "string",
+   "mirror_trigger_builds": "string",
+   "mirror_user_id": "string",
+   "model_experiments_access_level": "string",
+   "model_registry_access_level": "string",
+   "monitor_access_level": "string",
+   "mr_default_target_self": "boolean",
+   "mr_default_title_template": "string",
+   "name": "string",
+   "name_with_namespace": "string",
+   "namespace": "APIEntitiesNamespaceBasic",
+   "only_allow_merge_if_all_discussions_are_resolved": "boolean",
+   "only_allow_merge_if_all_status_checks_passed": "string",
+   "only_allow_merge_if_pipeline_succeeds": "boolean",
+   "only_mirror_protected_branches": "string",
+   "open_issues_count": "integer",
+   "owner": "APIEntitiesUserBasic",
+   "package_registry_access_level": "string",
+   "packages_enabled": "boolean",
+   "pages_access_level": "string",
+   "path": "string",
+   "path_with_namespace": "string",
+   "pre_receive_secret_detection_enabled": "boolean",
+   "prevent_merge_without_jira_issue": "string",
+   "printing_merge_request_link_enabled": "boolean",
+   "protect_merge_request_pipelines": "boolean",
+   "public_jobs": "boolean",
+   "readme_url": "string",
+   "releases_access_level": "string",
+   "remove_source_branch_after_merge": "boolean",
+   "repository_access_level": "string",
+   "repository_object_format": "string",
+   "repository_storage": "string",
+   "request_access_enabled": "boolean",
+   "requirements_access_level": "string",
+   "requirements_enabled": "string",
+   "resolve_outdated_diff_discussions": "boolean",
+   "resource_group_default_process_mode": "string",
+   "restrict_user_defined_variables": "boolean",
+   "reviewer_assignment_strategy": "string",
+   "runner_token_expiration_interval": "integer",
+   "runners_token": "string",
+   "secret_push_protection_enabled": "boolean",
+   "security_and_compliance_access_level": "string",
+   "security_and_compliance_enabled": "string",
+   "security_policy_pipeline_must_succeed": "boolean",
+   "service_desk_address": "string",
+   "service_desk_enabled": "boolean",
+   "shared_runners_enabled": "boolean",
+   "shared_with_groups": [
+    "object"
+   ],
+   "show_diff_preview_in_email": "boolean",
+   "snippets_access_level": "string",
+   "snippets_enabled": "boolean",
+   "spp_repository_pipeline_access": "boolean",
+   "squash_commit_template": "string",
+   "squash_option": "string",
+   "ssh_url_to_repo": "string",
+   "star_count": "integer",
+   "statistics": "APIEntitiesProjectStatistics",
+   "suggestion_commit_message": "string",
+   "tag_list": [
+    "string"
+   ],
+   "topics": [
+    "string"
+   ],
+   "updated_at": "string",
+   "visibility": "string",
+   "warn_about_potentially_unwanted_characters": "boolean",
+   "web_based_commit_signing_enabled": "string",
+   "web_url": "string",
+   "wiki_access_level": "string",
+   "wiki_enabled": "boolean"
+  },
+  "APIEntitiesProtectedBranch": {
+   "allow_force_push": "boolean",
+   "code_owner_approval_required": "boolean",
+   "id": "integer",
+   "inherited": "boolean",
+   "merge_access_levels": [
+    "APIEntitiesProtectedRefAccess"
+   ],
+   "name": "string",
+   "push_access_levels": [
+    "APIEntitiesProtectedRefAccess"
+   ],
+   "unprotect_access_levels": [
+    "APIEntitiesProtectedRefAccess"
+   ]
+  },
+  "APIEntitiesProtectedRefAccess": {
+   "access_level": "integer",
+   "access_level_description": "string",
+   "deploy_key_id": "integer",
+   "group_id": "integer",
+   "id": "integer",
+   "member_role_id": "integer",
+   "member_role_name": "string",
+   "user_id": "integer"
+  },
+  "APIEntitiesRelease": {
+   "_links": {
+    "closed_issues_url": "string",
+    "closed_merge_requests_url": "string",
+    "edit_url": "string",
+    "merged_merge_requests_url": "string",
+    "opened_issues_url": "string",
+    "opened_merge_requests_url": "string",
+    "self": "string"
+   },
+   "assets": {
+    "count": "integer",
+    "links": [
+     "APIEntitiesReleasesLink"
+    ],
+    "sources": [
+     "APIEntitiesReleasesSource"
+    ]
+   },
+   "author": "APIEntitiesUserBasic",
+   "commit": "APIEntitiesCommit",
+   "commit_path": "string",
+   "created_at": "string",
+   "description": "string",
+   "description_html": "string",
+   "evidences": [
+    "APIEntitiesReleasesEvidence"
+   ],
+   "milestones": [
+    "APIEntitiesMilestoneWithStats"
+   ],
+   "name": "string",
+   "released_at": "string",
+   "tag_name": "string",
+   "tag_path": "string",
+   "upcoming_release": "boolean",
+   "warnings": [
+    "string"
+   ]
+  },
+  "APIEntitiesReleasesEvidence": {
+   "collected_at": "string",
+   "filepath": "string",
+   "sha": "string"
+  },
+  "APIEntitiesReleasesLink": {
+   "direct_asset_url": "string",
+   "id": "integer",
+   "link_type": "string",
+   "name": "string",
+   "url": "string"
+  },
+  "APIEntitiesReleasesSource": {
+   "format": "string",
+   "url": "string"
+  },
+  "APIEntitiesSamlGroupLink": {
+   "access_level": "integer",
+   "member_role_id": "integer",
+   "name": "string",
+   "provider": "string"
+  },
+  "APIEntitiesScimIdentity": {
+   "active": "boolean",
+   "extern_uid": "string",
+   "group_id": "integer"
+  },
+  "APIEntitiesUserBasic": {
+   "avatar_path": "string",
+   "avatar_url": "string",
+   "custom_attributes": [
+    "APIEntitiesCustomAttribute"
+   ],
+   "id": "integer",
+   "locked": "boolean",
+   "name": "string",
+   "public_email": "string",
+   "state": "string",
+   "username": "string",
+   "web_url": "string"
+  },
+  "APIEntitiesUserPublic": {
+   "avatar_path": "string",
+   "avatar_url": "string",
+   "bio": "string",
+   "bot": "boolean",
+   "can_create_group": "boolean",
+   "can_create_project": "boolean",
+   "color_scheme_id": "integer",
+   "commit_email": "string",
+   "confirmed_at": "string",
+   "created_at": "string",
+   "current_sign_in_at": "string",
+   "custom_attributes": [
+    "APIEntitiesCustomAttribute"
+   ],
+   "discord": "string",
+   "email": "string",
+   "external": "boolean",
+   "extra_shared_runners_minutes_limit": "integer",
+   "followers": "string",
+   "following": "string",
+   "github": "string",
+   "id": "integer",
+   "identities": [
+    "APIEntitiesIdentity"
+   ],
+   "is_followed": "string",
+   "job_title": "string",
+   "last_activity_on": "string",
+   "last_sign_in_at": "string",
+   "linkedin": "string",
+   "local_time": "string",
+   "location": "string",
+   "locked": "boolean",
+   "name": "string",
+   "organization": "string",
+   "preferred_language": "string",
+   "private_profile": "boolean",
+   "projects_limit": "integer",
+   "pronouns": "string",
+   "public_email": "string",
+   "scim_identities": [
+    "APIEntitiesScimIdentity"
+   ],
+   "shared_runners_minutes_limit": "integer",
+   "state": "string",
+   "theme_id": "integer",
+   "twitter": "string",
+   "two_factor_enabled": "boolean",
+   "username": "string",
+   "web_url": "string",
+   "website_url": "string",
+   "work_information": "string"
+  },
+  "APIEntitiesUserSafe": {
+   "id": "integer",
+   "name": "string",
+   "public_email": "string",
+   "username": "string"
+  },
+  "patchApiV4ProjectsIdProtectedBranchesNameRequest": {
+   "allow_force_push": "boolean",
+   "allowed_to_merge": [
+    "object"
+   ],
+   "allowed_to_push": [
+    "object"
+   ],
+   "allowed_to_unprotect": [
+    "object"
+   ],
+   "code_owner_approval_required": "boolean",
+   "unprotect_access_level": {
+    "enum": [
+     30,
+     40,
+     60
+    ]
+   }
+  },
+  "postApiV4ProjectsIdProtectedBranchesRequest": {
+   "allow_force_push": "boolean",
+   "allowed_to_merge": [
+    "object"
+   ],
+   "allowed_to_push": [
+    "object"
+   ],
+   "allowed_to_unprotect": [
+    "object"
+   ],
+   "code_owner_approval_required": "boolean",
+   "merge_access_level": {
+    "enum": [
+     30,
+     40,
+     60,
+     0
+    ]
+   },
+   "name": "string",
+   "push_access_level": {
+    "enum": [
+     30,
+     40,
+     60,
+     0
+    ]
+   },
+   "unprotect_access_level": {
+    "enum": [
+     30,
+     40,
+     60
+    ]
+   }
+  },
+  "postApiV4ProjectsIdUploadsRequest": {
+   "file": "string"
+  },
+  "postApiV4ProjectsRequest": {
+   "allow_merge_on_skipped_pipeline": "boolean",
+   "analytics_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "approvals_before_merge": "integer",
+   "auto_cancel_pending_pipelines": {
+    "enum": [
+     "disabled",
+     "enabled"
+    ]
+   },
+   "auto_devops_deploy_strategy": {
+    "enum": [
+     "continuous",
+     "manual",
+     "timed_incremental"
+    ]
+   },
+   "auto_devops_enabled": "boolean",
+   "auto_duo_code_review_enabled": "boolean",
+   "autoclose_referenced_issues": "boolean",
+   "avatar": "string",
+   "build_git_strategy": {
+    "enum": [
+     "fetch",
+     "clone"
+    ]
+   },
+   "build_timeout": "integer",
+   "builds_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "ci_config_path": "string",
+   "cicd_catalog_enabled": "boolean",
+   "container_expiration_policy_attributes": {
+    "cadence": "string",
+    "enabled": "boolean",
+    "keep_n": "integer",
+    "name_regex": "string",
+    "name_regex_keep": "string",
+    "older_than": "string"
+   },
+   "container_registry_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "container_registry_enabled": "boolean",
+   "default_branch": "string",
+   "description": "string",
+   "duo_code_review_decisions_enabled": "boolean",
+   "duo_code_review_default_depth": {
+    "enum": [
+     "lite",
+     "standard"
+    ]
+   },
+   "duo_code_review_depth_allowed": "boolean",
+   "duo_dependency_bump_breaking_changes_enabled": "boolean",
+   "duo_remote_flows_enabled": "boolean",
+   "duo_sast_fp_detection_enabled": "boolean",
+   "duo_sast_vr_workflow_enabled": "boolean",
+   "duo_secret_detection_fp_enabled": "boolean",
+   "emails_disabled": "boolean",
+   "emails_enabled": "boolean",
+   "enforce_auth_checks_on_uploads": "boolean",
+   "environments_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "external_authorization_classification_label": "string",
+   "feature_flags_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "forking_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "group_runners_enabled": "boolean",
+   "group_with_project_templates_id": "integer",
+   "import_url": "string",
+   "infrastructure_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "initialize_with_readme": "boolean",
+   "issue_branch_template": "string",
+   "issues_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "issues_enabled": "boolean",
+   "jobs_enabled": "boolean",
+   "lfs_enabled": "boolean",
+   "merge_commit_template": "string",
+   "merge_method": {
+    "enum": [
+     "ff",
+     "rebase_merge",
+     "merge"
+    ]
+   },
+   "merge_request_title_regex": "string",
+   "merge_request_title_regex_description": "string",
+   "merge_requests_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "merge_requests_enabled": "boolean",
+   "mirror": "boolean",
+   "mirror_trigger_builds": "boolean",
+   "model_experiments_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "model_registry_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "monitor_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "mr_default_target_self": "boolean",
+   "mr_default_title_template": "string",
+   "name": "string",
+   "namespace_id": "integer",
+   "only_allow_merge_if_all_discussions_are_resolved": "boolean",
+   "only_allow_merge_if_all_status_checks_passed": "boolean",
+   "only_allow_merge_if_pipeline_succeeds": "boolean",
+   "package_registry_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled",
+     "public"
+    ]
+   },
+   "packages_enabled": "boolean",
+   "pages_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled",
+     "public"
+    ]
+   },
+   "path": "string",
+   "prevent_merge_without_jira_issue": "boolean",
+   "printing_merge_request_link_enabled": "boolean",
+   "public_builds": "boolean",
+   "public_jobs": "boolean",
+   "releases_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "remove_source_branch_after_merge": "boolean",
+   "repository_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "repository_object_format": {
+    "enum": [
+     "sha1",
+     "sha256"
+    ]
+   },
+   "repository_storage": "string",
+   "request_access_enabled": "boolean",
+   "requirements_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "resolve_outdated_diff_discussions": "boolean",
+   "resource_group_default_process_mode": {
+    "enum": [
+     "unordered",
+     "oldest_first",
+     "newest_first",
+     "newest_ready_first"
+    ]
+   },
+   "security_and_compliance_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "service_desk_enabled": "boolean",
+   "shared_runners_enabled": "boolean",
+   "show_default_award_emojis": "boolean",
+   "show_diff_preview_in_email": "boolean",
+   "snippets_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "snippets_enabled": "boolean",
+   "spp_repository_pipeline_access": "boolean",
+   "squash_commit_template": "string",
+   "squash_option": {
+    "enum": [
+     "never",
+     "always",
+     "default_on",
+     "default_off"
+    ]
+   },
+   "suggestion_commit_message": "string",
+   "tag_list": [
+    "string"
+   ],
+   "template_name": "string",
+   "template_project_id": "integer",
+   "topics": [
+    "string"
+   ],
+   "use_custom_template": "boolean",
+   "visibility": {
+    "enum": [
+     "private",
+     "internal",
+     "public"
+    ]
+   },
+   "warn_about_potentially_unwanted_characters": "boolean",
+   "wiki_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "wiki_enabled": "boolean"
+  },
+  "putApiV4ProjectsIdIntegrationsCustomIssueTrackerRequest": {
+   "issues_url": "string",
+   "new_issue_url": "string",
+   "project_url": "string",
+   "push_events": "boolean",
+   "use_inherited_settings": "boolean"
+  },
+  "putApiV4ProjectsIdMilestonesMilestoneIdRequest": {
+   "description": "string",
+   "due_date": "string",
+   "start_date": "string",
+   "state_event": {
+    "enum": [
+     "close",
+     "activate"
+    ]
+   },
+   "title": "string"
+  },
+  "putApiV4ProjectsIdReleasesTagNameRequest": {
+   "description": "string",
+   "milestone_ids": "any",
+   "milestones": [
+    "string"
+   ],
+   "name": "string",
+   "released_at": "string"
+  },
+  "putApiV4ProjectsIdRequest": {
+   "allow_merge_on_skipped_pipeline": "boolean",
+   "allow_pipeline_trigger_approve_deployment": "boolean",
+   "analytics_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "approvals_before_merge": "integer",
+   "auto_cancel_pending_pipelines": {
+    "enum": [
+     "disabled",
+     "enabled"
+    ]
+   },
+   "auto_devops_deploy_strategy": {
+    "enum": [
+     "continuous",
+     "manual",
+     "timed_incremental"
+    ]
+   },
+   "auto_devops_enabled": "boolean",
+   "auto_duo_code_review_enabled": "boolean",
+   "autoclose_referenced_issues": "boolean",
+   "automatic_rebase_enabled": "boolean",
+   "avatar": "string",
+   "build_git_strategy": {
+    "enum": [
+     "fetch",
+     "clone"
+    ]
+   },
+   "build_timeout": "integer",
+   "builds_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "ci_allow_fork_pipelines_to_run_in_parent_project": "boolean",
+   "ci_config_path": "string",
+   "ci_default_git_depth": "integer",
+   "ci_delete_pipelines_in_seconds": "integer",
+   "ci_display_pipeline_variables": "boolean",
+   "ci_forward_deployment_enabled": "boolean",
+   "ci_forward_deployment_rollback_allowed": "boolean",
+   "ci_id_token_sub_claim_components": [
+    "string"
+   ],
+   "ci_pipeline_variables_minimum_override_role": {
+    "enum": [
+     "no_one_allowed",
+     "developer",
+     "maintainer",
+     "owner"
+    ]
+   },
+   "ci_push_repository_for_job_token_allowed": "boolean",
+   "ci_restrict_pipeline_cancellation_role": "string",
+   "ci_separated_caches": "boolean",
+   "ci_skip_branch_pipelines_for_mrs": "boolean",
+   "cicd_catalog_enabled": "boolean",
+   "container_expiration_policy_attributes": {
+    "cadence": "string",
+    "enabled": "boolean",
+    "keep_n": "integer",
+    "name_regex": "string",
+    "name_regex_keep": "string",
+    "older_than": "string"
+   },
+   "container_registry_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "container_registry_enabled": "boolean",
+   "default_branch": "string",
+   "description": "string",
+   "duo_code_review_decisions_enabled": "boolean",
+   "duo_code_review_default_depth": {
+    "enum": [
+     "lite",
+     "standard"
+    ]
+   },
+   "duo_code_review_depth_allowed": "boolean",
+   "duo_dependency_bump_breaking_changes_enabled": "boolean",
+   "duo_remote_flows_enabled": "boolean",
+   "duo_sast_fp_detection_enabled": "boolean",
+   "duo_sast_vr_workflow_enabled": "boolean",
+   "duo_secret_detection_fp_enabled": "boolean",
+   "emails_disabled": "boolean",
+   "emails_enabled": "boolean",
+   "enforce_auth_checks_on_uploads": "boolean",
+   "environments_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "external_authorization_classification_label": "string",
+   "fallback_approvals_required": "integer",
+   "feature_flags_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "feature_flags_minimum_role": {
+    "enum": [
+     "no_one_allowed",
+     "developer",
+     "maintainer",
+     "owner"
+    ]
+   },
+   "forking_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "group_runners_enabled": "boolean",
+   "import_url": "string",
+   "infrastructure_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "issue_branch_template": "string",
+   "issues_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "issues_enabled": "boolean",
+   "issues_template": "string",
+   "jobs_enabled": "boolean",
+   "keep_latest_artifact": "boolean",
+   "lfs_enabled": "boolean",
+   "max_artifacts_size": "integer",
+   "max_pipelines_per_merge_train": "integer",
+   "merge_commit_template": "string",
+   "merge_method": {
+    "enum": [
+     "ff",
+     "rebase_merge",
+     "merge"
+    ]
+   },
+   "merge_pipelines_enabled": "boolean",
+   "merge_request_title_regex": "string",
+   "merge_request_title_regex_description": "string",
+   "merge_requests_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "merge_requests_enabled": "boolean",
+   "merge_requests_template": "string",
+   "merge_train_enforcement": {
+    "enum": [
+     "allow_bypass",
+     "enforce_for_all_users",
+     "enforce_with_owner_override"
+    ]
+   },
+   "merge_trains_enabled": "boolean",
+   "merge_trains_skip_train_allowed": "boolean",
+   "mirror": "boolean",
+   "mirror_branch_regex": "string",
+   "mirror_overwrites_diverged_branches": "boolean",
+   "mirror_trigger_builds": "boolean",
+   "mirror_user_id": "integer",
+   "model_experiments_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "model_registry_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "monitor_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "mr_default_target_self": "boolean",
+   "mr_default_title_template": "string",
+   "name": "string",
+   "only_allow_merge_if_all_discussions_are_resolved": "boolean",
+   "only_allow_merge_if_all_status_checks_passed": "boolean",
+   "only_allow_merge_if_pipeline_succeeds": "boolean",
+   "only_mirror_protected_branches": "boolean",
+   "package_registry_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled",
+     "public"
+    ]
+   },
+   "packages_enabled": "boolean",
+   "pages_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled",
+     "public"
+    ]
+   },
+   "path": "string",
+   "prevent_merge_without_jira_issue": "boolean",
+   "printing_merge_request_link_enabled": "boolean",
+   "protect_merge_request_pipelines": "boolean",
+   "public_builds": "boolean",
+   "public_jobs": "boolean",
+   "releases_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "remove_source_branch_after_merge": "boolean",
+   "repository_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "repository_storage": "string",
+   "request_access_enabled": "boolean",
+   "requirements_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "resolve_outdated_diff_discussions": "boolean",
+   "resource_group_default_process_mode": {
+    "enum": [
+     "unordered",
+     "oldest_first",
+     "newest_first",
+     "newest_ready_first"
+    ]
+   },
+   "restrict_user_defined_variables": "boolean",
+   "reviewer_assignment_strategy": {
+    "enum": [
+     "disabled",
+     "code_owners"
+    ]
+   },
+   "security_and_compliance_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "security_policy_pipeline_must_succeed": "boolean",
+   "service_desk_enabled": "boolean",
+   "shared_runners_enabled": "boolean",
+   "show_default_award_emojis": "boolean",
+   "show_diff_preview_in_email": "boolean",
+   "snippets_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "snippets_enabled": "boolean",
+   "spp_repository_pipeline_access": "boolean",
+   "squash_commit_template": "string",
+   "squash_option": {
+    "enum": [
+     "never",
+     "always",
+     "default_on",
+     "default_off"
+    ]
+   },
+   "suggestion_commit_message": "string",
+   "tag_list": [
+    "string"
+   ],
+   "topics": [
+    "string"
+   ],
+   "visibility": {
+    "enum": [
+     "private",
+     "internal",
+     "public"
+    ]
+   },
+   "warn_about_potentially_unwanted_characters": "boolean",
+   "web_based_commit_signing_enabled": "boolean",
+   "wiki_access_level": {
+    "enum": [
+     "disabled",
+     "private",
+     "enabled"
+    ]
+   },
+   "wiki_enabled": "boolean"
+  }
+ }
+}

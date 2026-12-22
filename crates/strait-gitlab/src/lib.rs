@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Strait's GitLab destination connector, a core connector: replicas are projects of one
+//! group, on GitLab.com or self-managed.
+//!
+//! It uses the `gitlab` crate's endpoint layer on the engine's transport, with response
+//! structs written by hand and endpoints of its own where the crate has none (GL-1).
+//! GitLab's own API description, pinned in the NOTICE, checks both; nothing is generated
+//! from it, and none of its text is here (GL-2).
+//!
+//! It writes repositories, their settings and their refs. Issues, comments, labels and
+//! milestones aren't written yet, which its probe says.
+
+mod client;
+mod cost;
+mod milestones;
+mod outcome;
+mod probe;
+mod projects;
+mod protections;
+mod read;
+mod releases;
+mod repositories;
+mod uploads;
+
+use async_trait::async_trait;
+use strait_sdk::batch::Moves;
+use strait_sdk::protocol::{
+    Action, CapabilityDeclaration, CapabilityScopeKind, CredentialKind, DerivePath, DerivedPath,
+    GitRemote, Manifest, Namespace, Outcome, Presentation, Probe, ProbeContainer, ProbedContainer,
+    ReadCopy, ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
+};
+use strait_sdk::transport::Bucket;
+use strait_sdk::{Connector, ConnectorContext};
+
+use client::Client;
+use probe::Groups;
+
+/// The `kind` of a GitLab instance.
+pub const KIND: &str = "gitlab";
+
+/// GitLab's API bucket (GL-5).
+pub const API: Bucket = Bucket("api");
+/// GitLab's Git and LFS bucket (GL-5).
+pub const GIT: Bucket = Bucket("git");
+/// GitLab's bucket for attachment and asset uploads (GL-5).
+pub const UPLOADS: Bucket = Bucket("uploads");
+
+/// The header GitLab takes a token in, whatever its kind (GL-4).
+const TOKEN_HEADER: &str = "PRIVATE-TOKEN";
+
+/// What the GitLab connector declares it can ever do. A personal access token of a dedicated
+/// user, one of a group's service account and a group access token are one credential kind:
+/// GitLab takes them alike, in one header (GL-4).
+pub fn manifest() -> Manifest {
+    Manifest {
+        id: KIND.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        name: Some("GitLab".to_string()),
+        roles: vec![Role::Destination],
+        credential_kinds: vec![CredentialKind {
+            name: "token".to_string(),
+            presentation: Presentation::Header {
+                name: TOKEN_HEADER.to_string(),
+            },
+        }],
+        buckets: [API, GIT, UPLOADS]
+            .map(|bucket| bucket.0.to_string())
+            .to_vec(),
+        capabilities: capabilities(),
+    }
+}
+
+/// The scope each capability the connector names varies at (PROTO-30, ADR 0014): what takes
+/// Owner, per group; a replica's settings, per project, those only GitLab takes named each
+/// (GL-15); and the kinds it doesn't write yet, wherever it is.
+fn capabilities() -> Vec<CapabilityDeclaration> {
+    let named = [
+        (probe::VISIBILITY, CapabilityScopeKind::Organization),
+        (probe::ARCHIVING, CapabilityScopeKind::Organization),
+        (probe::DELETE, CapabilityScopeKind::Organization),
+        ("replica_settings", CapabilityScopeKind::Repository),
+        (
+            "replica_settings.forking_off",
+            CapabilityScopeKind::Repository,
+        ),
+        (
+            "replica_settings.protected_branch",
+            CapabilityScopeKind::Repository,
+        ),
+        (
+            "replica_settings.issue_tracker",
+            CapabilityScopeKind::Repository,
+        ),
+    ];
+    let unwritten = probe::UNWRITTEN
+        .iter()
+        .map(|kind| (kind.as_str(), CapabilityScopeKind::Instance));
+    named
+        .into_iter()
+        .chain(unwritten)
+        .map(|(name, scope)| CapabilityDeclaration {
+            name: name.to_string(),
+            scope,
+        })
+        .collect()
+}
+
+/// The GitLab connector for one instance and credential.
+pub struct GitLab {
+    client: Client,
+    groups: Groups,
+}
+
+impl GitLab {
+    pub fn new(context: ConnectorContext) -> Self {
+        GitLab {
+            client: Client::new(&context.url, context.transport),
+            groups: Groups::default(),
+        }
+    }
+
+    async fn item(&self, item: WriteItem) -> Result<Written, Outcome> {
+        match (item.action, item.object, item.replica) {
+            (Action::Create, ReplicaObject::Repository(repository), None) => {
+                repositories::create(&self.client, &self.groups, repository).await
+            }
+            (Action::Update, ReplicaObject::Repository(repository), Some(replica)) => {
+                repositories::update(&self.client, replica, repository, &item.mask).await
+            }
+            (Action::Delete, ReplicaObject::Repository(_), Some(replica)) => {
+                repositories::delete(&self.client, replica).await
+            }
+            (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
+                protections::write_settings(&self.client, replica, settings).await
+            }
+            _ => Err(Outcome::ProtocolError {
+                detail: "a write item the GitLab connector doesn't take".into(),
+            }),
+        }
+    }
+}
+
+#[async_trait]
+impl Connector for GitLab {
+    fn manifest(&self) -> Manifest {
+        manifest()
+    }
+
+    async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
+        probe::probe(&self.client, &self.groups, namespace).await
+    }
+
+    async fn probe_container(&self, arguments: ProbeContainer) -> Result<ProbedContainer, Outcome> {
+        probe::container(&self.client, arguments).await
+    }
+
+    async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
+        read::copy(&self.client, arguments).await
+    }
+
+    async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
+        let mut results = Vec::with_capacity(batch.len());
+        let mut moves = Moves::default();
+        for item in batch {
+            let result = self.item(moves.follow(item)).await;
+            moves.record(&result);
+            results.push(result);
+        }
+        results
+    }
+
+    /// The path a source repository takes on GitLab: its name, or one derived by the pinned
+    /// rule when GitLab refuses it (GL-18).
+    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+        let name = repositories::derive_path(&arguments.name)?;
+        Ok(DerivedPath { name })
+    }
+
+    /// A replica's Git remote, under its group's full path. GitLab takes a token as the
+    /// password of basic auth, under any username.
+    fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
+        if side != Side::Destination {
+            return Err(Outcome::refused("the source role"));
+        }
+        let name = format!("{}.git", repository.name);
+        let segments = repository.owner.split('/').chain([name.as_str()]);
+        Ok(GitRemote {
+            url: self.client.under(segments).to_string(),
+            presentation: Presentation::Basic {
+                username: "strait".into(),
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

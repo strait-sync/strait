@@ -118,7 +118,7 @@ jobs:
       - name: The image builds, and runs git 2.41 or later, git-lfs and strait
         run: |
           mkdir image
-          cp "target/$TARGET/release/strait" LICENSE image/
+          cp "target/$TARGET/release/strait" LICENSE NOTICE image/
           docker build --file packaging/Dockerfile --build-arg "VERSION=$VERSION" \
             --tag "$IMAGE:$VERSION-$PLATFORM" image
           scripts/release/check-image.sh "$IMAGE:$VERSION-$PLATFORM"

@@ -165,13 +165,14 @@
       "type": "string"
     },
     "CapabilityReason": {
-      "description": "Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, or the version is one no proof covers.",
+      "description": "Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, the version is one no proof covers, or the connector doesn't write it yet.",
       "enum": [
         "role",
         "token_scope",
         "instance_setting",
         "version",
-        "unproven_version"
+        "unproven_version",
+        "unsupported"
       ],
       "type": "string"
     },

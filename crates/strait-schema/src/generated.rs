@@ -238,7 +238,7 @@ pub mod types {
             value.parse()
         }
     }
-    ///Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, or the version is one no proof covers.
+    ///Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, the version is one no proof covers, or the connector doesn't write it yet.
     #[derive(
         ::serde::Deserialize,
         ::serde::Serialize,
@@ -262,6 +262,8 @@ pub mod types {
         Version,
         #[serde(rename = "unproven_version")]
         UnprovenVersion,
+        #[serde(rename = "unsupported")]
+        Unsupported,
     }
     impl ::std::fmt::Display for CapabilityReason {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -271,6 +273,7 @@ pub mod types {
                 Self::InstanceSetting => f.write_str("instance_setting"),
                 Self::Version => f.write_str("version"),
                 Self::UnprovenVersion => f.write_str("unproven_version"),
+                Self::Unsupported => f.write_str("unsupported"),
             }
         }
     }
@@ -285,6 +288,7 @@ pub mod types {
                 "instance_setting" => Ok(Self::InstanceSetting),
                 "version" => Ok(Self::Version),
                 "unproven_version" => Ok(Self::UnprovenVersion),
+                "unsupported" => Ok(Self::Unsupported),
                 _ => Err("invalid value".into()),
             }
         }

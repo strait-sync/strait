@@ -36,6 +36,7 @@ path = [
   "crates/strait/tests/fixtures/**",
   "crates/strait-github/tests/fixtures/**",
   "crates/strait-forgejo/tests/fixtures/**",
+  "crates/strait-gitlab/tests/fixtures/**",
 ]
 SPDX-FileCopyrightText = "The Strait contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"

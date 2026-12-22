@@ -24,6 +24,7 @@ strait-engine.workspace = true
 strait-fake-forge = { workspace = true, optional = true }
 strait-forgejo.workspace = true
 strait-github.workspace = true
+strait-gitlab.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

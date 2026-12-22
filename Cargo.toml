@@ -20,6 +20,7 @@ strait-engine = { path = "crates/strait-engine", version = "=0.0.3" }
 strait-fake-forge = { path = "crates/strait-fake-forge", version = "=0.0.3" }
 strait-forgejo = { path = "crates/strait-forgejo", version = "=0.0.3" }
 strait-github = { path = "crates/strait-github", version = "=0.0.3" }
+strait-gitlab = { path = "crates/strait-gitlab", version = "=0.0.3" }
 strait-schema = { path = "crates/strait-schema", version = "=0.0.3" }
 strait-sdk = { path = "crates/strait-sdk", version = "=0.0.3" }
 
@@ -31,6 +32,7 @@ clap = { version = "4", features = ["derive", "env"] }
 data-encoding = "2"
 forgejo-api = "0.12"
 fs4 = "1"
+gitlab = "0.1906"
 http = "1"
 http-body-util = "0.1"
 jiff = { version = "0.2", features = ["serde"] }
