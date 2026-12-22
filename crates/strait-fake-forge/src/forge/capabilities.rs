@@ -56,6 +56,10 @@ impl Forge {
     /// Lets only an owner of an organization change its repositories' visibility, as GitLab
     /// does, or everyone who may edit them, as Forgejo does and by default. Another's change
     /// is refused with `403`.
+    ///
+    /// The manifest scopes visibility to the instance, where a forge kept private keeps it
+    /// (FJ-18), so what this lowers for one organization counts for every other of the forge:
+    /// it is for a test with one destination.
     pub fn set_visibility_for_owners(&self, owners: bool) {
         self.state().capabilities.visibility_for_owners = owners;
     }
