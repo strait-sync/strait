@@ -65,9 +65,9 @@ pub(crate) struct Pending {
     /// A collection listing whose reads still wait: it isn't run again meanwhile, and its
     /// cadence moves on once they landed (ENG-10).
     pub(super) listing: Option<Listing>,
-    /// Where the drain resumes: the destination and the repository the last cycle's end
-    /// left undrained, so that each gets its turn.
-    pub(super) drain_from: Option<(String, String)>,
+    /// Where each destination's drain resumes: the repository the last cycle's end left
+    /// undrained, so that each gets its turn.
+    pub(super) drain_from: BTreeMap<String, String>,
     /// The repositories whose catch-up this process queued: their reads wait in the
     /// backlog until they land, and aren't queued again meanwhile. The state's `unread`
     /// marker queues them again after a restart (ENG-59).
@@ -133,9 +133,20 @@ impl Pending {
             .collect()
     }
 
+    /// The repositories any of whose source reads waits: their refs, or one kind of their
+    /// objects. A replica is widened only once none does (GIT-28).
+    pub(super) fn reads_waiting(&self) -> BTreeSet<String> {
+        self.backlog
+            .keys()
+            .filter_map(|work| match work {
+                Work::Refs(waiting) | Work::Read(waiting, _) => Some(waiting.clone()),
+                Work::Slot(..) => None,
+            })
+            .collect()
+    }
+
     /// Whether any of a repository's source reads waits: its refs, or one kind of its
-    /// objects. Its replica is widened only once none does (GIT-28), and a catch-up is done
-    /// once none does (ENG-59).
+    /// objects. A catch-up is done once none does (ENG-59).
     pub(super) fn waits_for(&self, repository: &str) -> bool {
         self.backlog.keys().any(|work| match work {
             Work::Refs(waiting) | Work::Read(waiting, _) => waiting == repository,
@@ -386,7 +397,7 @@ impl Run<'_> {
         let mut closed: BTreeSet<String> = BTreeSet::new();
         let mut spent_on_work = Costs::new();
         for work in order {
-            if until.passed(self.clock.now()) || self.stop.is_stopped() {
+            if until.passed(self.clock.now()) || self.stopping() {
                 break;
             }
             let spends = |costs: &Costs| -> Vec<String> {
@@ -475,14 +486,14 @@ impl Run<'_> {
             let before = self.spent(source);
             let done = match &work {
                 Work::Read(_, ObjectKind::Issue) => {
-                    let (issues, labels) = (&mut reads.issues, &mut reads.labels);
+                    let (issues, labels) = (&mut reads.issues, &reads.labels);
                     self.read_issues(source, swept, issues, labels).await
                 }
                 Work::Read(_, ObjectKind::Label) => {
-                    self.read_labels(source, swept, &mut reads.labels).await
+                    self.read_labels(source, swept, &reads.labels).await
                 }
                 Work::Read(_, ObjectKind::Milestone) => {
-                    let milestones = &mut reads.milestones;
+                    let milestones = &reads.milestones;
                     self.read_milestones(source, swept, milestones).await
                 }
                 Work::Read(..) | Work::Slot(..) => true,
@@ -494,7 +505,7 @@ impl Run<'_> {
                             repository = %swept.repository.origin.key,
                             "the source's refs weren't read: {error}"
                         );
-                        self.report.failures += 1;
+                        self.failure();
                     } else if task
                         .as_ref()
                         .is_some_and(|task| task.class == Class::Bounded)

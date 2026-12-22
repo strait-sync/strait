@@ -36,6 +36,7 @@ use strait_sdk::transport::Cost;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::pacing::clock::Clock;
+use crate::pacing::patience::Held;
 
 mod headroom;
 
@@ -439,7 +440,22 @@ impl Budgets {
     }
 
     /// Waits until the budget lets one more request through, then counts it.
+    #[cfg(test)]
     pub(crate) async fn acquire(&self, instance: &str, credential: &str, bucket: &str) -> Ticket {
+        self.acquire_within(instance, credential, bucket, |_| Ok(()))
+            .await
+            .expect("it waits as long as it takes")
+    }
+
+    /// Waits until the budget lets one more request through, then counts it, unless
+    /// `may_wait` says that this is too long to wait: nothing is counted then.
+    pub(crate) async fn acquire_within(
+        &self,
+        instance: &str,
+        credential: &str,
+        bucket: &str,
+        may_wait: impl Fn(Timestamp) -> Result<(), Held>,
+    ) -> Result<Ticket, Held> {
         loop {
             let (budget, limits, _) = self.budget(instance, credential, bucket);
             let serial = if limits.serial {
@@ -474,17 +490,18 @@ impl Budgets {
                         });
                         state.sent += 1;
                         state.spent += 1;
-                        return Ticket {
+                        return Ok(Ticket {
                             budget: budget.clone(),
                             request,
                             _serial: serial,
-                        };
+                        });
                     }
                 }
             };
             drop(serial);
             if let Some(until) = wait {
                 tracing::debug!(instance, bucket, %until, "the budget waits");
+                may_wait(until)?;
                 self.clock.sleep_until(until).await;
             }
         }

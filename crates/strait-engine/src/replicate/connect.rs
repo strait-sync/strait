@@ -11,9 +11,11 @@ use std::sync::atomic::AtomicBool;
 use jiff::SignedDuration;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{Namespace, Outcome, RepositoryPath, Side};
+use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
+use super::namespaces::Declared;
 use super::rejections::copy_on;
 use super::repositories::Standing;
 use super::{Run, outcome_error};
@@ -25,7 +27,7 @@ use crate::pacing::budget::Ticket;
 use crate::pacing::transport::{Credential, Transport};
 use crate::store::DestinationId;
 use crate::sync_log::CopyOf;
-use crate::{ConfigError, ConfigRule, ConnectorOperation, Error};
+use crate::{ConfigError, ConfigRule, ConfiguredNamespace, ConnectorOperation, Error};
 
 /// A connector started for one credential, with the credential the engine keeps.
 pub(crate) struct Connected {
@@ -80,11 +82,14 @@ impl Connected {
             .and_then(|(_, value)| Some(GitAuth::new(&url, value.to_str().ok()?)));
         let origin = url.origin().ascii_serialization();
         let ticket = if self.git_bucket {
-            Some(self.paced.ticket(&origin, GIT_BUCKET).await)
+            self.paced.ticket(&origin, GIT_BUCKET).await.map(Some)
         } else {
-            self.paced.ready(&origin).await;
-            None
+            self.paced.ready(&origin).await.map(|()| None)
         };
+        let ticket = ticket.map_err(|held| {
+            let held = Outcome::from(TransportError::from(held));
+            outcome_error(ConnectorOperation::GitRemote, held)
+        })?;
         Ok(GitRemote {
             url,
             auth,
@@ -102,9 +107,31 @@ impl Connected {
     }
 }
 
+/// What part a destination takes in a cycle (ENG-23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// It gets everything.
+    Ready,
+    /// Its account lacks the role or the push the sync takes: it gets its narrowings, and
+    /// nothing else (FJ-6, ENG-61).
+    Refused,
+    /// Its probe didn't pass: it gets nothing, and what it misses stays in the state.
+    Away,
+    /// Its queue still writes what an earlier cycle left it.
+    Busy,
+}
+
 /// One destination of a sync.
 pub(crate) struct Destination {
     pub(crate) id: DestinationId,
+    pub(super) reach: Reach,
+    /// Whether the narrowing phase ran out of time before it was done with it: its drain
+    /// starts with what is left of it.
+    pub(super) unsettled: bool,
+    /// The account and the version its probe read, which its container probes run on
+    /// (ENG-36).
+    pub(super) account: Option<u64>,
+    pub(super) version: Option<String>,
     pub(super) namespace: Namespace,
     pub(super) protections: Protections,
     /// Whether Strait's account owns the namespace, as its probe read it: its personal
@@ -161,6 +188,37 @@ pub(crate) struct Destination {
 }
 
 impl Destination {
+    /// The destination as an error names it.
+    pub(super) fn named(&self) -> ConfiguredNamespace {
+        ConfiguredNamespace {
+            side: Side::Destination,
+            key: format!(
+                "syncs.{}.destinations.{}",
+                self.id.sync, self.id.destination
+            ),
+            namespace: self.namespace.clone(),
+        }
+    }
+
+    /// Takes what its namespace probe declared.
+    pub(super) fn declared(&mut self, declared: Declared) {
+        self.namespace_id = declared
+            .probe
+            .namespace
+            .as_ref()
+            .map(|namespace| namespace.id);
+        self.account = Some(declared.probe.account.id);
+        self.version = declared.probe.version;
+        self.namespace_owner = declared.namespace_owner;
+        self.size_limit = declared.size;
+        self.push_limit = declared.push;
+        self.object_formats = declared.object_formats;
+        self.title_limit = declared.title;
+        self.degraded = declared.degraded;
+        self.visibilities = declared.visibilities;
+        self.lfs_server = declared.lfs_server;
+    }
+
     /// The path the configuration names for a source repository, which wins (ENG-66).
     pub(crate) fn path_for(&self, repository: &strait_sdk::model::Repository) -> Option<&str> {
         let full_name = format!("{}/{}", repository.owner, repository.name);
@@ -187,6 +245,10 @@ impl Run<'_> {
                 sync: key.to_string(),
                 destination: name.to_string(),
             },
+            reach: Reach::Away,
+            unsettled: false,
+            account: None,
+            version: None,
             namespace: destination.namespace(),
             protections: destination.protections.clone(),
             keep_overwritten: destination.keep_overwritten_tips.0,

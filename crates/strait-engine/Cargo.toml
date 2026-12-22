@@ -15,6 +15,7 @@ base64.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true
 fs4.workspace = true
+futures-util.workspace = true
 http.workspace = true
 jiff.workspace = true
 reqwest.workspace = true

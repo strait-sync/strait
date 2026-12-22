@@ -37,6 +37,11 @@ const MINIMUM_VERSION: (u32, u32) = (2, 41);
 /// `refs/pull/*` (GIT-8).
 const FETCH_REFSPECS: [&str; 2] = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"];
 
+/// How many seconds a forge may send and take nothing before a Git command gives it up,
+/// rather than holding the work that waits for it (ENG-23). A server at work on a pack
+/// sends a keep-alive every 5 seconds.
+const SILENCE_TIMEOUT: u32 = 300;
+
 /// Refspecs per `git push`, to stay far below any command-line limit.
 const PUSH_CHUNK: usize = 200;
 
@@ -114,6 +119,8 @@ impl Git {
         let mut config = vec![
             ("credential.helper".to_string(), String::new()),
             ("http.userAgent".to_string(), USER_AGENT.to_string()),
+            ("http.lowSpeedLimit".to_string(), "1".to_string()),
+            ("http.lowSpeedTime".to_string(), SILENCE_TIMEOUT.to_string()),
         ];
         if let Some(auth) = auth {
             config.push((

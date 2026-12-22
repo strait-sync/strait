@@ -268,7 +268,7 @@ impl Run<'_> {
                 let why = Why::Refused { token_scopes };
                 let replica = Some(write.replica.key.key.as_str());
                 if self.downgrade(destination, replica, write.capability, why)? {
-                    self.report.failures += 1;
+                    self.failure();
                 }
                 return Ok(Sorted::Waits);
             }
@@ -290,7 +290,7 @@ impl Run<'_> {
             destination = %destination.id.destination,
             "the copy wasn't written, and is tried again next cycle: {outcome}"
         );
-        self.report.failures += 1;
+        self.failure();
         Ok(Sorted::Waits)
     }
 

@@ -7,13 +7,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use jiff::Timestamp;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Detection, Known, Outcome, Pass, Side, Swept};
 
 use super::backlog::{Listing, Pending, Reads, Until, Work, spent_since};
+use super::connect::Reach;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
+use super::queues::QueueKey;
 use super::{Connected, Destination, Run, outcome_error};
 use crate::schedule::{Costs, PassKind, Slot};
 use crate::store::{NamespaceOf, ObjectStore, ScheduleStore, SelectionStore};
@@ -35,27 +38,43 @@ pub(super) struct Sweep {
     pub(super) reads: Reads,
     /// The repositories whose reads catch up this cycle (ENG-59).
     pub(super) catch_up: BTreeSet<String>,
-    /// A destination whose account lacks the role or the push the sync takes: the sync
-    /// fails once the narrowing phase wrote what narrows (FJ-6, ENG-61).
-    pub(super) refused: Option<Error>,
+    /// Why each refused destination is: they fail once the narrowing phase wrote what
+    /// narrows (FJ-6, ENG-61).
+    pub(super) refused: Vec<Error>,
+    /// The repositories whose source refs, and those any of whose reads, wait in the backlog
+    /// once this cycle's reads are done, for the drains.
+    pub(super) refs_waiting: BTreeSet<String>,
+    pub(super) reads_waiting: BTreeSet<String>,
+}
+
+impl Sweep {
+    /// Whether every destination is refused: the sync gets nothing past its narrowings.
+    pub(super) fn is_refused(&self) -> bool {
+        let mut destinations = self.destinations.iter();
+        !self.destinations.is_empty()
+            && destinations.all(|destination| destination.reach == Reach::Refused)
+    }
 }
 
 impl Run<'_> {
     /// Probes a sync's namespaces, sweeps its source, and queues in its backlog what the
-    /// sweep found and the scheduled work that fell due.
+    /// sweep found and the scheduled work that fell due. The probe of a destination waits
+    /// for nothing past `front`, and none goes to a destination whose queue is `busy`.
     pub(super) async fn sweep(
         &mut self,
         key: &str,
         pending: &mut Pending,
         listed: &mut BTreeSet<(String, String)>,
+        (busy, front): (&BTreeSet<QueueKey>, Option<Timestamp>),
     ) -> Result<Sweep, Error> {
         let sync = &self.config.syncs[key];
 
-        // Every namespace of the sync is probed before anything is read or written: one
-        // that doesn't answer, or is refused, fails the sync and changes nothing. An account
-        // without the role or the push the sync takes fails it too, but only after the
-        // narrowing phase: what narrows is written whatever else waits (FJ-6, ENG-61). The
-        // source's probe counts with the sweep's cost.
+        // Every namespace of the sync is probed before anything is read or written: a source
+        // that doesn't answer, or is refused, fails the sync and changes nothing, and a
+        // destination gets nothing this cycle, which holds back no other (ENG-23). One
+        // whose account lacks the role or the push the sync takes gets its narrowings
+        // alone: what narrows is written whatever else waits (FJ-6, ENG-61). The source's
+        // probe counts with the sweep's cost.
         let source = self.connect(&sync.source.credential)?;
         let namespace = sync.source.namespace();
         let named = ConfiguredNamespace {
@@ -69,48 +88,7 @@ impl Run<'_> {
             .await?;
         self.source_ids.insert(key.to_string(), probed.id);
         let probe_cost = spent_since(&before_probe, &self.spent(&source));
-        let mut destinations = Vec::new();
-        let mut refused = None;
-        for name in sync.destinations.keys() {
-            let mut destination = self.destination(key, name)?;
-            let destination_named = ConfiguredNamespace {
-                side: Side::Destination,
-                key: format!("syncs.{key}.destinations.{name}"),
-                namespace: destination.namespace.clone(),
-            };
-            let (_, declared) = self
-                .probe(
-                    &destination.connected,
-                    &destination_named,
-                    NamespaceOf::Destination(destination.id.clone()),
-                )
-                .await?;
-            // Its capabilities, for each scope the probe and the container probes read
-            // (ENG-35, ENG-36).
-            match self
-                .probed(&mut destination, &destination_named, &declared)
-                .await
-            {
-                Ok(()) => {}
-                Err(
-                    error @ Error::Namespace(
-                        NamespaceError::NoRole(_) | NamespaceError::NoPush { .. },
-                    ),
-                ) => {
-                    refused.get_or_insert(error);
-                }
-                Err(error) => return Err(error),
-            }
-            destination.namespace_owner = declared.namespace_owner;
-            destination.size_limit = declared.size;
-            destination.push_limit = declared.push;
-            destination.object_formats = declared.object_formats.clone();
-            destination.title_limit = declared.title;
-            destination.degraded = declared.degraded.clone();
-            destination.visibilities = declared.visibilities.clone();
-            destination.lfs_server = declared.lfs_server;
-            destinations.push(destination);
-        }
+        let (mut destinations, refused) = self.probe_destinations(key, busy, front).await?;
 
         // Detect: the engine passes what it knows and keeps the cursor (ENG-16, ST-14).
         let scope = namespace.login.clone();
@@ -226,6 +204,8 @@ impl Run<'_> {
             reads,
             catch_up: selected.catch_up,
             refused,
+            refs_waiting: BTreeSet::new(),
+            reads_waiting: BTreeSet::new(),
         })
     }
 
@@ -243,6 +223,8 @@ impl Run<'_> {
             scope,
             detection,
             reads,
+            refs_waiting,
+            reads_waiting,
             ..
         } = sweep;
         let repositories: BTreeMap<&str, &Swept> = detection
@@ -300,6 +282,8 @@ impl Run<'_> {
                 reads.issues.held.insert(repository.clone());
             }
         }
+        *refs_waiting = pending.refs_waiting();
+        *reads_waiting = pending.reads_waiting();
         Ok(spent)
     }
 }

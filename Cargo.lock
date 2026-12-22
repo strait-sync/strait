@@ -2839,6 +2839,7 @@ dependencies = [
  "bytes",
  "data-encoding",
  "fs4",
+ "futures-util",
  "http",
  "jiff 0.2.46",
  "reqwest",

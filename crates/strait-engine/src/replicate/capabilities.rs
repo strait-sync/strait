@@ -17,18 +17,19 @@
 //! with none recorded, one Strait didn't create (ENG-36). No probe reads a replica's
 //! content: the engine never runs a drift check (ENG-34, SCOPE-6).
 
+use std::collections::BTreeSet;
+
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
-    CapabilityLevel, CapabilityScopeKind, LowerCapability, NamespaceKind, Outcome, ProbeContainer,
-    ProbedContainer, ReplicaKey,
+    CapabilityLevel, CapabilityScopeKind, LowerCapability, NamespaceKind, Outcome, Probe,
+    ProbeContainer, ProbedContainer, ReplicaKey,
 };
 
-use super::namespaces::Declared;
 use super::{Destination, Run};
 use crate::store::{CapabilityStore, Lowered, Probed, Scope, Source};
 use crate::sync_log::{Entry, Kind};
-use crate::{ConfiguredNamespace, Error, NamespaceError};
+use crate::{Error, NamespaceError};
 
 /// How long the container probes' result stands before they run again (ENG-36).
 const DAILY: SignedDuration = SignedDuration::from_hours(24);
@@ -46,12 +47,16 @@ pub(crate) const MILESTONE: &str = "issue.milestone";
 /// The value of a capability an outcome lowered.
 pub(crate) const DOWNGRADED: &str = "downgraded";
 
-/// What a destination's container probes last ran on (ENG-36).
+/// The last round of a destination's container probes in this process: what it ran on
+/// (ENG-36), and how far it went.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Trigger {
+pub(crate) struct Round {
     pub(crate) version: Option<String>,
     pub(crate) account: u64,
     pub(crate) at: Timestamp,
+    /// The replicas it probed so far, by key, while it isn't done: a round the queue's time
+    /// cut short goes on from there.
+    left_at: Option<BTreeSet<String>>,
 }
 
 /// Whether `result` leaves out a value `last` holds: a field it reads as null, or lacks.
@@ -236,22 +241,16 @@ impl Run<'_> {
     }
 
     /// After a destination's namespace probe: refuses an account that can neither own nor
-    /// create a repository in an organization (FJ-6); records the result for the instance
-    /// and the namespace, which may lift a downgrade; and runs the container probes when
-    /// they are due.
-    pub(super) async fn probed(
-        &mut self,
-        destination: &mut Destination,
-        named: &ConfiguredNamespace,
-        declared: &Declared,
-    ) -> Result<(), Error> {
-        let probe = &declared.probe;
-        destination.namespace_id = probe.namespace.as_ref().map(|namespace| namespace.id);
-        if named.namespace.kind == NamespaceKind::Organization
+    /// create a repository in an organization (FJ-6), and records the result for the
+    /// instance and the namespace, which may lift a downgrade.
+    pub(super) fn probed(&mut self, destination: &Destination, probe: &Probe) -> Result<(), Error> {
+        if destination.namespace.kind == NamespaceKind::Organization
             && probe.namespace_owner == Some(false)
             && probe.can_create == Some(false)
         {
-            return Err(Error::Namespace(NamespaceError::NoRole(named.clone())));
+            return Err(Error::Namespace(NamespaceError::NoRole(
+                destination.named(),
+            )));
         }
         let Some(id) = destination.namespace_id else {
             return Ok(());
@@ -297,7 +296,7 @@ impl Run<'_> {
             namespace_result,
             &narrow,
         )?;
-        self.probe_containers(destination, named, declared).await
+        Ok(())
     }
 
     /// Records a probe's result for `scope` (ENG-38): its changes logged first, what depends
@@ -333,34 +332,52 @@ impl Run<'_> {
     /// Runs the container probes of `destination` when they are due (ENG-36): for every
     /// replica it holds at start, when the instance's version or the account changes, and
     /// daily; otherwise for a replica with no probe recorded. A replica the account can't
-    /// push to refuses the destination (FJ-6).
-    async fn probe_containers(
+    /// push to refuses the destination (FJ-6). A round cut short goes on where it stopped.
+    pub(super) async fn probe_containers(
         &mut self,
         destination: &Destination,
-        named: &ConfiguredNamespace,
-        declared: &Declared,
     ) -> Result<(), Error> {
         let connected = &destination.connected;
+        let Some(account) = destination.account else {
+            return Ok(());
+        };
         let now = self.clock.now();
-        let probe = &declared.probe;
         let last = self.container_probes.get(&destination.id);
         // A version the probe couldn't read isn't a new one.
-        let version = probe
+        let version = destination
             .version
             .clone()
             .or_else(|| last.and_then(|last| last.version.clone()));
-        let due = last.is_none_or(|last| {
-            last.version != version
-                || last.account != probe.account.id
-                || now.duration_since(last.at) >= DAILY
+        let same = last.filter(|last| {
+            last.version == version
+                && last.account == account
+                && now.duration_since(last.at) < DAILY
         });
+        let round = match same {
+            Some(last) => last.clone(),
+            None => Round {
+                version,
+                account,
+                at: now,
+                left_at: Some(BTreeSet::new()),
+            },
+        };
+        self.container_probes.insert(destination.id.clone(), round);
         for replica in self.store.held(&destination.id)? {
             let scope = Scope::Repository {
                 instance: connected.instance.clone(),
                 key: replica.key.clone(),
             };
-            if !due && self.store.has_probe(&scope.key())? {
+            let round = &self.container_probes[&destination.id];
+            let done = match &round.left_at {
+                Some(probed) => probed.contains(&replica.key),
+                None => self.store.has_probe(&scope.key())?,
+            };
+            if done {
                 continue;
+            }
+            if self.stopping() {
+                return Ok(());
             }
             let probed = connected
                 .connector
@@ -375,33 +392,37 @@ impl Run<'_> {
                 // probed again at the next trigger.
                 Err(Outcome::NotFound | Outcome::NoAccess) => {
                     self.store.known(&scope.key(), now)?;
+                    self.round_reached(destination, replica.key);
                     continue;
                 }
                 Err(outcome) => {
                     return Err(Error::Namespace(NamespaceError::NotProbed(
-                        named.clone(),
+                        destination.named(),
                         outcome,
                     )));
                 }
             };
             if probed.push == Some(false) {
                 return Err(Error::Namespace(NamespaceError::NoPush {
-                    at: named.clone(),
+                    at: destination.named(),
                     replica: format!("{}/{}", replica.path.owner, replica.path.name),
                 }));
             }
             self.container_probed(destination, &replica, &probed)?;
+            self.round_reached(destination, replica.key);
         }
-        if due {
-            let trigger = Trigger {
-                version,
-                account: probe.account.id,
-                at: now,
-            };
-            self.container_probes
-                .insert(destination.id.clone(), trigger);
+        if let Some(round) = self.container_probes.get_mut(&destination.id) {
+            round.left_at = None;
         }
         Ok(())
+    }
+
+    /// The round of container probes under way, if one is, went past `replica`.
+    fn round_reached(&mut self, destination: &Destination, replica: String) {
+        let round = self.container_probes.get_mut(&destination.id);
+        if let Some(probed) = round.and_then(|round| round.left_at.as_mut()) {
+            probed.insert(replica);
+        }
     }
 
     /// Records what a container probe found of a replica the account can write to.

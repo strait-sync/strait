@@ -28,6 +28,7 @@ use strait_sdk::protocol::{
 };
 
 use super::visibility_dropped;
+use crate::replicate::connect::Reach;
 use crate::replicate::{Connected, Destination, Run, outcome_error, write_one};
 use crate::store::{
     Authority, Lookup, OrphanReason, OrphanStore, Replica, RepositoryStore, SelectionStore,
@@ -58,7 +59,11 @@ impl Run<'_> {
             .map(|swept| swept.repository.origin.key.as_str())
             .collect();
         let mut confirmed: BTreeMap<String, Gone> = BTreeMap::new();
-        for destination in destinations {
+        // A queue still at work on one is left to it: the next sweep tells the same.
+        let settled = destinations
+            .iter()
+            .filter(|destination| destination.reach != Reach::Busy);
+        for destination in settled {
             for origin in self.store.replicas_on(&destination.id)? {
                 if origin.instance != source.instance || swept.contains(origin.key.as_str()) {
                     continue;
@@ -174,7 +179,7 @@ impl Run<'_> {
                     "the repository the sweep no longer reports wasn't read, which the next \
                      cycle tries: {outcome}"
                 );
-                self.report.failures += 1;
+                self.failure();
                 None
             }
         })
@@ -213,48 +218,46 @@ impl Run<'_> {
         Ok(true)
     }
 
-    /// Tends a sync's orphaned replicas in the narrowing phase, after its narrowings, which
-    /// go first (ENG-61): a transfer's new location is signposted, once; past its window a
+    /// Tends a destination's orphaned replicas in the narrowing phase, after its narrowings,
+    /// which go first (ENG-61): a transfer's new location is signposted, once; past its window a
     /// replica is narrowed to private; and an archive it owes is restored.
     pub(crate) async fn tend_orphans(
         &mut self,
         source: &Connected,
-        destinations: &[Destination],
+        destination: &Destination,
     ) -> Result<(), Error> {
-        for destination in destinations {
-            for origin in self.store.replicas_on(&destination.id)? {
-                if self.stop.is_stopped() {
-                    return Ok(());
+        for origin in self.store.replicas_on(&destination.id)? {
+            if self.stopping() {
+                return Ok(());
+            }
+            let Some(orphan) = self.store.orphan_of(&origin, &destination.id)? else {
+                continue;
+            };
+            let Some(replica) = self.store.replica(&origin, &destination.id)? else {
+                continue;
+            };
+            if let Some(location) = &orphan.location
+                && replica.signposted_for.as_deref() != Some(location)
+            {
+                self.signpost(source, destination, &origin, &replica, location)
+                    .await?;
+            }
+            let looser = replica.visibility != Visibility::Private
+                || replica
+                    .widening
+                    .is_some_and(|widening| widening != Visibility::Private);
+            if looser && self.clock.now() >= orphan.since + WINDOW {
+                let replica = self.store.replica(&origin, &destination.id)?;
+                if let Some(replica) = replica {
+                    self.narrow_orphan(destination, &origin, &replica).await?;
                 }
-                let Some(orphan) = self.store.orphan_of(&origin, &destination.id)? else {
-                    continue;
-                };
-                let Some(replica) = self.store.replica(&origin, &destination.id)? else {
-                    continue;
-                };
-                if let Some(location) = &orphan.location
-                    && replica.signposted_for.as_deref() != Some(location)
-                {
-                    self.signpost(source, destination, &origin, &replica, location)
-                        .await?;
-                }
-                let looser = replica.visibility != Visibility::Private
-                    || replica
-                        .widening
-                        .is_some_and(|widening| widening != Visibility::Private);
-                if looser && self.clock.now() >= orphan.since + WINDOW {
-                    let replica = self.store.replica(&origin, &destination.id)?;
-                    if let Some(replica) = replica {
-                        self.narrow_orphan(destination, &origin, &replica).await?;
-                    }
-                }
-                // An archive it still owes, which the narrowing phase restores only for a
-                // repository the sweep left out: its source may be back past the window.
-                if let Some(replica) = self.store.replica(&origin, &destination.id)?
-                    && self.rearchives(destination, None, &replica)?
-                {
-                    self.restore_archive(destination, &origin, &replica).await?;
-                }
+            }
+            // An archive it still owes, which the narrowing phase restores only for a
+            // repository the sweep left out: its source may be back past the window.
+            if let Some(replica) = self.store.replica(&origin, &destination.id)?
+                && self.rearchives(destination, None, &replica)?
+            {
+                self.restore_archive(destination, &origin, &replica).await?;
             }
         }
         Ok(())
@@ -306,7 +309,7 @@ impl Run<'_> {
                 "the orphaned replica wasn't unarchived for its signposting, which the next \
                  cycle tries: {outcome}"
             );
-            self.report.failures += 1;
+            self.failure();
             return Ok(());
         }
         let item = WriteItem {
@@ -340,7 +343,7 @@ impl Run<'_> {
                     "the orphaned replica's signposting wasn't written, which the next cycle \
                      tries: {outcome}"
                 );
-                self.report.failures += 1;
+                self.failure();
             }
         }
         Ok(())
@@ -363,7 +366,7 @@ impl Run<'_> {
                 "the orphaned replica wasn't narrowed to private, which the next cycle tries: \
                  {outcome}"
             );
-            run.report.failures += 1;
+            run.failure();
         };
         let current = match self.read_replica(destination, replica).await? {
             Ok(current) => current,

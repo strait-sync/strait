@@ -88,7 +88,7 @@ impl Run<'_> {
         let mut issue_copies = BTreeMap::new();
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
-            if self.stop.is_stopped() {
+            if self.stopping() {
                 complete = false;
                 break;
             }
@@ -123,7 +123,12 @@ impl Run<'_> {
             };
             let fetched = match read.comments.get(&queued.origin.key) {
                 Some(comment) => Fetched::Found(comment.clone()),
-                None => self.read_comment(source, swept, &queued, &issue).await?,
+                None => {
+                    let reading = self.read_comment(source, swept, &queued, &issue);
+                    read.comments_reread
+                        .take(&destination.id.destination, &queued.origin.key, reading)
+                        .await?
+                }
             };
             let comment = match fetched {
                 Fetched::Found(comment) => comment,

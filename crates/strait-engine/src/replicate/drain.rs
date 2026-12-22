@@ -1,17 +1,11 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A sync's destinations drained: each repository's replica on each brought up to date, in
-//! the order a new replica is provisioned in (GIT-28, ENG-22).
-
-use jiff::SignedDuration;
+//! A sync's write queue to one destination, drained: each repository's replica brought up to
+//! date, in the order a new replica is provisioned in (GIT-28, ENG-22).
 
 use strait_sdk::protocol::Swept;
 
-use super::backlog::{Pending, Until};
-use super::issues::IssuesRead;
-use super::labels::LabelsRead;
-use super::milestones::MilestonesRead;
 use super::repositories::Standing;
 use super::sweep::Sweep;
 use super::{Connected, Destination, Run};
@@ -19,52 +13,38 @@ use crate::Error;
 use crate::store::{Authority, RepositoryStore};
 
 impl Run<'_> {
-    /// Drains a sync's destinations, as far as `until` lets them go.
+    /// Drains a sync's write queue to one destination, derived from the state (ENG-22), as
+    /// far as this run's time goes, starting with the repository `from`: each repository in
+    /// the order a new replica is provisioned in (GIT-28), its refs, then its labels and
+    /// milestones, then its issues, then their comments; it is `replicating` once they all
+    /// landed. Returns the repository to start with next time, if some were left.
+    ///
+    /// The drain ends between two writes at the cycle's end, in the middle of a repository
+    /// too: what is left is in the state, and the next one starts with the repository after
+    /// it, so that a large import never starves the others.
     pub(super) async fn drain(
         &mut self,
-        sweep: Sweep,
-        pending: &mut Pending,
-        until: Until,
-    ) -> Result<(), Error> {
-        let Sweep {
-            key,
-            source,
-            destinations,
-            detection,
-            reads,
-            ..
-        } = sweep;
-        // Drain each destination's write queue, derived from the state (ENG-22), in the
-        // order a new replica is provisioned in (GIT-28): the repository, its settings and
-        // its refs, then its labels and milestones, then its issues, then their comments;
-        // it is `replicating` once they all landed.
-        // Until the cycle's end, the drain stops between repositories: what is left is in
-        // the state, and the next cycle's drain starts where this one stopped.
-        let (mut labels, mut milestones, issues) = (reads.labels, reads.milestones, reads.issues);
-        let refs_waiting = pending.refs_waiting();
+        source: &Connected,
+        sweep: &Sweep,
+        destination: &Destination,
+        from: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        let swept_too = &sweep.detection.repositories;
         // Only the repositories a destination selects are drained to it (ENG-58).
-        let pairs: Vec<(&Destination, &Swept)> = destinations
+        let repositories: Vec<&Swept> = swept_too
             .iter()
-            .flat_map(|destination| {
-                let repositories = detection.repositories.iter().filter(|swept| {
-                    destination.standings.get(&swept.repository.origin.key)
-                        == Some(&Standing::Selected)
-                });
-                repositories.map(move |swept| (destination, swept))
+            .filter(|swept| {
+                destination.standings.get(&swept.repository.origin.key) == Some(&Standing::Selected)
             })
             .collect();
-        let from = pending.drain_from.take().and_then(|(name, key)| {
-            pairs.iter().position(|(destination, swept)| {
-                destination.id.destination == name && swept.repository.origin.key == key
-            })
-        });
-        let from = from.unwrap_or(0);
-        for turn in 0..pairs.len() {
-            let (destination, swept) = pairs[(from + turn) % pairs.len()];
-            if until.passed(self.clock.now()) || self.stop.is_stopped() {
-                let resume = destination.id.destination.clone();
-                pending.drain_from = Some((resume, swept.repository.origin.key.clone()));
-                break;
+        let from = repositories
+            .iter()
+            .position(|swept| Some(swept.repository.origin.key.as_str()) == from)
+            .unwrap_or(0);
+        for turn in 0..repositories.len() {
+            let swept = repositories[(from + turn) % repositories.len()];
+            if self.stopping() {
+                return Ok(Some(swept.repository.origin.key.clone()));
             }
             // A replica Strait lost is written to only once it is readable again, and
             // a deleted one never by itself (ENG-32).
@@ -77,7 +57,7 @@ impl Run<'_> {
                         destination = %destination.id.destination,
                         "the replica's access wasn't checked: {error}"
                     );
-                    self.report.failures += 1;
+                    self.failure();
                     continue;
                 }
             }
@@ -107,64 +87,35 @@ impl Run<'_> {
                     continue;
                 }
             }
-            // Refs the sweep saw move are pushed once they are read again.
-            let refs_current = !refs_waiting.contains(&swept.repository.origin.key);
-            let collections = Collections {
-                labels: &mut labels,
-                milestones: &mut milestones,
-                issues: &issues,
-            };
-            let swept_too = &detection.repositories;
-            let drained = self
-                .drain_replica(
-                    &source,
-                    destination,
-                    (swept, swept_too),
-                    refs_current,
-                    pending,
-                    collections,
-                )
-                .await;
+            let drained = self.drain_replica(source, sweep, destination, swept).await;
             let finished = drained.as_ref().is_ok_and(|finished| *finished);
             let closed = self.close_batch(destination, swept, finished).await;
             self.drained("archive", destination, swept, closed.map(|()| true));
             drained?;
         }
-        // How long the oldest waiting work has waited (ADR 0016).
-        let age = pending
-            .backlog
-            .oldest()
-            .map_or(SignedDuration::ZERO, |oldest| {
-                self.clock.now().duration_since(oldest)
-            });
-        tracing::info!(
-            sync = %key,
-            repositories = detection.repositories.len(),
-            backlog = pending.backlog.len(),
-            backlog_age = %format!("{age:#}"),
-            "sweep done"
-        );
-        Ok(())
+        Ok(None)
     }
 
     /// Brings one repository's replica on one destination up to date, in the order a new
     /// replica is provisioned in (GIT-28): the repository, then its labels and milestones,
     /// its issues and their comments, then its widening. Refs waiting on LFS objects hold
-    /// back only the widening and the end of provisioning (GIT-29).
-    /// `swept` comes with every repository its sweep reported, whose names a derived path
-    /// never takes (ENG-66). Whether nothing is left pending for it: everything written,
-    /// and no read of its source waiting.
+    /// back only the widening and the end of provisioning (GIT-29). Whether nothing is left
+    /// pending for it: everything written, and no read of its source waiting.
     async fn drain_replica(
         &mut self,
         source: &Connected,
+        sweep: &Sweep,
         destination: &Destination,
-        (swept, sweep): (&Swept, &[Swept]),
-        refs_current: bool,
-        pending: &Pending,
-        collections: Collections<'_>,
+        swept: &Swept,
     ) -> Result<bool, Error> {
+        let reads = &sweep.reads;
+        let repository = &swept.repository.origin.key;
+        // Refs the sweep saw move are pushed once they are read again; and a derived path
+        // never takes the name of a repository the sweep reported (ENG-66).
+        let refs_current = !sweep.refs_waiting.contains(repository);
+        let swept_too = &sweep.detection.repositories;
         let drained = self
-            .drain_repository(source, destination, (swept, sweep), refs_current)
+            .drain_repository(source, destination, (swept, swept_too), refs_current)
             .await;
         let (done, lfs_waits) = match &drained {
             Ok(drained) => (drained.done, drained.lfs.any()),
@@ -177,7 +128,7 @@ impl Run<'_> {
                 destination = %destination.id.destination,
                 "the replica wasn't brought up to date: {error}"
             );
-            self.report.failures += 1;
+            self.failure();
         }
         if !done && !lfs_waits {
             // A replica still provisioning gets no issue before its repository's
@@ -193,25 +144,25 @@ impl Run<'_> {
         }
         let mut done = done;
         let drained = self
-            .drain_labels(source, destination, swept, collections.labels)
+            .drain_labels(source, destination, swept, &reads.labels)
             .await;
         done &= self.drained("labels", destination, swept, drained);
         let drained = self
-            .drain_milestones(source, destination, swept, collections.milestones)
+            .drain_milestones(source, destination, swept, &reads.milestones)
             .await;
         done &= self.drained("milestones", destination, swept, drained);
         let drained = self
-            .drain_issues(source, destination, swept, collections.issues)
+            .drain_issues(source, destination, swept, &reads.issues)
             .await;
         done &= self.drained("issues", destination, swept, drained);
         let drained = self
-            .drain_comments(source, destination, swept, collections.issues)
+            .drain_comments(source, destination, swept, &reads.issues)
             .await;
         done &= self.drained("comments", destination, swept, drained);
         // A replica is widened last, once everything else landed, its source's reads
         // included; its provisioning ends with that widening (GIT-28).
         if done {
-            if pending.waits_for(&swept.repository.origin.key) {
+            if sweep.reads_waiting.contains(repository) {
                 done &= self.widened(destination, swept)?;
             } else {
                 let widened = self.widen(destination, swept).await;
@@ -221,7 +172,7 @@ impl Run<'_> {
         if done {
             self.provisioned(destination, swept)?;
         }
-        Ok(done && !pending.waits_for(&swept.repository.origin.key))
+        Ok(done && !sweep.reads_waiting.contains(repository))
     }
 
     /// Whether one kind's drain brought a replica up to date; a failure is logged and
@@ -242,16 +193,9 @@ impl Run<'_> {
                     destination = %destination.id.destination,
                     "the replica's {kind} weren't brought up to date: {error}"
                 );
-                self.report.failures += 1;
+                self.failure();
                 false
             }
         }
     }
-}
-
-/// What a sync's reads gathered this cycle, which its drains write.
-struct Collections<'a> {
-    labels: &'a mut LabelsRead,
-    milestones: &'a mut MilestonesRead,
-    issues: &'a IssuesRead,
 }

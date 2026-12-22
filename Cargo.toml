@@ -32,6 +32,7 @@ clap = { version = "4", features = ["derive", "env"] }
 data-encoding = "2"
 forgejo-api = "0.12"
 fs4 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 gitlab = "0.1906"
 http = "1"
 http-body-util = "0.1"

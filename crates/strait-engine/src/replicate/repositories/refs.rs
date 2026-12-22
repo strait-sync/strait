@@ -303,7 +303,7 @@ impl Run<'_> {
                         r#ref = %restore.name,
                         "drift on the replica: the ref moved again while being restored"
                     );
-                    self.report.failures += 1;
+                    self.failure();
                 }
                 // The drift stays, as the restore was refused.
                 Pushed::Refused(why) => {

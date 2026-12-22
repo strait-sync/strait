@@ -10,13 +10,14 @@
 //! past a redirect to another one (PROTO-23). It never retries and keeps no cache, so a `429` or a `304` reaches the
 //! connector as sent: the engine waits instead, for the `Retry-After` of a `429` or of any
 //! other answer (ENG-5), and for the backoff of an origin that answered a `5xx`, a `429` or
-//! nothing. Every response carries a [`Meter`] for the connector's report of its cost.
+//! nothing. A request that would wait longer than its work has isn't sent (ENG-23). Every response carries a [`Meter`] for the connector's report of its cost.
 //! Nothing it logs holds a token, a path or a query.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use base64::Engine as _;
 use bytes::Bytes;
@@ -111,6 +112,12 @@ impl Transport {
 /// How many redirects a request follows.
 const REDIRECTS: usize = 10;
 
+/// How long a forge may take to accept a connection, and how long it may send nothing while
+/// a request waits for its answer: one that answers nothing is `unavailable`, and its
+/// origin backs off, rather than holding the work that waits for it (ENG-13, ENG-23).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// The HTTP client every transport shares. It follows a redirect inside an origin, and
 /// stops at one to another, which [`Transport::execute`] follows without the credential.
 pub(crate) fn client() -> reqwest::Client {
@@ -127,6 +134,8 @@ pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .redirect(inside)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(SILENCE_TIMEOUT)
         .build()
         .expect("the HTTP client builds")
 }
@@ -226,7 +235,7 @@ impl Transport {
         // Held until the response is read: a serial bucket has one request in flight. How
         // long the request waited for it is the connector's to know (GH-11).
         let waiting = tokio::time::Instant::now();
-        let ticket = self.paced.ticket(&origin, bucket.0).await;
+        let ticket = self.paced.ticket(&origin, bucket.0).await?;
         if let Some(held) = held {
             held.record(waiting.elapsed());
         }
