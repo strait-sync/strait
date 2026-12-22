@@ -62,12 +62,31 @@ The engine sorts each outcome into one class, from a fixed table. A connector re
 
 ### `strait retry` (amends ADR 0010)
 
-- **`strait retry [<repo>] [--destination <d>] [--object <origin>]`** deletes the rejection records in scope, so those copies go back into the queue at the next drain. It reads nothing by itself.
+- **`strait retry [<repo>] [--destination <d>] [--object <origin>]`** deletes the rejection records in scope, so those copies go back into the queue at the next drain. It reads nothing by itself. _Amended with [Refused refs](#refused-refs-amends-adr-0009): it deletes the records of the refused refs in scope too, except under `--object`, which names no ref._
 - **`strait resync` also clears the rejection records in its scope,** since it re-reads every object anyway.
 
 ### Removals the destination refuses (ADR 0013)
 
 - **A refused deletion stays `pending-delete`** with a rejection record, retried on the same triggers. Its row is never dropped, so it never turns into a native object.
+
+## Refused refs (amends ADR 0009)
+
+_Added after [the milestone spec](../spec/README.md)._ ADR 0009 reports a ref the destination refuses and goes on with the others. It doesn't say what the next cycle does. Pushed with the others again, the ref is refused again, and where the hook sees the whole push, as Forgejo's `pre-receive` does, two such refs make every cycle push the replica's refs in halves to find them.
+
+Refs aren't copies: they have no copy row, and Git answers their push, not a connector, so there is no outcome to class. They get a record of their own.
+
+- **A ref that a destination's hook refuses,** for a protection or a push rule, is remembered. Its record holds the source value it was refused at (a commit, or "absent" for a deletion), a hash of that destination's section of the configuration, and the first and last times. Never the hook's message.
+- **Only a hook's refusal is remembered.** Git names it (`hook declined`). Any other refusal, such as a push too big or a name another ref still holds, depends on what else the push carried or on the replica at that moment, and the ref is pushed again next cycle.
+- **It is retried on triggers, not every cycle:**
+  - its source value changes;
+  - that destination's section of the configuration changes;
+  - a person asks (`strait retry`);
+  - 24 hours have passed since it was last refused, the age that retries a poison item (`rejected_retry_interval`). A protection lifted on the forge is a fix nothing else detects, since no probe reads protections.
+- **The other keys of a rejection record don't apply.** Strait doesn't render a ref, and neither the connector's version nor a capability decides whether a hook takes it.
+- **A retried ref goes in a push of its own,** whatever made it due, until one lands. The replica's other refs go in one push, which a ref known to be refused can no longer fail.
+- **A push that lands deletes the record.** So does a source whose ref goes back to the value the replica holds. A ref refused again keeps its record, with fresh keys.
+- **A remembered ref isn't pending work.** Like a rejected copy, it counts toward neither lag nor backlog, and it holds back neither the end of its replica's provisioning nor the replica's first archiving (ADR 0009). A later retry unarchives the replica and archives it again, as any batch does.
+- **It writes no `rejected` entry.** A refused ref is a condition of its own ([ADR 0016](0016-observability.md)), whose start and end are its history.
 
 ## Dependents
 
@@ -144,6 +163,7 @@ Pending rows cover creates (ADR 0006), and an expected rendering is never drift 
 - **ADR 0006, render dependencies.** A label or milestone copy appearing re-writes the issues that use it.
 - **ADR 0006, sync log.** Two entry kinds, `rejected` and `cleared`, with no content.
 - **ADR 0008, write queues.** A queue skips a rejected copy until a retry trigger. Rejected copies count toward neither lag nor backlog. Transient failures back off per instance origin, sources included.
+- **ADR 0009, refused refs.** A ref a destination's hook refuses is remembered and retried on triggers, in a push of its own ([Refused refs](#refused-refs-amends-adr-0009)).
 - **ADR 0010, commands.** `strait retry`. `strait resync` clears rejection records in its scope.
 - **ADR 0010, the account behind a credential.** The open line on old copies the new account can't edit is closed with no separate path. A GitLab Maintainer can edit and delete other accounts' notes and releases and edit their issues, and Forgejo's Write is enough for comments, issues and releases (GitLab v19.6.3-ee, `lib/api/helpers/notes_helpers.rb`, `config/authz/roles/maintainer.yml`; Forgejo v17.0.3, `routers/api/v1/repo/issue_comment.go`, `routers/api/v1/permissions/req_edit_issue.go`). The new account is probed like any credential (ADR 0011), and a destination whose account is below the required role is refused: below Maintainer on GitLab (ADR 0010), below Write on the replicas on Forgejo. ADR 0010 states no Forgejo minimum, so this ADR sets it: Write is what locking an issue (ADR 0013) and editing or deleting comments, issues and releases need. _Amended after [the milestone spec](../spec/README.md): Write stays enough for issues, comments, releases and the lock, but not for repository operations. Creating a replica needs organization Owner or a team allowed to create repositories, its settings need Admin on it, and deleting it needs Owner ([ADR 0010](0010-running-strait.md#forgejo-destinations))._ The warning that the new account "may be unable to edit" the old one's comments is dropped. A `refused` on one object while the probe reports the role present is a per-object rejection; only a missing role is a capability downgrade.
 - **ADR 0011, outcomes.** `unavailable`, assigned by the engine. A connector may reclassify a `5xx` the kit pins as `validation`.
@@ -156,6 +176,8 @@ Pending rows cover creates (ADR 0006), and an expected rendering is never drift 
 - **Stopping the repository's pass on one rejection,** as GitLab's importer does: one object's lag becomes the whole repository's.
 - **A `rejected` status in place of a record:** it can't say both `pending-delete` and rejected, and a refused deletion would turn into a native object.
 - **Retrying every rejection on a timer:** each cycle re-sends what the destination refused, against ADR 0008's budget. Only a poison item retries on age, since nothing else detects a forge-side fix.
+- **Pushing a refused ref again every cycle,** in a push of its own: one push per refused ref, every five minutes for ever, each a failure in the forge's own logs. The person who lifts the protection can run `strait retry`, and otherwise waits a day at most.
+- **Remembering every refused ref, whatever refused it:** a branch renamed from `a` to `a/b` can be refused once, only because the same push still held `a`. It would wait a day for nothing.
 - **Connectors assigning `unavailable`:** the engine makes every request, and owns `429` already.
 - **Backoff per destination:** two destinations on one instance would hammer it in turn.
 - **`disconnected` for a long outage:** it mixes "the forge is down" with "Strait lost access".
