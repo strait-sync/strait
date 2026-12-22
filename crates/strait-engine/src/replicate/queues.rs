@@ -345,7 +345,11 @@ impl<'a> Run<'a> {
             self.take_in(queue);
             let reach = match probed {
                 Ok(()) => Reach::Ready,
-                Err(error @ Error::Namespace(NamespaceError::NoRole(_))) => {
+                Err(
+                    error @ Error::Namespace(
+                        NamespaceError::NoRole { .. } | NamespaceError::NoOwner { .. },
+                    ),
+                ) => {
                     refused.push(error);
                     Reach::Refused
                 }

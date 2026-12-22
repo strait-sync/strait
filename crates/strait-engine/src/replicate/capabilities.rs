@@ -20,10 +20,10 @@
 use std::collections::BTreeSet;
 
 use jiff::{SignedDuration, Timestamp};
-use strait_sdk::model::ObjectKind;
+use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    CapabilityLevel, CapabilityScopeKind, LowerCapability, NamespaceKind, Outcome, Probe,
-    ProbeContainer, ProbedContainer, ReplicaKey,
+    CapabilityLevel, CapabilityReason, CapabilityScopeKind, LowerCapability, NamespaceKind,
+    Outcome, Probe, ProbeContainer, ProbedContainer, ReplicaKey,
 };
 
 use super::{Destination, Run};
@@ -72,6 +72,12 @@ fn unread(result: &serde_json::Value, last: &serde_json::Value) -> bool {
             && !value.is_array()
             && result.get(field).is_none_or(serde_json::Value::is_null)
     })
+}
+
+/// A value whose absence is an answer of its own, such as no limit: a result holds it as a
+/// list of none or one, so that [`unread`] never takes it for a value the probe missed.
+fn answered<T>(value: &Option<T>) -> &[T] {
+    value.as_slice()
 }
 
 /// Why an outcome lowered a capability.
@@ -256,16 +262,32 @@ impl Run<'_> {
     }
 
     /// After a destination's namespace probe: refuses an account that can neither own nor
-    /// create a repository in an organization (FJ-6), and records the result for the
+    /// create a repository in an organization (FJ-6), or can't change a repository's
+    /// visibility under a ceiling above private (GL-7), and records the result for the
     /// instance and the namespace, which may lift a downgrade.
     pub(super) fn probed(&mut self, destination: &Destination, probe: &Probe) -> Result<(), Error> {
         if destination.namespace.kind == NamespaceKind::Organization
             && probe.namespace_owner == Some(false)
             && probe.can_create == Some(false)
         {
-            return Err(Error::Namespace(NamespaceError::NoRole(
-                destination.named(),
-            )));
+            return Err(Error::Namespace(NamespaceError::NoRole {
+                at: destination.named(),
+                role: probe.role.clone().map(Box::new),
+            }));
+        }
+        // An account whose role keeps it from changing a visibility could widen no replica,
+        // nor narrow one a person widened: it is taken where every replica is private.
+        let cannot_change_visibility = probe.lower.iter().any(|lower| {
+            lower.capability == WIDENING
+                && lower.level == CapabilityLevel::NotHeld
+                && lower.reason == CapabilityReason::Role
+        });
+        if cannot_change_visibility && destination.ceiling != Visibility::Private {
+            return Err(Error::Namespace(NamespaceError::NoOwner {
+                at: destination.named(),
+                ceiling: destination.ceiling,
+                role: probe.role.clone().map(Box::new),
+            }));
         }
         let Some(id) = destination.namespace_id else {
             return Ok(());
@@ -282,21 +304,28 @@ impl Run<'_> {
         let instance_result = serde_json::json!({
             "version": probe.version,
             "visibilities": probe.visibilities,
-            "repository_size_limit": probe.repository_size_limit,
             "push_size_limit": probe.push_size_limit,
             "object_formats": probe.object_formats,
             "lfs": probe.lfs,
             "attachments": probe.attachments,
+            "asset_size_limit": answered(&probe.asset_size_limit),
             "title_limit": probe.title_limit,
             "degraded": probe.degraded,
             "keys_only": probe.keys_only,
             "drift_check": probe.drift_check,
             "lower": wide,
         });
+        // The token's expiry and the buckets' limits are left out: neither is a capability,
+        // and a new token or another rate limit lifts no downgrade.
         let namespace_result = serde_json::json!({
             "account": probe.account.id,
             "namespace_owner": probe.namespace_owner,
             "can_create": probe.can_create,
+            "role": probe.role.as_ref().map(|role| answered(&role.held)),
+            // A forge may tell the tier, and the limit that goes with it, to an owner alone:
+            // an account that loses that role loses both, and the rest is recorded still.
+            "tier": answered(&probe.tier),
+            "repository_size_limit": answered(&probe.repository_size_limit),
             "lower": narrow,
         });
         self.record(
@@ -421,6 +450,7 @@ impl Run<'_> {
                 return Err(Error::Namespace(NamespaceError::NoPush {
                     at: destination.named(),
                     replica: format!("{}/{}", replica.path.owner, replica.path.name),
+                    role: probed.role.map(Box::new),
                 }));
             }
             self.container_probed(destination, &replica, &probed)?;
