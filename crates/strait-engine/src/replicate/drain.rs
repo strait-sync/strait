@@ -4,6 +4,7 @@
 //! A sync's write queue to one destination, drained: each repository's replica brought up to
 //! date, in the order a new replica is provisioned in (GIT-28, ENG-22).
 
+use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::Swept;
 
 use super::repositories::Standing;
@@ -143,22 +144,31 @@ impl Run<'_> {
             }
         }
         let mut done = done;
-        let drained = self
-            .drain_labels(source, destination, swept, &reads.labels)
-            .await;
-        done &= self.drained("labels", destination, swept, drained);
-        let drained = self
-            .drain_milestones(source, destination, swept, &reads.milestones)
-            .await;
-        done &= self.drained("milestones", destination, swept, drained);
-        let drained = self
-            .drain_issues(source, destination, swept, &reads.issues)
-            .await;
-        done &= self.drained("issues", destination, swept, drained);
-        let drained = self
-            .drain_comments(source, destination, swept, &reads.issues)
-            .await;
-        done &= self.drained("comments", destination, swept, drained);
+        // A kind the destination doesn't take is no part of its replica.
+        if self.takes(destination, ObjectKind::Label)? {
+            let drained = self
+                .drain_labels(source, destination, swept, &reads.labels)
+                .await;
+            done &= self.drained("labels", destination, swept, drained);
+        }
+        if self.takes(destination, ObjectKind::Milestone)? {
+            let drained = self
+                .drain_milestones(source, destination, swept, &reads.milestones)
+                .await;
+            done &= self.drained("milestones", destination, swept, drained);
+        }
+        if self.takes(destination, ObjectKind::Issue)? {
+            let drained = self
+                .drain_issues(source, destination, swept, &reads.issues)
+                .await;
+            done &= self.drained("issues", destination, swept, drained);
+        }
+        if self.takes(destination, ObjectKind::Comment)? {
+            let drained = self
+                .drain_comments(source, destination, swept, &reads.issues)
+                .await;
+            done &= self.drained("comments", destination, swept, drained);
+        }
         // A replica is widened last, once everything else landed, its source's reads
         // included; its provisioning ends with that widening (GIT-28).
         if done {

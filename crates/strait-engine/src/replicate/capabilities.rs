@@ -44,6 +44,8 @@ pub(crate) const ARCHIVING: &str = "repository.archived";
 /// (ENG-48).
 pub(crate) const MILESTONE: &str = "issue.milestone";
 
+/// The value of a capability a probe found not held.
+const NOT_HELD: &str = "not_held";
 /// The value of a capability an outcome lowered.
 pub(crate) const DOWNGRADED: &str = "downgraded";
 
@@ -160,7 +162,7 @@ fn lowered(lower: &[LowerCapability]) -> Vec<Lowered> {
             capability: lower.capability.clone(),
             value: match lower.level {
                 CapabilityLevel::Degraded => "degraded",
-                CapabilityLevel::NotHeld => "not_held",
+                CapabilityLevel::NotHeld => NOT_HELD,
             }
             .to_string(),
             reason: lower.reason.to_string(),
@@ -181,6 +183,19 @@ impl Run<'_> {
         Ok(self
             .store
             .lowered(&destination.scopes(replica), capability)?)
+    }
+
+    /// Whether `destination` takes a kind at all: its probe may find it not held, as a kind
+    /// its connector doesn't write is. A replica is complete without it, and its copies stay
+    /// queued in the state until a probe lifts that (ENG-38, PROTO-30).
+    pub(crate) fn takes(&self, destination: &Destination, kind: ObjectKind) -> Result<bool, Error> {
+        for scope in destination.scopes(None) {
+            let row = self.store.capability(&scope, kind.as_str())?;
+            if row.is_some_and(|row| row.lowered.value == NOT_HELD) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Downgrades `capability` on `destination` for an outcome, for its scope (ENG-37):

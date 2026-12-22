@@ -70,7 +70,7 @@ Each duration here is longer than `0` and at most `"3650d"`: another is refused.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `instances.<id>.kind` | required | `"github"` or `"forgejo"`. |
+| `instances.<id>.kind` | required | `"github"`, `"forgejo"` or `"gitlab"`. A GitLab is a destination only. |
 | `instances.<id>.url` | required | The instance's root URL, such as `"https://github.com"` or `"https://forgejo.example"`. |
 | `instances.<id>.origins` | see meaning | The origins Strait presents this instance's credentials to, such as `["git.example", "api.example"]`. By default `github.com`, `api.github.com` and `uploads.github.com` for `https://github.com`, and the origin of `url` otherwise. A token never goes anywhere else. |
 | `instances.<id>.reserve` | `0.2` | The share of each rate-limit window Strait never spends, left for you and your other tools. From `0` up to, not including, `1`. |
@@ -81,9 +81,9 @@ Each duration here is longer than `0` and at most `"3650d"`: another is refused.
 | `instances.<id>.backoff.max` | `"30m"` | …up to this. |
 | `instances.<id>.repeated_listings` | see meaning | Parsed; the preview doesn't act on it yet. |
 | `instances.<id>.scratch_namespace` | none | Parsed; the preview doesn't act on it yet. |
-| `instances.<id>.settings.<key>` | none | A connector's own setting. Neither the GitHub nor the Forgejo connector reads one. |
+| `instances.<id>.settings.<key>` | none | A connector's own setting. None of the three connectors reads one. |
 
-**Budgets.** Strait paces itself under each forge's rate limits. GitHub states them in its responses, for the buckets `rest`, `graphql` and `search`; its `git` bucket, Git over HTTPS, gets 15 requests a second. Forgejo states none: its `api` bucket gets 5,000 requests an hour, one at a time, and its `git` bucket no limit. A bucket's `budgets` key replaces its windows, its `serial` flag, or both, for an instance whose limits are known to differ:
+**Budgets.** Strait paces itself under each forge's rate limits. GitHub states them in its responses, for the buckets `rest`, `graphql` and `search`; its `git` bucket, Git over HTTPS, gets 15 requests a second. Forgejo states none: its `api` bucket gets 5,000 requests an hour, one at a time, and its `git` bucket no limit. GitLab states some of its limits, which Strait reads for its buckets `api`, `git` and `uploads` (which the preview doesn't use yet). For `https://gitlab.com` it adds those of the Free plan: 100 requests a minute and 5,000 an hour on `api`, and 300 a minute on `uploads`. A bucket's `budgets` key replaces its windows, its `serial` flag, or both, for an instance whose limits are known to differ:
 
 ```toml
 [instances.forgejo]
@@ -99,7 +99,7 @@ budgets.api = { windows = [{ limit = 2000, period = "1h" }, { limit = 5, period 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `credentials.<name>.instance` | required | The instance id it belongs to. |
-| `credentials.<name>.kind` | required | `"github-pat"` on a GitHub instance, a fine-grained personal access token; `"token"` on a Forgejo instance, an access token. |
+| `credentials.<name>.kind` | required | `"github-pat"` on a GitHub instance, a fine-grained personal access token; `"token"` on a Forgejo or a GitLab instance, an access token. |
 | `credentials.<name>.token_file` | none | A file holding the token. Its trailing newline isn't part of it. A relative path is read from the directory Strait runs in. |
 | `credentials.<name>.token_env` | none | An environment variable holding the token. |
 
@@ -126,8 +126,8 @@ Strait checks each namespace's kind: a `user` that is an organization, or the re
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `syncs.<name>.destinations.<name>.credential` | required | The credential that writes the destination. |
-| `syncs.<name>.destinations.<name>.org` | none | The destination organization's login. |
-| `syncs.<name>.destinations.<name>.user` | none | The destination user's login. |
+| `syncs.<name>.destinations.<name>.org` | none | The destination organization's login. On GitLab, a group's full path, such as `"acme/replicas"`. |
+| `syncs.<name>.destinations.<name>.user` | none | The destination user's login. Not on GitLab, where a destination is a group. |
 | `syncs.<name>.destinations.<name>.ceiling` | `"private"` | The loosest visibility a replica takes: `"private"`, `"internal"` or `"public"`. A replica takes its source repository's visibility, lowered to this ceiling; Strait never opens a replica past it ([Replicas](replicas.md#visibility)). A Codeberg destination must set it, to `"public"`: Strait refuses to load one that doesn't. |
 | `syncs.<name>.destinations.<name>.auto_join` | `true` | Provision a repository that appears in the source after the destination's first cycle, when the selection matches it. Off, such a repository waits, and is provisioned once `auto_join` is on. |
 | `syncs.<name>.destinations.<name>.include[].name` | none | An `include` rule's glob on the repository's name, case ignored: `*` stands for any run of characters, `?` for one. |
@@ -147,10 +147,12 @@ Strait checks each namespace's kind: a `user` that is an organization, or the re
 | `syncs.<name>.destinations.<name>.keep_rewritten_tips` | none | The same for a commit the source itself dropped, by a force push or a deleted branch, under `refs/strait/rewritten/`. |
 | `syncs.<name>.destinations.<name>.lfs` | `true` | Copy each repository's Git LFS objects to its replica, before the branches and tags that need them. Off, Strait copies none, turns LFS off on the replica where the destination has a switch for it, and pushes the pointer files as plain files, logged as a degradation. A replica keeps the value it was created with. A destination whose instance runs no LFS server, such as a Forgejo with `LFS_START_SERVER` off, gets no replica of a repository with LFS objects unless this is off ([Replicas](replicas.md#git-lfs)). |
 | `syncs.<name>.destinations.<name>.archive_orphaned` | `false` | Archive a replica when its source repository is deleted or transferred out of the source namespace. Off, the replica is left as it was ([Replicas](replicas.md#when-the-source-repository-goes)). |
-| `syncs.<name>.destinations.<name>.protections.signposting` | `true` | Set the replica's website field to the source repository's URL. |
-| `syncs.<name>.destinations.<name>.protections.features_off` | `true` | Turn the replica's Actions, packages, wiki and pull requests off. |
+| `syncs.<name>.destinations.<name>.protections.signposting` | `true` | Set the replica's website field to the source repository's URL; on GitLab, which has no such field, link the source's issues as the replica's issue tracker. |
+| `syncs.<name>.destinations.<name>.protections.features_off` | `true` | Turn the replica's Actions, packages, wiki and pull requests off; on GitLab, its CI/CD, Pages, packages, container registry, wiki and merge requests. |
+| `syncs.<name>.destinations.<name>.protections.forking_off` | `true` | On GitLab, turn forking off on the replica. Changes nothing on Forgejo. |
+| `syncs.<name>.destinations.<name>.protections.branch_protection` | `true` | On GitLab, keep the replica's default branch protected, and open that protection to Strait's force pushes. Off, Strait leaves GitLab's own protection as it is, which refuses a force push ([Replicas](replicas.md#on-gitlab)). Changes nothing on Forgejo. |
 | `syncs.<name>.destinations.<name>.protections.lock_issues` | `true` | Lock every copied issue, so that discussion happens on the source. Off, a copy is locked only when its source is. |
-| `syncs.<name>.destinations.<name>.protections.create_private` | `true`, `false` on Codeberg | Create each replica private, and open it to its visibility only once everything is copied. Off, a replica is created at its final visibility, and its website field points to the source before anything is pushed to it. |
+| `syncs.<name>.destinations.<name>.protections.create_private` | `true`, `false` on Codeberg | Create each replica private, and open it to its visibility only once everything is copied. Off, a replica is created at its final visibility, and its signposting is set before anything is pushed to it. |
 
 #### Selection
 

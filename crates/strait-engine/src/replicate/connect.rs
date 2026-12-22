@@ -17,7 +17,7 @@ use url::Url;
 
 use super::namespaces::Declared;
 use super::rejections::copy_on;
-use super::repositories::Standing;
+use super::repositories::{Standing, Takes};
 use super::{Run, outcome_error};
 use crate::config::{Protections, Selection, origins_error};
 use crate::git::GitAuth;
@@ -134,6 +134,8 @@ pub(crate) struct Destination {
     pub(super) version: Option<String>,
     pub(super) namespace: Namespace,
     pub(super) protections: Protections,
+    /// The settings its connector declares it takes, beyond those every one does (GL-15).
+    pub(super) takes: Takes,
     /// Whether Strait's account owns the namespace, as its probe read it: its personal
     /// namespace, or an organization it is an Owner of. It can't lose access to a
     /// repository there, so a replica that answers `not_found` is deleted (ENG-32).
@@ -235,6 +237,7 @@ impl Run<'_> {
     /// The destination `name` of the sync `key`, connected and not probed.
     pub(crate) fn destination(&self, key: &str, name: &str) -> Result<Destination, Error> {
         let destination = &self.config.syncs[key].destinations[name];
+        let connected = self.connect(&destination.credential)?;
         let codeberg = self
             .config
             .instance_of(&destination.credential)
@@ -251,6 +254,7 @@ impl Run<'_> {
             version: None,
             namespace: destination.namespace(),
             protections: destination.protections.clone(),
+            takes: Takes::declared(&connected.connector.manifest()),
             keep_overwritten: destination.keep_overwritten_tips.0,
             keep_rewritten: destination.keep_rewritten_tips.0,
             namespace_owner: false,
@@ -272,7 +276,7 @@ impl Run<'_> {
             full: AtomicBool::new(false),
             namespace_id: None,
             section_hash: strait_sdk::fingerprint::of(destination),
-            connected: self.connect(&destination.credential)?,
+            connected,
         })
     }
 
