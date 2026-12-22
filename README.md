@@ -31,16 +31,16 @@ Adding support for a new forge means writing one connector, not a translation fo
 
 ## The preview
 
-Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, issues, comments, labels and milestones, to a Forgejo organization or user, and keeps them up to date. Its limits:
+Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, issues, comments, labels and milestones, to a Forgejo organization or user, and their repositories, branches and tags to a GitLab group, and keeps them up to date. Its limits:
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
-- **Forgejo destinations only.**
-- **No GitLab,** neither as a destination nor as a source.
+- **A GitLab replica holds the repository only:** issues, comments, labels and milestones aren't copied there yet.
+- **GitLab isn't a source yet,** nor Forgejo: only GitHub is.
 - **A rejected object shows only in the logs:** an issue, comment, label or milestone Forgejo refuses is set aside without failing the run, and nothing else says so yet.
 - **The destination must be reachable without an access proxy,** such as Cloudflare Access ([#60](https://github.com/strait-sync/strait/issues/60)).
 - **A personal Forgejo destination needs its owner's token with `write:user`,** which Strait uses only on its closed route list.
 - **Renaming the GitHub or Forgejo account isn't handled yet** ([#65](https://github.com/strait-sync/strait/issues/65)): update the login in the file.
-- **Two syncs into one Forgejo namespace must not share repository names yet** ([#66](https://github.com/strait-sync/strait/issues/66)).
+- **Two syncs into one Forgejo or GitLab namespace must not share repository names yet** ([#66](https://github.com/strait-sync/strait/issues/66)).
 
 [The preview's limits](docs/guide/src/limits.md) in the user guide says more, including what isn't copied yet.
 

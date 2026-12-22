@@ -1,6 +1,6 @@
 # Introduction
 
-Strait keeps a copy of your GitHub projects on Forgejo: repositories with their branches and tags, and issues with their comments, labels and milestones. The copies on Forgejo are **replicas**: Strait creates them and keeps them up to date, and an edit made there by hand doesn't last: Strait puts the source's version back. GitHub stays the source of truth.
+Strait keeps a copy of your GitHub projects on Forgejo and GitLab: repositories with their branches and tags and, on Forgejo, issues with their comments, labels and milestones. The copies are **replicas**: Strait creates them and keeps them up to date, and an edit made there by hand doesn't last: Strait puts the source's version back. GitHub stays the source of truth.
 
 This guide covers the **preview**, a 0.0.x release published so people can try Strait before its first milestone. The preview is experimental, and it has limits: [The preview's limits](limits.md) lists them, and you should read that page before pointing Strait at anything you care about.
 
@@ -10,9 +10,9 @@ A deployment is one configuration file, one data directory and the `strait` bina
 
 The configuration declares:
 
-- **instances**: the forges Strait talks to, such as `https://github.com` and your Forgejo;
+- **instances**: the forges Strait talks to, such as `https://github.com`, your Forgejo and `https://gitlab.com`;
 - **credentials**: a token for each, kept in a file or an environment variable, never in the configuration;
-- **syncs**: each one source namespace (a GitHub organization or user) and one or more destinations (a Forgejo organization or user).
+- **syncs**: each one source namespace (a GitHub organization or user) and one or more destinations (a Forgejo organization or user, or a GitLab group).
 
 ## Where to start
 

@@ -2,17 +2,17 @@
 
 The preview is a checkpoint before Strait's first milestone, published so people can try it. Read this page before pointing it at anything you care about.
 
-## The eight limits
+## The limits
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
-- **Forgejo destinations only.** GitLab comes with the milestone.
+- **A GitLab replica holds the repository only:** its branches, tags, Git LFS objects, description, topics and default branch. Issues, comments, labels and milestones aren't copied there yet ([On GitLab](replicas.md#on-gitlab)).
+- **GitLab isn't a source yet,** nor Forgejo: only GitHub is.
 - **Strait is tested against Forgejo 17.0.** On another version it logs once, as a `capability` entry, that how it keeps mentions and references from notifying anyone is unproven there (`the capability neutralisation is degraded: unproven version`), and goes on as on 17.0.
-- **No GitLab.** Neither as a destination nor as a source.
 - **A rejected object shows only in the logs.** An issue, comment, label or milestone Forgejo refuses is [set aside](replicas.md#what-forgejo-refuses) without failing the run. Until `strait status` comes, only a warning in the log, the `rejected` count and the sync log say so.
 - **The destination must be reachable without an access proxy,** such as Cloudflare Access ([#60](https://github.com/strait-sync/strait/issues/60)). Strait sends no extra headers.
 - **A personal Forgejo destination needs its owner's token with `write:user`,** which Strait uses only on its closed route list. See [the warning](credentials.md#a-personal-forgejo-namespace).
 - **Renaming the GitHub or Forgejo account isn't handled yet** ([#65](https://github.com/strait-sync/strait/issues/65)): update the login in the file.
-- **Two syncs into one Forgejo namespace must not share repository names yet** ([#66](https://github.com/strait-sync/strait/issues/66)).
+- **Two syncs into one Forgejo or GitLab namespace must not share repository names yet** ([#66](https://github.com/strait-sync/strait/issues/66)).
 
 ## What isn't copied yet
 

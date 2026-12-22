@@ -1,6 +1,6 @@
 # Credentials
 
-Strait needs one credential per namespace it reads or writes: a GitHub token for each source, a Forgejo token for each destination. This page gives the exact permissions of each. Give a token nothing more: Strait needs nothing more, and a token that leaks should reach as little as possible.
+Strait needs one credential per namespace it reads or writes: a GitHub token for each source, a Forgejo or GitLab token for each destination. This page gives the exact permissions of each. Give a token nothing more: Strait needs nothing more, and a token that leaks should reach as little as possible.
 
 For every credential:
 
@@ -92,3 +92,53 @@ Create it as for [an organization](#a-forgejo-organization), signed in as yourse
 | issue | Read and write | Issues, comments, labels, milestones; lock issues |
 
 Everything else, *organization* included: *No access*. Strait recognises your namespace from the token's own account, so it needs nothing more. Its kind is `token`.
+
+## A GitLab group
+
+An **access token of an account that is Owner of the destination group**, used by Strait alone. GitLab has two ways to make one that belongs to no person:
+
+- **On GitLab.com, a service account.** In the top-level group, open *Settings → Service accounts* and add one; then make it a member of the destination group with the role **Owner**. Only an Owner of the top-level group can add one, and GitLab asks them to verify their identity first. A service account takes none of the seats a private group on the Free plan has, which a regular user would. Create a personal access token for it from the same page.
+- **On a self-managed GitLab, a group access token.** In the destination group, open *Settings → Access tokens* and add one with the role **Owner**. On GitLab.com these need a Premium or Ultimate plan.
+
+A personal access token of a regular user dedicated to Strait, Owner of the group, works on both.
+
+Whichever it is:
+
+1. **Token name:** such as `strait`.
+2. **Expiration:** a date, a year away at most unless the group or the instance allows more. Note it, since the preview doesn't warn before it passes, and Strait's writes to the group fail once it has.
+3. **Scopes:** `api`, for projects and their settings, and `write_repository`, for Git and Git LFS. Nothing else.
+
+Strait sends the token as GitLab's `PRIVATE-TOKEN` header, and as the password of Git over HTTPS, to the instance's own address only.
+
+**The role decides what Strait can do.** It reads it on every cycle. An Owner does everything. A Maintainer can create replicas and push to them, but GitLab lets only an Owner change a project's visibility, archive it or delete it: with one, replicas stay private whatever the [`ceiling`](configuration.md#destinations), don't follow their source's archiving, and `strait replica delete` is refused. Anything below Maintainer is refused.
+
+In the configuration, its kind is `token`, and the destination's `org` is the group's full path:
+
+```toml
+[instances.gitlab]
+kind = "gitlab"
+url = "https://gitlab.com"
+
+[credentials.gitlab]
+instance = "gitlab"
+kind = "token"
+token_file = "/etc/strait/secrets/gitlab"
+
+[credentials.github-acme]
+instance = "github"
+kind = "github-pat"
+token_file = "/etc/strait/secrets/github-acme"
+
+[instances.github]
+kind = "github"
+url = "https://github.com"
+
+[syncs.acme]
+source = { credential = "github-acme", org = "acme" }
+
+[syncs.acme.destinations.gitlab]
+credential = "gitlab"
+org = "acme/replicas"
+```
+
+A sync can have a Forgejo and a GitLab destination at once, each a `[syncs.<name>.destinations.<name>]` of its own.
