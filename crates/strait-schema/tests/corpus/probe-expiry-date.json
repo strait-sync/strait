@@ -1,0 +1,13 @@
+{
+  "type": "Probe",
+  "about": "an expiry is a time: a connector whose forge answers a date alone makes it one",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "expires_at": "2027-06-30"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

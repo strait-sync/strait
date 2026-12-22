@@ -5,7 +5,8 @@
 //! FJ-13, FJ-A2).
 
 use strait_sdk::protocol::{
-    CapabilityLevel, CapabilityReason, CapabilityScopeKind, LowerCapability, ProbeContainer,
+    AccountRole, CapabilityLevel, CapabilityReason, CapabilityScopeKind, LowerCapability,
+    ProbeContainer,
 };
 
 use super::*;
@@ -239,6 +240,24 @@ async fn the_container_probe_reads_the_permissions_and_the_tracker() {
         .await
         .unwrap();
     assert_eq!(probed.push, Some(false));
+
+    // SCOPE-3: the role on the replica, for a refusal to name.
+    for (push, admin, held) in [
+        (true, true, "Admin"),
+        (true, false, "Write"),
+        (false, false, "Read"),
+    ] {
+        let replay = Replay::new([respond(StatusCode::OK, replica_json(push, admin, true))]);
+        let probed = forgejo(&replay)
+            .probe_container(container(NamespaceKind::Organization))
+            .await
+            .unwrap();
+        let role = AccountRole {
+            held: Some(held.into()),
+            needed: "Write".into(),
+        };
+        assert_eq!(probed.role, Some(role));
+    }
 
     // Not at its path, nor by its id: gone.
     let replay = Replay::new([not_found(), not_found()]);

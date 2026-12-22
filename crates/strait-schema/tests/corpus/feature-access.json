@@ -1,0 +1,10 @@
+{
+  "type": "FeatureAccess",
+  "about": "a feature that is off",
+  "value": {
+    "feature": "wiki",
+    "access": "disabled"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -21,6 +21,10 @@ use crate::api;
 pub(super) struct Capabilities {
     /// Accounts an organization doesn't let create repositories, by its login and theirs.
     no_create: BTreeSet<(String, String)>,
+    /// Whether only an owner of an organization changes its repositories' visibility.
+    visibility_for_owners: bool,
+    /// The tier of every organization, which only its owners are told.
+    tier: Option<String>,
     /// Each repository's permissions where a test set them; full elsewhere.
     permissions: BTreeMap<(String, String), api::Permissions>,
     /// Repositories that keep no milestone on an issue, as with Forgejo's milestones off.
@@ -47,6 +51,19 @@ impl Forge {
         } else {
             state.capabilities.no_create.insert(key);
         }
+    }
+
+    /// Lets only an owner of an organization change its repositories' visibility, as GitLab
+    /// does, or everyone who may edit them, as Forgejo does and by default. Another's change
+    /// is refused with `403`.
+    pub fn set_visibility_for_owners(&self, owners: bool) {
+        self.state().capabilities.visibility_for_owners = owners;
+    }
+
+    /// Gives every organization a tier, or none, which the forge tells its owners alone, as
+    /// GitLab.com tells a group's plan.
+    pub fn set_tier_for_owners(&self, tier: Option<&str>) {
+        self.state().capabilities.tier = tier.map(str::to_string);
     }
 
     /// Sets the token's account's permissions on `owner/name`: without `push`, every write
@@ -172,7 +189,12 @@ impl ForgeState {
                     .capabilities
                     .no_create
                     .contains(&(namespace.login.clone(), login.to_string())));
-        api::Role { owner, can_create }
+        api::Role {
+            owner,
+            can_create,
+            cannot_change_visibility: !owner && self.capabilities.visibility_for_owners,
+            tier: self.capabilities.tier.clone().filter(|_| owner),
+        }
     }
 }
 

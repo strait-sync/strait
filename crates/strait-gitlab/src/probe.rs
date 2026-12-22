@@ -154,6 +154,11 @@ pub(crate) async fn probe(
             id: group.id,
             node_id: None,
         }),
+        role: None,
+        expires_at: None,
+        tier: None,
+        bucket_limits: Vec::new(),
+        asset_size_limit: None,
         version: None,
         keys_only: None,
         drift_check: None,
@@ -205,6 +210,8 @@ pub(crate) async fn container(
     }
     Ok(ProbedContainer {
         push: None,
+        role: None,
+        features: Vec::new(),
         admin: None,
         issues: project.issues_access_level.map(|level| level != "disabled"),
         issue_dependencies: None,

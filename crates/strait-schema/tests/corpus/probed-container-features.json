@@ -1,0 +1,32 @@
+{
+  "type": "ProbedContainer",
+  "about": "a replica on a forge that sets an access level per feature, and names the account's role on it",
+  "value": {
+    "push": false,
+    "role": {
+      "held": "Read",
+      "needed": "Write"
+    },
+    "issues": true,
+    "features": [
+      {
+        "feature": "issues",
+        "access": "enabled"
+      },
+      {
+        "feature": "wiki",
+        "access": "disabled"
+      },
+      {
+        "feature": "pages",
+        "access": "public"
+      },
+      {
+        "feature": "builds",
+        "access": "private"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

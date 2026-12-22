@@ -1,0 +1,10 @@
+{
+  "type": "AccountRole",
+  "about": "a role below the one needed",
+  "value": {
+    "held": "Reporter",
+    "needed": "Maintainer"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

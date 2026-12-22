@@ -1,0 +1,7 @@
+{
+  "type": "FeatureAccessLevel",
+  "about": "a feature open to everyone who can see the replica",
+  "value": "enabled",
+  "validator": "accept",
+  "serde": "accept"
+}

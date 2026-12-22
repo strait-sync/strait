@@ -18,6 +18,23 @@
       ],
       "type": "object"
     },
+    "AccountRole": {
+      "additionalProperties": false,
+      "description": "A role of the account, and the least one needed where it stands. Each is a name the forge itself gives a role, from the connector's own list: never the name of a role a person defined (ADR 0016).",
+      "properties": {
+        "held": {
+          "description": "The role the account has; absent when it has none.",
+          "type": "string"
+        },
+        "needed": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "needed"
+      ],
+      "type": "object"
+    },
     "Action": {
       "description": "What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`.",
       "enum": [
@@ -116,6 +133,31 @@
       "required": [
         "bucket",
         "cost"
+      ],
+      "type": "object"
+    },
+    "BucketLimit": {
+      "additionalProperties": false,
+      "description": "One window of a budget bucket: how many requests, or points, the forge takes in a period (GL-5, ADR 0008).",
+      "properties": {
+        "bucket": {
+          "description": "A bucket of the manifest.",
+          "type": "string"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "period": {
+          "description": "In seconds.",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bucket",
+        "limit",
+        "period"
       ],
       "type": "object"
     },
@@ -562,6 +604,34 @@
         "technique"
       ],
       "type": "object"
+    },
+    "FeatureAccess": {
+      "additionalProperties": false,
+      "description": "Who one feature of a replica is open to (GL-13).",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/FeatureAccessLevel"
+        },
+        "feature": {
+          "description": "The feature, by the forge's own name for it, from the connector's list.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "feature",
+        "access"
+      ],
+      "type": "object"
+    },
+    "FeatureAccessLevel": {
+      "description": "Off, open to the replica's members, to everyone who can see it, or to anyone, whatever the replica's visibility (GL-13).",
+      "enum": [
+        "disabled",
+        "private",
+        "enabled",
+        "public"
+      ],
+      "type": "string"
     },
     "Features": {
       "additionalProperties": false,
@@ -1664,9 +1734,28 @@
         "account": {
           "$ref": "#/$defs/Account"
         },
+        "asset_size_limit": {
+          "description": "On a destination, the largest release asset it takes, in bytes; absent when the probe read no limit, or its assets' bytes aren't written at all (GL-10, ADR 0014).",
+          "minimum": 1,
+          "type": "integer"
+        },
         "attachments": {
           "$ref": "#/$defs/AttachmentLimits",
           "description": "On a destination, what it takes as issue and comment attachments (FJ-10); absent when the probe read nothing on them."
+        },
+        "bucket_limits": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/BucketLimit"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The limits of each budget bucket, as the forge states them for this instance and account (GL-6, ADR 0011). A bucket with several windows is listed once per window; one it doesn't list has none the probe could read."
         },
         "can_create": {
           "description": "On a destination, whether the account can create repositories in the namespace: an Owner of it, or a member of a team allowed to (FJ-6). The engine refuses an organization whose account can do neither. Absent when the probe read no role.",
@@ -1689,6 +1778,10 @@
         "drift_check": {
           "description": "Whether a drift check is possible there (ENG-34, FJ-11); the instance's repeated-listing setting sets whether it may run. The engine never runs one in the milestone.",
           "type": "boolean"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the credential's token expires (GL-6, ADR 0010). Absent when it doesn't, or the probe couldn't read it."
         },
         "keys_only": {
           "description": "Whether the connector can list an object kind's keys and update stamps without their content there; none on Forgejo, whose REST lists full objects (FJ-11). Absent, it can't.",
@@ -1754,9 +1847,17 @@
           "description": "On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004)."
         },
         "repository_size_limit": {
-          "description": "On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the probe read no limit (GIT-18, GIT-26).",
+          "description": "On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the forge states none, which is an answer, as for `tier` (GIT-18, GIT-26).",
           "minimum": 0,
           "type": "integer"
+        },
+        "role": {
+          "$ref": "#/$defs/AccountRole",
+          "description": "On a destination, the account's role in the namespace, and the least one the connector takes there (GL-6, SCOPE-3): a refusal names both. Absent when the probe read no role, or the forge names none."
+        },
+        "tier": {
+          "description": "On a destination, the plan or licence the namespace runs under, by the forge's own name for it, from the connector's list (GL-6, GL-13). Absent when the forge has none, or doesn't tell it to this account: that is an answer, and a probe whose request for it got none fails instead (ENG-38).",
+          "type": "string"
         },
         "title_limit": {
           "description": "On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).",
@@ -1812,6 +1913,20 @@
           "description": "Whether the account administers it: its settings, visibility, archiving and name (FJ-6, FJ-18). Absent when the probe read no role.",
           "type": "boolean"
         },
+        "features": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/FeatureAccess"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The access level of each of its features, where the forge sets one per feature (GL-13)."
+        },
         "issue_dependencies": {
           "description": "Whether its issue tracker's dependency switch is on (FJ-13). Relations are text in the milestone, so nothing Strait writes depends on it yet.",
           "type": "boolean"
@@ -1837,6 +1952,10 @@
         "push": {
           "description": "Whether the account can push to it, Write on its code: the engine refuses a destination whose account can't push to a replica it has (FJ-6). Absent when the probe read no role.",
           "type": "boolean"
+        },
+        "role": {
+          "$ref": "#/$defs/AccountRole",
+          "description": "The account's role on the replica, and the least one that pushes to it (FJ-6, SCOPE-3): a refusal names both. Absent when the probe read no role, or the account's role in the namespace holds in each of its replicas."
         }
       },
       "type": "object"

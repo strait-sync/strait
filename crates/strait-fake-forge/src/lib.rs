@@ -35,12 +35,12 @@ use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Account, Action, BucketCost, CapabilityDeclaration, CapabilityLevel, CapabilityReason,
-    CapabilityScopeKind, Compose, Composed, CredentialKind, Cursor, CursorNow, DerivePath,
-    DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed, LowerCapability,
-    Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation,
-    Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy, Readable, Rendering,
-    ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    Account, AccountRole, Action, BucketCost, CapabilityDeclaration, CapabilityLevel,
+    CapabilityReason, CapabilityScopeKind, Compose, Composed, CredentialKind, Cursor, CursorNow,
+    DerivePath, DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed,
+    LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
+    Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
+    Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -281,16 +281,25 @@ impl Connector for FakeForge {
             ),
             None => None,
         };
-        // Only an owner of an organization deletes its repositories, as on Forgejo.
-        let lower = match (&found, role) {
+        // Only an owner of an organization deletes its repositories, as on Forgejo, and, where
+        // the forge says so, changes their visibility, as on GitLab.
+        let lower = match (&found, &role) {
             (Some(found), Some(role))
                 if found.kind == NamespaceKind::Organization && !role.owner =>
             {
-                vec![LowerCapability {
+                let mut lower = vec![LowerCapability {
                     capability: DELETE.to_string(),
                     level: CapabilityLevel::Degraded,
                     reason: CapabilityReason::Role,
-                }]
+                }];
+                if role.cannot_change_visibility {
+                    lower.push(LowerCapability {
+                        capability: VISIBILITY.to_string(),
+                        level: CapabilityLevel::NotHeld,
+                        reason: CapabilityReason::Role,
+                    });
+                }
+                lower
             }
             _ => Vec::new(),
         };
@@ -300,8 +309,24 @@ impl Connector for FakeForge {
                 login: account.login,
             },
             namespace: found,
-            namespace_owner: role.map(|role| role.owner),
-            can_create: role.map(|role| role.can_create),
+            namespace_owner: role.as_ref().map(|role| role.owner),
+            can_create: role.as_ref().map(|role| role.can_create),
+            role: role.as_ref().map(|role| {
+                let held = match role {
+                    api::Role { owner: true, .. } => "Owner",
+                    api::Role {
+                        can_create: true, ..
+                    } => "Creator",
+                    _ => "Member",
+                };
+                AccountRole {
+                    held: Some(held.to_string()),
+                    needed: "Creator".to_string(),
+                }
+            }),
+            expires_at: None,
+            tier: role.and_then(|role| role.tier),
+            bucket_limits: Vec::new(),
             version: limits.version.clone(),
             keys_only: Some(false),
             drift_check: Some(true),
@@ -318,6 +343,7 @@ impl Connector for FakeForge {
             },
             lfs: Some(!limits.lfs_disabled),
             attachments: None,
+            asset_size_limit: None,
             // A replica is private or public, as on Forgejo (FJ-9).
             visibilities: vec![Visibility::Private, Visibility::Public],
             title_limit: limits.title.and_then(std::num::NonZeroU64::new),
@@ -388,6 +414,11 @@ impl Connector for FakeForge {
         Ok(ProbedContainer {
             push: Some(permissions.push),
             admin: Some(permissions.admin),
+            role: Some(AccountRole {
+                held: Some(permissions.role().to_string()),
+                needed: "Write".to_string(),
+            }),
+            features: Vec::new(),
             issues: Some(access.issues),
             issue_dependencies: Some(permissions.issue_dependencies),
             lower,

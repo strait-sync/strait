@@ -15,6 +15,15 @@ pub mod types {
         pub id: u64,
         pub login: ::std::string::String,
     }
+    ///A role of the account, and the least one needed where it stands. Each is a name the forge itself gives a role, from the connector's own list: never the name of a role a person defined (ADR 0016).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct AccountRole {
+        ///The role the account has; absent when it has none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub held: ::std::option::Option<::std::string::String>,
+        pub needed: ::std::string::String,
+    }
     ///What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`.
     #[derive(
         ::serde::Deserialize,
@@ -167,6 +176,16 @@ pub mod types {
     pub struct BucketCost {
         pub bucket: ::std::string::String,
         pub cost: u64,
+    }
+    ///One window of a budget bucket: how many requests, or points, the forge takes in a period (GL-5, ADR 0008).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct BucketLimit {
+        ///A bucket of the manifest.
+        pub bucket: ::std::string::String,
+        pub limit: ::std::num::NonZeroU64,
+        ///In seconds.
+        pub period: ::std::num::NonZeroU64,
     }
     ///Byte offsets into a text's UTF-8, from `start` included to `end` excluded.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -698,6 +717,77 @@ pub mod types {
     pub struct Fallback {
         pub syntax: Syntax,
         pub technique: Technique,
+    }
+    ///Who one feature of a replica is open to (GL-13).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct FeatureAccess {
+        pub access: FeatureAccessLevel,
+        ///The feature, by the forge's own name for it, from the connector's list.
+        pub feature: ::std::string::String,
+    }
+    ///Off, open to the replica's members, to everyone who can see it, or to anyone, whatever the replica's visibility (GL-13).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum FeatureAccessLevel {
+        #[serde(rename = "disabled")]
+        Disabled,
+        #[serde(rename = "private")]
+        Private,
+        #[serde(rename = "enabled")]
+        Enabled,
+        #[serde(rename = "public")]
+        Public,
+    }
+    impl ::std::fmt::Display for FeatureAccessLevel {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Disabled => f.write_str("disabled"),
+                Self::Private => f.write_str("private"),
+                Self::Enabled => f.write_str("enabled"),
+                Self::Public => f.write_str("public"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for FeatureAccessLevel {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "disabled" => Ok(Self::Disabled),
+                "private" => Ok(Self::Private),
+                "enabled" => Ok(Self::Enabled),
+                "public" => Ok(Self::Public),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for FeatureAccessLevel {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for FeatureAccessLevel {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///The source's repository features.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1455,9 +1545,19 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct Probe {
         pub account: Account,
+        ///On a destination, the largest release asset it takes, in bytes; absent when the probe read no limit, or its assets' bytes aren't written at all (GL-10, ADR 0014).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub asset_size_limit: ::std::option::Option<::std::num::NonZeroU64>,
         ///On a destination, what it takes as issue and comment attachments (FJ-10); absent when the probe read nothing on them.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub attachments: ::std::option::Option<AttachmentLimits>,
+        ///The limits of each budget bucket, as the forge states them for this instance and account (GL-6, ADR 0011). A bucket with several windows is listed once per window; one it doesn't list has none the probe could read.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub bucket_limits: ::std::vec::Vec<BucketLimit>,
         ///On a destination, whether the account can create repositories in the namespace: an Owner of it, or a member of a team allowed to (FJ-6). The engine refuses an organization whose account can do neither. Absent when the probe read no role.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub can_create: ::std::option::Option<bool>,
@@ -1471,6 +1571,9 @@ pub mod types {
         ///Whether a drift check is possible there (ENG-34, FJ-11); the instance's repeated-listing setting sets whether it may run. The engine never runs one in the milestone.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub drift_check: ::std::option::Option<bool>,
+        ///When the credential's token expires (GL-6, ADR 0010). Absent when it doesn't, or the probe couldn't read it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub expires_at: ::std::option::Option<::jiff::Timestamp>,
         ///Whether the connector can list an object kind's keys and update stamps without their content there; none on Forgejo, whose REST lists full objects (FJ-11). Absent, it can't.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub keys_only: ::std::option::Option<bool>,
@@ -1507,9 +1610,15 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub readable: ::std::vec::Vec<Readable>,
-        ///On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the probe read no limit (GIT-18, GIT-26).
+        ///On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the forge states none, which is an answer, as for `tier` (GIT-18, GIT-26).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository_size_limit: ::std::option::Option<u64>,
+        ///On a destination, the account's role in the namespace, and the least one the connector takes there (GL-6, SCOPE-3): a refusal names both. Absent when the probe read no role, or the forge names none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub role: ::std::option::Option<AccountRole>,
+        ///On a destination, the plan or licence the namespace runs under, by the forge's own name for it, from the connector's list (GL-6, GL-13). Absent when the forge has none, or doesn't tell it to this account: that is an answer, and a probe whose request for it got none fails instead (ENG-38).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub tier: ::std::option::Option<::std::string::String>,
         ///On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub title_limit: ::std::option::Option<::std::num::NonZeroU64>,
@@ -1546,6 +1655,13 @@ pub mod types {
         ///Whether the account administers it: its settings, visibility, archiving and name (FJ-6, FJ-18). Absent when the probe read no role.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub admin: ::std::option::Option<bool>,
+        ///The access level of each of its features, where the forge sets one per feature (GL-13).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub features: ::std::vec::Vec<FeatureAccess>,
         ///Whether its issue tracker's dependency switch is on (FJ-13). Relations are text in the milestone, so nothing Strait writes depends on it yet.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub issue_dependencies: ::std::option::Option<bool>,
@@ -1562,6 +1678,9 @@ pub mod types {
         ///Whether the account can push to it, Write on its code: the engine refuses a destination whose account can't push to a replica it has (FJ-6). Absent when the probe read no role.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub push: ::std::option::Option<bool>,
+        ///The account's role on the replica, and the least one that pushes to it (FJ-6, SCOPE-3): a refusal names both. Absent when the probe read no role, or the account's role in the namespace holds in each of its replicas.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub role: ::std::option::Option<AccountRole>,
     }
     ///A namespace as its forge answers for it: its kind, current login, numeric id and, on GitHub, node id (ST-20, GH-9, FJ-6).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2510,14 +2629,15 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 16,
+        minor: 17,
         patch: 0,
     };
     pub use super::types::{
-        Account, Action, AttachmentLimits, BucketCost, ByteRange, CapabilityDeclaration,
-        CapabilityLevel, CapabilityReason, CapabilityScopeKind, Changed, Compose,
-        ComposeText, Composed, CopyKey, CredentialKind, Cursor, CursorNow, DerivePath,
-        DerivedPath, Detection, Estimate, Fallback, GitRemote, IncompleteObject,
+        Account, AccountRole, Action, AttachmentLimits, BucketCost, BucketLimit,
+        ByteRange, CapabilityDeclaration, CapabilityLevel, CapabilityReason,
+        CapabilityScopeKind, Changed, Compose, ComposeText, Composed, CopyKey,
+        CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate,
+        Fallback, FeatureAccess, FeatureAccessLevel, GitRemote, IncompleteObject,
         KindFields, Known, KnownCount, List, Listed, LowerCapability, Manifest,
         Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation,
         Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
@@ -2556,11 +2676,13 @@ pub fn round_trip(
     ::std::option::Option::Some(
         match name {
             "Account" => through::<types::Account>(value),
+            "AccountRole" => through::<types::AccountRole>(value),
             "Action" => through::<types::Action>(value),
             "Actor" => through::<types::Actor>(value),
             "ActorKind" => through::<types::ActorKind>(value),
             "AttachmentLimits" => through::<types::AttachmentLimits>(value),
             "BucketCost" => through::<types::BucketCost>(value),
+            "BucketLimit" => through::<types::BucketLimit>(value),
             "ByteRange" => through::<types::ByteRange>(value),
             "CapabilityDeclaration" => through::<types::CapabilityDeclaration>(value),
             "CapabilityLevel" => through::<types::CapabilityLevel>(value),
@@ -2583,6 +2705,8 @@ pub fn round_trip(
             "Dialect" => through::<types::Dialect>(value),
             "Estimate" => through::<types::Estimate>(value),
             "Fallback" => through::<types::Fallback>(value),
+            "FeatureAccess" => through::<types::FeatureAccess>(value),
+            "FeatureAccessLevel" => through::<types::FeatureAccessLevel>(value),
             "Features" => through::<types::Features>(value),
             "GitRemote" => through::<types::GitRemote>(value),
             "IncompleteObject" => through::<types::IncompleteObject>(value),
