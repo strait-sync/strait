@@ -472,3 +472,27 @@ fn set_owner_before_provisioning(world: &World) {
         .destination
         .set_can_create("replicas", "strait-bot", true);
 }
+
+/// GL-45: a destination that links the source's issues as its tracker is told so when a text
+/// is composed for it, and an `ABC-N` of the source's links to none of them; without
+/// signposting there is no such tracker, and nothing to change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_for_a_replica_with_an_external_tracker_links_nothing_there() {
+    for (protections, expected) in [
+        ("", "See `ABC-1`"),
+        ("protections = { signposting = false }", "See ABC-1"),
+    ] {
+        let mut world = World::with(protections).await;
+        world.connectors = numbering_registry;
+        let source = &world.source;
+        source.open_issue("acme", "widgets", "ada", "One", Some("See ABC-1"));
+        source.comment("acme", "widgets", 1, "ada", "See ABC-1");
+        world.run_once().await;
+        let issue = world.destination.issues("replicas", "widgets").remove(0);
+        let comment = world.destination.comments("replicas", "widgets", 1);
+        for body in [issue.body, comment[0].body.clone()] {
+            let body = body.unwrap();
+            assert!(body.ends_with(&format!("\n{expected}")), "{body}");
+        }
+    }
+}

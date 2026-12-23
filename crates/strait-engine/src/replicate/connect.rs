@@ -234,6 +234,12 @@ impl Destination {
         crate::config::path_for(&self.paths, &repository.origin.key, &full_name)
     }
 
+    /// Whether its replicas link an external tracker's `ABC-N` references: the source's issues
+    /// are their tracker (GL-15, GL-45).
+    pub(super) fn tracks_issues(&self) -> bool {
+        self.protections.signposting && self.takes.issue_tracker
+    }
+
     /// The copy with destination key `key` on this destination, as a sync-log entry names it.
     pub(crate) fn copy_of(&self, key: &str) -> CopyOf {
         copy_on(&self.id, Some(key.to_string()))

@@ -292,7 +292,7 @@ impl Run<'_> {
             .connector
             .compose(Compose {
                 texts: vec![body],
-                external_tracker: None,
+                external_tracker: destination.tracks_issues().then_some(true),
                 command_ran: command_ran.then_some(true),
             })
             .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;

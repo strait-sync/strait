@@ -91,7 +91,8 @@ pub fn manifest() -> Manifest {
 }
 
 /// What the connector declares for a forge that takes an issue's number and an object's date
-/// from an owner of the organization alone, as GitLab does (see [`FakeForge::numbering`]).
+/// from an owner of the organization alone, and links the source's issues as a replica's
+/// tracker, as GitLab does (see [`FakeForge::numbering`]).
 pub fn numbering_manifest() -> Manifest {
     let mut manifest = manifest();
     let named = FROM_OWNERS.map(|name| CapabilityDeclaration {
@@ -99,6 +100,10 @@ pub fn numbering_manifest() -> Manifest {
         scope: CapabilityScopeKind::Organization,
     });
     manifest.capabilities.extend(named);
+    manifest.capabilities.push(CapabilityDeclaration {
+        name: ISSUE_TRACKER.to_string(),
+        scope: CapabilityScopeKind::Repository,
+    });
     manifest
 }
 
@@ -113,6 +118,9 @@ const ARCHIVING: &str = "repository.archived";
 const MILESTONE: &str = "issue.milestone";
 /// What [`numbering_manifest`] adds: what a copy takes at its create from an owner alone.
 const FROM_OWNERS: [&str; 3] = ["issue.number", "issue.created_at", "comment.created_at"];
+/// And a replica's external tracker, which it declares so that `compose` is told of one: the
+/// forge holds none.
+const ISSUE_TRACKER: &str = "replica_settings.issue_tracker";
 
 /// The example connector for one fake-forge instance and credential.
 pub struct FakeForge {
@@ -605,9 +613,11 @@ impl Connector for FakeForge {
 
     /// The fake forge links nothing either: each span takes its rendering as plain Markdown,
     /// and the rest of the text is kept byte for byte, lines the forge may run as commands
-    /// included, until it ran one: each is inline code then (ENG-57).
+    /// included, until it ran one: each is inline code then (ENG-57), as an external
+    /// tracker's `ABC-N` is once the replica has one.
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
         let command_ran = arguments.command_ran.unwrap_or(false);
+        let external_tracker = arguments.external_tracker.unwrap_or(false);
         arguments
             .texts
             .into_iter()
@@ -631,6 +641,20 @@ impl Connector for FakeForge {
                 }
                 composed.push_str(text.text.get(at..).unwrap_or_default());
                 let mut degraded = Vec::new();
+                if external_tracker {
+                    let words = composed.split_inclusive(char::is_whitespace).map(|word| {
+                        let reference = word.trim_end();
+                        if !is_tracked(reference) {
+                            return word.to_string();
+                        }
+                        degraded.push(Fallback {
+                            syntax: Syntax::ExternalReference,
+                            technique: Technique::InlineCode,
+                        });
+                        format!("{}{}", inline_code(reference), &word[reference.len()..])
+                    });
+                    composed = words.collect();
+                }
                 if command_ran && text.kind == TextKind::Body {
                     let lines = composed.split('\n').map(|line| {
                         if !line.starts_with('/') {
@@ -685,6 +709,16 @@ impl Connector for FakeForge {
             }
         })
     }
+}
+
+/// Whether `word` is an external tracker's `ABC-N`.
+fn is_tracked(word: &str) -> bool {
+    word.split_once('-').is_some_and(|(key, number)| {
+        !key.is_empty()
+            && !number.is_empty()
+            && key.bytes().all(|byte| byte.is_ascii_uppercase())
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// An answer's body, or the outcome its status stands for; any 2xx is success.
