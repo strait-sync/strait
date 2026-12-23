@@ -30,10 +30,22 @@ pub enum Context {
     Title,
 }
 
-/// One text node a forge's autolinker sees.
+/// Whether a forge autolinks in a text node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Autolinked {
+    Yes,
+    /// It is in raw `<code>`, `<pre>` or a link that some renderers close before it, at the
+    /// end of its Markdown block or at a tag around it: a forge may.
+    Maybe,
+    /// It is in a link, or in raw code.
+    No,
+}
+
+/// One text node of a text as a forge renders it.
 #[derive(Debug, Clone)]
 pub struct Run {
     context: Context,
+    autolinked: Autolinked,
     text: String,
     pieces: Vec<Piece>,
 }
@@ -50,6 +62,10 @@ struct Piece {
 impl Run {
     pub fn context(&self) -> Context {
         self.context
+    }
+
+    pub fn autolinked(&self) -> Autolinked {
+        self.autolinked
     }
 
     /// The run's text, as the forge renders it.
@@ -82,9 +98,10 @@ impl Run {
         &self.pieces[index.min(self.pieces.len() - 1)]
     }
 
-    fn new(context: Context) -> Self {
+    fn new(context: Context, autolinked: Autolinked) -> Self {
         Run {
             context,
+            autolinked,
             text: String::new(),
             pieces: Vec::new(),
         }
@@ -113,6 +130,12 @@ impl Run {
 pub struct Scan {
     /// The text nodes the forge autolinks in, in text order.
     pub runs: Vec<Run>,
+    /// The other text nodes outside Markdown's own code, in text order.
+    pub others: Vec<Run>,
+    /// The bytes that are code for every renderer, in text order: code spans and code
+    /// blocks, their delimiters included, and what a raw HTML block holds in `<code>` or
+    /// `<pre>`. Raw code in a paragraph isn't among them: a renderer reads Markdown in it.
+    pub code: Vec<Range<usize>>,
     /// The URLs of `<…>` autolinks, inside their brackets: links already, so no run holds
     /// them.
     pub autolinks: Vec<Range<usize>>,
@@ -122,17 +145,15 @@ impl Scan {
     /// The context at a byte offset of the source: that of the run holding it, Markdown
     /// outside every run of a body.
     pub fn context_at(&self, offset: usize) -> Context {
-        self.runs
-            .iter()
-            .find(|run| {
-                run.pieces
-                    .first()
-                    .zip(run.pieces.last())
-                    .is_some_and(|(first, last)| {
-                        first.source.start <= offset && offset < last.source.end
-                    })
-            })
-            .map_or(Context::Markdown, Run::context)
+        let holding = |runs: &[Run]| {
+            let next = runs.partition_point(|run| run.source_end() <= Some(offset));
+            let run = runs.get(next)?;
+            let start = run.pieces.first()?.source.start;
+            (start <= offset).then_some(run.context)
+        };
+        holding(&self.runs)
+            .or_else(|| holding(&self.others))
+            .unwrap_or(Context::Markdown)
     }
 }
 
@@ -149,11 +170,11 @@ fn options() -> Options {
 pub fn scan(text: &str, kind: TextKind) -> Scan {
     match kind {
         TextKind::Title => {
-            let mut run = Run::new(Context::Title);
+            let mut run = Run::new(Context::Title, Autolinked::Yes);
             run.push(text, 0..text.len(), true);
             Scan {
                 runs: if text.is_empty() { vec![] } else { vec![run] },
-                autolinks: vec![],
+                ..Scan::default()
             }
         }
         TextKind::Body => Scanner::new(text).scan(),
@@ -163,14 +184,71 @@ pub fn scan(text: &str, kind: TextKind) -> Scan {
 /// Raw HTML elements whose content no forge autolinks: code, and links.
 const SKIPPED: [&str; 6] = ["a", "code", "pre", "script", "style", "textarea"];
 
+/// The elements no renderer moves, drops or closes early around what they hold: text in
+/// [`SKIPPED`] elements among these alone is skipped for sure.
+const SOUND: [&str; 22] = [
+    "a",
+    "b",
+    "blockquote",
+    "code",
+    "del",
+    "details",
+    "div",
+    "em",
+    "i",
+    "img",
+    "ins",
+    "kbd",
+    "p",
+    "pre",
+    "s",
+    "samp",
+    "span",
+    "strong",
+    "sub",
+    "summary",
+    "sup",
+    "tt",
+];
+
+/// The elements open in the Markdown block the scanner is in, its links among them, the
+/// innermost last.
+#[derive(Debug, Default)]
+struct Open(Vec<String>);
+
+impl Open {
+    fn open(&mut self, name: &str) {
+        // A link in a link closes the one around it.
+        if name == "a" {
+            self.0.retain(|open| open != "a");
+        }
+        self.0.push(name.to_string());
+    }
+
+    /// Closes the innermost element of that name with all it holds. A closing tag that
+    /// opens nowhere here may close an element Markdown made, with all this block opened.
+    fn close(&mut self, name: &str) {
+        let innermost = self.0.iter().rposition(|open| open == name);
+        self.0.truncate(innermost.unwrap_or(0));
+    }
+
+    fn holds(&self, names: &[&str]) -> bool {
+        self.0.iter().any(|open| names.contains(&open.as_str()))
+            && self.0.iter().all(|open| SOUND.contains(&open.as_str()))
+    }
+}
+
 struct Scanner<'a> {
     source: &'a str,
     scan: Scan,
     current: Option<Run>,
+    open: Open,
     /// How deep the scanner is in each of [`SKIPPED`].
     skipped: [usize; SKIPPED.len()],
     /// How deep in Markdown links and images.
     links: usize,
+    /// How deep in images alone, whose text is an attribute.
+    images: usize,
     code_block: bool,
     html: HtmlTokens,
 }
@@ -181,8 +259,10 @@ impl<'a> Scanner<'a> {
             source,
             scan: Scan::default(),
             current: None,
+            open: Open::default(),
             skipped: [0; SKIPPED.len()],
             links: 0,
+            images: 0,
             code_block: false,
             html: HtmlTokens::default(),
         }
@@ -191,29 +271,44 @@ impl<'a> Scanner<'a> {
     fn scan(mut self) -> Scan {
         for (event, range) in Parser::new_ext(self.source, options()).into_offset_iter() {
             match event {
-                Event::Text(text) if self.linkable() => self.text(&text, range),
-                Event::SoftBreak if self.linkable() => {
+                Event::Text(text) if !self.code_block => self.text(&text, range),
+                Event::SoftBreak => {
                     if let Some(run) = &mut self.current {
                         run.push("\n", range, false);
                     }
                 }
                 Event::Start(Tag::Link { link_type, .. }) => {
                     self.flush();
-                    if matches!(link_type, LinkType::Autolink) && self.linkable() {
+                    if matches!(link_type, LinkType::Autolink)
+                        && self.autolinked() == Autolinked::Yes
+                    {
                         self.scan.autolinks.push(range.start + 1..range.end - 1);
                     }
                     self.links += 1;
+                    self.open.open("a");
                 }
                 Event::Start(Tag::Image { .. }) => {
                     self.flush();
                     self.links += 1;
+                    self.images += 1;
                 }
-                Event::End(TagEnd::Link | TagEnd::Image) => {
+                Event::End(end @ (TagEnd::Link | TagEnd::Image)) => {
                     self.flush();
                     self.links = self.links.saturating_sub(1);
+                    if end == TagEnd::Image {
+                        self.images = self.images.saturating_sub(1);
+                    } else if self.open.0.iter().any(|open| open == "a") {
+                        self.open.close("a");
+                    }
+                }
+                Event::Code(_) => {
+                    self.flush();
+                    self.scan.code.push(range);
                 }
                 Event::Start(Tag::CodeBlock(_)) => {
                     self.flush();
+                    self.open = Open::default();
+                    self.scan.code.push(range);
                     self.code_block = true;
                 }
                 Event::End(TagEnd::CodeBlock) => {
@@ -222,6 +317,7 @@ impl<'a> Scanner<'a> {
                 }
                 Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {
                     self.flush();
+                    self.open = Open::default();
                     self.html = HtmlTokens::default();
                 }
                 Event::Html(_) => {
@@ -236,6 +332,14 @@ impl<'a> Scanner<'a> {
                         }
                     }
                 }
+                Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+                | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => {
+                    self.flush();
+                }
+                Event::Start(_) | Event::End(_) => {
+                    self.flush();
+                    self.open = Open::default();
+                }
                 _ => self.flush(),
             }
         }
@@ -243,12 +347,23 @@ impl<'a> Scanner<'a> {
         self.scan
     }
 
-    /// Whether text here is a text node the forge autolinks in.
-    fn linkable(&self) -> bool {
-        self.links == 0 && !self.code_block && self.skipped.iter().all(|depth| *depth == 0)
+    /// Whether the forge autolinks in text here, which isn't in Markdown's own code.
+    fn autolinked(&self) -> Autolinked {
+        if self.links == 0 && self.skipped.iter().all(|depth| *depth == 0) {
+            Autolinked::Yes
+        } else if self.images > 0 || self.open.holds(&SKIPPED) {
+            Autolinked::No
+        } else {
+            Autolinked::Maybe
+        }
     }
 
     fn tag(&mut self, name: &str, closing: Nesting) {
+        match closing {
+            Nesting::Open => self.open.open(name),
+            Nesting::Close => self.open.close(name),
+            Nesting::SelfClosing => {}
+        }
         if let Some(index) = SKIPPED.iter().position(|skipped| *skipped == name) {
             match closing {
                 Nesting::Open => self.skipped[index] += 1,
@@ -259,9 +374,10 @@ impl<'a> Scanner<'a> {
     }
 
     fn text(&mut self, text: &str, range: Range<usize>) {
+        let autolinked = self.autolinked();
         let run = self
             .current
-            .get_or_insert_with(|| Run::new(Context::Markdown));
+            .get_or_insert_with(|| Run::new(Context::Markdown, autolinked));
         // An escape's backslash is in no event: it goes with the character it escapes.
         let escaped = match run.source_end() {
             Some(end) => end < range.start,
@@ -294,12 +410,15 @@ impl<'a> Scanner<'a> {
         for token in tokens {
             match token {
                 Token::Tag { name, closing, .. } => self.tag(&name, closing),
-                Token::Text(text) if self.linkable() => {
-                    let mut run = Run::new(Context::Html);
-                    run.push(&self.source[text.clone()], text, true);
-                    self.scan.runs.push(run);
+                Token::Text(text) if self.open.holds(&["code", "pre"]) => {
+                    self.scan.code.push(text);
                 }
-                Token::Text(_) | Token::Other => {}
+                Token::Text(text) => {
+                    let mut run = Run::new(Context::Html, self.autolinked());
+                    run.push(&self.source[text.clone()], text, true);
+                    self.push(run);
+                }
+                Token::Other => {}
             }
         }
     }
@@ -308,7 +427,14 @@ impl<'a> Scanner<'a> {
         if let Some(run) = self.current.take()
             && !run.text.is_empty()
         {
-            self.scan.runs.push(run);
+            self.push(run);
+        }
+    }
+
+    fn push(&mut self, run: Run) {
+        match run.autolinked {
+            Autolinked::Yes => self.scan.runs.push(run),
+            Autolinked::Maybe | Autolinked::No => self.scan.others.push(run),
         }
     }
 }

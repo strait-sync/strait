@@ -22,6 +22,49 @@ fn a_body_s_runs_leave_out_code_links_and_raw_code() {
     }
 }
 
+/// How the scanner takes the text node `#1` of a body, which no run holds.
+fn other(body: &str) -> Autolinked {
+    let scan = scan(body, TextKind::Body);
+    assert!(!texts(&scan).concat().contains("#1"), "{body:?}");
+    let found = scan.others.iter().find(|run| run.text().contains("#1"));
+    found.map_or(Autolinked::No, Run::autolinked)
+}
+
+#[test]
+fn a_forge_may_autolink_in_a_skipped_element_a_renderer_may_have_closed() {
+    for body in [
+        "a <code>\n\n#1",
+        "> <pre>\n\n#1",
+        "<div><pre></div>#1",
+        "x <a href=\"x\"><a></a>#1",
+        "[x </a>#1](https://x.org)",
+        "| <pre> | #1 |\n| - | - |",
+        "> <pre></blockquote>#1",
+        "x <select><pre>#1",
+        "x <textarea>#1</textarea>",
+    ] {
+        assert_eq!(other(body), Autolinked::Maybe, "{body:?}");
+    }
+    for body in [
+        "x <code>#1</code>",
+        "<pre><code>\n\n#1\n</code></pre>",
+        "x <a href=\"x\"><b>#1</b></a>",
+        "[x *#1*](https://x.org)",
+        "[![#1](i.png)](https://x.org)",
+        "<pre>\nx\n#1\n</pre>",
+    ] {
+        assert_eq!(other(body), Autolinked::No, "{body:?}");
+    }
+}
+
+#[test]
+fn the_code_of_a_body_is_what_every_renderer_takes_for_code() {
+    let body = "a `b` c\n\n```\nd\n```\n\n<pre>\n/e\n</pre>\n\nx <code>f</code>\n";
+    let scan = scan(body, TextKind::Body);
+    let code = scan.code.iter().map(|range| body[range.clone()].trim_end());
+    assert_eq!(code.collect::<Vec<_>>(), ["`b`", "```\nd\n```", "/e"]);
+}
+
 #[test]
 fn text_between_raw_html_tags_is_a_run_in_html_context() {
     let body = "<details>\n<summary>Fix #1</summary>\n\nBody #2\n\n</details>\n";
