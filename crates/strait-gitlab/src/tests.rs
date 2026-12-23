@@ -22,6 +22,7 @@ use url::Url;
 use super::*;
 
 mod api;
+mod compose;
 mod probe;
 mod protections;
 mod repositories;

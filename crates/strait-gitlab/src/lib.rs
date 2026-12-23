@@ -13,6 +13,7 @@
 //! milestones aren't written yet, which its probe says.
 
 mod client;
+mod compose;
 mod cost;
 mod instance;
 mod milestones;
@@ -28,9 +29,10 @@ mod uploads;
 use async_trait::async_trait;
 use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
-    Action, CapabilityDeclaration, CapabilityScopeKind, CredentialKind, DerivePath, DerivedPath,
-    GitRemote, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe, ProbeContainer,
-    ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
+    Action, CapabilityDeclaration, CapabilityScopeKind, Compose, Composed, CredentialKind,
+    DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome, Presentation,
+    Probe, ProbeContainer, ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side,
+    WriteItem, Written,
 };
 use strait_sdk::transport::Bucket;
 use strait_sdk::{Connector, ConnectorContext};
@@ -180,6 +182,10 @@ impl Connector for GitLab {
             results.push(result);
         }
         results
+    }
+
+    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+        arguments.texts.iter().map(compose::compose).collect()
     }
 
     /// The path a source repository takes on GitLab: its name, or one derived by the pinned
