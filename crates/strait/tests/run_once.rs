@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use strait_engine::sync_log::{Kind, SyncLog};
 use support::gitlab::{GITLAB_TOKEN, GitLab, MAINTAINER, OWNER, REPORTER};
 use support::{FORGEJO_TOKEN, GITHUB_TOKEN, Mock, Owner, refs, sh};
 
@@ -1511,6 +1512,216 @@ async fn issues_reach_gitlab_with_the_numbers_and_dates_its_role_allows() {
     assert_eq!(lab.writes(), Vec::<String>::new());
 }
 
+/// A world that replicates to a GitLab group too.
+async fn world_with(lab: &GitLab) -> World {
+    World::build(Setup {
+        extra: r#"
+            [syncs.main.destinations.lab]
+            credential = "gl"
+            org = "replicas"
+            "#,
+        syncs: &lab.instance(),
+        ..Setup::default()
+    })
+    .await
+}
+
+/// A milestone as GitHub answers it, due on 2026-12-24.
+fn milestone(number: u64, title: &str, state: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": 7000 + number,
+        "node_id": format!("MI_{number}"),
+        "number": number,
+        "title": title,
+        "description": "A release",
+        "state": state,
+        "created_at": "2026-12-01T09:00:00Z",
+        "updated_at": "2026-12-01T09:00:00Z",
+        "due_on": "2026-12-24T08:00:00Z",
+        "closed_at": (state == "closed").then_some("2026-12-01T09:00:00Z"),
+    })
+}
+
+/// Each `degraded` and `rejected` entry about GitLab: its kind, what it is of, and its field.
+fn told_of_lab(world: &World) -> Vec<(Kind, String, String)> {
+    let log = SyncLog::open(&world.dir.join("data/log.sqlite")).unwrap();
+    let entries = log
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|logged| logged.entry);
+    let told = entries.filter(|entry| {
+        let copy = entry.copy.as_ref();
+        matches!(entry.kind, Kind::Degraded | Kind::Rejected)
+            && (entry.scope.as_deref() == Some("lab")
+                || copy.is_some_and(|copy| copy.destination == "lab"))
+    });
+    told.map(|entry| {
+        let origin = entry.origin.map(|of| format!("{} {}", of.kind, of.key));
+        let of = origin.or(entry.scope).unwrap();
+        (entry.kind, of, entry.field.unwrap_or_default())
+    })
+    .collect()
+}
+
+/// GL-A6 (part): labels and milestones reach GitLab as the project's own, and its issues carry
+/// them. A name with `::` is written with a zero-width space, one `degraded` entry for the
+/// label, and reads back as it was: the next run finds no drift. A title a milestone of the
+/// group's holds is a `validation` rejection: the issue is written without it and names it in
+/// its header, and what GitLab holds nothing of is recorded once for its instance (GL-37).
+#[tokio::test(flavor = "multi_thread")]
+async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
+    let lab = GitLab::serve().await;
+    lab.create_group_milestone("v2.0");
+    let world = world_with(&lab).await;
+    let label = |id: u64, name: &str, color: &str| {
+        serde_json::json!({
+            "id": id,
+            "node_id": format!("LA_{id}"),
+            "name": name,
+            "color": color,
+            "default": false,
+            "description": null,
+            "created_at": "2026-12-01T09:00:00Z",
+            "updated_at": "2026-12-01T09:00:00Z",
+        })
+    };
+    let labels = vec![
+        label(41, "priority::high", "C5DEF5"),
+        label(42, "bug", "D73A4A"),
+    ];
+    let milestones = vec![milestone(1, "v1.0", "closed"), milestone(2, "v2.0", "open")];
+    let of_widgets = |objects| BTreeMap::from([("acme/widgets".to_string(), objects)]);
+    *world.github.labels.lock().unwrap() = of_widgets(labels.clone());
+    *world.github.milestones.lock().unwrap() = of_widgets(milestones.clone());
+    world.open_issue(1, "First", "One's body", "2026-12-02T10:00:00Z");
+    world.open_issue(2, "Second", "Two's body", "2026-12-02T11:00:00Z");
+    for (number, milestone) in [(1, &milestones[0]), (2, &milestones[1])] {
+        world.edit_issue(number, |issue| {
+            issue["labels"] = labels.clone().into();
+            issue["milestone"] = milestone.clone();
+        });
+    }
+
+    let output = world.run_once().await;
+    assert_success(&output);
+    // Before the issues (GIT-28), and never on the group (GL-35).
+    let writes = lab.writes();
+    let first = writes.iter().position(|write| write.ends_with("/labels"));
+    let expected = [
+        "POST /api/v4/projects/71/labels",
+        "POST /api/v4/projects/71/labels",
+        "POST /api/v4/projects/71/milestones",
+        "PUT /api/v4/projects/71/milestones/601",
+        "POST /api/v4/projects/71/milestones",
+        "POST /api/v4/projects/71/issues",
+        "POST /api/v4/projects/71/issues",
+    ];
+    assert_eq!(writes[first.unwrap()..][..expected.len()], expected);
+
+    let copies = lab.labels("widgets");
+    let mut names: Vec<_> = copies.iter().map(|copy| copy["name"].clone()).collect();
+    names.sort_by_key(|name| name.to_string());
+    assert_eq!(names, ["bug", "priority:\u{200B}:high"]);
+    let [v1] = &lab.milestones("widgets")[..] else {
+        panic!("one milestone is created");
+    };
+    let told = ["title", "state", "due_date"].map(|field| v1[field].as_str().unwrap());
+    assert_eq!(told, ["v1.0", "closed", "2026-12-24"]);
+    let issues = lab.issues("widgets");
+    for issue in &issues {
+        assert_eq!(issue["labels"].as_array().unwrap().len(), 2, "{issue}");
+    }
+    assert_eq!(issues[0]["milestone"]["id"], v1["id"]);
+    assert!(issues[1]["milestone"].is_null(), "{}", issues[1]);
+    let headers = [0, 1].map(|at: usize| {
+        let body = issues[at]["description"].as_str().unwrap();
+        body.contains("Milestone: v2.0") || body.contains("Milestone: v1.0")
+    });
+    assert_eq!(headers, [false, true]);
+
+    let entry = |kind, of: &str, field: &str| (kind, of.to_string(), field.to_string());
+    let expected = [
+        entry(Kind::Degraded, "label 41", "name"),
+        entry(Kind::Degraded, "lab", "milestone.number"),
+        entry(Kind::Degraded, "lab", "milestone.created_at"),
+        entry(Kind::Degraded, "lab", "milestone.closed_at"),
+        entry(Kind::Rejected, "milestone 7002", "title"),
+    ];
+    assert_eq!(told_of_lab(&world), expected);
+
+    // Nothing changed: nothing is written, or told again.
+    lab.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(lab.writes(), Vec::<String>::new());
+    assert_eq!(told_of_lab(&world), expected);
+
+    // The milestone reopened with no due date, and the label's colour, reach their copies.
+    {
+        let mut labels = world.github.labels.lock().unwrap();
+        let label = &mut labels.get_mut("acme/widgets").unwrap()[0];
+        label["color"] = "000000".into();
+        label["updated_at"] = "2026-12-03T09:00:00Z".into();
+        let mut milestones = world.github.milestones.lock().unwrap();
+        let milestone = &mut milestones.get_mut("acme/widgets").unwrap()[0];
+        milestone["state"] = "open".into();
+        milestone["closed_at"] = serde_json::Value::Null;
+        milestone["due_on"] = serde_json::Value::Null;
+        milestone["updated_at"] = "2026-12-03T09:00:00Z".into();
+    }
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
+    assert_success(&world.run_once().await);
+    let mut writes = lab.writes();
+    writes.sort();
+    let scoped = copies.iter().find(|copy| copy["name"] != "bug").unwrap();
+    assert_eq!(
+        writes,
+        [
+            format!("PUT /api/v4/projects/71/labels/{}", scoped["id"]),
+            "PUT /api/v4/projects/71/milestones/601".to_string(),
+            "PUT /api/v4/projects/71/milestones/601".to_string(),
+        ]
+    );
+    let copies = lab.labels("widgets");
+    let edited = copies.iter().find(|copy| copy["id"] == scoped["id"]);
+    assert_eq!(edited.unwrap()["color"], "#000000");
+    assert_eq!(edited.unwrap()["name"], scoped["name"]);
+    let v1 = &lab.milestones("widgets")[0];
+    assert_eq!(v1["state"], "active");
+    assert!(v1["due_date"].is_null(), "{v1}");
+    // The copy was found as Strait left it: its name was no drift, and its loss is told once.
+    assert_eq!(told_of_lab(&world), expected);
+}
+
+/// A milestone closed on GitLab whose read back failed is found as it was sent by the next
+/// run, which writes nothing: what GitLab holds nothing of is told all the same (GL-37).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestones_losses_are_told_when_its_read_back_failed() {
+    let lab = GitLab::serve().await;
+    lab.garble_next_milestone();
+    let world = world_with(&lab).await;
+    let milestones = vec![milestone(1, "v1.0", "closed")];
+    *world.github.milestones.lock().unwrap() =
+        BTreeMap::from([("acme/widgets".to_string(), milestones)]);
+    assert!(!world.run_once().await.status.success());
+    assert_eq!(lab.milestones("widgets")[0]["state"], "closed");
+
+    lab.clear();
+    assert_success(&world.run_once().await);
+    let writes = lab.writes();
+    let of_milestones = |write: &&String| write.contains("milestones");
+    assert_eq!(writes.iter().find(of_milestones), None);
+    let fields = told_of_lab(&world).into_iter().map(|(_, _, field)| field);
+    assert_eq!(
+        fields.collect::<Vec<_>>(),
+        [
+            "milestone.number",
+            "milestone.created_at",
+            "milestone.closed_at"
+        ]
+    );
+}
+
 /// NEU-A6, ENG-A15: a quick action GitLab ran, told by the line an issue's answer lacks or by
 /// a comment's `commands_changes`, fails the run and halts the repository there: its copy is
 /// restored once where it has one, and nothing else is written, then or on the next run.
@@ -1596,8 +1807,7 @@ async fn a_lock_gitlab_dropped_from_a_restore_is_reported() {
 
 /// One sync with a Forgejo and a GitLab destination replicates the same repository, refs and
 /// issues to both. GitLab's replica gets GitLab's own protections before any of the source's
-/// content, and is complete without the kinds its connector doesn't write (SCOPE-4, ENG-23,
-/// GL-14, GL-15).
+/// content (SCOPE-4, ENG-23, GL-14, GL-15).
 #[tokio::test(flavor = "multi_thread")]
 async fn one_sync_replicates_to_a_forgejo_and_a_gitlab_destination() {
     let lab = GitLab::serve().await;

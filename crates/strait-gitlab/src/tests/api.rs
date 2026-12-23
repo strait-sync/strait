@@ -67,7 +67,7 @@ async fn milestones_are_listed_read_edited_and_deleted() {
             title: "v1.0".into(),
             description: Some("First release".into()),
             state: MilestoneState::Active,
-            due_date: Some("2026-06-30".into()),
+            due_date: Some(jiff::civil::Date::constant(2026, 6, 30)),
         }
     );
     let edit = EditMilestone {

@@ -45,7 +45,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use jiff::Timestamp;
-use strait_sdk::model::Origin;
+use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{Outcome, RepositoryPath, WriteItem, Written};
 
 use crate::config::Config;
@@ -251,7 +251,8 @@ impl Run<'_> {
     }
 
     /// One `degraded` entry for an object whose own values the destination couldn't hold
-    /// exactly, naming those fields (ENG-39).
+    /// exactly, naming those fields (ENG-39). A label's name is told once per copy: every write
+    /// of a label sends it, and its loss is the label's, not the write's (GL-36).
     fn log_degraded(
         &mut self,
         origin: &Origin,
@@ -259,6 +260,16 @@ impl Run<'_> {
         copy: CopyOf,
         degraded: &[String],
     ) -> Result<(), Error> {
+        let mut degraded = degraded.to_vec();
+        if origin.kind == ObjectKind::Label
+            && degraded.iter().any(|field| field == "name")
+            && self
+                .log
+                .has_degraded(origin.kind, &copy, "name")
+                .map_err(Error::Log)?
+        {
+            degraded.retain(|field| field != "name");
+        }
         if degraded.is_empty() {
             return Ok(());
         }

@@ -6,7 +6,8 @@
 //! default branch on its first push unless it already is, with force pushes refused; and it
 //! refuses what the role of Strait's account doesn't allow, an Owner's unless a test sets
 //! another. An issue takes the number and the date an Owner gives it, and none is reopened
-//! while it is locked.
+//! while it is locked. A label's name and a milestone's title are each held once, those of the
+//! group's own milestones included.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,12 +42,19 @@ struct Shared {
     projects: Mutex<Vec<Value>>,
     /// Each issue with its project's id, in the order they were created.
     issues: Mutex<Vec<(u64, Value)>>,
+    /// Each label, and each milestone, with its project's id.
+    labels: Mutex<Vec<(u64, Value)>>,
+    milestones: Mutex<Vec<(u64, Value)>>,
+    /// The titles of the group's own milestones.
+    group_milestones: Mutex<Vec<String>>,
     /// The access level of Strait's account in the group.
     level: AtomicU64,
     /// What the next text GitLab gets with it in a line loses that line for, as a command.
     command: Mutex<Option<String>>,
     /// Whether an issue's lock is dropped without a word, as for a role that can't set it.
     drops_locks: AtomicBool,
+    /// Whether the next read of one milestone gets an answer nothing can read.
+    garbles_milestone: AtomicBool,
 }
 
 impl GitLab {
@@ -60,9 +68,13 @@ impl GitLab {
             requests: Mutex::default(),
             projects: Mutex::default(),
             issues: Mutex::default(),
+            labels: Mutex::default(),
+            milestones: Mutex::default(),
+            group_milestones: Mutex::default(),
             level: AtomicU64::new(OWNER),
             command: Mutex::default(),
             drops_locks: AtomicBool::default(),
+            garbles_milestone: AtomicBool::default(),
         });
         let app = Router::new().fallback(handler).with_state(shared.clone());
         GitLab {
@@ -106,6 +118,11 @@ impl GitLab {
     /// Drops the lock of every issue written from now on, which stays unlocked.
     pub fn drop_locks(&self) {
         self.shared.drops_locks.store(true, Ordering::Relaxed);
+    }
+
+    /// Answers the next read of one milestone with nothing that reads as one.
+    pub fn garble_next_milestone(&self) {
+        self.shared.garbles_milestone.store(true, Ordering::Relaxed);
     }
 
     pub fn repository(&self, name: &str) -> PathBuf {
@@ -156,6 +173,28 @@ impl GitLab {
             .collect();
         issues.sort_by_key(|issue| issue["iid"].as_u64());
         issues
+    }
+
+    /// The labels of a project, and its milestones, in the order they were created.
+    pub fn labels(&self, name: &str) -> Vec<Value> {
+        self.held(name, &self.shared.labels)
+    }
+
+    pub fn milestones(&self, name: &str) -> Vec<Value> {
+        self.held(name, &self.shared.milestones)
+    }
+
+    fn held(&self, name: &str, objects: &Mutex<Vec<(u64, Value)>>) -> Vec<Value> {
+        let project = self.project(name)["id"].as_u64().unwrap();
+        let objects = objects.lock().unwrap();
+        let held = objects.iter().filter(|(of, _)| *of == project);
+        held.map(|(_, object)| object.clone()).collect()
+    }
+
+    /// Creates a milestone of the group's, as a person there would.
+    pub fn create_group_milestone(&self, title: &str) {
+        let mut milestones = self.shared.group_milestones.lock().unwrap();
+        milestones.push(title.into());
     }
 
     /// Opens an issue on a project as a person there would, at the next number.
@@ -261,6 +300,12 @@ async fn handler(State(shared): State<Arc<Shared>>, request: Request) -> Respons
             if let ["issues", rest @ ..] = rest {
                 let query = parts.uri.query().unwrap_or_default();
                 return on_issues(&shared, id, (&recorded.method, rest, query), &body, level);
+            }
+            if let ["labels", rest @ ..] = rest {
+                return on_labels(&shared, id, &recorded.method, rest, &body);
+            }
+            if let ["milestones", rest @ ..] = rest {
+                return on_milestones(&shared, id, &recorded.method, rest, &body);
             }
             on_project(&shared.root, project, &recorded.method, rest, &body)
         }
@@ -372,6 +417,7 @@ fn on_issues(
                     issue[field] = value.clone();
                 }
             }
+            set_collections(shared, project, issue, body);
             drop_lock(shared, issue);
             answer(StatusCode::OK, issue.clone())
         }
@@ -381,6 +427,155 @@ fn on_issues(
                 StatusCode::ACCEPTED,
                 json!({ "commands_changes": changes, "summary": ["Closed this issue."] }),
             )
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
+}
+
+/// Whether `object` is the one a path or a form names by `id`.
+fn is(object: &Value, id: &str) -> bool {
+    object["id"].as_u64() == id.parse().ok()
+}
+
+/// Sets an issue's labels, by their names, and its milestone, by its id, those a request
+/// gives: a list in JSON, one text in a form.
+fn set_collections(shared: &Shared, project: u64, issue: &mut Value, body: &Value) {
+    if let Some(labels) = body.get("labels") {
+        let names: Vec<&str> = match labels {
+            Value::String(names) => names.split(',').filter(|name| !name.is_empty()).collect(),
+            names => names
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(Value::as_str)
+                .collect(),
+        };
+        let held = shared.labels.lock().unwrap();
+        let named = |name: &&str| {
+            let label = held
+                .iter()
+                .find(|(of, l)| *of == project && l["name"] == **name);
+            label.expect("an issue names a label that exists").1.clone()
+        };
+        issue["labels"] = names.iter().map(named).collect();
+    }
+    if let Some(milestone) = body.get("milestone_id") {
+        let id = milestone.to_string();
+        let id = id.trim_matches('"');
+        let held = shared.milestones.lock().unwrap();
+        let found = held.iter().find(|(of, m)| *of == project && is(m, id));
+        issue["milestone"] = found.map_or(Value::Null, |(_, milestone)| milestone.clone());
+    }
+}
+
+fn on_labels(
+    shared: &Shared,
+    project: u64,
+    method: &Method,
+    rest: &[&str],
+    body: &Value,
+) -> Response {
+    let mut labels = shared.labels.lock().unwrap();
+    match (method, rest) {
+        (&Method::POST, []) => {
+            let name = &body["name"];
+            if labels
+                .iter()
+                .any(|(of, held)| *of == project && held["name"] == *name)
+            {
+                let message = json!({ "message": "Label already exists" });
+                return answer(StatusCode::CONFLICT, message);
+            }
+            let label = json!({
+                "id": 501 + labels.len(),
+                "name": name,
+                "color": body["color"],
+                "description": body.get("description"),
+                "is_project_label": true,
+            });
+            labels.push((project, label.clone()));
+            answer(StatusCode::CREATED, label)
+        }
+        (_, [id]) => {
+            let held = |(of, label): &&mut (u64, Value)| *of == project && is(label, id);
+            let Some((_, label)) = labels.iter_mut().find(held) else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            if method == Method::PUT {
+                for (sent, field) in [
+                    ("new_name", "name"),
+                    ("color", "color"),
+                    ("description", "description"),
+                ] {
+                    if let Some(value) = body.get(sent) {
+                        label[field] = value.clone();
+                    }
+                }
+            }
+            answer(StatusCode::OK, label.clone())
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
+}
+
+fn on_milestones(
+    shared: &Shared,
+    project: u64,
+    method: &Method,
+    rest: &[&str],
+    body: &Value,
+) -> Response {
+    let mut milestones = shared.milestones.lock().unwrap();
+    let dated = |due: &Value| match due.as_str() {
+        Some("") | None => Value::Null,
+        Some(due) => due.into(),
+    };
+    match (method, rest) {
+        (&Method::POST, []) => {
+            let title = body["title"].as_str().unwrap();
+            let of_group = shared.group_milestones.lock().unwrap();
+            let mut held = milestones.iter().filter(|(of, _)| *of == project);
+            if of_group.iter().any(|held| held == title)
+                || held.any(|(_, held)| held["title"] == title)
+            {
+                let error = "already being used for another group or project milestone.";
+                let shown = format!(r#"Failed to create milestone {{title: ["{error}"]}}"#);
+                return answer(StatusCode::BAD_REQUEST, json!({ "message": shown }));
+            }
+            let milestone = json!({
+                "id": 601 + milestones.len(),
+                "title": title,
+                "description": body.get("description"),
+                "state": "active",
+                "due_date": dated(&body["due_date"]),
+            });
+            milestones.push((project, milestone.clone()));
+            answer(StatusCode::CREATED, milestone)
+        }
+        (_, [id]) => {
+            let held = |(of, milestone): &&mut (u64, Value)| *of == project && is(milestone, id);
+            let Some((_, milestone)) = milestones.iter_mut().find(held) else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            if method == Method::GET && shared.garbles_milestone.swap(false, Ordering::Relaxed) {
+                return answer(StatusCode::OK, json!({}));
+            }
+            if method == Method::PUT {
+                match body["state_event"].as_str() {
+                    Some("close") => milestone["state"] = "closed".into(),
+                    Some("activate") => milestone["state"] = "active".into(),
+                    _ => {}
+                }
+                for field in ["title", "description"] {
+                    if let Some(value) = body.get(field) {
+                        milestone[field] = value.clone();
+                    }
+                }
+                if let Some(due) = body.get("due_date") {
+                    milestone["due_date"] = dated(due);
+                }
+            }
+            answer(StatusCode::OK, milestone.clone())
         }
         _ => status(StatusCode::NOT_FOUND),
     }
@@ -429,6 +624,7 @@ fn create_issue(shared: &Shared, project: u64, option: &Value, level: u64) -> Re
         "discussion_locked": option.get("discussion_locked"),
         "created_at": given("created_at").unwrap_or(&json!("2026-12-23T08:00:00.000Z")),
     });
+    set_collections(shared, project, &mut issue, option);
     if let Some(left) = ran(shared, &issue["description"]) {
         issue["description"] = left.into();
         issue["state"] = "closed".into();

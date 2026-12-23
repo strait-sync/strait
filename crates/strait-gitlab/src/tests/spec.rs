@@ -13,6 +13,7 @@ use super::*;
 use crate::comments::GetNote;
 use crate::instance::GetMetadata;
 use crate::issues::{CreateIssue, FindIssue};
+use crate::labels::EditLabel;
 use crate::milestones::{DeleteMilestone, EditMilestone, GetMilestone, ListMilestones, StateEvent};
 use crate::probe::{FEATURES, access_level_of};
 use crate::projects::{CreateProject, Describe, TurnOff};
@@ -151,6 +152,14 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
         per_page,
     };
     check(&extract, "GET /projects/{id}/milestones", &list);
+    let edit = EditLabel {
+        project,
+        label: 12,
+        new_name: Some("bug"),
+        color: Some("#c5def5"),
+        description: Some("How soon"),
+    };
+    check(&extract, "PUT /projects/{id}/labels/{name}", &edit);
     let one = "/projects/{id}/milestones/{milestone_id}";
     let get = GetMilestone { project, milestone };
     check(&extract, &format!("GET {one}"), &get);
@@ -300,8 +309,19 @@ fn the_structs_read_fields_gitlab_describes() {
     ] {
         reads(&extract, template, &note);
     }
-    let label = [("id", "integer"), ("name", "string")];
-    reads(&extract, "GET /projects/{id}/labels/{name}", &label);
+    let label = [
+        ("id", "integer"),
+        ("name", "string"),
+        ("color", "string"),
+        ("description", "string"),
+        ("is_project_label", "boolean"),
+    ];
+    for template in [
+        "POST /projects/{id}/labels",
+        "GET /projects/{id}/labels/{name}",
+    ] {
+        reads(&extract, template, &label);
+    }
     let milestone = [
         ("id", "integer"),
         ("title", "string"),
@@ -309,7 +329,13 @@ fn the_structs_read_fields_gitlab_describes() {
         ("state", "string"),
         ("due_date", "string"),
     ];
-    reads(&extract, "GET /projects/{id}/milestones", &milestone);
+    for template in [
+        "GET /projects/{id}/milestones",
+        "POST /projects/{id}/milestones",
+        "GET /projects/{id}/milestones/{milestone_id}",
+    ] {
+        reads(&extract, template, &milestone);
+    }
     let release = [
         ("tag_name", "string"),
         ("name", "string"),

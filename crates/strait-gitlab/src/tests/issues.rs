@@ -405,7 +405,15 @@ async fn a_stub_is_closed_and_locked_with_no_label_and_no_milestone() {
 
 #[tokio::test]
 async fn labels_are_written_by_the_names_their_copies_have_now() {
-    let label = |id: u64, name: &str| respond(200, json!({ "id": id, "name": name }));
+    let label = |id: u64, name: &str| {
+        let of_project = json!({
+            "id": id,
+            "name": name,
+            "color": "#c5def5",
+            "is_project_label": true,
+        });
+        respond(200, of_project)
+    };
     let held = json!({
         "labels": [{ "id": 12, "name": "a & b" }, { "id": 7, "name": "bug" }],
         "milestone": { "id": 3, "iid": 1 },

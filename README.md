@@ -31,10 +31,9 @@ Adding support for a new forge means writing one connector, not a translation fo
 
 ## The preview
 
-Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, issues, comments, labels and milestones, to a Forgejo organization or user, and their repositories, branches, tags, issues and comments to a GitLab group, and keeps them up to date. Its limits:
+Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, issues, comments, labels and milestones, to a Forgejo organization or user or to a GitLab group, and keeps them up to date. Its limits:
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
-- **A GitLab replica holds no labels or milestones yet:** its issues go without them.
 - **GitLab isn't a source yet,** nor Forgejo: only GitHub is.
 - **A rejected object shows only in the logs:** an issue, comment, label or milestone the destination refuses is set aside without failing the run, and nothing else says so yet.
 - **The destination must be reachable without an access proxy,** such as Cloudflare Access ([#60](https://github.com/strait-sync/strait/issues/60)).

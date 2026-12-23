@@ -7,9 +7,8 @@
 //!
 //! It names that role (GL-6) and reports what it makes lower than full (GL-8, GL-16, GL-20),
 //! what the instance says of itself, its limits and what its version makes lower
-//! ([`crate::instance`]), and the kinds this connector doesn't write yet, not held, so that
-//! the engine writes no copy of them and waits for none. The connector reports; the engine
-//! refuses a role below the one it needs (GL-7, SCOPE-3).
+//! ([`crate::instance`]), and the milestone fields GitLab has no place for (GL-37). The
+//! connector reports; the engine refuses a role below the one it needs (GL-7, SCOPE-3).
 //!
 //! The container probe reads one project's features (GL-13).
 
@@ -26,8 +25,8 @@ use serde_json::Value;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, CapabilityLevel, CapabilityReason, FeatureAccess, FeatureAccessLevel,
-    LowerCapability, Namespace, NamespaceKind, Outcome, Probe, ProbeContainer, ProbedContainer,
-    ProbedNamespace,
+    KindFields, LowerCapability, Namespace, NamespaceKind, Outcome, Probe, ProbeContainer,
+    ProbedContainer, ProbedNamespace,
 };
 
 use crate::client::{Client, decode};
@@ -60,8 +59,9 @@ pub(crate) const TAKING_OWNER: [(&str, CapabilityLevel); 6] = [
     (COMMENT_DATE, CapabilityLevel::NotHeld),
 ];
 
-/// The kinds of a source's objects this connector doesn't write yet.
-pub(crate) const UNWRITTEN: [ObjectKind; 2] = [ObjectKind::Label, ObjectKind::Milestone];
+/// The fields of a milestone GitLab holds nothing of: it numbers and dates each itself, and
+/// states no closing date (GL-37).
+const MILESTONE_LOSSES: [&str; 3] = ["number", "created_at", "closed_at"];
 
 /// The longest title GitLab takes, in characters (GL-23).
 const TITLE_LIMIT: NonZeroU64 = NonZeroU64::new(255).unwrap();
@@ -183,16 +183,7 @@ pub(crate) async fn probe(
         Some(group) => Some(access_level(client, group.id, user.id).await?),
         None => None,
     };
-    let mut lower: Vec<LowerCapability> = UNWRITTEN
-        .iter()
-        .map(|kind| {
-            lowered(
-                kind.as_str(),
-                CapabilityLevel::NotHeld,
-                CapabilityReason::Connector,
-            )
-        })
-        .collect();
+    let mut lower = Vec::new();
     if level.is_some_and(|level| level < OWNER) {
         lower
             .extend(TAKING_OWNER.map(|(name, level)| lowered(name, level, CapabilityReason::Role)));
@@ -239,7 +230,10 @@ pub(crate) async fn probe(
         title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.
         readable: Vec::new(),
-        degraded: Vec::new(),
+        degraded: vec![KindFields {
+            kind: ObjectKind::Milestone,
+            fields: MILESTONE_LOSSES.map(str::to_string).to_vec(),
+        }],
         version: instance.version,
     })
 }

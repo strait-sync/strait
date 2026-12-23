@@ -42,8 +42,9 @@ const PERMISSION: &str = "a permission";
 /// The role GitLab wants for a visibility change, archiving and a deletion (GL-42).
 pub(crate) const OWNER: &str = "the Owner role";
 
-/// What GitLab says of a value another object holds.
-const TAKEN: &str = "has already been taken";
+/// What GitLab says of a value another object holds: one of the same project's, or a label of
+/// its group's.
+const TAKEN: [&str; 2] = ["has already been taken", "already exists at group level"];
 
 /// A request GitLab refused, or one that got no answer: what it means, and the fields its
 /// answer named, each with whether it was refused as taken.
@@ -117,14 +118,15 @@ impl Refusal {
             Some(serde_json::Value::Object(message)) => message
                 .into_iter()
                 .map(|(field, errors)| {
-                    let taken = errors.as_array().is_some_and(|errors| {
-                        errors
-                            .iter()
-                            .any(|error| error.as_str().is_some_and(|error| error.contains(TAKEN)))
+                    let mut errors = errors.as_array().into_iter().flatten();
+                    let taken = errors.any(|error| {
+                        let error = error.as_str().unwrap_or_default();
+                        TAKEN.iter().any(|taken| error.contains(taken))
                     });
                     (field, taken)
                 })
                 .collect(),
+            Some(serde_json::Value::String(message)) => shown_fields(&message),
             _ => BTreeMap::new(),
         };
         Refusal {
@@ -134,7 +136,8 @@ impl Refusal {
         }
     }
 
-    /// Whether GitLab answered `409`, as it does for an `iid` another issue holds (GL-21).
+    /// Whether GitLab answered `409`, as it does for an `iid` another issue holds (GL-21), and
+    /// to a label's create for a name another label holds.
     pub(crate) fn conflict(&self) -> bool {
         self.conflict
     }
@@ -142,6 +145,21 @@ impl Refusal {
     /// Whether GitLab refused the value of `field`.
     pub(crate) fn names(&self, field: &str) -> bool {
         self.fields.contains_key(field)
+    }
+
+    /// The outcome of a refused write: the first of GitLab's fields it names, under the
+    /// protocol's name for it, each pair being the two.
+    pub(crate) fn of_named(self, fields: &[(&str, &str)]) -> Outcome {
+        match fields.iter().find(|(named, _)| self.names(named)) {
+            Some((_, field)) => self.of_field(field),
+            None => self.outcome,
+        }
+    }
+
+    /// Whether GitLab refused the value of `field` because another object holds it: known
+    /// only of an answer that lists the errors of each field, not of one that is a text.
+    pub(crate) fn taken(&self, field: &str) -> bool {
+        self.fields.get(field) == Some(&true)
     }
 
     /// Whether GitLab refused a project's name or path because another project of the
@@ -174,6 +192,21 @@ impl Refusal {
             outcome => outcome,
         }
     }
+}
+
+/// The fields named in a text that shows the errors of each as Ruby shows a hash, as a refused
+/// milestone's does: `{title: ["…"]}`, or `{:title=>["…"]}` before Ruby 3.4.
+fn shown_fields(message: &str) -> BTreeMap<String, bool> {
+    let named = message.split('[').filter_map(|before| {
+        let key = before
+            .strip_suffix(": ")
+            .or_else(|| before.strip_suffix("=>"))?;
+        let field = key
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()?;
+        (!field.is_empty()).then(|| (field.to_string(), false))
+    });
+    named.collect()
 }
 
 /// The token scopes a refusal names as lacking, those of the closed list, in its order.

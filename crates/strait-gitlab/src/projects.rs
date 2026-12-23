@@ -10,7 +10,7 @@ use gitlab::api::endpoint_prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use strait_sdk::model::{ObjectFormat, Visibility};
-use strait_sdk::protocol::{Outcome, ReplicaKey, RepositoryPath, Unreadable};
+use strait_sdk::protocol::{CopyKey, Outcome, ReplicaKey, RepositoryPath, Unreadable};
 
 /// A project, as every project endpoint answers it. Its visibility and its archived flag
 /// must be stated: neither is ever guessed.
@@ -91,6 +91,14 @@ impl Project {
 pub(crate) fn id_of(replica: &ReplicaKey) -> Result<u64, Outcome> {
     replica.key.parse().map_err(|_| Outcome::ProtocolError {
         detail: "a replica's key isn't a GitLab project id".into(),
+    })
+}
+
+/// The copy a write or a read of a `kind` names, with its id, by which GitLab finds it.
+pub(crate) fn identified(copy: Option<CopyKey>, kind: &str) -> Result<(CopyKey, u64), Outcome> {
+    let id = copy.as_ref().and_then(|copy| copy.key.parse().ok());
+    copy.zip(id).ok_or_else(|| Outcome::ProtocolError {
+        detail: format!("a {kind}'s copy names no id"),
     })
 }
 
