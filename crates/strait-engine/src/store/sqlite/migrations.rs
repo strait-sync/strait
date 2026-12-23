@@ -5,8 +5,8 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 17] = [
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
+pub(super) const MIGRATIONS: [&str; 18] = [
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
 ];
 
 pub(super) const V1: &str = "
@@ -420,6 +420,20 @@ CREATE TABLE refused_refs (
 );
 ALTER TABLE copies ADD COLUMN rejection_stub INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE authority ADD COLUMN settings TEXT;
+";
+
+/// The issues with no copy on a destination that leave their number free there, rather than
+/// to a stub (ENG-81, ENG-92): one the destination refused, still queued, or one `deleted` at
+/// the source, which isn't. None before it: no destination gave issues their source's number.
+pub(super) const V18: &str = "
+CREATE TABLE issue_gaps (
+    instance TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    deleted INTEGER NOT NULL,
+    PRIMARY KEY (instance, issue, sync, destination)
+);
 ";
 
 #[cfg(test)]

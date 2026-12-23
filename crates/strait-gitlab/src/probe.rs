@@ -14,6 +14,7 @@
 //! The container probe reads one project's features (GL-13).
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::sync::{Mutex, PoisonError};
 
 use gitlab::api::groups::Group as GetGroup;
@@ -60,12 +61,10 @@ pub(crate) const TAKING_OWNER: [(&str, CapabilityLevel); 6] = [
 ];
 
 /// The kinds of a source's objects this connector doesn't write yet.
-pub(crate) const UNWRITTEN: [ObjectKind; 4] = [
-    ObjectKind::Issue,
-    ObjectKind::Comment,
-    ObjectKind::Label,
-    ObjectKind::Milestone,
-];
+pub(crate) const UNWRITTEN: [ObjectKind; 2] = [ObjectKind::Label, ObjectKind::Milestone];
+
+/// The longest title GitLab takes, in characters (GL-23).
+const TITLE_LIMIT: NonZeroU64 = NonZeroU64::new(255).unwrap();
 
 /// GitLab's access levels for the roles that matter here.
 const MAINTAINER: u64 = 40;
@@ -237,7 +236,7 @@ pub(crate) async fn probe(
         object_formats: vec![ObjectFormat::Sha1],
         attachments: instance.attachments(),
         asset_size_limit: instance.asset_size_limit(),
-        title_limit: None,
+        title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.
         readable: Vec::new(),
         degraded: Vec::new(),

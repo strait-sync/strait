@@ -42,6 +42,8 @@ pub(crate) struct Queued {
     pub(crate) parent: Option<String>,
     pub(crate) fingerprint: String,
     pub(crate) copy: Option<RecordedCopy>,
+    /// For an issue with no copy there, whether it left its number free (see `GapStore`).
+    pub(crate) gap: bool,
 }
 
 /// An object's copy on one destination, as the state records it (ST-6).
@@ -98,7 +100,8 @@ pub(crate) trait ObjectStore {
     /// them, then in the order they were first recorded: a comment's number is its issue's,
     /// so an issue's comments queue in the order the source created them, whatever pass
     /// recorded each (ENG-22, ENG-83). Labels, which have no number, queue in the order
-    /// first recorded.
+    /// first recorded. An issue that left a gap there as deleted isn't queued, nor are its
+    /// comments (ENG-92).
     fn queue(
         &self,
         repository: &Origin,
@@ -127,7 +130,8 @@ pub(crate) trait ObjectStore {
     /// Takes an object off every destination's queue: the source reports it not found and
     /// no copy of it is to be written. A later read that finds it records it again.
     fn forget(&mut self, origin: &Origin) -> Result<()>;
-    /// Records an object's copy on a destination, replacing what was recorded.
+    /// Records an object's copy on a destination, replacing what was recorded. An issue's
+    /// closes the gap it left there.
     fn record_copy(
         &mut self,
         origin: &Origin,

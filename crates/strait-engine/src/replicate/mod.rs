@@ -279,6 +279,39 @@ impl Run<'_> {
         );
         Ok(())
     }
+
+    /// Logs the text fields of a copy the destination ran a command in, once for the object
+    /// (NEU-21): what escapes them failed, which a person must know of. The run failed.
+    fn log_failed_escapes(
+        &mut self,
+        origin: &Origin,
+        destination: &Destination,
+        copy: CopyOf,
+        fields: &[String],
+    ) -> Result<(), Error> {
+        if fields.is_empty() {
+            return Ok(());
+        }
+        let fields = fields.join(", ");
+        let entry = Entry {
+            origin: Some(origin.clone()),
+            copy: Some(copy),
+            field: Some(fields.clone()),
+            ..Entry::new(Kind::FailedEscape, self.clock.now())
+        };
+        self.log.append(&entry).map_err(Error::Log)?;
+        tracing::error!(
+            object = %origin.key,
+            kind = %origin.kind,
+            destination = %destination.id.destination,
+            fields,
+            "failed escape: the destination ran a line of the copy's text as a command, and \
+             stripped it"
+        );
+        // Of a write that was sent, whatever time this run has left.
+        self.report.failures += 1;
+        Ok(())
+    }
 }
 
 /// A copy's field mask (ENG-26): each field the engine writes whose source field the source

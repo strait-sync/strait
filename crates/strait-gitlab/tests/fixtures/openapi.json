@@ -5,6 +5,11 @@
    "query": [],
    "status": 202
   },
+  "DELETE /projects/{id}/issues/{noteable_id}/notes/{note_id}": {
+   "query": [],
+   "response": "APIEntitiesNote",
+   "status": 200
+  },
   "DELETE /projects/{id}/milestones/{milestone_id}": {
    "query": [],
    "status": 204
@@ -68,6 +73,70 @@
     "with_custom_attributes"
    ],
    "response": "APIEntitiesProjectsWithAccessAndCatalogSetting",
+   "status": 200
+  },
+  "GET /projects/{id}/issues": {
+   "query": [
+    "assignee_id",
+    "assignee_username",
+    "author_id",
+    "author_username",
+    "closed_by_id",
+    "confidential",
+    "created_after",
+    "created_before",
+    "cursor",
+    "due_date",
+    "epic_id",
+    "health_status",
+    "iids",
+    "in",
+    "issue_type",
+    "iteration_id",
+    "iteration_title",
+    "labels",
+    "milestone",
+    "milestone_id",
+    "my_reaction_emoji",
+    "not",
+    "not[assignee_id]",
+    "not[assignee_username]",
+    "not[author_id]",
+    "not[author_username]",
+    "not[iids]",
+    "not[iteration_id]",
+    "not[iteration_title]",
+    "not[labels]",
+    "not[milestone]",
+    "not[milestone_id]",
+    "not[weight]",
+    "order_by",
+    "page",
+    "per_page",
+    "scope",
+    "search",
+    "sort",
+    "state",
+    "updated_after",
+    "updated_before",
+    "weight",
+    "with_labels_details"
+   ],
+   "response": [
+    "APIEntitiesIssue"
+   ],
+   "status": 200
+  },
+  "GET /projects/{id}/issues/{noteable_id}/notes/{note_id}": {
+   "query": [],
+   "response": "APIEntitiesNote",
+   "status": 200
+  },
+  "GET /projects/{id}/labels/{name}": {
+   "query": [
+    "include_ancestor_groups"
+   ],
+   "response": "APIEntitiesProjectLabel",
    "status": 200
   },
   "GET /projects/{id}/milestones": {
@@ -135,6 +204,18 @@
    "response": "APIEntitiesProject",
    "status": 201
   },
+  "POST /projects/{id}/issues": {
+   "body": "postApiV4ProjectsIdIssuesRequest",
+   "query": [],
+   "response": "APIEntitiesIssue",
+   "status": 201
+  },
+  "POST /projects/{id}/issues/{noteable_id}/notes": {
+   "body": "postApiV4ProjectsIdIssuesNoteableIdNotesRequest",
+   "query": [],
+   "response": "APIEntitiesNote",
+   "status": 201
+  },
   "POST /projects/{id}/protected_branches": {
    "body": "postApiV4ProjectsIdProtectedBranchesRequest",
    "query": [],
@@ -162,6 +243,18 @@
    "body": "putApiV4ProjectsIdIntegrationsCustomIssueTrackerRequest",
    "query": [],
    "response": "APIEntitiesIntegrationBasic",
+   "status": 200
+  },
+  "PUT /projects/{id}/issues/{issue_iid}": {
+   "body": "putApiV4ProjectsIdIssuesIssueIidRequest",
+   "query": [],
+   "response": "APIEntitiesIssue",
+   "status": 200
+  },
+  "PUT /projects/{id}/issues/{noteable_id}/notes/{note_id}": {
+   "body": "putApiV4ProjectsIdIssuesNoteableIdNotesNoteIdRequest",
+   "query": [],
+   "response": "APIEntitiesNote",
    "status": 200
   },
   "PUT /projects/{id}/milestones/{milestone_id}": {
@@ -416,6 +509,104 @@
    "vulnerability_events": "boolean",
    "wiki_page_events": "boolean"
   },
+  "APIEntitiesIssuableReferences": {
+   "full": "string",
+   "relative": "string",
+   "short": "string"
+  },
+  "APIEntitiesIssuableTimeStats": {
+   "human_time_estimate": "string",
+   "human_total_time_spent": "string",
+   "time_estimate": "integer",
+   "total_time_spent": "integer"
+  },
+  "APIEntitiesIssue": {
+   "_links": {
+    "award_emoji": "string",
+    "closed_as_duplicate_of": "string",
+    "notes": "string",
+    "project": "string",
+    "self": "string"
+   },
+   "assignee": "APIEntitiesUserBasic",
+   "assignees": [
+    "APIEntitiesUserBasic"
+   ],
+   "author": "APIEntitiesUserBasic",
+   "blocking_issues_count": "integer",
+   "closed_at": "string",
+   "closed_by": "APIEntitiesUserBasic",
+   "confidential": "boolean",
+   "created_at": "string",
+   "description": "string",
+   "discussion_locked": "boolean",
+   "downvotes": "integer",
+   "due_date": "string",
+   "epic": "EpicBaseEntity",
+   "epic_iid": "string",
+   "has_tasks": "boolean",
+   "health_status": "string",
+   "id": "integer",
+   "iid": "integer",
+   "imported": "boolean",
+   "imported_from": "string",
+   "issue_type": "string",
+   "iteration": "APIEntitiesIteration",
+   "labels": [
+    "string"
+   ],
+   "merge_requests_count": "integer",
+   "milestone": "APIEntitiesMilestone",
+   "moved_to_id": "integer",
+   "project_id": "integer",
+   "references": "APIEntitiesIssuableReferences",
+   "service_desk_reply_to": "string",
+   "severity": {
+    "enum": [
+     "UNKNOWN",
+     "LOW",
+     "MEDIUM",
+     "HIGH",
+     "CRITICAL"
+    ]
+   },
+   "start_date": "string",
+   "state": "string",
+   "subscribed": "boolean",
+   "task_completion_status": "APIEntitiesTaskCompletionStatus",
+   "task_status": "string",
+   "time_stats": "APIEntitiesIssuableTimeStats",
+   "title": "string",
+   "type": {
+    "enum": [
+     "ISSUE",
+     "INCIDENT",
+     "TEST_CASE",
+     "REQUIREMENT",
+     "TASK",
+     "TICKET"
+    ]
+   },
+   "updated_at": "string",
+   "upvotes": "integer",
+   "user_notes_count": "integer",
+   "web_url": "string",
+   "weight": "integer"
+  },
+  "APIEntitiesIteration": {
+   "created_at": "string",
+   "description": "string",
+   "due_date": "string",
+   "group_id": "integer",
+   "id": "integer",
+   "iid": "integer",
+   "sequence": "integer",
+   "start_date": "string",
+   "state": "integer",
+   "title": "string",
+   "updated_at": "string",
+   "web_url": "string"
+  },
   "APIEntitiesLdapGroupLink": {
    "cn": "string",
    "filter": "string",
@@ -623,6 +814,33 @@
    "storage_size": "integer",
    "uploads_size": "integer",
    "wiki_size": "integer"
+  },
+  "APIEntitiesNote": {
+   "author": "APIEntitiesUserBasic",
+   "body": "string",
+   "commands_changes": "object",
+   "commit_id": "string",
+   "confidential": "boolean",
+   "created_at": "string",
+   "id": "integer",
+   "imported": "boolean",
+   "imported_from": "string",
+   "internal": "boolean",
+   "noteable_id": "integer",
+   "noteable_iid": "integer",
+   "noteable_type": "string",
+   "position": "object",
+   "project_id": "integer",
+   "resolvable": "boolean",
+   "resolved": "boolean",
+   "resolved_at": "string",
+   "resolved_by": "APIEntitiesUserBasic",
+   "suggestions": [
+    "APIEntitiesSuggestion"
+   ],
+   "system": "boolean",
+   "type": "string",
+   "updated_at": "string"
   },
   "APIEntitiesPersonalAccessToken": {
    "active": "boolean",
@@ -832,6 +1050,21 @@
   "APIEntitiesProjectAccess": {
    "access_level": "string",
    "notification_level": "string"
+  },
+  "APIEntitiesProjectLabel": {
+   "archived": "boolean",
+   "closed_issues_count": "integer",
+   "color": "string",
+   "description": "string",
+   "description_html": "string",
+   "id": "integer",
+   "is_project_label": "boolean",
+   "name": "string",
+   "open_issues_count": "integer",
+   "open_merge_requests_count": "integer",
+   "priority": "integer",
+   "subscribed": "boolean",
+   "text_color": "string"
   },
   "APIEntitiesProjectStatistics": {
    "commit_count": "integer",
@@ -1320,6 +1553,19 @@
    "extern_uid": "string",
    "group_id": "integer"
   },
+  "APIEntitiesSuggestion": {
+   "appliable": "boolean",
+   "applied": "boolean",
+   "from_content": "string",
+   "from_line": "integer",
+   "id": "integer",
+   "to_content": "string",
+   "to_line": "integer"
+  },
+  "APIEntitiesTaskCompletionStatus": {
+   "completed_count": "integer",
+   "count": "integer"
+  },
   "APIEntitiesUserBasic": {
    "avatar_path": "string",
    "avatar_url": "string",
@@ -1394,6 +1640,15 @@
    "public_email": "string",
    "username": "string"
   },
+  "EpicBaseEntity": {
+   "group_id": "string",
+   "human_readable_end_date": "string",
+   "human_readable_timestamp": "string",
+   "id": "string",
+   "iid": "string",
+   "title": "string",
+   "url": "string"
+  },
   "patchApiV4ProjectsIdProtectedBranchesNameRequest": {
    "allow_force_push": "boolean",
    "allowed_to_merge": [
@@ -1413,6 +1668,62 @@
      60
     ]
    }
+  },
+  "postApiV4ProjectsIdIssuesNoteableIdNotesRequest": {
+   "body": "string",
+   "confidential": "boolean",
+   "created_at": "string",
+   "internal": "boolean",
+   "merge_request_diff_head_sha": "string"
+  },
+  "postApiV4ProjectsIdIssuesRequest": {
+   "add_labels": [
+    "string"
+   ],
+   "assignee_id": "integer",
+   "assignee_ids": [
+    "integer"
+   ],
+   "confidential": "boolean",
+   "created_at": "string",
+   "description": "string",
+   "discussion_locked": "boolean",
+   "discussion_to_resolve": "string",
+   "due_date": "string",
+   "epic_id": "integer",
+   "epic_iid": "integer",
+   "iid": "integer",
+   "issue_type": {
+    "enum": [
+     "issue",
+     "incident",
+     "test_case",
+     "requirement",
+     "task",
+     "ticket"
+    ]
+   },
+   "labels": [
+    "string"
+   ],
+   "merge_request_to_resolve_discussions_of": "integer",
+   "milestone": "string",
+   "milestone_id": "integer",
+   "remove_labels": [
+    "string"
+   ],
+   "severity": {
+    "enum": [
+     "unknown",
+     "low",
+     "medium",
+     "high",
+     "critical"
+    ]
+   },
+   "start_date": "string",
+   "title": "string",
+   "weight": "integer"
   },
   "postApiV4ProjectsIdProtectedBranchesRequest": {
    "allow_force_push": "boolean",
@@ -1746,6 +2057,63 @@
    "project_url": "string",
    "push_events": "boolean",
    "use_inherited_settings": "boolean"
+  },
+  "putApiV4ProjectsIdIssuesIssueIidRequest": {
+   "add_labels": [
+    "string"
+   ],
+   "assignee_id": "integer",
+   "assignee_ids": [
+    "integer"
+   ],
+   "confidential": "boolean",
+   "created_at": "string",
+   "description": "string",
+   "discussion_locked": "boolean",
+   "due_date": "string",
+   "epic_id": "integer",
+   "epic_iid": "integer",
+   "issue_type": {
+    "enum": [
+     "issue",
+     "incident",
+     "test_case",
+     "requirement",
+     "task",
+     "ticket"
+    ]
+   },
+   "labels": [
+    "string"
+   ],
+   "milestone": "string",
+   "milestone_id": "integer",
+   "remove_labels": [
+    "string"
+   ],
+   "severity": {
+    "enum": [
+     "unknown",
+     "low",
+     "medium",
+     "high",
+     "critical"
+    ]
+   },
+   "start_date": "string",
+   "state_event": {
+    "enum": [
+     "reopen",
+     "close"
+    ]
+   },
+   "title": "string",
+   "updated_at": "string",
+   "weight": "integer"
+  },
+  "putApiV4ProjectsIdIssuesNoteableIdNotesNoteIdRequest": {
+   "body": "string",
+   "confidential": "boolean"
   },
   "putApiV4ProjectsIdMilestonesMilestoneIdRequest": {
    "description": "string",

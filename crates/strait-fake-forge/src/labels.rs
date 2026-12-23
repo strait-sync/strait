@@ -111,6 +111,7 @@ impl FakeForge {
                 number: None,
             }),
             fingerprint: Some(mask.fingerprint(&written)),
+            failed_escapes: Vec::new(),
         })
     }
 

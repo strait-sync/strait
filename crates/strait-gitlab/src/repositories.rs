@@ -23,6 +23,7 @@ use crate::outcome::{OWNER, Refusal};
 use crate::probe::Groups;
 use crate::projects::{CreateProject, Describe, Project, id_of};
 use crate::protections;
+use crate::written::written;
 
 /// The longest description GitLab takes, in characters.
 pub(crate) const DESCRIPTION_LIMIT: usize = 2000;
@@ -353,17 +354,6 @@ fn topics(topics: &[String]) -> Vec<String> {
         }
     }
     kept
-}
-
-pub(crate) fn written(key: ReplicaKey, dropped: Vec<String>, degraded: Vec<String>) -> Written {
-    Written {
-        key,
-        dropped,
-        degraded,
-        unfinished: None,
-        copy: None,
-        fingerprint: None,
-    }
 }
 
 /// The longest path GitLab takes for a project, in characters.

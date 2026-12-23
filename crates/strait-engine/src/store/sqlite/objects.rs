@@ -167,15 +167,21 @@ impl ObjectStore for Sqlite {
     ) -> Result<Vec<Queued>> {
         let mut statement = self.connection.prepare(
             "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
-                    c.written_fingerprint, o.parent, c.field_mask, c.rejection_stub
+                    c.written_fingerprint, o.parent, c.field_mask, c.rejection_stub,
+                    o.kind = 'issue' AND g.issue IS NOT NULL
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?4 AND c.destination = ?5
+             LEFT JOIN issue_gaps g
+               ON g.instance = o.instance AND g.sync = ?4 AND g.destination = ?5
+              AND g.issue = CASE o.kind WHEN 'issue' THEN o.key
+                                        WHEN 'comment' THEN o.parent END
              WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?3
                AND o.fingerprint IS NOT NULL AND (o.number IS NOT NULL OR o.kind = 'label')
                AND (c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
                     OR c.rendering_version IS NOT ?6 OR c.written_fingerprint IS NULL
                     OR c.rejection_stub)
+               AND g.deleted IS NOT 1
              ORDER BY o.number, o.created_at, o.rowid",
         )?;
         statement
@@ -211,6 +217,7 @@ impl ObjectStore for Sqlite {
                             }),
                             None => None,
                         },
+                        gap: row.get(9)?,
                     })
                 },
             )?
@@ -304,7 +311,8 @@ impl ObjectStore for Sqlite {
         destination: &DestinationId,
         record: &CopyRecord<'_>,
     ) -> Result<()> {
-        self.connection.execute(
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
             "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance, copy_key,
                                  copy_owner, copy_name, status, copy_number,
                                  written_fingerprint, field_mask, source_fingerprint,
@@ -338,7 +346,19 @@ impl ObjectStore for Sqlite {
                 record.rejection_stub
             ],
         )?;
-        Ok(())
+        if origin.kind == ObjectKind::Issue {
+            transaction.execute(
+                "DELETE FROM issue_gaps
+                 WHERE instance = ?1 AND issue = ?2 AND sync = ?3 AND destination = ?4",
+                params![
+                    origin.instance,
+                    origin.key,
+                    destination.sync,
+                    destination.destination
+                ],
+            )?;
+        }
+        transaction.commit()
     }
 
     fn credited(&self, instance: &str, actor: u64) -> Result<Vec<Origin>> {

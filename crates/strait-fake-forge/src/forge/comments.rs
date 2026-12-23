@@ -31,7 +31,13 @@ impl Forge {
             .unwrap_or_else(|| panic!("no user {author:?}"));
         let repository = state.repository_id(owner, name);
         state
-            .create_comment(repository, number, Some(author), body.to_string(), now)
+            .create_comment(
+                repository,
+                number,
+                Some(author),
+                body.to_string(),
+                (now, now),
+            )
             .unwrap_or_else(|| panic!("no issue {owner}/{name}#{number}"))
             .id
     }
@@ -116,7 +122,7 @@ impl ForgeState {
         number: u64,
         author: Option<api::User>,
         body: String,
-        now: Timestamp,
+        (created_at, now): (Timestamp, Timestamp),
     ) -> Option<api::Comment> {
         if !self
             .issues
@@ -125,15 +131,17 @@ impl ForgeState {
         {
             return None;
         }
+        let (body, ran_command) = self.capabilities.after_commands(Some(body));
         let comment = api::Comment {
             id: self.next_id(),
             issue: number,
             author,
-            body: Some(body),
-            created_at: now,
+            body,
+            created_at,
             updated_at: now,
             minimized: None,
             reactions: Vec::new(),
+            ran_command,
         };
         self.comments
             .entry(repository)
@@ -187,11 +195,14 @@ pub(super) async fn create_comment(
     };
     let now = forge.now();
     let mut state = forge.state();
+    let owns = state.owners.contains(&(owner, account.login.clone()));
+    let created_at = create.created_at.filter(|_| owns).unwrap_or(now);
     let author = Some(api::User {
         id: account.id,
         login: account.login,
     });
-    match state.create_comment(repository, number, author, create.body, now) {
+    let dates = (created_at, now);
+    match state.create_comment(repository, number, author, create.body, dates) {
         Some(comment) => (StatusCode::CREATED, Json(comment)).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -229,6 +240,7 @@ pub(super) async fn edit_comment(
     };
     let now = forge.now();
     let mut state = forge.state();
+    let (body, ran_command) = state.capabilities.after_commands(Some(edit.body));
     let Some(comment) = state
         .comments
         .get_mut(&repository)
@@ -236,7 +248,7 @@ pub(super) async fn edit_comment(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    comment.body = Some(edit.body);
+    (comment.body, comment.ran_command) = (body, ran_command);
     comment.updated_at = now;
     let (comment, number) = (comment.clone(), comment.issue);
     state.touch_issue(repository, number, now);

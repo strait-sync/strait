@@ -185,7 +185,7 @@
       "description": "One capability a connector names, and the scope it varies at (PROTO-30).",
       "properties": {
         "name": {
-          "description": "The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`).",
+          "description": "The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`). A field a copy takes at its create alone, `issue.number`, `issue.created_at` or `comment.created_at`, is asked only of a destination whose connector names it (GL-8).",
           "type": "string"
         },
         "scope": {
@@ -410,7 +410,7 @@
     },
     "CopyKey": {
       "additionalProperties": false,
-      "description": "An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7).",
+      "description": "An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7). A comment's number, where its forge finds one only under its issue, is its issue's (GL-26).",
       "properties": {
         "key": {
           "type": "string"
@@ -2190,6 +2190,10 @@
       "properties": {
         "body": {
           "type": "string"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was created on the source, in whole seconds (GL-26). Set at the create alone: the mask of an update never names it."
         }
       },
       "required": [
@@ -2203,6 +2207,10 @@
       "properties": {
         "body": {
           "type": "string"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was created on the source, in whole seconds (GL-21). Set at the create alone, as `number` is."
         },
         "labels": {
           "anyOf": [
@@ -2236,6 +2244,11 @@
         "milestone": {
           "description": "The key of the milestone copy it belongs to natively; absent when it has none, or its milestone has no copy there (FJ-23, ENG-48).",
           "type": "string"
+        },
+        "number": {
+          "description": "Its number on the source, which the copy asks for (GL-21). Set at the create alone: the mask of an update never names it. Where a native object holds the number, the copy takes the next free one, which its `CopyKey` names, and nothing is dropped.",
+          "minimum": 0,
+          "type": "integer"
         },
         "state": {
           "$ref": "#/$defs/IssueState"
@@ -2821,7 +2834,7 @@
       "type": "object"
     },
     "Syntax": {
-      "description": "A syntax a destination autolinks that the source didn't link there (NEU-5, NEU-6), or a reference or mention a title can't keep.",
+      "description": "A syntax a destination autolinks that the source didn't link there (NEU-5, NEU-6), a line it would run as a command (NEU-10), or a reference or mention a title can't keep.",
       "enum": [
         "number",
         "pull",
@@ -2832,7 +2845,8 @@
         "mention",
         "federated_mention",
         "federated_pull",
-        "external_reference"
+        "external_reference",
+        "quick_action"
       ],
       "type": "string"
     },
@@ -3070,7 +3084,7 @@
               "type": "null"
             }
           ],
-          "description": "Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, and one that names `archived` names nothing else; a repository's create and its settings set every field they carry."
+          "description": "Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, and one that names `archived` names nothing else; a repository's create and its settings set every field they carry. `number` and `created_at` are named by a create alone, and only where the connector's manifest names their capability and it is full (GL-8, GL-21, GL-26)."
         },
         "object": {
           "$ref": "#/$defs/ReplicaObject"
@@ -3126,8 +3140,22 @@
           ],
           "description": "The item's fields the destination dropped or changed whatever their value, such as the `visibility` of a replica an instance forcing private repositories keeps private, whether it refused the widening or answered it as done (FJ-18): the engine downgrades each one's capability for its scope, recorded once, never per object (ADR 0014, PROTO-29)."
         },
+        "failed_escapes": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The item's text fields the destination ran a command in, or stripped a line of as one: `compose` failed to escape it (NEU-21, GL-40). The engine logs one failed-escape entry for the object, naming each. What the command changed of the object is in neither `degraded` nor `dropped`."
+        },
         "fingerprint": {
-          "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.",
+          "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set but `number` and `created_at`, which no later write can set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.",
           "type": "string"
         },
         "key": {
@@ -3135,7 +3163,7 @@
         },
         "unfinished": {
           "$ref": "#/$defs/Outcome",
-          "description": "For an object the item created, the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83)."
+          "description": "For an object the item created, or one it updated with a command run in its text (`failed_escapes`), the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83)."
         }
       },
       "required": [

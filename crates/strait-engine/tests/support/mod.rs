@@ -35,6 +35,8 @@ pub struct World {
     /// backoffs at their ceiling.
     pub pacing: Pacing,
     pub config: Config,
+    /// The connectors its runs use: [`registry`], unless a test sets another.
+    pub connectors: fn() -> Registry,
     /// The data directory, open for the world's life: its writer lock is taken once. A lock
     /// released and taken again at once may still be held by a child process another test
     /// thread forked meanwhile, until that child runs its program.
@@ -140,11 +142,12 @@ impl World {
             pacing: Pacing::with_jitter(Arc::new(clock.clone()), Arc::new(|ceiling| ceiling)),
             clock,
             config,
+            connectors: registry,
         }
     }
 
     pub async fn run_once(&self) -> Report {
-        run_once(&self.config, &self.data, &registry(), &self.pacing)
+        run_once(&self.config, &self.data, &(self.connectors)(), &self.pacing)
             .await
             .unwrap()
     }
@@ -158,7 +161,7 @@ impl World {
         purge::plan(
             &self.config,
             &self.data,
-            &registry(),
+            &(self.connectors)(),
             &self.pacing,
             address,
             selector,
@@ -168,9 +171,15 @@ impl World {
 
     /// Deletes what a plan lists.
     pub async fn purge(&self, plan: &purge::Plan) -> purge::Purged {
-        purge::purge(&self.config, &self.data, &registry(), &self.pacing, plan)
-            .await
-            .unwrap()
+        purge::purge(
+            &self.config,
+            &self.data,
+            &(self.connectors)(),
+            &self.pacing,
+            plan,
+        )
+        .await
+        .unwrap()
     }
 
     /// `strait replica keep <address> --destination <destination>`.
@@ -182,7 +191,7 @@ impl World {
         replica::keep(
             &self.config,
             &self.data,
-            &registry(),
+            &(self.connectors)(),
             &self.pacing,
             address,
             destination,
@@ -199,7 +208,7 @@ impl World {
         replica::plan_delete(
             &self.config,
             &self.data,
-            &registry(),
+            &(self.connectors)(),
             &self.pacing,
             address,
             destination,
@@ -209,7 +218,14 @@ impl World {
 
     /// Deletes the replica a plan names.
     pub async fn delete(&self, plan: &replica::Deletion) -> Result<(), strait_engine::Error> {
-        replica::delete(&self.config, &self.data, &registry(), &self.pacing, plan).await
+        replica::delete(
+            &self.config,
+            &self.data,
+            &(self.connectors)(),
+            &self.pacing,
+            plan,
+        )
+        .await
     }
 
     /// `strait retry [<address>] [--destination <destination>]`: the downgrades it lifted.
@@ -228,8 +244,14 @@ impl World {
 
     /// `strait retry` within any scope: everything it lifted, cleared and freed.
     pub async fn retry_within(&self, within: Within<'_>) -> Result<Retried, strait_engine::Error> {
-        strait_engine::retry::retry(&self.config, &self.data, &registry(), &self.pacing, within)
-            .await
+        strait_engine::retry::retry(
+            &self.config,
+            &self.data,
+            &(self.connectors)(),
+            &self.pacing,
+            within,
+        )
+        .await
     }
 
     /// The bare cache of acme's `widgets`.
@@ -329,6 +351,14 @@ impl World {
 pub fn registry() -> Registry {
     Registry::new().with(strait_fake_forge::manifest, |context| {
         Arc::new(FakeForge::new(context))
+    })
+}
+
+/// The connectors for forges whose copies take their source's numbers and dates from an owner
+/// of the organization alone, as GitLab's do.
+pub fn numbering_registry() -> Registry {
+    Registry::new().with(strait_fake_forge::numbering_manifest, |context| {
+        Arc::new(FakeForge::numbering(context))
     })
 }
 

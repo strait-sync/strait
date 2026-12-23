@@ -60,7 +60,7 @@ A repository Forgejo can't host isn't provisioned there, and the end of a run co
 
 ## What Forgejo refuses
 
-**An issue, comment, label or milestone Forgejo refuses** is set aside, and Strait goes on with the others. It is *rejected*: Strait doesn't send it again every cycle, since it would be refused the same way. It tries again when something the refusal depended on changes:
+**An issue, comment, label or milestone Forgejo refuses,** or GitLab, is set aside, and Strait goes on with the others. It is *rejected*: Strait doesn't send it again every cycle, since it would be refused the same way. It tries again when something the refusal depended on changes:
 
 - the object itself, on GitHub;
 - Strait's version;
@@ -73,7 +73,7 @@ An object that makes Forgejo fail three times in a row, while it answers everyth
 Meanwhile:
 
 - **A rejected change** leaves the copy as it was before it.
-- **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift.
+- **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift. On GitLab with Owner there is no stub: the number stays free, and the issue takes it once GitLab takes the issue.
 - **A rejected label or milestone** is left off the issues that use it.
 - **Rejected settings** of a new replica, such as its website field, keep the replica empty: [its protections](#the-settings-strait-sets) come before anything of its source.
 - **A rejected description, topics or default branch** stays as it was on the replica, and everything else is copied.
@@ -145,7 +145,10 @@ Both also work before the 90 days are up. **Keeping the replica of a deleted rep
 
 ## On GitLab
 
-A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. **It holds no issues, comments, labels or milestones yet:** those come later, and a replica counts as complete without them. What else differs:
+A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. It holds the source's issues and comments too, written [as below](#how-a-copy-reads). **It holds no labels or milestones yet:** those come later, and a replica counts as complete without them. An issue goes without its labels, and names its milestone in its header. What else differs:
+
+- **Issue numbers and dates.** Where Strait's account is Owner, an issue keeps its GitHub number and the date it was opened, and a comment keeps its date. A number a pull request took on GitHub stays free, and so does that of an issue GitLab [refuses](#what-forgejo-refuses): it gets no stub, and takes its number once GitLab takes it. If Strait's account is no longer Owner by then, the issue waits until it is again, rather than take another number. When someone opened an issue of their own on the replica and it holds the number, the copy takes the next free one, and a warning in the log names both. With another role, GitLab numbers the issues itself, as Forgejo does, and dates each copy the day it is made: the header has the source's date.
+- **Issues are locked,** so that only the project's members can comment. GitLab reopens no locked issue: to reopen a copy, Strait unlocks it, reopens it and locks it again, and its history shows both.
 
 - **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. A person who is Maintainer of the group can turn CI/CD back on, and the replica then runs the source's pipelines on Strait's next push: keep Maintainer and Owner to Strait's account, and give people Reporter at most. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
 - **The default branch is protected,** as GitLab protects one, so that nobody below Maintainer pushes to it. Strait opens that protection to force pushes, so that a branch rewritten on GitHub is rewritten on the replica, and moves it when the default branch changes. With [`protections.branch_protection`](configuration.md#destinations) off, Strait doesn't touch GitLab's own protection, which refuses a force push: a default branch rewritten on GitHub then stays behind, counted in `refs_refused`.
@@ -174,13 +177,13 @@ Codeberg also caps a namespace at 100 repositories, and raises the cap on reques
 
 ## How a copy reads
 
-Forgejo can't post as someone else, so every issue and comment on a replica is created by Strait's account, or by you in a [personal namespace](quick-start/personal.md). Each starts with a **header block** that says who wrote it and where:
+Neither Forgejo nor GitLab can post as someone else, so every issue and comment on a replica is created by Strait's account, or by you in a [personal namespace](quick-start/personal.md). Each starts with a **header block** that says who wrote it and where:
 
-- the author's GitHub login, as text, never a link to a Forgejo profile, "on GitHub", a link to the original, and its date;
+- the author's GitHub login, as text, never a link to a profile there, "on GitHub", a link to the original, and its date;
 - when set, who it is assigned to and who closed it;
-- a line of fields Forgejo has no place for: the full title when Forgejo's 255-character limit cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy.
+- a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy.
 
-These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. Mentions and references are written so that they don't notify anyone or link to the wrong object on Forgejo: an `#123` links to the issue on GitHub. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
+These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. Mentions and references are written so that they don't notify anyone or link to the wrong object on the replica: an `#123` links to the issue on GitHub. On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command, and so are mentions, `!123`, and a `#123` that GitHub doesn't link either, as in `v2#123`. GitLab's other references, such as `~bug` or `%"v1"`, are left as they are for now ([the limits](limits.md#the-limits)). A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
 
 **Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes.
 
@@ -207,4 +210,4 @@ The header credits each object's author. Some things it can't change:
 
 - **Quotes and mentions by others.** Text other people wrote stays as they wrote it.
 - **Git commits.** Author names and emails are part of the history; changing them would rewrite every commit after them.
-- **Edit history on the replica.** Forgejo keeps the original text and every edit of an issue or comment as its content history, which anyone who can read it can see, and keeps an old title in the timeline. Strait can't delete that through the API. When text must go from a replica, its poster or a repository writer clears the history entries by hand in Forgejo's web interface.
+- **Edit history on the replica.** Forgejo keeps the original text and every edit of an issue or comment as its content history, which anyone who can read it can see, and keeps an old title in the timeline. Strait can't delete that through the API. When text must go from a replica, its poster or a repository writer clears the history entries by hand in Forgejo's web interface. GitLab keeps every version of an issue's description, on every plan, and anyone who can read the issue can read them through its API. Only its web interface can remove one, on Premium or Ultimate, for a person whose role is Planner, Reporter or higher. Its comments keep no history.

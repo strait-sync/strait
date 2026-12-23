@@ -7,7 +7,7 @@
 
 use http::Method;
 use strait_sdk::emoji;
-use strait_sdk::field_mask::FieldMask;
+use strait_sdk::field_mask::{FieldMask, SET_AT_CREATE};
 use strait_sdk::model::{
     Actor, ActorKind, Comment, Dialect, Markdown, ObjectKind, Origin, Reaction, Snapshot,
 };
@@ -17,6 +17,7 @@ use strait_sdk::protocol::{
 use strait_sdk::request::url_with_segments;
 use url::Url;
 
+use crate::issues::{failed_escapes, unfinished, updated};
 use crate::{FakeForge, api};
 
 impl FakeForge {
@@ -80,6 +81,7 @@ impl FakeForge {
             } else {
                 String::new()
             },
+            created_at: comment.created_at.filter(|_| mask.has("created_at")),
         };
         let url = self.issue_comments_url(&replica.path, number);
         let created: api::Comment = self.call(Method::POST, url, Some(&create)).await?;
@@ -87,16 +89,20 @@ impl FakeForge {
         Ok(self
             .reread_comment(replica.clone(), &id, &comment, mask)
             .await
-            .unwrap_or_else(|outcome| Written {
-                dropped: Vec::new(),
-                key: replica,
-                copy: Some(CopyKey {
+            .unwrap_or_else(|outcome| {
+                let copy = CopyKey {
                     key: id,
                     number: None,
-                }),
-                degraded: Vec::new(),
-                fingerprint: None,
-                unfinished: Some(outcome),
+                };
+                let answered = ReplicaComment {
+                    created_at: Some(created.created_at),
+                    ..comment.clone()
+                };
+                Written {
+                    dropped: mask.differing(&comment, &answered),
+                    failed_escapes: failed_escapes(created.ran_command, mask),
+                    ..unfinished(replica, copy, outcome)
+                }
             }))
     }
 
@@ -114,15 +120,17 @@ impl FakeForge {
                 detail: "a comment update names no copy".into(),
             });
         };
+        let mut ran = Vec::new();
         if mask.has("body") {
             let edit = api::EditComment {
                 body: comment.body.clone(),
             };
             let url = self.comment_url(&replica.path, &copy.key);
-            let _: api::Comment = self.call(Method::PATCH, url, Some(&edit)).await?;
+            let edited: api::Comment = self.call(Method::PATCH, url, Some(&edit)).await?;
+            ran = failed_escapes(edited.ran_command, mask);
         }
-        self.reread_comment(replica, &copy.key, &comment, mask)
-            .await
+        let reread = self.reread_comment(replica.clone(), &copy.key, &comment, mask);
+        updated(reread.await, replica, copy, ran)
     }
 
     /// A written comment's result, from a re-read: its key, the fingerprint of the fields
@@ -134,17 +142,25 @@ impl FakeForge {
         sent: &ReplicaComment,
         mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
-        let written = self.read_comment_copy(&replica, id).await?;
+        let stored: api::Comment = self.get(self.comment_url(&replica.path, id)).await?;
+        let failed_escapes = failed_escapes(stored.ran_command, mask);
+        let written = stored_comment(stored);
+        let (dropped, degraded) = mask
+            .differing(sent, &written)
+            .into_iter()
+            .filter(|field| !failed_escapes.contains(field))
+            .partition(|field| SET_AT_CREATE.contains(&field.as_str()));
         Ok(Written {
-            dropped: Vec::new(),
+            dropped,
             unfinished: None,
             key: replica,
-            degraded: mask.differing(sent, &written),
+            degraded,
             copy: Some(CopyKey {
                 key: id.to_string(),
                 number: None,
             }),
             fingerprint: Some(mask.fingerprint(&written)),
+            failed_escapes,
         })
     }
 
@@ -156,9 +172,7 @@ impl FakeForge {
         id: &str,
     ) -> Result<ReplicaComment, Outcome> {
         let stored: api::Comment = self.get(self.comment_url(&replica.path, id)).await?;
-        Ok(ReplicaComment {
-            body: stored.body.unwrap_or_default(),
-        })
+        Ok(stored_comment(stored))
     }
 
     /// `/api/repositories/{owner}/{name}/issues/{number}/comments`.
@@ -228,6 +242,14 @@ impl FakeForge {
             minimized: comment.minimized,
             reactions: reactions(comment.reactions),
         })
+    }
+}
+
+/// A comment as the forge stores it, as a written fingerprint and a read before write take it.
+fn stored_comment(stored: api::Comment) -> ReplicaComment {
+    ReplicaComment {
+        body: stored.body.unwrap_or_default(),
+        created_at: Some(stored.created_at),
     }
 }
 

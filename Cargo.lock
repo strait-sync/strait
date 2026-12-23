@@ -2850,6 +2850,7 @@ dependencies = [
  "strait-fake-forge",
  "strait-forgejo",
  "strait-github",
+ "strait-gitlab",
  "strait-sdk",
  "tempfile",
  "thiserror 2.0.21",

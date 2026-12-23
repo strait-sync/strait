@@ -167,6 +167,20 @@ async fn every_form_github_autolinks_is_a_span_outside_code() {
 }
 
 #[tokio::test]
+async fn an_entity_in_raw_html_is_the_character_it_stands_for() {
+    let body = "<p>caf&#233; &num;1 by &commat;alice and @b&#45;c</p>";
+    let parsed = &parse(&[(TextKind::Body, body)]).await[0];
+    assert_eq!(
+        covered(body, &parsed.spans),
+        vec![
+            ("&num;1", number("octo", "widgets", 1)),
+            ("&commat;alice", mention("alice")),
+            ("@b&#45;c", mention("b-c")),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn nothing_inside_code_or_a_link_is_a_span() {
     let body = format!(
         "In code `#1 @alice {SHA}`, ``a ` #2``.\n\

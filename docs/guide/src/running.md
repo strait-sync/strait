@@ -173,10 +173,10 @@ Strait logs to standard error: one line per event, a `cycle done` line at the en
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The run went through, or the daemon was stopped by a SIGINT or a SIGTERM. |
-| `1` | Something failed: the configuration, a credential, a forge, or a write tried again on the next run (`N failures during the run`). The log says what. An object Forgejo [refuses](replicas.md#what-forgejo-refuses) isn't a failure: it is counted in `rejected`, and a branch or tag in `refs_refused`. The daemon goes on through a sync's failures, counting them in its `cycle done` line, and exits `1` only when it can't go on, such as when its data directory fails. |
+| `1` | Something failed: the configuration, a credential, a forge, a write tried again on the next run (`N failures during the run`), or a `failed escape`: the destination ran a line of a copy's text as a command, which Strait writes so that it can't. The log says what. An object the destination [refuses](replicas.md#what-forgejo-refuses) isn't a failure: it is counted in `rejected`, and a branch or tag in `refs_refused`. The daemon goes on through a sync's failures, counting them in its `cycle done` line, and exits `1` only when it can't go on, such as when its data directory fails. |
 | `3` | A usage error: an unknown flag or command, a malformed argument, or a command on something it can't act on, such as a repository name two repositories share. |
 
-For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run. A repository that [halts](replicas.md#visibility) doesn't fail the run: alert on a `halted` count above zero in those lines too, and on an `orphaned` one, which waits for your [decision](#deciding-on-a-replica). The count covers only the repositories that halted in that cycle, so the next line says zero while the replica is still more open than its source: keep the alert until you have made the replica private. The sync log's `halted` entry says which replica it is. A count of `rejected` or `refs_refused` above zero is worth a look too: it covers what Forgejo refused in that cycle, so a later line can say zero while an object, a branch or a tag is still refused.
+For monitoring, alert on the daemon exiting, and on `cycle done` lines that stop coming or count failures; with `--once`, on a run that exits non-zero and on runs that stop happening: with systemd, `systemctl status strait.timer` shows the last and next run. A repository that [halts](replicas.md#visibility) doesn't fail the run: alert on a `halted` count above zero in those lines too, and on an `orphaned` one, which waits for your [decision](#deciding-on-a-replica). The count covers only the repositories that halted in that cycle, so the next line says zero while the replica is still more open than its source: keep the alert until you have made the replica private. The sync log's `halted` entry says which replica it is. A count of `rejected` or `refs_refused` above zero is worth a look too: it covers what the destinations refused in that cycle, so a later line can say zero while an object, a branch or a tag is still refused.
 
 ## Deciding on a replica
 
@@ -196,10 +196,10 @@ A command on a replica that waits for no decision is refused with what state the
 
 ## After fixing a refusal
 
-Strait doesn't send again every cycle what Forgejo refused, since it would be refused the same way:
+Strait doesn't send again every cycle what a destination refused, since it would be refused the same way:
 
 - **A right its account lacks,** above all a token's scope ([Credentials](credentials.md#a-forgejo-organization)): Strait stops writing what was refused where it applies, such as the whole organization for a scope.
-- **An object or a branch** Forgejo refuses for itself: Strait [sets it aside](replicas.md#what-forgejo-refuses) until something changes.
+- **An object or a branch** the destination refuses for itself: Strait [sets it aside](replicas.md#what-forgejo-refuses) until something changes.
 
 Once you have fixed the cause, such as a scope or a branch protection, tell it:
 

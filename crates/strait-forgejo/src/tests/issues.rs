@@ -29,6 +29,8 @@ fn issue(title: &str, state: IssueState) -> ReplicaIssue {
         state,
         locked: false,
         lock_reason: None,
+        number: None,
+        created_at: None,
     }
 }
 

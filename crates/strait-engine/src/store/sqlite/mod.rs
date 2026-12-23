@@ -6,6 +6,7 @@
 
 mod capabilities;
 mod config;
+mod gaps;
 mod lfs;
 mod migrations;
 mod not_provisioned;

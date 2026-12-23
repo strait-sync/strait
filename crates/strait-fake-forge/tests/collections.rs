@@ -318,6 +318,8 @@ async fn labels_and_milestones_are_written_by_id_and_issues_carry_them_natively(
         state: strait_sdk::model::IssueState::Open,
         locked: false,
         lock_reason: None,
+        number: None,
+        created_at: None,
     };
     let issue_mask = mask(&["title", "body", "state", "labels", "milestone"]);
     let written = connector

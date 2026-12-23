@@ -7,7 +7,7 @@ Strait keeps what it knew about a removed sync in its data directory, and doesn'
 Then:
 
 1. **Revoke the tokens** the sync used, on GitHub and on the destination, unless another sync still uses them.
-2. **If you keep the replicas as your own repositories,** turn their features back on, clear their website field, and unlock their issues, by hand on Forgejo. On GitLab, turn their features and forking back on, turn off the *Custom issue tracker* integration, and turn off force pushes on the protected default branch. Strait's `refs/strait/` refs can go too: `git push <replica> --delete refs/strait/replica`, and the same for each kept tip.
+2. **If you keep the replicas as your own repositories,** turn their features back on, clear their website field, and unlock their issues, by hand on Forgejo. On GitLab, turn their features and forking back on, unlock their issues, turn off the *Custom issue tracker* integration, and turn off force pushes on the protected default branch. Strait's `refs/strait/` refs can go too: `git push <replica> --delete refs/strait/replica`, and the same for each kept tip.
 
 ## Leaving GitHub
 

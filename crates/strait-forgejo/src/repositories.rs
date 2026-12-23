@@ -129,6 +129,7 @@ pub(crate) async fn create(
         degraded: Vec::new(),
         copy: None,
         fingerprint: None,
+        failed_escapes: Vec::new(),
     })
 }
 
@@ -222,6 +223,7 @@ pub(crate) async fn update(
         degraded,
         copy: None,
         fingerprint: None,
+        failed_escapes: Vec::new(),
     })
 }
 
@@ -344,6 +346,7 @@ pub(crate) async fn delete(
         degraded: Vec::new(),
         copy: None,
         fingerprint: None,
+        failed_escapes: Vec::new(),
     })
 }
 

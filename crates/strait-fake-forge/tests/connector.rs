@@ -839,6 +839,8 @@ async fn an_issue_is_written_and_its_result_comes_from_a_re_read() {
         state,
         locked: false,
         lock_reason: None,
+        number: None,
+        created_at: None,
     };
     let created = connector
         .write(vec![WriteItem {
@@ -916,6 +918,8 @@ async fn a_created_issue_is_locked_by_a_second_call_and_never_locked_again_for_i
         state: strait_sdk::model::IssueState::Open,
         locked: true,
         lock_reason: reason,
+        number: None,
+        created_at: None,
     };
     let created = connector
         .write(vec![WriteItem {
@@ -1025,6 +1029,8 @@ async fn a_lock_call_that_fails_leaves_the_created_issue_unfinished() {
                 state: strait_sdk::model::IssueState::Open,
                 locked: true,
                 lock_reason: None,
+                number: None,
+                created_at: None,
             }),
             mask: issue_mask(),
         }])
@@ -1186,6 +1192,8 @@ async fn a_refused_create_is_a_validation_outcome() {
             state: strait_sdk::model::IssueState::Open,
             locked: false,
             lock_reason: None,
+            number: None,
+            created_at: None,
         }),
         mask: issue_mask(),
     };
@@ -1355,6 +1363,8 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             state: IssueState::Open,
             locked: false,
             lock_reason: None,
+            number: Some(number),
+            created_at: Some(issue.created_at),
         }))
     );
     assert_eq!(
@@ -1362,7 +1372,8 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             .read_copy(read(ObjectKind::Comment, Some(comment_copy.clone())))
             .await,
         Ok(ReplicaObject::Comment(ReplicaComment {
-            body: "a comment".into()
+            body: "a comment".into(),
+            created_at: Some(issue.created_at),
         }))
     );
     // With no copy, the replica itself: its visibility, and whether it is archived.

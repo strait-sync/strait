@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use gitlab::api::Endpoint;
 
 use super::*;
+use crate::comments::GetNote;
 use crate::instance::GetMetadata;
+use crate::issues::{CreateIssue, FindIssue};
 use crate::milestones::{DeleteMilestone, EditMilestone, GetMilestone, ListMilestones, StateEvent};
 use crate::probe::{FEATURES, access_level_of};
 use crate::projects::{CreateProject, Describe, TurnOff};
@@ -53,6 +55,8 @@ fn check(extract: &Value, template: &str, endpoint: &dyn Endpoint) {
     let mut url = Url::parse("https://gitlab.example").unwrap();
     endpoint.parameters().add_to_url(&mut url);
     for (name, _) in url.query_pairs() {
+        // An array's parameter is described without the brackets it is sent with.
+        let name = name.trim_end_matches("[]");
         assert!(
             described["query"]
                 .as_array()
@@ -119,6 +123,28 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
     }
 
     let (project, milestone, page, per_page) = (17, 12, 1, 100);
+    let labels = ["bug".to_string()];
+    let create = CreateIssue {
+        project,
+        title: "It breaks",
+        description: Some("On Tuesdays."),
+        labels: &labels,
+        milestone_id: Some(milestone),
+        discussion_locked: Some(true),
+        iid: Some(5),
+        created_at: Some(jiff::Timestamp::UNIX_EPOCH),
+    };
+    check(&extract, "POST /projects/{id}/issues", &create);
+    let find = FindIssue { project, iid: 5 };
+    check(&extract, "GET /projects/{id}/issues", &find);
+    let get = GetNote {
+        project,
+        issue: 5,
+        note: 71,
+    };
+    let note = "GET /projects/{id}/issues/{noteable_id}/notes/{note_id}";
+    check(&extract, note, &get);
+
     let list = ListMilestones {
         project,
         page,
@@ -245,6 +271,37 @@ fn the_structs_read_fields_gitlab_describes() {
         "GET /projects/{id}/protected_branches/{name}",
         &[("allow_force_push", "boolean")],
     );
+    let issue = [
+        ("id", "integer"),
+        ("iid", "integer"),
+        ("title", "string"),
+        ("description", "string"),
+        ("state", "string"),
+        ("discussion_locked", "boolean"),
+        ("created_at", "string"),
+    ];
+    for template in [
+        "POST /projects/{id}/issues",
+        "GET /projects/{id}/issues",
+        "PUT /projects/{id}/issues/{issue_iid}",
+    ] {
+        reads(&extract, template, &issue);
+    }
+    let note = [
+        ("id", "integer"),
+        ("body", "string"),
+        ("created_at", "string"),
+        ("commands_changes", "object"),
+    ];
+    for template in [
+        "POST /projects/{id}/issues/{noteable_id}/notes",
+        "GET /projects/{id}/issues/{noteable_id}/notes/{note_id}",
+        "PUT /projects/{id}/issues/{noteable_id}/notes/{note_id}",
+    ] {
+        reads(&extract, template, &note);
+    }
+    let label = [("id", "integer"), ("name", "string")];
+    reads(&extract, "GET /projects/{id}/labels/{name}", &label);
     let milestone = [
         ("id", "integer"),
         ("title", "string"),

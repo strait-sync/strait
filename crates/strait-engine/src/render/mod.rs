@@ -35,8 +35,8 @@ use layout::{After, Layout, Part, fixed, text_span};
 /// locks every copy, and fingerprints the fields of its mask alone (ENG-68, ENG-26).
 /// Version 3 adds the reactions footer (ENG-45). Version 4 sets an issue's labels and
 /// milestone natively, and renders a milestone on the fields line only where it has no copy
-/// (FJ-23, ENG-48).
-pub(crate) const RENDERING_VERSION: u64 = 4;
+/// (FJ-23, ENG-48). Version 5 neutralises what raw HTML writes with entities (NEU-7).
+pub(crate) const RENDERING_VERSION: u64 = 5;
 
 /// What the attribution line names of the source.
 pub(crate) struct Source<'a> {
@@ -186,6 +186,8 @@ fn issue_stub(origin: &Origin, title: &str, text: &str) -> ReplicaIssue {
         state: IssueState::Closed,
         locked: true,
         lock_reason: None,
+        number: None,
+        created_at: None,
     }
 }
 
@@ -207,6 +209,10 @@ pub(crate) fn comment_parse_texts(comment: &Comment) -> Vec<SourceText> {
 /// which can lengthen it, such as a reference neutralised in the link form's text: a title
 /// that fits as written and not as composed is composed once more, with its full text on the
 /// fields line (ENG-48).
+///
+/// A cut can fall inside what neutralises a mention, such as between the backticks of inline
+/// code, and lay it bare: what is left is composed again, as text, and cut shorter while
+/// that makes it too long.
 pub(crate) fn compose_issue<E>(
     issue: &Issue,
     source: &Source<'_>,
@@ -220,7 +226,23 @@ pub(crate) fn compose_issue<E>(
     if !cut && too_long(&title.text, limit) {
         [title, body] = compose(self::issue(issue, source, parsed, true, url_of))?;
     }
-    title.text = cut_title(title.text, limit);
+    let whole = title.text.clone();
+    for keep in (1..=limit.unwrap_or(0)).rev() {
+        if !too_long(&title.text, limit) {
+            break;
+        }
+        let text = |kind, text| ComposeText {
+            kind,
+            text,
+            spans: Vec::new(),
+            blocks: Vec::new(),
+        };
+        let [cut, _] = compose(Texts {
+            title: text(TextKind::Title, cut_title(whole.clone(), Some(keep))),
+            body: text(TextKind::Body, String::new()),
+        })?;
+        title.text = cut.text;
+    }
     Ok([title, body])
 }
 
@@ -292,7 +314,14 @@ fn resolve(
         },
         Target::Url { url } => Rendering::Url { url: url.clone() },
         // A mention is never a ping (ENG-43): neutralised until it takes the profile link.
-        Target::Commit { .. } | Target::Mention { .. } | Target::Team { .. } => Rendering::Text {
+        // Its name and not the source, which may write a character of it as an entity.
+        Target::Mention { login } => Rendering::Text {
+            text: format!("@{login}"),
+        },
+        Target::Team { organization, team } => Rendering::Text {
+            text: format!("@{organization}/{team}"),
+        },
+        Target::Commit { .. } => Rendering::Text {
             text: slice.to_string(),
         },
     }

@@ -32,8 +32,9 @@ url.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-# The marker and render tests read bodies GitHub's parse and Forgejo's compose made.
+# The marker and render tests read bodies GitHub's parse and the destinations' compose made.
 strait-forgejo.workspace = true
 strait-github.workspace = true
+strait-gitlab.workspace = true
 strait-fake-forge = { workspace = true, features = ["forge"] }
 tempfile.workspace = true

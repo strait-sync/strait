@@ -80,6 +80,7 @@ mod tests {
             degraded: Vec::new(),
             copy: None,
             fingerprint: None,
+            failed_escapes: Vec::new(),
         }));
         moves.record(&Err(Outcome::NotFound));
         assert_eq!(

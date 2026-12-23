@@ -1,0 +1,23 @@
+{
+  "type": "Written",
+  "about": "a comment the destination ran a command in: its number is its issue's",
+  "value": {
+    "key": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "301",
+      "number": 42
+    },
+    "fingerprint": "5f2c",
+    "failed_escapes": [
+      "body"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

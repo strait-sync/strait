@@ -88,6 +88,18 @@ pub fn manifest() -> Manifest {
     }
 }
 
+/// What the connector declares for a forge that takes an issue's number and an object's date
+/// from an owner of the organization alone, as GitLab does (see [`FakeForge::numbering`]).
+pub fn numbering_manifest() -> Manifest {
+    let mut manifest = manifest();
+    let named = FROM_OWNERS.map(|name| CapabilityDeclaration {
+        name: name.to_string(),
+        scope: CapabilityScopeKind::Organization,
+    });
+    manifest.capabilities.extend(named);
+    manifest
+}
+
 /// The capabilities the connector names, each with the scope it varies at (PROTO-30):
 /// widening for the instance, deletion by the account's role in an organization, a
 /// replica's settings and archiving by `admin` on it, and an issue's milestone, which a
@@ -97,12 +109,16 @@ const DELETE: &str = "repository.delete";
 const SETTINGS: &str = "replica_settings";
 const ARCHIVING: &str = "repository.archived";
 const MILESTONE: &str = "issue.milestone";
+/// What [`numbering_manifest`] adds: what a copy takes at its create from an owner alone.
+const FROM_OWNERS: [&str; 3] = ["issue.number", "issue.created_at", "comment.created_at"];
 
 /// The example connector for one fake-forge instance and credential.
 pub struct FakeForge {
     instance: String,
     url: Url,
     transport: HttpService,
+    /// Whether it writes an issue's number and an object's date, as an owner alone may.
+    numbering: bool,
 }
 
 impl FakeForge {
@@ -111,6 +127,16 @@ impl FakeForge {
             instance: context.instance,
             url: context.url,
             transport: context.transport,
+            numbering: false,
+        }
+    }
+
+    /// The connector of a forge whose copies keep their source's numbers and dates where the
+    /// account owns the organization, as GitLab's do. The fake forge serves both.
+    pub fn numbering(context: ConnectorContext) -> Self {
+        FakeForge {
+            numbering: true,
+            ..FakeForge::new(context)
         }
     }
 
@@ -125,8 +151,7 @@ impl FakeForge {
         url: Url,
         body: Option<&impl Serialize>,
     ) -> Result<T, Outcome> {
-        let response = self.send(method, url, body).await?;
-        decode(response.body())
+        answered(&self.exchange(method, url, body).await?)
     }
 
     /// Sends a request to the API and returns its answer whole, for a caller that needs its
@@ -208,6 +233,7 @@ impl FakeForge {
                     degraded,
                     copy: None,
                     fingerprint: None,
+                    failed_escapes: Vec::new(),
                 })
             }
             (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
@@ -252,7 +278,11 @@ impl FakeForge {
 #[async_trait]
 impl Connector for FakeForge {
     fn manifest(&self) -> Manifest {
-        manifest()
+        if self.numbering {
+            numbering_manifest()
+        } else {
+            manifest()
+        }
     }
 
     /// The token's account, the namespace answering to the login, of whichever kind, the
@@ -298,6 +328,13 @@ impl Connector for FakeForge {
                         level: CapabilityLevel::NotHeld,
                         reason: CapabilityReason::Role,
                     });
+                }
+                if self.numbering {
+                    lower.extend(FROM_OWNERS.map(|capability| LowerCapability {
+                        capability: capability.to_string(),
+                        level: CapabilityLevel::NotHeld,
+                        reason: CapabilityReason::Role,
+                    }));
                 }
                 lower
             }
@@ -629,6 +666,18 @@ impl Connector for FakeForge {
                 page
             }
         })
+    }
+}
+
+/// An answer's body, or the outcome its status stands for; any 2xx is success.
+pub(crate) fn answered<T: DeserializeOwned>(
+    response: &http::Response<Bytes>,
+) -> Result<T, Outcome> {
+    let status = response.status();
+    if status.is_success() {
+        decode(response.body())
+    } else {
+        Err(outcome_of(status, response.headers(), response.body()))
     }
 }
 

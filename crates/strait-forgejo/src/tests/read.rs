@@ -75,6 +75,8 @@ async fn an_issue_copy_is_read_as_stored_by_its_number() {
             state: IssueState::Closed,
             locked: true,
             lock_reason: None,
+            number: None,
+            created_at: None,
         }))
     );
     assert_eq!(
@@ -96,7 +98,8 @@ async fn a_comment_copy_is_read_as_stored_by_its_id() {
     assert_eq!(
         read,
         Ok(ReplicaObject::Comment(ReplicaComment {
-            body: "edited".into()
+            body: "edited".into(),
+            created_at: None,
         }))
     );
     assert_eq!(

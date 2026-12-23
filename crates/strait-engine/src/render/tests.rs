@@ -92,8 +92,20 @@ fn plain(title: &str, body: Option<&str>) -> Issue {
     }
 }
 
+fn gitlab() -> strait_gitlab::GitLab {
+    strait_gitlab::GitLab::new(ConnectorContext {
+        instance: "lab".into(),
+        url: "https://gitlab.example".parse().unwrap(),
+        transport: offline(),
+    })
+}
+
 /// The title and body the Forgejo replica gets, as `run` makes them.
 fn render(issue: &Issue, limit: Option<u64>) -> (String, String) {
+    render_for(&forgejo(), issue, limit)
+}
+
+fn render_for(destination: &dyn Connector, issue: &Issue, limit: Option<u64>) -> (String, String) {
     let github = github();
     let parsed = github
         .parse(Parse {
@@ -113,9 +125,8 @@ fn render(issue: &Issue, limit: Option<u64>) -> (String, String) {
         repository: &widgets(),
     };
     let url_of = |object: &ObjectPath| github.url_of(object).ok();
-    let forgejo = forgejo();
     let [title, body] = compose_issue(issue, &source, &parsed, limit, &url_of, |texts| {
-        let composed = forgejo.compose(Compose {
+        let composed = destination.compose(Compose {
             texts: vec![texts.title, texts.body],
             external_tracker: None,
         })?;
@@ -242,6 +253,39 @@ async fn a_title_that_fits_as_written_and_not_as_composed_is_cut_with_its_full_t
     assert_eq!(title, "See acme/widg…");
     // Whole on the fields line, as text: its `#5` neutralised, never a reference.
     assert!(body.contains("\nTitle: `See #5 now`\n"), "{body}");
+}
+
+/// A cut between the backticks of a mention would leave it to be read as one.
+#[tokio::test]
+async fn a_cut_title_never_lays_bare_what_was_neutralised() {
+    let issue = plain("Ask @octocat now", None);
+    let cases = [
+        (17, "Ask `@octocat` n…"),
+        (14, "Ask `@octoca`…"),
+        (13, "Ask `@octoc`…"),
+        (8, "Ask `@…"),
+        (6, "Ask `…"),
+        (5, "Ask …"),
+        (1, "…"),
+    ];
+    for (limit, expected) in cases {
+        let (title, body) = render_for(&gitlab(), &issue, Some(limit));
+        assert_eq!(title, expected, "{limit}");
+        assert!(title.chars().count() as u64 <= limit);
+        assert!(body.contains("\nTitle: `Ask @octocat now`\n"), "{body}");
+    }
+}
+
+/// In code, an entity or an escape would show as it is written.
+#[tokio::test]
+async fn a_mention_reads_as_github_shows_it_however_it_is_written() {
+    let source = "&#64;octocat, \\@octo/core-team\n\n<p>&commat;octocat</p>";
+    let expected = "`@octocat`, `@octo/core-team`\n\n<p><code>@octocat</code></p>";
+    let issue = plain("Entities", Some(source));
+    for destination in [&forgejo() as &dyn Connector, &gitlab()] {
+        let (_, body) = render_for(destination, &issue, None);
+        assert!(body.ends_with(expected), "{body}");
+    }
 }
 
 #[test]

@@ -45,6 +45,7 @@ pub(crate) async fn item(
                 degraded: Vec::new(),
                 copy: None,
                 fingerprint: None,
+                failed_escapes: Vec::new(),
             })
         }
         (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
@@ -283,6 +284,7 @@ async fn reread_issue(
         degraded: mask.differing(sent, &written),
         copy: Some(copy),
         fingerprint: Some(mask.fingerprint(&written)),
+        failed_escapes: Vec::new(),
     })
 }
 
@@ -309,6 +311,8 @@ pub(crate) fn stored_issue(stored: Issue) -> Result<(CopyKey, ReplicaIssue), Out
         state,
         locked: stored.is_locked.ok_or_else(|| missing("is_locked"))?,
         lock_reason: None,
+        number: None,
+        created_at: None,
     };
     Ok((copy, issue))
 }
@@ -335,6 +339,7 @@ pub(crate) fn unfinished(replica: ReplicaKey, copy: CopyKey, outcome: Outcome) -
         degraded: Vec::new(),
         fingerprint: None,
         unfinished: Some(outcome),
+        failed_escapes: Vec::new(),
     }
 }
 

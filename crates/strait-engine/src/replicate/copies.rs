@@ -62,9 +62,10 @@ pub(super) enum Wrote {
     Unchanged,
     /// Created or updated, and recorded.
     Written { created: bool },
-    /// Created, then a later call of the item failed: recorded with no written fingerprint,
-    /// it is written again as an update, never created again (ENG-83): next pass, or, when
-    /// the destination `rejected` that call, once something changes (ENG-78).
+    /// Created, or updated with a command run in it (NEU-21), then a later call of the item
+    /// failed: recorded with no written fingerprint, it is written again as an update, never
+    /// created again (ENG-83): next pass, or, when the destination `rejected` that call, once
+    /// something changes (ENG-78).
     Unfinished { created: bool, rejected: bool },
     /// The destination refused it, and it is set aside until something changes (ENG-78):
     /// `missing` when there is no copy of it there, its create refused.
@@ -140,7 +141,8 @@ impl Run<'_> {
         }
         let mut copy = write.copy;
         let mut recreated = false;
-        // The highest issue number a copy holds in the replica, before a first create.
+        // The highest issue number a copy holds in the replica, before a first create: what
+        // tells a native object's number where numbers follow the order of creation.
         let highest = match (copy, write.number) {
             (None, Some(_)) => Some(
                 self.store
@@ -180,6 +182,14 @@ impl Run<'_> {
             }
         }
         let created = copy.is_none();
+        let mut set = write.mask.to_vec();
+        if created {
+            set.extend(self.fields_at_create(destination, &replica_key, kind, write.rendered)?);
+        }
+        // The number the create asks for, if the destination gives it one.
+        let asked = write
+            .number
+            .filter(|_| set.iter().any(|field| field == "number"));
         let item = WriteItem {
             action: if created {
                 Action::Create
@@ -190,7 +200,7 @@ impl Run<'_> {
             copy: copy.map(|copy| copy.key.clone()),
             parent: if created { write.parent.cloned() } else { None },
             object: (write.object)(write.rendered.clone()),
-            mask: write.mask.to_vec(),
+            mask: set,
         };
         // An archived replica is unarchived first, once a batch (ENG-25).
         if !self.ready(destination).await? {
@@ -247,9 +257,20 @@ impl Run<'_> {
             self.store
                 .forget_comment_copies(write.origin, &destination.id)?;
         }
-        if let Some(highest) = highest {
-            self.report_native_numbers(destination, write.origin, highest, written_copy)?;
+        // One the destination dropped is no native object's.
+        let asked = asked.filter(|_| !written.dropped.iter().any(|field| field == "number"));
+        match (asked, highest) {
+            (Some(asked), _) => {
+                self.report_number_taken(destination, &write.subject(), asked, written_copy)?;
+            }
+            (None, Some(highest)) => {
+                self.report_native_numbers(destination, write.origin, highest, written_copy)?;
+            }
+            (None, None) => {}
         }
+        // Before anything ends the write here: no later write would report it (NEU-21).
+        let copy = destination.copy_of(&written_copy.key);
+        self.log_failed_escapes(write.origin, destination, copy, &written.failed_escapes)?;
         // Its later call failed: the copy is there, and waits as any other (ENG-83).
         let rejected = match &unfinished {
             Some(outcome) => {

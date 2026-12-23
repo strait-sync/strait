@@ -420,6 +420,9 @@ pub struct Issue {
     pub milestone: Option<u64>,
     #[serde(default)]
     pub milestone_title: Option<String>,
+    /// Whether the forge ran a line of the body last written as a command, and stripped it.
+    #[serde(default)]
+    pub ran_command: bool,
 }
 
 /// One label of a repository.
@@ -515,12 +518,19 @@ pub struct Comment {
     pub minimized: Option<String>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    /// Whether the forge ran a line of the body last written as a command, and stripped it.
+    #[serde(default)]
+    pub ran_command: bool,
 }
 
 /// A comment to create, by the token's account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateComment {
     pub body: String,
+    /// Its date, which the forge takes from an owner of the organization alone and drops
+    /// without a word from anyone else, as GitLab does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<Timestamp>,
 }
 
 /// A comment's new body.
@@ -547,6 +557,13 @@ pub struct CreateIssue {
     pub labels: Vec<u64>,
     #[serde(default)]
     pub milestone: Option<u64>,
+    /// Its number and its date, which the forge takes from an owner of the organization
+    /// alone and drops without a word from anyone else, as GitLab does. A number another
+    /// issue holds is `409`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<Timestamp>,
 }
 
 /// A lock: its reason, which the forge requires, as Forgejo does.

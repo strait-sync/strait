@@ -5,8 +5,8 @@
 //! fields in the item's mask and nothing else, the lock a call of its own, as on Forgejo,
 //! and its labels and milestone by their copies' ids.
 
-use http::Method;
-use strait_sdk::field_mask::FieldMask;
+use http::{Method, StatusCode};
+use strait_sdk::field_mask::{FieldMask, SET_AT_CREATE};
 use strait_sdk::model::{
     Actor, ActorKind, Dialect, Issue, IssueState, LockReason, Markdown, MilestoneReference,
     ObjectKind, Origin, Snapshot,
@@ -18,13 +18,15 @@ use strait_sdk::protocol::{
 use strait_sdk::request::url_with_segments;
 use url::Url;
 
-use crate::{FakeForge, api, cursor};
+use crate::{FakeForge, answered, api, cursor};
 
 impl FakeForge {
-    /// Creates an issue with the fields in the mask, the title always, locks it with a
-    /// second call when the mask holds a lock, then re-reads it for the result. Once the
-    /// forge took the create, a later call that fails leaves the item unfinished, the copy
-    /// named, so that it is never created again.
+    /// Creates an issue with the fields in the mask, the title always, its number and date
+    /// where the mask holds them, locks it with a second call when the mask holds a lock, then
+    /// re-reads it for the result. A number another issue holds is `409`: the issue is created
+    /// again without one, and takes the next free. Once the forge took the create, a later
+    /// call that fails leaves the item unfinished, the copy named, so that it is never created
+    /// again.
     pub(crate) async fn create_issue(
         &self,
         replica: ReplicaKey,
@@ -36,7 +38,7 @@ impl FakeForge {
                 field: Some("title".into()),
             });
         }
-        let create = api::CreateIssue {
+        let mut create = api::CreateIssue {
             title: issue.title.clone(),
             body: mask.has("body").then(|| issue.body.clone()),
             state: if mask.has("state") {
@@ -53,26 +55,50 @@ impl FakeForge {
                 Some(milestone) if mask.has("milestone") => Some(id(milestone)?),
                 _ => None,
             },
+            number: issue.number.filter(|_| mask.has("number")),
+            created_at: issue.created_at.filter(|_| mask.has("created_at")),
         };
         let url = self.issues_url(&replica.path, None);
-        let created: api::Issue = self.call(Method::POST, url, Some(&create)).await?;
+        let mut response = self
+            .exchange(Method::POST, url.clone(), Some(&create))
+            .await?;
+        let taken = create.number.is_some() && response.status() == StatusCode::CONFLICT;
+        if taken {
+            create.number = None;
+            response = self.exchange(Method::POST, url, Some(&create)).await?;
+        }
+        let created: api::Issue = answered(&response)?;
+        // The number asked for was taken: the one it got instead isn't one dropped.
+        let sent = ReplicaIssue {
+            number: if taken {
+                Some(created.number)
+            } else {
+                issue.number
+            },
+            ..issue.clone()
+        };
         let finished = async {
             if mask.has("locked") && issue.locked {
                 self.lock(&replica.path, created.number, &issue).await?;
             }
-            self.reread_issue(replica.clone(), created.number, &issue, mask)
+            self.reread_issue(replica.clone(), created.number, &sent, mask)
                 .await
         };
-        Ok(finished.await.unwrap_or_else(|outcome| Written {
-            dropped: Vec::new(),
-            key: replica,
-            copy: Some(CopyKey {
+        Ok(finished.await.unwrap_or_else(|outcome| {
+            let copy = CopyKey {
                 key: created.id.to_string(),
                 number: Some(created.number),
-            }),
-            degraded: Vec::new(),
-            fingerprint: None,
-            unfinished: Some(outcome),
+            };
+            let answered = ReplicaIssue {
+                number: Some(created.number),
+                created_at: Some(created.created_at),
+                ..sent.clone()
+            };
+            Written {
+                dropped: mask.differing(&sent, &answered),
+                failed_escapes: failed_escapes(created.ran_command, mask),
+                ..unfinished(replica, copy, outcome)
+            }
         }))
     }
 
@@ -107,15 +133,24 @@ impl FakeForge {
         };
         let url = self.issues_url(&replica.path, Some(number));
         let edited: api::Issue = self.call(Method::PATCH, url, Some(&edit)).await?;
-        if mask.has("locked") {
-            if issue.locked && !edited.locked {
-                self.lock(&replica.path, number, &issue).await?;
-            } else if !issue.locked && edited.locked {
-                let url = self.lock_url(&replica.path, number);
-                self.send(Method::DELETE, url, None::<&()>).await?;
+        let finished = async {
+            if mask.has("locked") {
+                if issue.locked && !edited.locked {
+                    self.lock(&replica.path, number, &issue).await?;
+                } else if !issue.locked && edited.locked {
+                    let url = self.lock_url(&replica.path, number);
+                    self.send(Method::DELETE, url, None::<&()>).await?;
+                }
             }
-        }
-        self.reread_issue(replica, number, &issue, mask).await
+            self.reread_issue(replica.clone(), number, &issue, mask)
+                .await
+        };
+        let copy = CopyKey {
+            key: edited.id.to_string(),
+            number: Some(number),
+        };
+        let ran = failed_escapes(edited.ran_command, mask);
+        updated(finished.await, replica, copy, ran)
     }
 
     /// Locks an issue with its reason, which the forge requires.
@@ -296,20 +331,19 @@ impl FakeForge {
             key: stored.id.to_string(),
             number: Some(stored.number),
         };
+        let failed_escapes = failed_escapes(stored.ran_command, mask);
         let written = stored_issue(stored);
         // A milestone sent and none kept: the repository keeps no milestone on an issue, a
-        // capability lost, not this issue's own loss (ENG-37).
-        let dropped: Vec<String> =
-            if mask.has("milestone") && sent.milestone.is_some() && written.milestone.is_none() {
-                vec!["milestone".to_string()]
-            } else {
-                Vec::new()
-            };
-        let degraded = mask
+        // capability lost, not this issue's own loss (ENG-37). So is a number or a date the
+        // forge takes from an owner alone.
+        let no_milestone = sent.milestone.is_some() && written.milestone.is_none();
+        let (dropped, degraded) = mask
             .differing(sent, &written)
             .into_iter()
-            .filter(|field| !dropped.contains(field))
-            .collect();
+            .filter(|field| !failed_escapes.contains(field))
+            .partition(|field| {
+                SET_AT_CREATE.contains(&field.as_str()) || (field == "milestone" && no_milestone)
+            });
         Ok(Written {
             dropped,
             unfinished: None,
@@ -317,6 +351,7 @@ impl FakeForge {
             degraded,
             copy: Some(copy),
             fingerprint: Some(mask.fingerprint(&written)),
+            failed_escapes,
         })
     }
 
@@ -429,6 +464,47 @@ fn stored_issue(stored: api::Issue) -> ReplicaIssue {
         state: stored.state,
         locked: stored.locked,
         lock_reason: None,
+        number: Some(stored.number),
+        created_at: Some(stored.created_at),
+    }
+}
+
+/// The text fields of a write the forge ran a command in: the body, when the mask holds it.
+pub(crate) fn failed_escapes(ran_command: bool, mask: FieldMask<'_>) -> Vec<String> {
+    if ran_command && mask.has("body") {
+        vec!["body".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The result of a copy that exists and whose write failed after that (ENG-83).
+pub(crate) fn unfinished(replica: ReplicaKey, copy: CopyKey, outcome: Outcome) -> Written {
+    Written {
+        dropped: Vec::new(),
+        key: replica,
+        copy: Some(copy),
+        degraded: Vec::new(),
+        fingerprint: None,
+        unfinished: Some(outcome),
+        failed_escapes: Vec::new(),
+    }
+}
+
+/// An update's result. One that failed after the forge ran a command in the texts `ran` is
+/// unfinished, so that it reports them: no later write would (NEU-21).
+pub(crate) fn updated(
+    result: Result<Written, Outcome>,
+    replica: ReplicaKey,
+    copy: CopyKey,
+    ran: Vec<String>,
+) -> Result<Written, Outcome> {
+    match result {
+        Err(outcome) if !ran.is_empty() => Ok(Written {
+            failed_escapes: ran,
+            ..unfinished(replica, copy, outcome)
+        }),
+        result => result,
     }
 }
 

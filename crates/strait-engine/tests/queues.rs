@@ -19,6 +19,7 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
 use strait_engine::clock::{Clock, FakeClock, Sleep};
 use strait_engine::pacing::Pacing;
+use strait_engine::sync_log::Kind;
 use strait_engine::{Daemon, Registry, Report, Stop};
 use strait_fake_forge::Forge;
 use strait_sdk::model::Visibility;
@@ -351,6 +352,42 @@ async fn a_destination_with_a_small_budget_never_stretches_the_cycle() {
         assert!(cycles < 24, "the slow destination never caught up");
     }
     assert_eq!(two.spare_titles(), titles);
+}
+
+/// NEU-21, ENG-23: a command a destination ran counts as a failure even when the cycle has no
+/// time left for the rest of the write: only what wasn't sent waits without one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_escape_counts_when_the_rest_of_its_write_waits() {
+    let two = Two::new(r#"budgets.api = { windows = [{ limit = 25, period = "10m" }] }"#).await;
+    two.spare.set_commands(true);
+    for n in 1..=20 {
+        let text = Some("Text\n/close");
+        let source = &two.world.source;
+        source.open_issue("acme", "widgets", "ada", &format!("issue {n}"), text);
+    }
+    let registry = registry();
+    let mut daemon = daemon(&two, &registry).await;
+    let mut escapes = 0;
+    let mut cut_short = 0;
+    let mut finished = false;
+    while !finished {
+        let report = cycle(&mut daemon).await;
+        let log = two.world.log();
+        let logged = log
+            .iter()
+            .filter(|line| line.entry.kind == Kind::FailedEscape);
+        let logged = logged.count();
+        assert_eq!(report.failures, logged - escapes, "{report:?}");
+        escapes = logged;
+        let copies = two.spare.issues("spares", "widgets");
+        let unlocked = copies.iter().filter(|copy| !copy.locked).count();
+        cut_short += unlocked;
+        finished = copies.len() == 20 && unlocked == 0;
+    }
+    assert!(
+        cut_short > 0,
+        "no cycle ended between a create and its lock"
+    );
 }
 
 /// A destination that answers nothing the first time a sync runs costs the source no read of

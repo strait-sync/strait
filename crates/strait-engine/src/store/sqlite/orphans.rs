@@ -187,6 +187,13 @@ impl OrphanStore for Sqlite {
                                         WHERE instance = ?1 AND repository = ?2))",
             on_destination,
         )?;
+        transaction.execute(
+            "DELETE FROM issue_gaps
+             WHERE instance = ?1 AND sync = ?3 AND destination = ?4
+               AND issue IN (SELECT key FROM objects
+                              WHERE instance = ?1 AND kind = 'issue' AND repository = ?2)",
+            on_destination,
+        )?;
         for table in [
             "authority",
             "ref_pushes",
@@ -222,6 +229,13 @@ impl OrphanStore for Sqlite {
                    AND ((kind = 'repository' AND key = ?2)
                         OR (kind, key) IN (SELECT kind, key FROM objects
                                             WHERE instance = ?1 AND repository = ?2))",
+                of_repository,
+            )?;
+            transaction.execute(
+                "DELETE FROM issue_gaps
+                 WHERE instance = ?1
+                   AND issue IN (SELECT key FROM objects
+                                  WHERE instance = ?1 AND kind = 'issue' AND repository = ?2)",
                 of_repository,
             )?;
             transaction.execute(

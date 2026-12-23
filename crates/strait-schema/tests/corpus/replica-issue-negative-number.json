@@ -1,0 +1,13 @@
+{
+  "type": "ReplicaIssue",
+  "about": "a number no issue has",
+  "value": {
+    "title": "Widgets break",
+    "body": "<!-- strait:attribution -->\n",
+    "state": "open",
+    "locked": true,
+    "number": -1
+  },
+  "validator": "reject",
+  "serde": "reject"
+}
