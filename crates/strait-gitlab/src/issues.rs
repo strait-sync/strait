@@ -255,7 +255,9 @@ pub(crate) async fn create(
 /// Sets the issue's fields the mask names, in one request, then re-reads it. A reopen is
 /// three (GL-24): GitLab reopens no locked issue, whatever else the request says, so it is
 /// unlocked with the other fields, reopened, and locked again, even when it can't be
-/// reopened. As in a create, nothing is written after GitLab ran a command.
+/// reopened. As in a create, nothing is written after GitLab ran a command: a lock the mask
+/// doesn't name, which the restore wouldn't put back, is lifted by a request of its own, once
+/// the other fields were written with no command found.
 pub(crate) async fn update(
     client: &Client,
     replica: ReplicaKey,
@@ -296,7 +298,9 @@ pub(crate) async fn update(
     };
     let reopened = mask.has("state") && issue.state == IssueState::Open;
     let reopened = reopened && stored.state == State::Closed;
-    if reopened && stored_locked {
+    let unlocks = reopened && stored_locked;
+    let unlocks_apart = unlocks && !mask.has("locked");
+    if unlocks && !unlocks_apart {
         content.discussion_locked(false);
         changes = true;
     }
@@ -320,6 +324,10 @@ pub(crate) async fn update(
     }
     let finished = async {
         if reopened && !ran {
+            if unlocks_apart {
+                let unlock = edit(project, iid).discussion_locked(false).build();
+                client.call(&built(unlock)?).await?;
+            }
             let reopen = edit(project, iid)
                 .state_event(IssueStateEvent::Reopen)
                 .build();
