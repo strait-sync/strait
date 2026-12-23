@@ -189,6 +189,14 @@ fn fallback(syntax: Syntax, technique: Technique) -> Fallback {
 }
 
 #[test]
+fn an_entity_in_raw_html_is_neutralised_as_the_character_it_stands_for() {
+    let source = "<p>caf&#233; &commat;alice_b &#64bob_c !&#49;</p>";
+    let composed = &compose(vec![body(source, vec![])], false)[0];
+    let expected = "<p>caf&#233; <code>@alice_b</code> <code>@bob_c</code> <code>!1</code></p>";
+    assert!(composed.text.contains(expected), "{}", composed.text);
+}
+
+#[test]
 fn a_body_composes_to_its_golden_output() {
     let corpus = std::fs::read_to_string(fixture("corpus.md")).unwrap();
     let text = body(

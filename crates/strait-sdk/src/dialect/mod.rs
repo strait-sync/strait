@@ -11,7 +11,8 @@
 //! blocks, raw `<code>` and `<pre>`. Text between other raw HTML tags is (NEU-7).
 //!
 //! The scanner reads CommonMark with GitHub's extensions, which both GitHub and Forgejo
-//! render. Text inside a raw HTML block is taken as it is: entities there aren't decoded.
+//! render. The text of a raw HTML block has its entities decoded as an HTML parser does, since
+//! forges look for what they autolink after that.
 
 use std::ops::Range;
 
@@ -419,7 +420,11 @@ impl<'a> Scanner<'a> {
                 }
                 Token::Text(text) => {
                     let mut run = Run::new(Context::Html, self.autolinked());
-                    run.push(&self.source[text.clone()], text, true);
+                    let html = &self.source[text.clone()];
+                    for (part, from) in html::decoded(html) {
+                        let exact = part == html[from.clone()];
+                        run.push(&part, text.start + from.start..text.start + from.end, exact);
+                    }
                     self.push(run);
                 }
                 Token::Other => {}

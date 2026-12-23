@@ -110,6 +110,44 @@ fn a_run_maps_rendered_offsets_back_to_the_source_escapes_and_entities_whole() {
 }
 
 #[test]
+fn entities_in_raw_html_are_decoded_as_an_html_parser_does() {
+    let cases = [
+        ("caf&#233; &amp; x", "caf\u{e9} & x"),
+        (
+            "&#64;a &commat;b &#x40;c &#X40;d &#0064;e",
+            "@a @b @c @d @e",
+        ),
+        // An HTML parser takes a number without its semicolon, and the oldest names.
+        ("&#64f &#x40g &nbsp@h &eacute@i", "@f @g \u{a0}@h \u{e9}@i"),
+        (
+            "&commat@j &nosuch;@k &@l &#@m &#x@n & &;",
+            "&commat@j &nosuch;@k &@l &#@m &#x@n & &;",
+        ),
+        (
+            "&#0;@o &#xD800;@p &#99999999999;@q",
+            "\u{fffd}@o \u{fffd}@p \u{fffd}@q",
+        ),
+        // Decoded once.
+        ("&amp;commat;r", "&commat;r"),
+    ];
+    for (source, expected) in cases {
+        let body = format!("<div>{source}</div>");
+        assert_eq!(texts(&scan(&body, TextKind::Body)), [expected], "{source}");
+    }
+
+    let body = "<p>\u{e9} &commat;alice &num;1 #2</p>";
+    let scan = scan(body, TextKind::Body);
+    let run = &scan.runs[0];
+    let source = |needle: &str| {
+        let at = run.text().find(needle).unwrap();
+        &body[run.source(at..at + needle.len())]
+    };
+    assert_eq!(source("@alice"), "&commat;alice", "an entity maps whole");
+    assert_eq!(source("#1"), "&num;1");
+    assert_eq!(source("#2"), "#2");
+}
+
+#[test]
 fn soft_breaks_stay_in_one_run_and_a_title_is_one_run() {
     let scan = scan("one #1\ntwo #2", TextKind::Body);
     assert_eq!(texts(&scan), ["one #1\ntwo #2"]);

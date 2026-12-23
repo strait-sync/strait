@@ -276,6 +276,18 @@ async fn a_cut_title_never_lays_bare_what_was_neutralised() {
     }
 }
 
+/// In code, an entity or an escape would show as it is written.
+#[tokio::test]
+async fn a_mention_reads_as_github_shows_it_however_it_is_written() {
+    let source = "&#64;octocat, \\@octo/core-team\n\n<p>&commat;octocat</p>";
+    let expected = "`@octocat`, `@octo/core-team`\n\n<p><code>@octocat</code></p>";
+    let issue = plain("Entities", Some(source));
+    for destination in [&forgejo() as &dyn Connector, &gitlab()] {
+        let (_, body) = render_for(destination, &issue, None);
+        assert!(body.ends_with(expected), "{body}");
+    }
+}
+
 #[test]
 fn a_title_is_cut_by_characters_with_an_ellipsis() {
     assert_eq!(cut_title("ééééé".into(), Some(3)), "éé…");

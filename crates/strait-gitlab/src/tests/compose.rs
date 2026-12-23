@@ -88,6 +88,12 @@ fn a_body_s_mentions_and_references_are_inline_code() {
         ("&#64;alice \\@bob", "`@alice` `@bob`"),
         ("`@alice` and [see #1](x)", "`@alice` and [see #1](x)"),
         ("<div>@alice</div>", "<div><code>@alice</code></div>"),
+        // GitLab decodes the entities of raw HTML before it looks for them.
+        (
+            "<p>caf&#233; &commat;alice &#64bob &nbsp@carol &num;1</p>",
+            "<p>caf&#233; <code>@alice</code> <code>@bob</code> &nbsp<code>@carol</code> \
+             <code>#1</code></p>",
+        ),
         ("| a |\n| - |\n| @b |", "| a |\n| - |\n| `@b` |"),
         // A fence would join the backtick of the code before.
         ("`a`@bob", "`a`<code>@bob</code>"),

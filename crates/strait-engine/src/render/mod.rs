@@ -35,8 +35,8 @@ use layout::{After, Layout, Part, fixed, text_span};
 /// locks every copy, and fingerprints the fields of its mask alone (ENG-68, ENG-26).
 /// Version 3 adds the reactions footer (ENG-45). Version 4 sets an issue's labels and
 /// milestone natively, and renders a milestone on the fields line only where it has no copy
-/// (FJ-23, ENG-48).
-pub(crate) const RENDERING_VERSION: u64 = 4;
+/// (FJ-23, ENG-48). Version 5 neutralises what raw HTML writes with entities (NEU-7).
+pub(crate) const RENDERING_VERSION: u64 = 5;
 
 /// What the attribution line names of the source.
 pub(crate) struct Source<'a> {
@@ -314,7 +314,14 @@ fn resolve(
         },
         Target::Url { url } => Rendering::Url { url: url.clone() },
         // A mention is never a ping (ENG-43): neutralised until it takes the profile link.
-        Target::Commit { .. } | Target::Mention { .. } | Target::Team { .. } => Rendering::Text {
+        // Its name and not the source, which may write a character of it as an entity.
+        Target::Mention { login } => Rendering::Text {
+            text: format!("@{login}"),
+        },
+        Target::Team { organization, team } => Rendering::Text {
+            text: format!("@{organization}/{team}"),
+        },
+        Target::Commit { .. } => Rendering::Text {
             text: slice.to_string(),
         },
     }

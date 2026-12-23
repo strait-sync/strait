@@ -5,6 +5,76 @@
 
 use std::ops::Range;
 
+use pulldown_cmark::{Event, Parser};
+
+/// The text of raw HTML as an HTML parser reads it, its entities decoded: each part with the
+/// bytes of `html` it comes from.
+pub(super) fn decoded(html: &str) -> Vec<(String, Range<usize>)> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (at, _) in html.match_indices('&') {
+        if let Some((character, length)) = entity(&html[at..]) {
+            if start < at {
+                parts.push((html[start..at].to_string(), start..at));
+            }
+            start = at + length;
+            parts.push((character, at..start));
+        }
+    }
+    if start < html.len() {
+        parts.push((html[start..].to_string(), start..html.len()));
+    }
+    parts
+}
+
+/// The entity `text` starts with: what it stands for, and its length. An HTML parser takes a
+/// numeric one without its semicolon, and so it does the names older than HTML 5.
+fn entity(text: &str) -> Option<(String, usize)> {
+    let rest = text.strip_prefix('&')?;
+    let (character, end, optional) = if let Some(number) = rest.strip_prefix('#') {
+        let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+            Some(digits) => (digits, 16),
+            None => (number, 10),
+        };
+        let length = digits.chars().take_while(|c| c.is_digit(radix)).count();
+        if length == 0 {
+            return None;
+        }
+        let code = u32::from_str_radix(&digits[..length], radix).ok();
+        let character = code.filter(|code| *code != 0).and_then(char::from_u32);
+        let character = character.unwrap_or(char::REPLACEMENT_CHARACTER);
+        let end = text.len() - digits.len() + length;
+        (character.to_string(), end, true)
+    } else {
+        let name = rest.chars().take_while(char::is_ascii_alphanumeric).count();
+        let character = named(&rest[..name])?;
+        // Those names stand for the characters of Latin-1 and of HTML itself. A few newer
+        // ones do too: taking them without a semicolon only neutralises more.
+        let old = character
+            .chars()
+            .all(|c| matches!(c, '\u{a0}'..='\u{ff}' | '&' | '<' | '>' | '"'));
+        (character, 1 + name, old)
+    };
+    let closed = text[end..].starts_with(';');
+    (closed || optional).then_some((character, end + usize::from(closed)))
+}
+
+/// What a named entity stands for, from the Markdown parser's table: HTML's names are
+/// Markdown's.
+fn named(name: &str) -> Option<String> {
+    // The longest name HTML has is of 31 characters.
+    if name.is_empty() || name.len() > 31 {
+        return None;
+    }
+    let entity = format!("&{name};");
+    let texts = Parser::new(&entity).filter_map(|event| match event {
+        Event::Text(text) => Some(text.into_string()),
+        _ => None,
+    });
+    let character: String = texts.collect();
+    (!character.is_empty() && character != entity).then_some(character)
+}
+
 /// Whether a tag opens or closes its element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Nesting {
