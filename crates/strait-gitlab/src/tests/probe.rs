@@ -500,7 +500,8 @@ async fn the_kinds_not_written_yet_are_not_held() {
         })
         .map(|lower| lower.capability.as_str())
         .collect();
-    assert_eq!(unwritten, ["issue", "comment", "label", "milestone"]);
+    assert_eq!(unwritten, ["label", "milestone"]);
+    assert_eq!(probe.title_limit.map(u64::from), Some(255));
     let declared: Vec<String> = manifest()
         .capabilities
         .into_iter()

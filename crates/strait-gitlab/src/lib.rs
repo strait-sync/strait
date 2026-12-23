@@ -9,13 +9,15 @@
 //! GitLab's own API description, pinned in the NOTICE, checks both; nothing is generated
 //! from it, and none of its text is here (GL-2).
 //!
-//! It writes repositories, their settings and their refs. Issues, comments, labels and
+//! It writes repositories, their settings and their refs, issues and comments. Labels and
 //! milestones aren't written yet, which its probe says.
 
 mod client;
+mod comments;
 mod compose;
 mod cost;
 mod instance;
+mod issues;
 mod milestones;
 mod outcome;
 mod probe;
@@ -28,6 +30,7 @@ mod uploads;
 
 use async_trait::async_trait;
 use strait_sdk::batch::Moves;
+use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
     Action, CapabilityDeclaration, CapabilityScopeKind, Compose, Composed, CredentialKind,
     DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome, Presentation,
@@ -134,7 +137,24 @@ impl GitLab {
         }
     }
 
+    /// Writes one item. A `404` on a copy is `not_found` only while the replica answers
+    /// (GL-41).
     async fn item(&self, item: WriteItem) -> Result<Written, Outcome> {
+        let copies = matches!(
+            item.object,
+            ReplicaObject::Issue(_) | ReplicaObject::Comment(_)
+        );
+        let replica = item.replica.clone().filter(|_| copies);
+        match (self.write_item(item).await, replica) {
+            (Err(Outcome::NotFound), Some(replica)) => {
+                Err(read::not_found_or_no_access(&self.client, &replica).await)
+            }
+            (result, _) => result,
+        }
+    }
+
+    async fn write_item(&self, item: WriteItem) -> Result<Written, Outcome> {
+        let mask = FieldMask::new(&item.mask);
         match (item.action, item.object, item.replica) {
             (Action::Create, ReplicaObject::Repository(repository), None) => {
                 repositories::create(&self.client, &self.groups, repository).await
@@ -147,6 +167,21 @@ impl GitLab {
             }
             (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
                 protections::write_settings(&self.client, replica, settings).await
+            }
+            (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
+                issues::create(&self.client, replica, issue, mask).await
+            }
+            (Action::Update, ReplicaObject::Issue(issue), Some(replica)) => {
+                issues::update(&self.client, replica, item.copy, issue, mask).await
+            }
+            (Action::Create, ReplicaObject::Comment(comment), Some(replica)) => {
+                comments::create(&self.client, replica, item.parent, comment, mask).await
+            }
+            (Action::Update, ReplicaObject::Comment(comment), Some(replica)) => {
+                comments::update(&self.client, replica, item.copy, comment, mask).await
+            }
+            (Action::Delete, ReplicaObject::Comment(_), Some(replica)) => {
+                comments::delete(&self.client, replica, item.copy).await
             }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the GitLab connector doesn't take".into(),

@@ -5,7 +5,8 @@
 //! in it, and their repositories over smart HTTP. Like GitLab, it protects a project's
 //! default branch on its first push unless it already is, with force pushes refused; and it
 //! refuses what the role of Strait's account doesn't allow, an Owner's unless a test sets
-//! another.
+//! another. An issue takes the number and the date an Owner gives it, and none is reopened
+//! while it is locked.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,6 +39,8 @@ struct Shared {
     root: PathBuf,
     requests: Mutex<Vec<Recorded>>,
     projects: Mutex<Vec<Value>>,
+    /// Each issue with its project's id, in the order they were created.
+    issues: Mutex<Vec<(u64, Value)>>,
     /// The access level of Strait's account in the group.
     level: AtomicU64,
 }
@@ -52,6 +55,7 @@ impl GitLab {
             root,
             requests: Mutex::default(),
             projects: Mutex::default(),
+            issues: Mutex::default(),
             level: AtomicU64::new(OWNER),
         });
         let app = Router::new().fallback(handler).with_state(shared.clone());
@@ -121,6 +125,30 @@ impl GitLab {
     pub fn holds(&self, name: &str) -> bool {
         let projects = self.shared.projects.lock().unwrap();
         projects.iter().any(|project| project["path"] == name)
+    }
+
+    /// The issues of a project, by number.
+    pub fn issues(&self, name: &str) -> Vec<Value> {
+        let project = self.project(name)["id"].as_u64().unwrap();
+        let issues = self.shared.issues.lock().unwrap();
+        let mut issues: Vec<Value> = issues
+            .iter()
+            .filter(|(of, _)| *of == project)
+            .map(|(_, issue)| issue.clone())
+            .collect();
+        issues.sort_by_key(|issue| issue["iid"].as_u64());
+        issues
+    }
+
+    /// Opens an issue on a project as a person there would, at the next number.
+    pub fn open_issue(&self, name: &str, title: &str) {
+        let project = self.project(name)["id"].as_u64().unwrap();
+        create_issue(
+            &self.shared,
+            project,
+            &json!({ "title": title }),
+            MAINTAINER,
+        );
     }
 
     /// The branches of a project protected, each with whether it takes force pushes.
@@ -212,6 +240,10 @@ async fn handler(State(shared): State<Arc<Shared>>, request: Request) -> Respons
             if level < OWNER && (widens || matches!(rest, ["archive" | "unarchive"])) {
                 return status(StatusCode::FORBIDDEN);
             }
+            if let ["issues", rest @ ..] = rest {
+                let query = parts.uri.query().unwrap_or_default();
+                return on_issues(&shared, id, (&recorded.method, rest, query), &body, level);
+            }
             on_project(&shared.root, project, &recorded.method, rest, &body)
         }
         _ => status(StatusCode::NOT_FOUND),
@@ -280,6 +312,82 @@ HOOK
     );
     projects.push(project.clone());
     answer(StatusCode::CREATED, project)
+}
+
+fn on_issues(
+    shared: &Shared,
+    project: u64,
+    (method, rest, query): (&Method, &[&str], &str),
+    body: &Value,
+    level: u64,
+) -> Response {
+    match (method, rest) {
+        (&Method::POST, []) => create_issue(shared, project, body, level),
+        (&Method::GET, []) => {
+            let query: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+            assert!(query.contains(&("with_labels_details".into(), "true".into())));
+            let asked = |issue: &Value| {
+                let iid = issue["iid"].to_string();
+                query.contains(&("iids[]".into(), iid.into()))
+            };
+            let issues = shared.issues.lock().unwrap();
+            let found = issues.iter().filter(|(of, _)| *of == project);
+            let found = found.map(|(_, issue)| issue.clone());
+            answer(StatusCode::OK, found.filter(asked).collect())
+        }
+        (&Method::PUT, [iid]) => {
+            let iid: u64 = iid.parse().unwrap();
+            let mut issues = shared.issues.lock().unwrap();
+            let held = |(of, issue): &&mut (u64, Value)| *of == project && issue["iid"] == iid;
+            let Some((_, issue)) = issues.iter_mut().find(held) else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            match body["state_event"].as_str() {
+                Some("close") => issue["state"] = "closed".into(),
+                Some("reopen") if issue["discussion_locked"] != true => {
+                    issue["state"] = "opened".into();
+                }
+                _ => {}
+            }
+            for field in ["title", "description", "discussion_locked"] {
+                if let Some(value) = body.get(field) {
+                    issue[field] = value.clone();
+                }
+            }
+            answer(StatusCode::OK, issue.clone())
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
+}
+
+fn create_issue(shared: &Shared, project: u64, option: &Value, level: u64) -> Response {
+    let mut issues = shared.issues.lock().unwrap();
+    let held = || issues.iter().filter(|(of, _)| *of == project);
+    let numbers: Vec<u64> = held()
+        .map(|(_, issue)| issue["iid"].as_u64().unwrap())
+        .collect();
+    let given = |field: &str| option.get(field).filter(|_| level >= OWNER);
+    let next = numbers.iter().max().map_or(1, |highest| highest + 1);
+    let iid = given("iid").map_or(next, |iid| iid.as_u64().unwrap());
+    if numbers.contains(&iid) {
+        return answer(
+            StatusCode::CONFLICT,
+            json!({ "message": "Duplicated issue" }),
+        );
+    }
+    let issue = json!({
+        "id": 301 + issues.len(),
+        "iid": iid,
+        "title": option["title"],
+        "description": option.get("description"),
+        "state": "opened",
+        "labels": [],
+        "milestone": null,
+        "discussion_locked": option.get("discussion_locked"),
+        "created_at": given("created_at").unwrap_or(&json!("2026-12-23T08:00:00.000Z")),
+    });
+    issues.push((project, issue.clone()));
+    answer(StatusCode::CREATED, issue)
 }
 
 fn on_project(

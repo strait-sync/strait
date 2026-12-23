@@ -1383,8 +1383,117 @@ async fn an_issue_carrying_a_label_and_a_milestone_shows_both_natively_on_forgej
     assert_eq!(option["due_on"], "9999-12-31T23:59:59Z");
 }
 
-/// One sync with a Forgejo and a GitLab destination replicates the same repository and refs
-/// to both. GitLab's replica gets GitLab's own protections before any of the source's
+/// The issues of a GitLab replica: number, title, state, whether it is locked, and the day it
+/// was created.
+fn summary(lab: &GitLab) -> Vec<(u64, String, String, bool, String)> {
+    lab.issues("widgets")
+        .iter()
+        .map(|issue| {
+            let text = |field: &str| issue[field].as_str().unwrap().to_string();
+            (
+                issue["iid"].as_u64().unwrap(),
+                text("title"),
+                text("state"),
+                issue["discussion_locked"] == true,
+                text("created_at")[..10].to_string(),
+            )
+        })
+        .collect()
+}
+
+/// GL-A4: with Owner, an issue keeps its source's number and date, a number someone else's
+/// issue holds gives way to the next free one, and a reopen goes through GitLab's lock
+/// (GL-21, GL-22, GL-24). A Maintainer's take GitLab's own numbers and dates.
+#[tokio::test(flavor = "multi_thread")]
+async fn issues_reach_gitlab_with_the_numbers_and_dates_its_role_allows() {
+    let run = async |level: u64| {
+        let lab = GitLab::serve().await;
+        lab.set_level(level);
+        let world = World::build(Setup {
+            extra: r#"
+                [syncs.main.destinations.lab]
+                credential = "gl"
+                org = "replicas"
+                "#,
+            syncs: &lab.instance(),
+            ..Setup::default()
+        })
+        .await;
+        // The second is a pull request, which leaves a gap.
+        world.open_issue(1, "First", "One's body", "2026-12-02T10:00:00Z");
+        world.open_issue(3, "Third", "Three's body", "2026-12-02T11:00:00Z");
+        world.edit_issue(3, |issue| {
+            issue["state"] = "closed".into();
+            issue["state_reason"] = "not_planned".into();
+            issue["closed_at"] = "2026-12-02T11:00:00Z".into();
+        });
+        let output = world.run_once().await;
+        assert_success(&output);
+        (lab, world)
+    };
+    let issue = |number: u64, title: &str, state: &str, created: &str| {
+        (
+            number,
+            title.to_string(),
+            state.to_string(),
+            true,
+            created.to_string(),
+        )
+    };
+    let (source, today) = ("2026-12-02", "2026-12-23");
+
+    let (lab, _world) = run(MAINTAINER).await;
+    let expected = [
+        issue(1, "First", "opened", today),
+        issue(2, "Third", "closed", today),
+    ];
+    assert_eq!(summary(&lab), expected);
+
+    let (lab, world) = run(OWNER).await;
+    let expected = [
+        issue(1, "First", "opened", source),
+        issue(3, "Third", "closed", source),
+    ];
+    assert_eq!(summary(&lab), expected);
+    let third = lab.issues("widgets")[1].clone();
+    let body = third["description"].as_str().unwrap();
+    assert!(body.contains("\nClosed as not planned"), "{body}");
+    assert!(body.ends_with("<!-- /strait -->\n\nThree's body"), "{body}");
+
+    lab.open_issue("widgets", "Theirs");
+    world.open_issue(4, "Fourth", "Four's body", "2026-12-03T09:00:00Z");
+    world.edit_issue(3, |issue| {
+        issue["state"] = "open".into();
+        issue["state_reason"] = "reopened".into();
+        issue["closed_at"] = serde_json::Value::Null;
+        issue["updated_at"] = "2026-12-03T09:00:00Z".into();
+    });
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
+    lab.clear();
+    let output = world.run_once().await;
+    assert_success(&output);
+    let copies = summary(&lab);
+    assert_eq!(copies[1], issue(3, "Third", "opened", source));
+    let theirs = &copies[2];
+    assert_eq!(
+        (theirs.0, theirs.1.as_str(), theirs.3),
+        (4, "Theirs", false)
+    );
+    assert_eq!(copies[3], issue(5, "Fourth", "opened", source));
+    assert!(logs(&output).contains("native objects hold issue numbers"));
+    let reopen = ["PUT /api/v4/projects/71/issues/3"; 3];
+    let create = ["POST /api/v4/projects/71/issues"; 2];
+    let mut writes = lab.writes();
+    writes.sort();
+    assert_eq!(writes, [&create[..], &reopen[..]].concat());
+
+    lab.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(lab.writes(), Vec::<String>::new());
+}
+
+/// One sync with a Forgejo and a GitLab destination replicates the same repository, refs and
+/// issues to both. GitLab's replica gets GitLab's own protections before any of the source's
 /// content, and is complete without the kinds its connector doesn't write (SCOPE-4, ENG-23,
 /// GL-14, GL-15).
 #[tokio::test(flavor = "multi_thread")]
@@ -1473,8 +1582,10 @@ async fn one_sync_replicates_to_a_forgejo_and_a_gitlab_destination() {
         project["issue_tracker"]["issues_url"],
         format!("{issues}/:id")
     );
-    // The issue is copied where the connector writes issues.
+    // The issue is copied to both, before GitLab's is widened.
     assert_eq!(world.copies().len(), 1);
+    assert_eq!(lab.issues("widgets").len(), 1);
+    assert!(pushes[1] < place("POST /api/v4/projects/71/issues"));
 
     // Each forge sees only its own token.
     for request in &requests {

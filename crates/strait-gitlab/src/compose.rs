@@ -61,6 +61,17 @@ pub(crate) fn compose(text: &ComposeText) -> Result<Composed, Outcome> {
     })
 }
 
+/// A body as GitLab stores it.
+pub(crate) fn as_stored(text: &str) -> String {
+    let text = text.replace('\r', "");
+    text.trim_end_matches(STRIPPED).to_string()
+}
+
+/// A title as GitLab stores it.
+pub(crate) fn title_as_stored(title: &str) -> String {
+    title.trim_matches(STRIPPED).to_string()
+}
+
 /// A text being composed: its spans and its block lines follow each change to it.
 struct Draft<'a> {
     text: String,
@@ -308,8 +319,7 @@ fn body(mut draft: Draft) -> Composed {
     let edits = links(&mut draft, &scan);
     draft.spans.clear();
     draft.apply(edits);
-    let kept = draft.text.trim_end_matches(STRIPPED).len();
-    draft.text.truncate(kept);
+    draft.text = as_stored(&draft.text);
     draft.composed()
 }
 
@@ -620,7 +630,7 @@ fn title(draft: &Draft) -> Composed {
     }
     composed.push_str(&text[at..]);
     Composed {
-        text: composed.trim_matches(STRIPPED).to_string(),
+        text: title_as_stored(&composed),
         degraded: found
             .into_iter()
             .flat_map(|found| found.syntaxes)

@@ -51,6 +51,7 @@ const TAKEN: &str = "has already been taken";
 pub(crate) struct Refusal {
     pub(crate) outcome: Outcome,
     fields: BTreeMap<String, bool>,
+    conflict: bool,
 }
 
 impl fmt::Display for Refusal {
@@ -66,6 +67,7 @@ impl From<Outcome> for Refusal {
         Refusal {
             outcome,
             fields: BTreeMap::new(),
+            conflict: false,
         }
     }
 }
@@ -125,7 +127,16 @@ impl Refusal {
                 .collect(),
             _ => BTreeMap::new(),
         };
-        Refusal { outcome, fields }
+        Refusal {
+            outcome,
+            fields,
+            conflict: status == StatusCode::CONFLICT,
+        }
+    }
+
+    /// Whether GitLab answered `409`, as it does for an `iid` another issue holds (GL-21).
+    pub(crate) fn conflict(&self) -> bool {
+        self.conflict
     }
 
     /// Whether GitLab refused the value of `field`.
@@ -206,7 +217,9 @@ mod tests {
         ];
         for (status, expected) in cases {
             let status = StatusCode::from_u16(status).unwrap();
-            assert_eq!(read(status, json!({})).outcome, expected, "{status}");
+            let refusal = read(status, json!({}));
+            assert_eq!(refusal.outcome, expected, "{status}");
+            assert_eq!(refusal.conflict(), status == StatusCode::CONFLICT);
         }
         let mut headers = HeaderMap::new();
         headers.insert("retry-after", "86400".parse().unwrap());
