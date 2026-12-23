@@ -14,10 +14,10 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaComment, ReplicaKey, Written
 
 use crate::client::Client;
 use crate::compose::as_stored;
-use crate::issues::{ran_command, unfinished, with_failed_escape};
 use crate::outcome::Refusal;
 use crate::projects::id_of;
-use crate::repositories::{built, written};
+use crate::repositories::built;
+use crate::written::{ran_command, unfinished, with_failed_escape, written};
 
 /// `GET /projects/:id/issues/:iid/notes/:note_id`: the `gitlab` crate only lists them.
 #[derive(Debug)]
@@ -128,7 +128,14 @@ pub(crate) async fn create(
         number: Some(issue),
     };
     let reread = reread(client, replica.clone(), &copy, &comment, mask).await;
-    let written = reread.unwrap_or_else(|outcome| unfinished(replica, copy, outcome));
+    let written = reread.unwrap_or_else(|outcome| {
+        let answered = ReplicaComment {
+            created_at: Some(created.created_at),
+            ..comment.clone()
+        };
+        let dropped = mask.differing(&comment, &answered);
+        unfinished(replica, copy, dropped, outcome)
+    });
     Ok(with_failed_escape(written, ran))
 }
 

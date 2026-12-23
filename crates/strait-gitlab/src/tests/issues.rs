@@ -100,10 +100,6 @@ fn update(issue: ReplicaIssue, fields: &[&str]) -> WriteItem {
 const LIST: &str = "GET /projects/17/issues?iids%5B%5D=5&with_labels_details=true";
 const PUT: &str = "PUT /projects/17/issues/5";
 
-fn form(replay: &Replay, index: usize) -> Vec<(String, String)> {
-    replay.form(index)
-}
-
 fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
         .iter()
@@ -164,7 +160,7 @@ async fn a_closed_issue_is_closed_once_created() {
     };
     let written = write_one(&replay, create(issue, &EVERY)).await.unwrap();
     assert_eq!(replay.sent(), ["POST /projects/17/issues", PUT, LIST]);
-    assert_eq!(form(&replay, 1), pairs(&[("state_event", "close")]));
+    assert_eq!(replay.form(1), pairs(&[("state_event", "close")]));
     assert!(written.degraded.is_empty());
 }
 
@@ -218,6 +214,40 @@ async fn an_issue_is_never_created_twice_when_a_later_request_fails() {
     assert_eq!(written.unfinished, Some(Outcome::refused("a permission")));
 }
 
+/// GL-40: what GitLab dropped is named even when the issue isn't read back, or a command ran
+/// in its body, which changes neither its number nor its date.
+#[tokio::test]
+async fn a_number_and_a_date_gitlab_dropped_are_named_whatever_comes_after() {
+    let theirs = json!({ "iid": 9, "created_at": "2026-12-23T08:00:00.123Z" });
+    let fields = [&EVERY[..], &["number", "created_at"]].concat();
+    let replay = Replay::new([answered(201, theirs.clone()), respond(500, json!({}))]);
+    let written = write_one(&replay, create(numbered(), &fields))
+        .await
+        .unwrap();
+    assert!(written.unfinished.is_some());
+    assert_eq!(written.dropped, ["number", "created_at"]);
+
+    let mut ran = theirs;
+    ran["description"] = json!("On");
+    ran["discussion_locked"] = json!(false);
+    let replay = Replay::new([answered(201, ran.clone()), listed(ran)]);
+    let written = write_one(&replay, create(numbered(), &fields))
+        .await
+        .unwrap();
+    assert_eq!(written.failed_escapes, ["body"]);
+    assert_eq!(written.dropped, ["number", "created_at"]);
+    assert!(written.degraded.is_empty());
+
+    // One another issue holds is no field GitLab drops, read back or not.
+    let duplicated = respond(409, json!({ "message": "Duplicated issue" }));
+    let taken = json!({ "id": 302, "iid": 9 });
+    let replay = Replay::new([duplicated, answered(201, taken), respond(500, json!({}))]);
+    let written = write_one(&replay, create(numbered(), &fields))
+        .await
+        .unwrap();
+    assert!(written.unfinished.is_some() && written.dropped.is_empty());
+}
+
 #[tokio::test]
 async fn a_refused_field_is_named_as_the_protocol_does() {
     for (gitlab, protocol) in [("title", Some("title")), ("description", Some("body"))] {
@@ -243,7 +273,7 @@ async fn an_update_writes_the_fields_of_its_mask_alone_in_one_request() {
         .unwrap();
     assert_eq!(replay.sent(), [LIST, PUT, LIST]);
     assert_eq!(
-        form(&replay, 1),
+        replay.form(1),
         pairs(&[
             ("title", "New"),
             ("state_event", "close"),
@@ -271,9 +301,9 @@ async fn a_reopen_is_three_writes() {
         ("description", "On Tuesdays."),
         ("discussion_locked", "false"),
     ];
-    assert_eq!(form(&replay, 1), pairs(&unlocked));
-    assert_eq!(form(&replay, 2), pairs(&[("state_event", "reopen")]));
-    assert_eq!(form(&replay, 3), pairs(&[("discussion_locked", "true")]));
+    assert_eq!(replay.form(1), pairs(&unlocked));
+    assert_eq!(replay.form(2), pairs(&[("state_event", "reopen")]));
+    assert_eq!(replay.form(3), pairs(&[("discussion_locked", "true")]));
     assert!(written.degraded.is_empty() && written.dropped.is_empty());
 }
 
@@ -288,7 +318,7 @@ async fn an_issue_that_cannot_be_reopened_is_locked_again() {
     ]);
     let outcome = write_one(&replay, update(issue(), &["state", "locked"])).await;
     assert_eq!(outcome, Err(Outcome::refused("a permission")));
-    assert_eq!(form(&replay, 3), pairs(&[("discussion_locked", "true")]));
+    assert_eq!(replay.form(3), pairs(&[("discussion_locked", "true")]));
 }
 
 #[tokio::test]
@@ -305,7 +335,7 @@ async fn a_stub_is_closed_and_locked_with_no_label_and_no_milestone() {
     };
     let written = write_one(&replay, update(issue, &EVERY)).await.unwrap();
     assert_eq!(
-        form(&replay, 1),
+        replay.form(1),
         pairs(&[
             ("title", "Deleted at the source"),
             ("description", "Gone."),
@@ -356,7 +386,7 @@ async fn labels_are_written_by_the_names_their_copies_have_now() {
         .await
         .unwrap();
     let cleared = pairs(&[("milestone_id", "3"), ("labels", "")]);
-    assert_eq!(form(&replay, 3), cleared);
+    assert_eq!(replay.form(3), cleared);
     assert_eq!(written.degraded, ["labels"]);
 }
 

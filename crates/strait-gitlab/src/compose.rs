@@ -303,6 +303,9 @@ fn body(mut draft: Draft) -> Composed {
         let scan = dialect::scan(&draft.text, TextKind::Body);
         let mut edits = filtered_tags(&draft, &scan);
         if edits.is_empty() {
+            edits = tag_ends(&draft, &scan);
+        }
+        if edits.is_empty() {
             edits = escapes(&draft, &scan);
         }
         if edits.is_empty() {
@@ -343,22 +346,48 @@ fn filtered_tags(draft: &Draft, scan: &Scan) -> Vec<Edit> {
     escaped.collect()
 }
 
+/// A space before each `/>` that starts a line outside code: it ends a tag begun on another
+/// line, which code would break, and no line may start with `/` (ADR 0011).
+fn tag_ends(draft: &Draft, scan: &Scan) -> Vec<Edit> {
+    let spaced = lines_starting("/>", draft, scan).map(|at| Edit {
+        range: at..at,
+        replacement: " ".into(),
+    });
+    spaced.collect()
+}
+
+/// Where each line that starts with `prefix` does, outside code and Strait's block lines.
+fn lines_starting<'a>(
+    prefix: &'a str,
+    draft: &'a Draft,
+    scan: &'a Scan,
+) -> impl Iterator<Item = usize> + 'a {
+    let ends = draft.text.match_indices('\n').map(|(at, _)| at + 1);
+    std::iter::once(0).chain(ends).filter(move |at| {
+        draft.text[*at..].starts_with(prefix)
+            && !draft.in_block(*at)
+            && !scan.code.iter().any(|code| code.contains(at))
+    })
+}
+
+/// Whether the `:` or the `~` at `at` starts a definition on GitLab: a space after it, and
+/// nothing before it on its line but the quotes and the lists it is in.
+fn starts_definition(text: &str, at: usize) -> bool {
+    let line = text[..at].rfind('\n').map_or(0, |end| end + 1);
+    text[at + 1..].starts_with([' ', '\t'])
+        && text[line..at]
+            .bytes()
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'>'))
+}
+
 /// The lines that start with `/`, outside code. A code span that starts in one goes with it.
-/// The `/>` that ends a tag begun on another line is no command.
 fn commands(draft: &Draft, scan: &Scan) -> Vec<Range<usize>> {
     let mut commands: Vec<Range<usize>> = Vec::new();
-    let mut at = 0;
-    for line in draft.text.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
-        if !line.starts_with('/')
-            || line.starts_with("/>")
-            || draft.in_block(start)
-            || scan.code.iter().any(|code| code.contains(&start))
-            || commands.last().is_some_and(|last| last.end > start)
-        {
+    for start in lines_starting("/", draft, scan) {
+        if commands.last().is_some_and(|last| last.end > start) {
             continue;
         }
+        let line = draft.text[start..].split('\n').next().unwrap_or_default();
         let end = start + line.trim_end_matches(STRIPPED).len();
         let opened = scan.code.iter().filter(|code| code.start < end);
         let end = opened.fold(end, |end, code| end.max(code.end));
@@ -435,7 +464,9 @@ fn linkable(scan: &Scan) -> impl Iterator<Item = &Run> {
     scan.runs.iter().chain(maybe)
 }
 
-/// The backticks that close no code and the `$` to escape, each in a paragraph with something
+/// The `:` and `~` that start a definition on GitLab, to escape: GitHub has none, and shows
+/// the line as it is written. In a definition, a tag starts raw HTML, where a backtick makes no
+/// code. Then the backticks that close no code and the `$`, each in a paragraph with something
 /// to neutralise, or with code: a backtick would keep code from being read as code, and math
 /// would hold what is neutralised, or start before code and end inside it, which leaves out
 /// of code what comes after it.
@@ -471,11 +502,15 @@ fn escapes(draft: &Draft, scan: &Scan) -> Vec<Edit> {
     let mut edits = Vec::new();
     let runs = scan.runs.iter().chain(&scan.others);
     for run in runs.filter(|run| run.context() == Context::Markdown) {
-        for (at, found) in run.text().match_indices(['$', '`']) {
+        for (at, found) in run.text().match_indices(['$', '`', ':', '~']) {
             let range = run.source(at..at + found.len());
-            let escaped = if found == "$" { &dollars } else { &backticks };
+            let escaped = match found {
+                "$" => dollars[of(range.start)],
+                "`" => backticks[of(range.start)],
+                _ => starts_definition(text, range.start) && !draft.in_block(range.start),
+            };
             // One written as an escape or an entity already isn't read as one.
-            if escaped[of(range.start)] && text[range.clone()] == *found && !draft.in_span(&range) {
+            if escaped && text[range.clone()] == *found && !draft.in_span(&range) {
                 let replacement = format!("\\{found}");
                 edits.push(Edit { range, replacement });
             }

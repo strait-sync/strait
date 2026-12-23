@@ -27,6 +27,7 @@ mod read;
 mod releases;
 mod repositories;
 mod uploads;
+mod written;
 
 use async_trait::async_trait;
 use strait_sdk::batch::Moves;

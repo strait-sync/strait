@@ -21,6 +21,7 @@ use crate::compose::{as_stored, title_as_stored};
 use crate::outcome::Refusal;
 use crate::projects::id_of;
 use crate::repositories::built;
+use crate::written::{ran_command, unfinished, with_failed_escape, written};
 
 /// The fields GitLab drops whatever their value, without a word, where the account's role
 /// doesn't let it set them (GL-8, GL-24): the others it changes for the value they have.
@@ -121,6 +122,7 @@ struct Answered {
     id: u64,
     iid: u64,
     description: Option<String>,
+    created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -231,15 +233,21 @@ pub(crate) async fn create(
                 .build();
             client.call(&built(close)?).await?;
         }
-        let mut written = reread(client, replica.clone(), &copy, &issue, mask).await?;
-        if taken {
-            written.dropped.retain(|field| field != "number");
-        }
-        Ok(written)
+        reread(client, replica.clone(), &copy, &issue, mask).await
     };
-    let written = finished
-        .await
-        .unwrap_or_else(|outcome| unfinished(replica, copy.clone(), outcome));
+    let mut written = finished.await.unwrap_or_else(|outcome| {
+        let answered = ReplicaIssue {
+            number: Some(created.iid),
+            created_at: Some(created.created_at),
+            ..issue.clone()
+        };
+        let dropped = mask.differing(&issue, &answered);
+        unfinished(replica, copy.clone(), dropped, outcome)
+    });
+    if taken {
+        // Another issue holds it: GitLab didn't drop it.
+        written.dropped.retain(|field| field != "number");
+    }
     Ok(with_failed_escape(written, ran))
 }
 
@@ -356,47 +364,10 @@ async fn reread(
     let differing = mask.differing(sent, &stored).into_iter();
     let (dropped, degraded) = differing.partition(|field| DROPPED.contains(&field.as_str()));
     Ok(Written {
-        key: replica,
         copy: Some(copy.clone()),
         fingerprint: Some(mask.fingerprint(&stored)),
-        dropped,
-        degraded,
-        unfinished: None,
-        failed_escapes: Vec::new(),
+        ..written(replica, dropped, degraded)
     })
-}
-
-/// The result of a copy that exists and whose write failed after that (ENG-83).
-pub(crate) fn unfinished(replica: ReplicaKey, copy: CopyKey, outcome: Outcome) -> Written {
-    Written {
-        key: replica,
-        copy: Some(copy),
-        fingerprint: None,
-        dropped: Vec::new(),
-        degraded: Vec::new(),
-        unfinished: Some(outcome),
-        failed_escapes: Vec::new(),
-    }
-}
-
-/// `written`, its body named when GitLab ran a command in it (NEU-21): the fields that
-/// differ may be the command's doing, and say nothing of what GitLab can hold.
-pub(crate) fn with_failed_escape(written: Written, ran: bool) -> Written {
-    if !ran {
-        return written;
-    }
-    Written {
-        dropped: Vec::new(),
-        degraded: Vec::new(),
-        failed_escapes: vec!["body".into()],
-        ..written
-    }
-}
-
-/// Whether GitLab ran a command in a body: it takes the lines it ran out of the text it
-/// answers.
-pub(crate) fn ran_command(sent: &str, answered: Option<&str>) -> bool {
-    answered.unwrap_or_default() != sent
 }
 
 /// The issue as it is sent: its texts as GitLab stores them.

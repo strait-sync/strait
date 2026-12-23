@@ -18,7 +18,8 @@ use strait_sdk::protocol::{Outcome, ReplicaKey, ReplicaSettings, Written};
 
 use crate::client::Client;
 use crate::projects::{Project, TurnOff, id_of};
-use crate::repositories::{built, get, written};
+use crate::repositories::{built, get};
+use crate::written::written;
 
 /// A protected branch, as GitLab answers one.
 #[derive(Debug, Deserialize)]

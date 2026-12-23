@@ -148,6 +148,15 @@ async fn a_note_whose_read_back_fails_is_unfinished() {
     assert_eq!(written.copy, Some(copy()));
     assert_eq!(written.fingerprint, None);
     assert_eq!(written.unfinished, Some(Outcome::NoAccess));
+    assert!(written.dropped.is_empty());
+
+    // Its date is still known to be dropped.
+    let today = json!({ "created_at": "2026-12-23T08:00:00.123Z" });
+    let replay = Replay::new([note(201, today), respond(401, json!({}))]);
+    let written = write_one(&replay, item(Action::Create, &["body", "created_at"]))
+        .await
+        .unwrap();
+    assert_eq!(written.dropped, ["created_at"]);
 }
 
 #[tokio::test]

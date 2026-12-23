@@ -114,8 +114,33 @@ fn a_line_that_starts_with_a_slash_is_inline_code() {
         // The code that starts on the line stays code.
         ("/a `b\n@c` d", "`` /a `b @c` `` d"),
         ("/a | b", "<code>/a &#124; b</code>"),
-        ("<img\nsrc=\"x\"\n/>", "<img\nsrc=\"x\"\n/>"),
+        // The end of a tag begun on another line stays one, on a line that starts otherwise.
+        ("<img\nsrc=\"x\"\n/>", "<img\nsrc=\"x\"\n />"),
+        (
+            "<img\nsrc=\"x\"\n/> @alice",
+            "<img\nsrc=\"x\"\n /> `@alice`",
+        ),
+        ("```\n/>\n```", "```\n/>\n```"),
         ("<pre>\n/close\n</pre>", "<pre>\n/close\n</pre>"),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(body(source), expected, "{source:?}");
+    }
+}
+
+/// GitLab reads these lines as definitions, where a tag starts raw HTML that holds no code.
+/// GitHub shows them as they are written.
+#[test]
+fn a_line_that_would_start_a_definition_is_text() {
+    let cases = [
+        ("a\n\n: <h1>@alice", "a\n\n\\: <h1>`@alice`"),
+        ("a\n~\tb", "a\n\\~\tb"),
+        ("> a\n>\n>   : b", "> a\n>\n>   \\: b"),
+        ("- a\n\n  : b", "- a\n\n  \\: b"),
+        ("a\n\n\\: b", "a\n\n\\: b"),
+        ("a : b\n:c\n~~d~~", "a : b\n:c\n~~d~~"),
+        ("```\n: a\n```", "```\n: a\n```"),
+        ("<pre>\n: a\n</pre>", "<pre>\n: a\n</pre>"),
     ];
     for (source, expected) in cases {
         assert_eq!(body(source), expected, "{source:?}");
