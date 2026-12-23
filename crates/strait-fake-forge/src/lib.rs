@@ -32,15 +32,17 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use strait_sdk::batch::Moves;
+use strait_sdk::dialect::inline_code;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, Action, BucketCost, CapabilityDeclaration, CapabilityLevel,
     CapabilityReason, CapabilityScopeKind, Compose, Composed, CredentialKind, Cursor, CursorNow,
-    DerivePath, DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed,
-    LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
-    Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
-    Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    DerivePath, DerivedPath, Detection, Estimate, Fallback, GitRemote, KindFields, Known, List,
+    Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
+    Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
+    ReadCopy, Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Syntax, Technique,
+    TextKind, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -602,8 +604,10 @@ impl Connector for FakeForge {
     }
 
     /// The fake forge links nothing either: each span takes its rendering as plain Markdown,
-    /// and the rest of the text is kept byte for byte.
+    /// and the rest of the text is kept byte for byte, lines the forge may run as commands
+    /// included, until it ran one: each is inline code then (ENG-57).
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+        let command_ran = arguments.command_ran.unwrap_or(false);
         arguments
             .texts
             .into_iter()
@@ -626,9 +630,23 @@ impl Connector for FakeForge {
                     at = end;
                 }
                 composed.push_str(text.text.get(at..).unwrap_or_default());
+                let mut degraded = Vec::new();
+                if command_ran && text.kind == TextKind::Body {
+                    let lines = composed.split('\n').map(|line| {
+                        if !line.starts_with('/') {
+                            return line.to_string();
+                        }
+                        degraded.push(Fallback {
+                            syntax: Syntax::QuickAction,
+                            technique: Technique::InlineCode,
+                        });
+                        inline_code(line)
+                    });
+                    composed = lines.collect::<Vec<_>>().join("\n");
+                }
                 Ok(Composed {
                     text: composed,
-                    degraded: Vec::new(),
+                    degraded,
                 })
             })
             .collect()

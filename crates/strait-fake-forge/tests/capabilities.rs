@@ -9,9 +9,10 @@
 use strait_fake_forge::{Answer, FakeForge, Forge};
 use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
 use strait_sdk::protocol::{
-    Action, CapabilityLevel, CapabilityReason, CapabilityScopeKind, LowerCapability, Namespace,
-    NamespaceKind, Outcome, ProbeContainer, ReplicaComment, ReplicaIssue, ReplicaKey,
-    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem,
+    Action, CapabilityLevel, CapabilityReason, CapabilityScopeKind, Compose, ComposeText,
+    LowerCapability, Namespace, NamespaceKind, Outcome, ProbeContainer, ReplicaComment,
+    ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
+    TextKind, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -500,12 +501,41 @@ async fn a_command_the_forge_ran_is_a_failed_escape() {
     item.replica = Some(world.replica());
     if let ReplicaObject::Issue(issue) = &mut item.object {
         issue.body = "Steps\n/close\nDone".into();
+        issue.locked = true;
     }
     let written = world.connector().write(vec![item]).await.remove(0).unwrap();
     assert_eq!(written.failed_escapes, ["body"]);
     assert!(written.degraded.is_empty(), "{:?}", written.degraded);
     let stored = &world.forge.issues("replicas", "widgets")[0];
     assert_eq!(stored.body.as_deref(), Some("Steps\nDone"));
+    // Nothing more is written after it.
+    assert!(!stored.locked);
+
+    // Composed knowing that, no line of the text is one.
+    let text = |kind, text: &str| ComposeText {
+        kind,
+        text: text.into(),
+        spans: Vec::new(),
+        blocks: Vec::new(),
+    };
+    let texts = vec![
+        text(TextKind::Title, "/T"),
+        text(TextKind::Body, "Steps\n/close\nDone"),
+    ];
+    let composed = |command_ran| {
+        let arguments = Compose {
+            texts: texts.clone(),
+            external_tracker: None,
+            command_ran,
+        };
+        let composed = world.connector().compose(arguments).unwrap();
+        composed
+            .into_iter()
+            .map(|composed| composed.text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(composed(None), ["/T", "Steps\n/close\nDone"]);
+    assert_eq!(composed(Some(true)), ["/T", "Steps\n`/close`\nDone"]);
 }
 
 /// NEU-21, GL-40: what the answer to a write says of a command, a number or a date is

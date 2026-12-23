@@ -180,6 +180,7 @@ mod tests {
                     blocks,
                 }],
                 external_tracker: None,
+                command_ran: None,
             })
             .unwrap();
         composed.into_iter().next().unwrap().text

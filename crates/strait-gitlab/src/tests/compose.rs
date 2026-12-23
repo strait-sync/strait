@@ -43,6 +43,7 @@ fn compose(text: ComposeText) -> Composed {
         .compose(Compose {
             texts: vec![text],
             external_tracker: None,
+            command_ran: None,
         })
         .unwrap();
     composed.remove(0)
@@ -329,6 +330,7 @@ fn a_range_that_is_not_one_of_the_text_is_a_protocol_error() {
         let composed = gitlab(&Replay::default()).compose(Compose {
             texts: vec![text(ranges, block)],
             external_tracker: None,
+            command_ran: None,
         });
         assert!(matches!(composed, Err(Outcome::ProtocolError { .. })));
     }

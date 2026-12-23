@@ -1,0 +1,22 @@
+{
+  "type": "Composed",
+  "about": "a fallback for each syntax GitLab alone links",
+  "value": {
+    "text": "",
+    "degraded": [
+      { "syntax": "commit_range", "technique": "inline_code" },
+      { "syntax": "snippet", "technique": "inline_code" },
+      { "syntax": "label", "technique": "inline_code" },
+      { "syntax": "milestone", "technique": "inline_code" },
+      { "syntax": "epic", "technique": "inline_code" },
+      { "syntax": "iteration", "technique": "inline_code" },
+      { "syntax": "vulnerability", "technique": "inline_code" },
+      { "syntax": "feature_flag", "technique": "inline_code" },
+      { "syntax": "alert", "technique": "inline_code" },
+      { "syntax": "contact", "technique": "inline_code" },
+      { "syntax": "project", "technique": "inline_code" }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

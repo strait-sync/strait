@@ -284,6 +284,7 @@ impl Run<'_> {
             .compose(Compose {
                 texts: vec![body],
                 external_tracker: None,
+                command_ran: None,
             })
             .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
         let Ok([body]) = <[_; 1]>::try_from(composed) else {

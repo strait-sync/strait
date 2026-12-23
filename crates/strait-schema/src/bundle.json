@@ -320,6 +320,10 @@
       "additionalProperties": false,
       "description": "The arguments of `compose`: every text of one replica object, batched (PROTO-26, ENG-42).",
       "properties": {
+        "command_ran": {
+          "description": "Whether the destination ran a command in an earlier write of these texts (NEU-21): the write restores the copy, and no line of what it holds may start with `/`, in code included (ENG-57). Absent means it didn't.",
+          "type": "boolean"
+        },
         "external_tracker": {
           "description": "Whether the destination repository links an external tracker's `ABC-N` references (NEU-5, NEU-6). Absent means it doesn't.",
           "type": "boolean"
@@ -2846,6 +2850,17 @@
         "federated_mention",
         "federated_pull",
         "external_reference",
+        "commit_range",
+        "snippet",
+        "label",
+        "milestone",
+        "epic",
+        "iteration",
+        "vulnerability",
+        "feature_flag",
+        "alert",
+        "contact",
+        "project",
         "quick_action"
       ],
       "type": "string"
