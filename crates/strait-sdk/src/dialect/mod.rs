@@ -130,6 +130,15 @@ impl Run {
     }
 }
 
+/// A link's destination, where it is written: in the link, or in the definition it takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkDestination {
+    /// The byte it starts at, inside its `<` when it has one.
+    pub start: usize,
+    /// What it reads as, its escapes and entities decoded.
+    pub url: String,
+}
+
 /// What [`scan`] found in a text.
 #[derive(Debug, Clone, Default)]
 pub struct Scan {
@@ -144,6 +153,9 @@ pub struct Scan {
     /// The URLs of `<…>` autolinks, inside their brackets: links already, so no run holds
     /// them.
     pub autolinks: Vec<Range<usize>>,
+    /// The destinations of Markdown's links, in text order, each definition's once. Those of
+    /// images aren't among them.
+    pub destinations: Vec<LinkDestination>,
 }
 
 impl Scan {
@@ -256,6 +268,8 @@ struct Scanner<'a> {
     images: usize,
     code_block: bool,
     html: HtmlTokens,
+    /// Where what the scanner read last ends: at a link's end, its text.
+    read: usize,
 }
 
 impl<'a> Scanner<'a> {
@@ -270,11 +284,32 @@ impl<'a> Scanner<'a> {
             images: 0,
             code_block: false,
             html: HtmlTokens::default(),
+            read: 0,
         }
     }
 
     fn scan(mut self) -> Scan {
-        for (event, range) in Parser::new_ext(self.source, options()).into_offset_iter() {
+        let parser = Parser::new_ext(self.source, options());
+        for (_, definition) in parser.reference_definitions().iter() {
+            let written = &self.source[definition.span.clone()];
+            let label = label_end(written).map(|end| definition.span.start + end);
+            self.destination(label, ":", &definition.dest);
+        }
+        let mut destinations = Vec::new();
+        for (event, range) in parser.into_offset_iter() {
+            let read = match event {
+                Event::Start(_) => range.start + 1,
+                _ => range.end,
+            };
+            if let Event::Start(Tag::Link { dest_url, .. }) = &event {
+                destinations.push(dest_url.to_string());
+            }
+            if event == Event::End(TagEnd::Link)
+                && let Some(url) = destinations.pop()
+            {
+                self.destination(Some(self.read), "(", &url);
+            }
+            self.read = read;
             match event {
                 Event::Text(text) if !self.code_block => self.text(&text, range),
                 Event::SoftBreak => {
@@ -349,7 +384,29 @@ impl<'a> Scanner<'a> {
             }
         }
         self.flush();
+        self.scan.destinations.sort_by_key(|found| found.start);
         self.scan
+    }
+
+    /// Records the destination written after the `]` at `closing` and `sign`, if one is.
+    fn destination(&mut self, closing: Option<usize>, sign: &str, url: &str) {
+        let written = closing.and_then(|at| self.source[at..].strip_prefix(']'));
+        let Some(mut rest) = written.and_then(|rest| rest.strip_prefix(sign)) else {
+            return;
+        };
+        loop {
+            rest = rest.trim_start_matches([' ', '\t', '\r']);
+            // On the next line, it is after the marks of the quotes it is in.
+            match rest.strip_prefix('\n') {
+                Some(next) => rest = next.trim_start_matches([' ', '\t', '>']),
+                None => break,
+            }
+        }
+        let rest = rest.strip_prefix('<').unwrap_or(rest);
+        self.scan.destinations.push(LinkDestination {
+            start: self.source.len() - rest.len(),
+            url: url.to_string(),
+        });
     }
 
     /// Whether the forge autolinks in text here, which isn't in Markdown's own code.
@@ -446,6 +503,16 @@ impl<'a> Scanner<'a> {
             Autolinked::Maybe | Autolinked::No => self.scan.others.push(run),
         }
     }
+}
+
+/// Where the label that starts a definition ends, at its `]`.
+fn label_end(definition: &str) -> Option<usize> {
+    let mut escaped = false;
+    definition.bytes().position(|byte| {
+        let ends = byte == b']' && !escaped;
+        escaped = byte == b'\\' && !escaped;
+        ends
+    })
 }
 
 /// Whether a body is closed: nothing open at its end that text appended after it would fall

@@ -78,7 +78,7 @@ impl FakeForge {
             ..issue.clone()
         };
         let finished = async {
-            if mask.has("locked") && issue.locked {
+            if mask.has("locked") && issue.locked && !created.ran_command {
                 self.lock(&replica.path, created.number, &issue).await?;
             }
             self.reread_issue(replica.clone(), created.number, &sent, mask)
@@ -134,7 +134,7 @@ impl FakeForge {
         let url = self.issues_url(&replica.path, Some(number));
         let edited: api::Issue = self.call(Method::PATCH, url, Some(&edit)).await?;
         let finished = async {
-            if mask.has("locked") {
+            if mask.has("locked") && failed_escapes(edited.ran_command, mask).is_empty() {
                 if issue.locked && !edited.locked {
                     self.lock(&replica.path, number, &issue).await?;
                 } else if !issue.locked && edited.locked {
@@ -337,13 +337,14 @@ impl FakeForge {
         // capability lost, not this issue's own loss (ENG-37). So is a number or a date the
         // forge takes from an owner alone.
         let no_milestone = sent.milestone.is_some() && written.milestone.is_none();
+        // What a command left otherwise says nothing of what the forge can hold; none
+        // changes a number or a date.
+        let set_at_create = |field: &str| SET_AT_CREATE.contains(&field);
         let (dropped, degraded) = mask
             .differing(sent, &written)
             .into_iter()
-            .filter(|field| !failed_escapes.contains(field))
-            .partition(|field| {
-                SET_AT_CREATE.contains(&field.as_str()) || (field == "milestone" && no_milestone)
-            });
+            .filter(|field| failed_escapes.is_empty() || set_at_create(field))
+            .partition(|field| set_at_create(field) || (field == "milestone" && no_milestone));
         Ok(Written {
             dropped,
             unfinished: None,

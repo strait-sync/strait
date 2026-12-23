@@ -308,6 +308,25 @@ impl World {
         edit(issue);
     }
 
+    /// Adds a comment to the source issue `number`, whose update date it moves.
+    fn comment(&self, number: u64, body: &str, at: &str) {
+        self.edit_issue(number, |issue| {
+            let comment = serde_json::json!({
+                "id": 1_300_000 + number,
+                "body": body,
+                "user": issue["user"],
+                "created_at": at,
+                "updated_at": at,
+                "issue_url": format!("https://api.github.com/repos/acme/widgets/issues/{number}"),
+                "reactions": issue["reactions"],
+                "minimized": null,
+            });
+            issue["comments"] = 1.into();
+            issue["listed_comments"] = vec![comment].into();
+            issue["updated_at"] = at.into();
+        });
+    }
+
     /// The replica's issues: number, title, state and body.
     fn copies(&self) -> Vec<(u64, String, String, String)> {
         self.forgejo
@@ -1486,6 +1505,89 @@ async fn issues_reach_gitlab_with_the_numbers_and_dates_its_role_allows() {
     let mut writes = lab.writes();
     writes.sort();
     assert_eq!(writes, [&create[..], &reopen[..]].concat());
+
+    lab.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(lab.writes(), Vec::<String>::new());
+}
+
+/// NEU-A6, ENG-A15: a quick action GitLab ran, told by the line an issue's answer lacks or by
+/// a comment's `commands_changes`, fails the run and halts the repository there: its copy is
+/// restored once where it has one, and nothing else is written, then or on the next run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quick_action_gitlab_ran_halts_the_repository_there() {
+    for comment in [false, true] {
+        let lab = GitLab::serve().await;
+        let world = World::build(Setup {
+            extra: r#"
+                [syncs.main.destinations.lab]
+                credential = "gl"
+                org = "replicas"
+                "#,
+            syncs: &lab.instance(),
+            ..Setup::default()
+        })
+        .await;
+        lab.run_once("/close");
+        if comment {
+            world.open_issue(1, "First", "One's body", "2026-12-02T10:00:00Z");
+            world.comment(1, "Thanks\n/close", "2026-12-02T10:30:00Z");
+        } else {
+            world.open_issue(1, "First", "Steps\n/close\nDone", "2026-12-02T10:00:00Z");
+            world.open_issue(2, "Second", "Two's body", "2026-12-02T11:00:00Z");
+        }
+        let output = world.run_once().await;
+        assert_eq!(output.status.code(), Some(1), "{}", logs(&output));
+        assert!(logs(&output).contains("halted: failed escape"));
+        let writes = lab.writes();
+        let created = writes.iter().position(|write| write.ends_with("/issues"));
+        // One restore: GitLab takes the reopening of a locked issue in three requests (GL-24).
+        let then = if comment {
+            vec!["POST /api/v4/projects/71/issues/1/notes"]
+        } else {
+            vec!["PUT /api/v4/projects/71/issues/1"; 3]
+        };
+        assert_eq!(writes[created.unwrap() + 1..], then);
+        if !comment {
+            let copy = lab.issues("widgets").remove(0);
+            assert_eq!(copy["state"], "opened");
+            assert_eq!(copy["discussion_locked"], true);
+            let body = copy["description"].as_str().unwrap();
+            assert!(body.ends_with("Steps\n`/close`\nDone"), "{body}");
+        }
+
+        lab.clear();
+        assert_success(&world.run_once().await);
+        assert_eq!(lab.writes(), Vec::<String>::new());
+    }
+}
+
+/// ENG-57, GL-24: a restore whose lock GitLab dropped says so, and that the account can't set
+/// it, since nothing more is written to put it right.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_gitlab_dropped_from_a_restore_is_reported() {
+    let lab = GitLab::serve().await;
+    let world = World::build(Setup {
+        extra: r#"
+            [syncs.main.destinations.lab]
+            credential = "gl"
+            org = "replicas"
+            "#,
+        syncs: &lab.instance(),
+        ..Setup::default()
+    })
+    .await;
+    lab.run_once("/close");
+    lab.drop_locks();
+    world.open_issue(1, "First", "Steps\n/close\nDone", "2026-12-02T10:00:00Z");
+    let output = world.run_once().await;
+    let logs = logs(&output);
+    assert_eq!(output.status.code(), Some(1), "{logs}");
+    let copy = lab.issues("widgets").remove(0);
+    assert_eq!(copy["discussion_locked"], false);
+    let told = |line: &str| line.contains("didn't take") && line.contains("locked");
+    assert!(logs.lines().any(told), "{logs}");
+    assert!(logs.contains("issue.locked"), "{logs}");
 
     lab.clear();
     assert_success(&world.run_once().await);

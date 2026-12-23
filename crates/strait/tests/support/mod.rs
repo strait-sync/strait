@@ -277,7 +277,8 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
 }
 
 /// A repository's issues, every state, updated at or after `since`, oldest update first,
-/// on one page; one issue by its number, with `closed_by`; an owner; and the rate limit,
+/// on one page; one issue by its number, with `closed_by`, and its comments, which a test
+/// leaves in its `listed_comments`; an owner; and the rate limit,
 /// which `cursor_now` asks for the server's time.
 fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -334,6 +335,14 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
                 let mut issue = issue.clone();
                 issue["closed_by"] = serde_json::Value::Null;
                 json(StatusCode::OK, issue)
+            }),
+        (&Method::GET, ["repos", owner, name, "issues", number, "comments"]) => issues
+            .get(&format!("{owner}/{name}"))
+            .into_iter()
+            .flatten()
+            .find(|issue| numbered(issue, number))
+            .map_or(status(StatusCode::NOT_FOUND), |issue| {
+                json(StatusCode::OK, issue["listed_comments"].clone())
             }),
         _ => status(StatusCode::NOT_FOUND),
     }

@@ -201,7 +201,8 @@ impl Run<'_> {
         }
     }
 
-    /// Puts a replica in `disconnected` or `missing`, counted once when it enters it.
+    /// Puts a replica in `disconnected` or `missing`, counted once when it enters it. A
+    /// `halted` one isn't `disconnected`, which ends by itself: it waits for a person.
     fn lose(
         &mut self,
         destination: &Destination,
@@ -209,8 +210,17 @@ impl Run<'_> {
         authority: Authority,
     ) -> Result<(), Error> {
         let current = self.store.replica(repository, &destination.id)?;
-        if current.is_some_and(|replica| replica.authority == authority) {
-            return Ok(());
+        match current.map(|replica| replica.authority) {
+            Some(current) if current == authority => return Ok(()),
+            Some(Authority::Halted) if authority == Authority::Disconnected => {
+                tracing::warn!(
+                    repository = %repository.key,
+                    destination = %destination.id.destination,
+                    "the halted replica can't be read"
+                );
+                return Ok(());
+            }
+            _ => {}
         }
         self.store
             .set_authority(repository, &destination.id, authority, self.clock.now())?;

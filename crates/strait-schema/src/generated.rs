@@ -484,6 +484,9 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Compose {
+        ///Whether the destination ran a command in an earlier write of these texts (NEU-21): the write restores the copy, and no line of what it holds may start with `/`, in code included (ENG-57). Absent means it didn't.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub command_ran: ::std::option::Option<bool>,
         ///Whether the destination repository links an external tracker's `ABC-N` references (NEU-5, NEU-6). Absent means it doesn't.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub external_tracker: ::std::option::Option<bool>,
@@ -2271,6 +2274,28 @@ pub mod types {
         FederatedPull,
         #[serde(rename = "external_reference")]
         ExternalReference,
+        #[serde(rename = "commit_range")]
+        CommitRange,
+        #[serde(rename = "snippet")]
+        Snippet,
+        #[serde(rename = "label")]
+        Label,
+        #[serde(rename = "milestone")]
+        Milestone,
+        #[serde(rename = "epic")]
+        Epic,
+        #[serde(rename = "iteration")]
+        Iteration,
+        #[serde(rename = "vulnerability")]
+        Vulnerability,
+        #[serde(rename = "feature_flag")]
+        FeatureFlag,
+        #[serde(rename = "alert")]
+        Alert,
+        #[serde(rename = "contact")]
+        Contact,
+        #[serde(rename = "project")]
+        Project,
         #[serde(rename = "quick_action")]
         QuickAction,
     }
@@ -2287,6 +2312,17 @@ pub mod types {
                 Self::FederatedMention => f.write_str("federated_mention"),
                 Self::FederatedPull => f.write_str("federated_pull"),
                 Self::ExternalReference => f.write_str("external_reference"),
+                Self::CommitRange => f.write_str("commit_range"),
+                Self::Snippet => f.write_str("snippet"),
+                Self::Label => f.write_str("label"),
+                Self::Milestone => f.write_str("milestone"),
+                Self::Epic => f.write_str("epic"),
+                Self::Iteration => f.write_str("iteration"),
+                Self::Vulnerability => f.write_str("vulnerability"),
+                Self::FeatureFlag => f.write_str("feature_flag"),
+                Self::Alert => f.write_str("alert"),
+                Self::Contact => f.write_str("contact"),
+                Self::Project => f.write_str("project"),
                 Self::QuickAction => f.write_str("quick_action"),
             }
         }
@@ -2307,6 +2343,17 @@ pub mod types {
                 "federated_mention" => Ok(Self::FederatedMention),
                 "federated_pull" => Ok(Self::FederatedPull),
                 "external_reference" => Ok(Self::ExternalReference),
+                "commit_range" => Ok(Self::CommitRange),
+                "snippet" => Ok(Self::Snippet),
+                "label" => Ok(Self::Label),
+                "milestone" => Ok(Self::Milestone),
+                "epic" => Ok(Self::Epic),
+                "iteration" => Ok(Self::Iteration),
+                "vulnerability" => Ok(Self::Vulnerability),
+                "feature_flag" => Ok(Self::FeatureFlag),
+                "alert" => Ok(Self::Alert),
+                "contact" => Ok(Self::Contact),
+                "project" => Ok(Self::Project),
                 "quick_action" => Ok(Self::QuickAction),
                 _ => Err("invalid value".into()),
             }
@@ -2578,7 +2625,7 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub dropped: ::std::vec::Vec<::std::string::String>,
-        ///The item's text fields the destination ran a command in, or stripped a line of as one: `compose` failed to escape it (NEU-21, GL-40). The engine logs one failed-escape entry for the object, naming each. What the command changed of the object is in neither `degraded` nor `dropped`.
+        ///The item's text fields the destination ran a command in, or stripped a line of as one: `compose` failed to escape it (NEU-21, GL-40). The engine logs one failed-escape entry for the object, naming each, halts its repository on the destination, then writes the copy again once (ENG-57). With no `copy`, the text was commands alone, and the destination made nothing of it. What the command changed of the object is in neither `degraded` nor `dropped`.
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -2649,7 +2696,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 18,
+        minor: 19,
         patch: 0,
     };
     pub use super::types::{

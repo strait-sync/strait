@@ -15,7 +15,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
-use strait_engine::sync_log::Kind;
+use strait_engine::sync_log::{Kind, Logged};
 use strait_fake_forge::Forge;
 use strait_sdk::model::Visibility;
 use support::World;
@@ -295,13 +295,16 @@ async fn a_failed_narrowing_halts_the_repository() {
     // The replica is looser than its source: only a person resolves it.
     assert_eq!(replica_visibility(&world), Visibility::Public);
 
-    // Halted stays halted, from the same time, and nothing is written to it.
+    // Halted stays halted, from the same time, and nothing is written to it: the narrowing
+    // it refused isn't asked for again.
     world
         .source
         .open_issue("acme", "widgets", "ada", "After", Some("text"));
     world.clock.advance(SignedDuration::from_mins(5));
+    let seen = watch(&world.destination);
     let report = world.run_once().await;
     assert_eq!((report.halted, report.issues_created), (0, 0));
+    assert_eq!(edits(&seen), []);
     assert_eq!(row(&world), halted);
     assert_eq!(
         world
@@ -311,6 +314,148 @@ async fn a_failed_narrowing_halts_the_repository() {
             .count(),
         1
     );
+}
+
+/// A public replica whose repository a command GitLab ran halted (ENG-57), its row then.
+async fn halted_by_a_command(selection: &str) -> (World, Row) {
+    let world = World::with(&format!("ceiling = \"public\"\n{selection}")).await;
+    world.run_once().await;
+    assert_eq!(replica_visibility(&world), Visibility::Public);
+    world.destination.set_commands(true);
+    let source = &world.source;
+    source.open_issue("acme", "widgets", "ada", "One", Some("/close"));
+    world.clock.advance(SignedDuration::from_mins(5));
+    assert_eq!(world.run_once().await.halted, 1);
+    world.destination.set_commands(false);
+    let halted = row(&world);
+    assert_eq!(
+        (halted.state.as_str(), halted.visibility.as_str()),
+        ("halted", "public")
+    );
+    (world, halted)
+}
+
+/// ENG-61, ENG-27: a halted replica is made private as any other once its source is, whatever
+/// the selection says of it now, and stays halted: nothing else is written to it, and it isn't
+/// widened again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halted_replica_is_narrowed_and_stays_halted() {
+    for selection in ["", "include = [{ visibility = \"public\" }]"] {
+        let (world, halted) = halted_by_a_command(selection).await;
+        narrow_source(&world);
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", "Private now", Some("secret"));
+        world.commit_on_source("private-now");
+        let refs = support::refs(&world.replica());
+        let seen = watch(&world.destination);
+        world.clock.advance(SignedDuration::from_mins(5));
+        let report = world.run_once().await;
+        assert_eq!((report.narrowed, report.halted), (1, 0), "{report:?}");
+        assert_eq!((report.stopped, report.failures), (0, 0), "{report:?}");
+        assert_eq!(replica_visibility(&world), Visibility::Private);
+        let written: Vec<_> = {
+            let seen = seen.lock().unwrap();
+            let written = seen.iter().filter(|(method, ..)| method != "GET");
+            written.cloned().collect()
+        };
+        assert_eq!(written.len(), 1, "the narrowing alone: {written:?}");
+        assert_eq!(support::refs(&world.replica()), refs);
+        let narrowed = Row {
+            visibility: "private".into(),
+            ..halted.clone()
+        };
+        assert_eq!(row(&world), narrowed);
+
+        world
+            .source
+            .update_repository("acme", "widgets", |widgets| {
+                widgets.visibility = Visibility::Public;
+            });
+        let seen = watch(&world.destination);
+        world.clock.advance(SignedDuration::from_mins(5));
+        let report = world.run_once().await;
+        assert_eq!((report.widened, edits(&seen)), (0, vec![]), "{report:?}");
+        assert_eq!(row(&world), narrowed);
+    }
+}
+
+/// ENG-61: a halted replica that is archived is unarchived, narrowed and archived again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halted_archived_replica_is_narrowed_and_archived_again() {
+    let (world, _) = halted_by_a_command("").await;
+    // By hand: Strait writes no archive to a halted replica.
+    world
+        .destination
+        .update_repository("replicas", "widgets", |widgets| widgets.archived = true);
+    narrow_source(&world);
+    let seen = watch(&world.destination);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.narrowed, report.failures), (1, 0), "{report:?}");
+    let public = Some(Visibility::Public);
+    assert_eq!(
+        edits(&seen),
+        [
+            (true, public),
+            (false, public),
+            (false, Some(Visibility::Private))
+        ]
+    );
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert!(replica.archived);
+    assert_eq!(replica.visibility, Visibility::Private);
+    assert_eq!(row(&world).state, "halted");
+}
+
+/// ENG-61: a halted replica's narrowing that failed for now is written again; one refused is
+/// logged once and waits for a person, until the source narrows anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_halted_replica_s_failed_narrowing_is_tried_again_and_a_refused_one_is_not() {
+    let (world, halted) = halted_by_a_command("").await;
+    narrow_source(&world);
+    let failing = world.destination.clone();
+    world.destination.on_api_request(move |method, path| {
+        if method == "PATCH" && path == "/api/repositories/replicas/widgets" {
+            failing.answer_api([strait_fake_forge::Answer::Unavailable(503)]);
+        }
+    });
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.narrowed, report.halted), (0, 0), "{report:?}");
+    assert!(report.failures > 0, "{report:?}");
+
+    world.destination.refuse_visibility_changes(true);
+    for asked in [1, 0, 0] {
+        let seen = watch(&world.destination);
+        world.clock.advance(SignedDuration::from_mins(5));
+        let report = world.run_once().await;
+        assert_eq!((report.narrowed, report.halted), (0, 0), "{report:?}");
+        assert_eq!(edits(&seen).len(), asked);
+    }
+    assert_eq!(row(&world), halted, "from what halted it first");
+    let log = world.log();
+    let looser = |logged: &&Logged| {
+        logged.entry.kind == Kind::Halted && logged.entry.field.as_deref() == Some("visibility")
+    };
+    assert_eq!(log.iter().filter(looser).count(), 1);
+    assert_eq!(replica_visibility(&world), Visibility::Public);
+
+    // The source opens, then goes private again: another narrowing, which it takes.
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| {
+            widgets.visibility = Visibility::Public;
+        });
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await;
+    world.destination.refuse_visibility_changes(false);
+    narrow_source(&world);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!(report.narrowed, 1, "{report:?}");
+    assert_eq!(replica_visibility(&world), Visibility::Private);
+    assert_eq!(row(&world).state, "halted");
 }
 
 /// FJ-A3 (part): an instance forcing private repositories keeps a widened replica private;
@@ -542,6 +687,56 @@ async fn an_archive_the_narrowing_couldnt_restore_is_restored_next_cycle() {
         (true, Visibility::Private)
     );
     assert_eq!(report.issues_created, 1);
+}
+
+/// ENG-57, ENG-61: a narrowing under way when the replica's queue halts it leaves it halted,
+/// whether it lands, is refused or finds the replica lost: only a person resumes it, from
+/// what halted it first (ST-12).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_narrowing_does_not_undo_a_halt_found_meanwhile() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Narrowing {
+        Lands,
+        Refused,
+        Lost,
+    }
+    for narrowing in [Narrowing::Lands, Narrowing::Refused, Narrowing::Lost] {
+        let world =
+            World::with("ceiling = \"public\"\ninclude = [{ visibility = \"public\" }]").await;
+        world.run_once().await;
+        assert_eq!(replica_visibility(&world), Visibility::Public);
+        let state = world.dir.join("data/state.sqlite");
+        let destination = world.destination.clone();
+        world.destination.on_api_request(move |method, _| {
+            if *method == http::Method::PATCH {
+                // What a queue that still runs does once a command ran in a copy.
+                rusqlite::Connection::open(&state)
+                    .unwrap()
+                    .execute("UPDATE authority SET state = 'halted', halted_by = 41", [])
+                    .unwrap();
+                if narrowing == Narrowing::Lost {
+                    destination.set_access("replicas", "widgets", false);
+                }
+            }
+        });
+        let refused = narrowing == Narrowing::Refused;
+        world.destination.refuse_visibility_changes(refused);
+        narrow_source(&world);
+        world.clock.advance(SignedDuration::from_mins(5));
+        let report = world.run_once().await;
+        assert_eq!((report.stopped, report.disconnected), (0, 0), "{report:?}");
+        assert_eq!(report.halted, 0, "its queue counted it: {report:?}");
+        let halted = row(&world);
+        assert_eq!(
+            (halted.state.as_str(), halted.halted_by),
+            ("halted", Some(41)),
+            "{narrowing:?}"
+        );
+        // The log still says that the replica is looser than its source.
+        let log = world.log();
+        let looser = |logged: &&Logged| logged.entry.field.as_deref() == Some("visibility");
+        assert_eq!(log.iter().filter(looser).count(), usize::from(refused));
+    }
 }
 
 /// ENG-61: a replica Strait lost access to, whose source went private and left the

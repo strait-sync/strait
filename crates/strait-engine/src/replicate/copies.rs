@@ -40,10 +40,17 @@ pub(super) struct CopyWrite<'a, T> {
     pub(super) source_fingerprint: &'a str,
     /// The fields the rendering itself degraded, such as a `compose` fallback (ENG-39).
     pub(super) degraded: Vec<String>,
+    /// Renders the object again for its restore, once the destination ran a command in it
+    /// (ENG-57); absent for a kind whose text no destination takes for one, and for a stub,
+    /// whose text is Strait's: those are restored as they were rendered.
+    pub(super) render_restore: Option<&'a RenderRestore<'a, T>>,
     /// Whether it is the stub standing in for an issue the destination refused: the issue
     /// stays rejected, and queued, until it is written itself (ENG-81).
     pub(super) stands_in: bool,
 }
+
+/// Renders an object so that no line of its text is a command, with the fields that degraded.
+pub(super) type RenderRestore<'a, T> = dyn Fn(&Run<'_>) -> Result<(T, Vec<String>), Error> + 'a;
 
 /// What a source `read` of one queued object answered.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,10 +69,9 @@ pub(super) enum Wrote {
     Unchanged,
     /// Created or updated, and recorded.
     Written { created: bool },
-    /// Created, or updated with a command run in it (NEU-21), then a later call of the item
-    /// failed: recorded with no written fingerprint, it is written again as an update, never
-    /// created again (ENG-83): next pass, or, when the destination `rejected` that call, once
-    /// something changes (ENG-78).
+    /// Created, then a later call of the item failed: recorded with no written fingerprint,
+    /// it is written again as an update, never created again (ENG-83): next pass, or, when
+    /// the destination `rejected` that call, once something changes (ENG-78).
     Unfinished { created: bool, rejected: bool },
     /// The destination refused it, and it is set aside until something changes (ENG-78):
     /// `missing` when there is no copy of it there, its create refused.
@@ -73,6 +79,9 @@ pub(super) enum Wrote {
     /// The destination couldn't be reached, or can't take it yet: nothing recorded, and it
     /// is tried again next pass.
     Failed,
+    /// Created or updated with a command run in it: its repository is halted, and the copy was
+    /// restored once, or couldn't be. Nothing more is written to its replica (ENG-57).
+    Halted { created: bool },
     /// Its replica can't be read or is gone, and is `disconnected` or `missing` now: nothing
     /// more is written to it (ENG-32).
     ReplicaLost,
@@ -224,6 +233,11 @@ impl Run<'_> {
                 return Ok(wrote(sorted, created));
             }
         };
+        if written.copy.is_none() && !written.failed_escapes.is_empty() {
+            // Its text was commands alone, which leave no copy: there is none to restore.
+            self.halt_for_escape(destination, &write, None, &written.failed_escapes)??;
+            return Ok(Wrote::Halted { created: false });
+        }
         let Some(written_copy) = &written.copy else {
             let outcome = Outcome::ProtocolError {
                 detail: format!("a {kind}'s write answered no copy"),
@@ -247,16 +261,25 @@ impl Run<'_> {
             Some(_) => None,
             None => written.fingerprint.as_deref(),
         };
-        self.store.record_copy(
-            write.origin,
-            &destination.id,
-            &record(destination, &write, written_copy, fingerprint),
-        )?;
-        if recreated && kind == ObjectKind::Issue {
-            // Its comments went with it: they are created again under the new copy.
-            self.store
-                .forget_comment_copies(write.origin, &destination.id)?;
+        // Nothing says what the copy holds once a command ran in it.
+        let ran = !written.failed_escapes.is_empty();
+        // Halted before the copy is even recorded: cut short in between, no later run sends the
+        // line again (NEU-21).
+        let logged = match ran {
+            true => {
+                let copy = Some(written_copy);
+                self.halt_for_escape(destination, &write, copy, &written.failed_escapes)?
+            }
+            false => Ok(()),
+        };
+        let written_fingerprint = fingerprint.filter(|_| !ran);
+        let record = record(destination, &write, written_copy, written_fingerprint);
+        let recorded = self.record_written(destination, write.origin, &record, recreated);
+        if ran {
+            // Whatever the state and the log answered: no later run restores it.
+            self.restore(destination, &write, written_copy).await?;
         }
+        recorded?;
         // One the destination dropped is no native object's.
         let asked = asked.filter(|_| !written.dropped.iter().any(|field| field == "number"));
         match (asked, highest) {
@@ -268,9 +291,11 @@ impl Run<'_> {
             }
             (None, None) => {}
         }
-        // Before anything ends the write here: no later write would report it (NEU-21).
-        let copy = destination.copy_of(&written_copy.key);
-        self.log_failed_escapes(write.origin, destination, copy, &written.failed_escapes)?;
+        if ran {
+            logged?;
+            self.accepted(destination, &write.subject(), &written_copy.key)?;
+            return Ok(Wrote::Halted { created });
+        }
         // Its later call failed: the copy is there, and waits as any other (ENG-83).
         let rejected = match &unfinished {
             Some(outcome) => {
@@ -307,6 +332,22 @@ impl Run<'_> {
         })
     }
 
+    /// Records a copy just written, and forgets an issue's comments' where it was `recreated`:
+    /// they went with it, and are created again under the new copy.
+    fn record_written(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        record: &CopyRecord<'_>,
+        recreated: bool,
+    ) -> Result<(), Error> {
+        self.store.record_copy(origin, &destination.id, record)?;
+        if recreated && origin.kind == ObjectKind::Issue {
+            self.store.forget_comment_copies(origin, &destination.id)?;
+        }
+        Ok(())
+    }
+
     /// Forgets a copy deleted on the destination that it refused to take again, and an
     /// issue's comments with it, which went with it.
     fn forget_deleted(&mut self, destination: &Destination, origin: &Origin) -> Result<(), Error> {
@@ -329,7 +370,7 @@ fn wrote(sorted: Sorted, missing: bool) -> Wrote {
 
 /// A copy as the state records it, written from the source fingerprint by this rendering
 /// version, its written fingerprint over the mask; none for an unfinished write.
-fn record<'a, T>(
+pub(super) fn record<'a, T>(
     destination: &'a Destination,
     write: &'a CopyWrite<'_, T>,
     copy: &'a CopyKey,

@@ -93,8 +93,9 @@ pub struct Report {
     pub renamed: usize,
     pub archived: usize,
     pub unarchived: usize,
-    /// Repositories halted because a narrowing failed, each logged: an action-needed
-    /// condition for a person to resolve (ENG-61, ADR 0016).
+    /// Repositories halted because a narrowing failed, or because the destination ran a
+    /// command in a copy's text, each logged: an action-needed condition for a person to
+    /// resolve (ENG-61, ENG-57, ADR 0016).
     pub halted: usize,
     /// Replicas whose source repository was deleted or transferred out, `orphaned`, and
     /// those that recovered when the same id came back within 90 days (ENG-63, ENG-64).

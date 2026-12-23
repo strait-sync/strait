@@ -17,12 +17,11 @@ use strait_sdk::protocol::{
     Action, Outcome, ReadCopy, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
 };
 
-use super::{copy_of, visibility_dropped};
+use super::visibility_dropped;
 use crate::replicate::capabilities::{ARCHIVING, Why};
 use crate::replicate::drift::Access;
 use crate::replicate::{Destination, Run, outcome_error, write_one};
 use crate::store::{Authority, Replica, RepositoryStore, StopReason};
-use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error};
 
 pub(crate) use crate::replicate::capabilities::WIDENING;
@@ -105,6 +104,12 @@ fn loosest(replica: &Replica) -> Visibility {
     }
 }
 
+/// Whether a replica looser than its source waits for a person to narrow it: halted, and its
+/// destination refused to.
+fn gave_up(replica: &Replica) -> bool {
+    replica.authority == Authority::Halted && replica.narrowing_refused
+}
+
 /// Whether a failure may pass by itself: the forge failing or limiting, never refusing.
 fn transient(outcome: &Outcome) -> bool {
     matches!(outcome, Outcome::Unavailable | Outcome::RateLimited { .. })
@@ -170,11 +175,12 @@ impl Run<'_> {
 
     /// A destination's narrowing phase (ENG-61, ENG-7): every replica that may be looser than
     /// its final visibility is narrowed, a `stopped` one included, since fail-closed wins over
-    /// leaving a replica as is, and a `disconnected` one once an access check reads it
-    /// again; an archive a narrowing has yet to restore is restored; then each replica whose
+    /// leaving a replica as is, a `halted` one too, which stays halted (ADR 0006), and a
+    /// `disconnected` one once an access check reads it again; an archive a narrowing has yet to restore is restored; then each replica whose
     /// repository left the selection is stopped. A narrowing that fails for good halts the
-    /// repository; one the forge failing kept from landing is written next cycle, and its
-    /// repository isn't stopped before it.
+    /// repository, and isn't asked for again before its source narrows anew; one the forge
+    /// failing kept from landing is written next cycle, and its repository isn't stopped
+    /// before it.
     ///
     /// On a destination whose queue is still at an earlier cycle's write, that queue keeps
     /// what it may be in the middle of: the archive it lifted, and a widening it asked for,
@@ -209,16 +215,18 @@ impl Run<'_> {
             }
             match replica.authority {
                 authority if authority.writes() => {}
-                Authority::Stopped => {}
-                // A halted replica waits for a person, but gets its archive back.
-                Authority::Halted if rearchives => {
-                    self.restore_archive(destination, origin, &replica).await?;
-                    continue;
-                }
+                // A halted replica waits for a person, but is narrowed, and gets its archive
+                // back.
+                Authority::Stopped | Authority::Halted => {}
                 _ => continue,
             }
+            let looser = rank(loosest(&replica)) > rank(wanted);
+            if !looser && replica.narrowing_refused {
+                self.store
+                    .set_narrowing_refused(origin, &destination.id, false)?;
+            }
             let mut narrowed = false;
-            if rank(loosest(&replica)) > rank(wanted) {
+            if looser && !gave_up(&replica) {
                 match self
                     .change_visibility(destination, swept, &replica, wanted)
                     .await?
@@ -250,13 +258,13 @@ impl Run<'_> {
                         continue;
                     }
                     Change::Refused(outcome) => {
-                        self.halt(destination, swept, &replica, &outcome)?;
+                        self.halt_looser(destination, swept, &replica, &outcome)?;
                         continue;
                     }
                     // A narrowing never asks for what a destination forces.
                     Change::Dropped => {
                         let outcome = Outcome::refused("a narrowing the destination kept");
-                        self.halt(destination, swept, &replica, &outcome)?;
+                        self.halt_looser(destination, swept, &replica, &outcome)?;
                         continue;
                     }
                 }
@@ -274,8 +282,11 @@ impl Run<'_> {
                 } else {
                     StopReason::Deselected
                 };
-                self.store
-                    .stop(origin, &destination.id, reason, self.clock.now())?;
+                let now = self.clock.now();
+                if !self.store.stop(origin, &destination.id, reason, now)? {
+                    // Its queue, still running, halted it meanwhile.
+                    continue;
+                }
                 self.report.stopped += 1;
                 tracing::info!(
                     repository = %origin.key,
@@ -305,9 +316,8 @@ impl Run<'_> {
                 .store
                 .replica(&swept.repository.origin, &destination.id)?;
             let wanted = destination.final_visibility(&swept.repository).visibility;
-            let open = |replica: Replica| {
-                replica.authority != Authority::Halted && rank(loosest(&replica)) > rank(wanted)
-            };
+            let open =
+                |replica: Replica| !gave_up(&replica) && rank(loosest(&replica)) > rank(wanted);
             replicas += usize::from(replica.is_some_and(open));
         }
         if replicas > 0 {
@@ -700,8 +710,7 @@ impl Run<'_> {
     }
 
     /// Halts a repository whose narrowing failed: its replica is looser than its source.
-    /// The `halted` entry names the replica, and the state names the entry (ST-12).
-    fn halt(
+    fn halt_looser(
         &mut self,
         destination: &Destination,
         swept: &Swept,
@@ -709,23 +718,16 @@ impl Run<'_> {
         outcome: &Outcome,
     ) -> Result<(), Error> {
         let origin = &swept.repository.origin;
-        let now = self.clock.now();
-        let entry = Entry {
-            origin: Some(origin.clone()),
-            copy: Some(copy_of(destination, replica)),
-            field: Some("visibility".to_string()),
-            ..Entry::new(Kind::Halted, now)
-        };
-        let id = self.log.append(&entry).map_err(Error::Log)?;
-        self.store.halt(origin, &destination.id, id, now)?;
-        self.report.halted += 1;
+        let logged = self.halt(destination, origin, replica, Some("visibility"))?;
+        self.store
+            .set_narrowing_refused(origin, &destination.id, true)?;
         tracing::error!(
             repository = %origin.key,
             destination = %destination.id.destination,
             "halted: the replica couldn't be narrowed and is looser than its source; \
              a person resolves it: {outcome}"
         );
-        Ok(())
+        logged
     }
 }
 

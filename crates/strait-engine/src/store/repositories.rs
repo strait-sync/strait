@@ -28,8 +28,9 @@ pub(crate) enum Authority {
     /// kept as they are, and nothing is written to it but a narrowing, until it matches
     /// again and its provisioning runs again (ENG-59).
     Stopped,
-    /// A narrowing failed: the replica is looser than its source, and only a person
-    /// resolves it (ENG-61).
+    /// A narrowing failed, and the replica is looser than its source (ENG-61), or the
+    /// destination ran a command in a copy's text (ENG-57): only a person resolves it, and
+    /// nothing is written to it meanwhile but a narrowing (ADR 0006).
     Halted,
     /// The source repository is gone from the namespace, deleted or transferred out: the
     /// replica is kept as it is, nothing written to it but signposting, until the same id
@@ -118,6 +119,9 @@ pub(crate) struct Replica {
     pub(crate) visibility: Visibility,
     /// A widening asked for whose outcome isn't known: the replica may be at it.
     pub(crate) widening: Option<Visibility>,
+    /// Whether the destination refused to narrow it, which isn't asked again while it is
+    /// halted (ENG-61).
+    pub(crate) narrowing_refused: bool,
     /// Whether a narrowing or a batch unarchived the replica and has yet to archive it
     /// again.
     pub(crate) rearchive: bool,
@@ -232,33 +236,45 @@ pub(crate) trait RepositoryStore {
         authority: Authority,
         since: Timestamp,
     ) -> Result<()>;
-    /// Stops a replica for `reason`, from `since` unless it is already stopped (ENG-59).
+    /// Stops a replica for `reason`, from `since` unless it is already stopped (ENG-59). A
+    /// `halted` one keeps its state, which a person resolves, even where the caller read it
+    /// before it was halted. Returns whether it is stopped.
     fn stop(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         reason: StopReason,
         since: Timestamp,
-    ) -> Result<()>;
+    ) -> Result<bool>;
     /// Stops, from `since`, every replica Strait still acts on whose destination isn't one
     /// of `configured`: its destination or its sync was removed from the configuration
     /// (ENG-59). A `missing` or `halted` one keeps its state, which a person resolves.
     /// Returns how many were stopped.
     fn stop_removed(&mut self, configured: &[DestinationId], since: Timestamp) -> Result<usize>;
-    /// Halts a replica, naming the sync-log entry that caused it (ST-12).
+    /// Halts a replica, naming the sync-log entry that caused it (ST-12), none while it isn't
+    /// written. One halted already keeps its `since`, and its entry once it has one. Returns
+    /// whether it wasn't halted yet.
     fn halt(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
-        entry: i64,
+        entry: Option<i64>,
         since: Timestamp,
-    ) -> Result<()>;
+    ) -> Result<bool>;
     /// Records a widening about to be asked for, or that its outcome is known (ENG-61).
     fn set_widening(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         widening: Option<Visibility>,
+    ) -> Result<()>;
+    /// Records that the destination refused to narrow a replica, or that its source is no
+    /// longer narrower than it (ENG-61).
+    fn set_narrowing_refused(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        refused: bool,
     ) -> Result<()>;
     /// Records that a narrowing or a batch is about to unarchive a replica, or archived it
     /// again.

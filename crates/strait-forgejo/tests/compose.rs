@@ -136,6 +136,7 @@ fn compose(texts: Vec<ComposeText>, external_tracker: bool) -> Vec<Composed> {
         .compose(Compose {
             texts,
             external_tracker: Some(external_tracker),
+            command_ran: None,
         })
         .unwrap()
 }
@@ -402,6 +403,7 @@ fn spans_out_of_order_or_inside_a_block_are_refused() {
         let result = connector().compose(Compose {
             texts: vec![text],
             external_tracker: None,
+            command_ran: None,
         });
         assert!(
             matches!(result, Err(Outcome::ProtocolError { .. })),

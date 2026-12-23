@@ -129,6 +129,7 @@ fn render_for(destination: &dyn Connector, issue: &Issue, limit: Option<u64>) ->
         let composed = destination.compose(Compose {
             texts: vec![texts.title, texts.body],
             external_tracker: None,
+            command_ran: None,
         })?;
         Ok::<_, strait_sdk::protocol::Outcome>(<[_; 2]>::try_from(composed).unwrap())
     })
@@ -374,6 +375,7 @@ fn render_comment(comment: &Comment) -> (String, bool) {
         .compose(Compose {
             texts: vec![body],
             external_tracker: None,
+            command_ran: None,
         })
         .unwrap()
         .remove(0);

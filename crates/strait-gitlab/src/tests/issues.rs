@@ -307,6 +307,61 @@ async fn a_reopen_is_three_writes() {
     assert!(written.degraded.is_empty() && written.dropped.is_empty());
 }
 
+/// ENG-57, GL-24: the restore of a reopen a command stopped finds the issue unlocked, and
+/// locks it as well.
+#[tokio::test]
+async fn a_reopen_locks_an_issue_found_unlocked() {
+    let unlocked = json!({ "state": "closed", "discussion_locked": false });
+    let replay = Replay::new([
+        listed(unlocked.clone()),
+        answered(200, unlocked),
+        answered(200, json!({})),
+        answered(200, json!({})),
+        listed(json!({})),
+    ]);
+    let written = write_one(&replay, update(issue(), &["body", "state", "locked"]))
+        .await
+        .unwrap();
+    assert_eq!(replay.sent(), [LIST, PUT, PUT, PUT, LIST]);
+    assert_eq!(replay.form(1), pairs(&[("description", "On Tuesdays.")]));
+    assert_eq!(replay.form(2), pairs(&[("state_event", "reopen")]));
+    assert_eq!(replay.form(3), pairs(&[("discussion_locked", "true")]));
+    assert!(written.degraded.is_empty() && written.dropped.is_empty());
+}
+
+/// ENG-57, GL-24: a lock the mask doesn't name is no one's to put back once a command stopped
+/// the reopen: it is lifted only after the texts were written with none found in them.
+#[tokio::test]
+async fn a_lock_the_mask_does_not_name_outlives_a_command() {
+    let closed = json!({ "state": "closed" });
+    let replay = Replay::new([
+        listed(closed.clone()),
+        answered(200, closed.clone()),
+        answered(200, json!({})),
+        answered(200, json!({})),
+        answered(200, json!({})),
+        listed(json!({})),
+    ]);
+    let written = write_one(&replay, update(issue(), &["body", "state"]))
+        .await
+        .unwrap();
+    assert_eq!(replay.sent(), [LIST, PUT, PUT, PUT, PUT, LIST]);
+    assert_eq!(replay.form(1), pairs(&[("description", "On Tuesdays.")]));
+    assert_eq!(replay.form(2), pairs(&[("discussion_locked", "false")]));
+    assert_eq!(replay.form(3), pairs(&[("state_event", "reopen")]));
+    assert_eq!(replay.form(4), pairs(&[("discussion_locked", "true")]));
+    assert!(written.degraded.is_empty() && written.dropped.is_empty());
+
+    let ran = json!({ "state": "closed", "description": "On" });
+    let replay = Replay::new([listed(closed), answered(200, ran.clone()), listed(ran)]);
+    let written = write_one(&replay, update(issue(), &["body", "state"]))
+        .await
+        .unwrap();
+    assert_eq!(written.failed_escapes, ["body"]);
+    assert_eq!(replay.form(1), pairs(&[("description", "On Tuesdays.")]));
+    assert_eq!(replay.sent(), [LIST, PUT, LIST]);
+}
+
 #[tokio::test]
 async fn an_issue_that_cannot_be_reopened_is_locked_again() {
     let closed = json!({ "state": "closed" });
@@ -411,23 +466,32 @@ async fn a_body_answered_otherwise_is_a_failed_escape() {
         .unwrap();
     assert_eq!(written.failed_escapes, ["body"]);
 
-    // Nor does a later request that fails hide it: a reopen, a lock or the read back.
-    let closed = json!({ "description": "On", "state": "closed" });
-    let fails = || respond(403, json!({}));
-    let ok = || answered(200, json!({}));
-    for after in [
-        vec![fails(), ok()],
-        vec![ok(), fails()],
-        vec![ok(), ok(), fails()],
+    // Nothing is written after it (NEU-21), no close, no reopen and no lock, and a read back
+    // that fails doesn't hide it.
+    let closed = json!({ "description": "On", "state": "closed", "discussion_locked": true });
+    let closing = ReplicaIssue {
+        state: IssueState::Closed,
+        ..issue()
+    };
+    let open = json!({ "description": "On" });
+    let fields = ["title", "body", "state", "locked"];
+    for (before, item) in [
+        (vec![answered(201, open.clone())], create(closing, &fields)),
+        (
+            vec![listed(closed.clone()), answered(200, closed.clone())],
+            update(issue(), &fields),
+        ),
     ] {
-        let edited = [listed(closed.clone()), answered(200, closed.clone())];
-        let replay = Replay::new(edited.into_iter().chain(after));
-        let written = write_one(&replay, update(issue(), &["body", "state", "locked"]))
-            .await
-            .unwrap();
+        let writes = before.len();
+        let read = before.into_iter().chain([respond(403, json!({}))]);
+        let replay = Replay::new(read);
+        let written = write_one(&replay, item).await.unwrap();
         assert_eq!(written.failed_escapes, ["body"]);
         assert_eq!(written.unfinished, Some(Outcome::refused("a permission")));
         assert_eq!((written.copy, written.fingerprint), (Some(copy()), None));
+        let requests = replay.requests.lock().unwrap();
+        let methods = requests[writes..].iter().map(Request::method);
+        assert_eq!(methods.collect::<Vec<_>>(), [http::Method::GET]);
     }
 
     // The `\r` and the spaces at the end it takes out of any body are no command.

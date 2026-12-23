@@ -298,24 +298,28 @@ impl Run<'_> {
         };
         let due = self.due(destination, repository, &replica, ObjectKind::Issue)?;
         let mask = issue_mask(&read.readable, destination.protections.lock_issues);
-        let mut creating = !read.held.contains(&repository.key);
-        let mut complete = creating;
+        let creating = !read.held.contains(&repository.key);
+        let mut progress = Progress {
+            creating,
+            complete: creating,
+        };
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
             if self.stopping() {
-                complete = false;
+                progress.complete = false;
                 break;
             }
             let copy = queued.copy.as_ref();
-            if copy.is_none() && !creating {
+            if copy.is_none() && !progress.creating {
                 continue;
             }
             if due.stubs.contains(&queued.origin.key) {
                 let place = (repository, &replica, copy);
                 let stub = (&queued, Stub::Rejected);
-                creating &= self
-                    .write_stub(destination, place, stub, &mut complete)
-                    .await?;
+                let stub = self.write_stub(destination, place, stub, &mut progress);
+                if !stub.await? {
+                    return Ok(false);
+                }
                 continue;
             }
             let fetched = match read.issues.get(&queued.origin.key) {
@@ -344,14 +348,15 @@ impl Run<'_> {
                     // it go on (ENG-92).
                     let place = (repository, &replica, None);
                     let stub = (&queued, Stub::Deleted);
-                    creating &= self
-                        .write_stub(destination, place, stub, &mut complete)
-                        .await?;
+                    let stub = self.write_stub(destination, place, stub, &mut progress);
+                    if !stub.await? {
+                        return Ok(false);
+                    }
                     continue;
                 }
                 Fetched::Gone | Fetched::Unread => {
-                    creating &= copy.is_some();
-                    complete = false;
+                    progress.creating &= copy.is_some();
+                    progress.complete = false;
                     continue;
                 }
             };
@@ -359,8 +364,11 @@ impl Run<'_> {
             // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
             // from the issue after the write that found it dropped.
             let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
-            let (object, fallbacks) =
-                self.render_issue(source, destination, (swept, milestones), &issue)?;
+            let render = |run: &Run<'_>, command_ran| {
+                let place = (swept, milestones);
+                run.render_issue(source, destination, place, &issue, command_ran)
+            };
+            let (object, fallbacks) = render(self, false)?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -376,6 +384,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded: fallbacks,
+                        render_restore: Some(&|run| render(run, true)),
                         stands_in: false,
                     },
                 )
@@ -385,7 +394,7 @@ impl Run<'_> {
                 Wrote::Written { created } => self.report.count_written(ObjectKind::Issue, created),
                 Wrote::Unfinished { created, rejected } => {
                     self.report.count_written(ObjectKind::Issue, created);
-                    complete &= rejected;
+                    progress.complete &= rejected;
                 }
                 Wrote::Rejected { missing: false } => {}
                 // Its number stays free, which its rejection recorded (ENG-81, GL-22).
@@ -395,18 +404,23 @@ impl Run<'_> {
                 Wrote::Rejected { missing: true } => {
                     let place = (repository, &replica, None);
                     let stub = (&queued, Stub::Rejected);
-                    creating &= self
-                        .write_stub(destination, place, stub, &mut complete)
-                        .await?;
+                    let stub = self.write_stub(destination, place, stub, &mut progress);
+                    if !stub.await? {
+                        return Ok(false);
+                    }
                 }
                 Wrote::Failed => {
-                    creating &= copy.is_some();
-                    complete = false;
+                    progress.creating &= copy.is_some();
+                    progress.complete = false;
+                }
+                Wrote::Halted { created } => {
+                    self.report.count_written(ObjectKind::Issue, created);
+                    return Ok(false);
                 }
                 Wrote::ReplicaLost => return Ok(false),
             }
         }
-        Ok(complete)
+        Ok(progress.complete)
     }
 
     /// Writes a stub in place of an issue with no copy on a destination, so that its numbers
@@ -414,14 +428,14 @@ impl Run<'_> {
     /// does (FJ-20). One stands for an issue the source reports not found before any copy of
     /// it was written (ENG-92), another for one the destination refused (ENG-81). `copy` is
     /// the stub itself where an earlier write created it and was cut short: it is finished.
-    /// Returns whether the creates after it go on: they do when the destination refuses the
-    /// stub too, and later numbers shift.
+    /// The creates after it go on when the destination refuses the stub too, and later numbers
+    /// shift. Returns whether the replica still takes writes.
     async fn write_stub(
         &mut self,
         destination: &Destination,
         (repository, replica, copy): (&Origin, &Replica, Option<&RecordedCopy>),
         (queued, stub): (&Queued, Stub),
-        complete: &mut bool,
+        progress: &mut Progress,
     ) -> Result<bool, Error> {
         let object = match stub {
             Stub::Deleted => render::deleted_issue_stub(&queued.origin),
@@ -443,37 +457,35 @@ impl Run<'_> {
                     mask: &mask,
                     source_fingerprint: &queued.fingerprint,
                     degraded: Vec::new(),
+                    render_restore: None,
                     stands_in: stub == Stub::Rejected,
                 },
             )
             .await?;
-        Ok(match wrote {
-            Wrote::Unchanged => true,
-            Wrote::Written { created } => {
-                self.report.stubs_created += usize::from(created);
-                true
-            }
+        match wrote {
+            Wrote::Unchanged => {}
+            Wrote::Written { created } => self.report.stubs_created += usize::from(created),
             Wrote::Unfinished { created, rejected } => {
                 self.report.stubs_created += usize::from(created);
-                *complete &= rejected;
-                true
+                progress.complete &= rejected;
             }
             Wrote::Rejected { .. } => {
                 if stub == Stub::Deleted {
                     self.no_stub(destination, repository, &queued.origin)?;
                 }
-                true
             }
             // One created already keeps its number.
             Wrote::Failed => {
-                *complete = false;
-                copy.is_some()
+                progress.creating &= copy.is_some();
+                progress.complete = false;
             }
-            Wrote::ReplicaLost => {
-                *complete = false;
-                false
+            Wrote::Halted { created } => {
+                self.report.stubs_created += usize::from(created);
+                return Ok(false);
             }
-        })
+            Wrote::ReplicaLost => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// Reads one queued issue that this pass's listing didn't cover. One the source can't
@@ -522,7 +534,8 @@ impl Run<'_> {
     /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), its
     /// lock (ENG-68), and its labels and milestone by the keys of their copies, where they
     /// have one (FJ-23); its milestone on the fields line where `milestones` says the
-    /// replica keeps none (ENG-37). Returns it with the fallbacks `compose` used, each a
+    /// replica keeps none (ENG-37). `command_ran` renders its restore, once the destination
+    /// ran a command in it (ENG-57). Returns it with the fallbacks `compose` used, each a
     /// degraded field.
     fn render_issue(
         &self,
@@ -530,6 +543,7 @@ impl Run<'_> {
         destination: &Destination,
         (swept, milestones): (&Swept, bool),
         issue: &Issue,
+        command_ran: bool,
     ) -> Result<(ReplicaIssue, Vec<String>), Error> {
         let path = path_of(&swept.repository);
         let (labels, milestone) = self.native_collections(destination, issue)?;
@@ -573,7 +587,8 @@ impl Run<'_> {
                     .connector
                     .compose(Compose {
                         texts: vec![texts.title, texts.body],
-                        external_tracker: None,
+                        external_tracker: destination.tracks_issues().then_some(true),
+                        command_ran: command_ran.then_some(true),
                     })
                     .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
                 <[_; 2]>::try_from(composed).map_err(|_| {
@@ -634,6 +649,15 @@ impl Run<'_> {
         };
         Ok((labels, milestone))
     }
+}
+
+/// How a drain of a replica's issues goes.
+struct Progress {
+    /// Whether an issue with no copy yet is created: one that can't be stops those after it,
+    /// so that copies keep the source's order (FJ-20).
+    creating: bool,
+    /// Whether every issue's copy is up to date so far, or set aside.
+    complete: bool,
 }
 
 /// An issue's source fingerprint: its canonical snapshot with times truncated to seconds

@@ -1,0 +1,15 @@
+{
+  "type": "Compose",
+  "about": "the body of a copy to restore, a command having run in it",
+  "value": {
+    "texts": [
+      {
+        "kind": "body",
+        "text": "/close"
+      }
+    ],
+    "command_ran": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

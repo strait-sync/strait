@@ -106,7 +106,7 @@ pub(super) fn url_of(source: &Connected, path: &ObjectPath) -> Result<url::Url, 
 pub(crate) struct Takes {
     forking_off: bool,
     protected_branch: bool,
-    issue_tracker: bool,
+    pub(crate) issue_tracker: bool,
 }
 
 impl Takes {

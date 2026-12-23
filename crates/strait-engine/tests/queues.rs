@@ -354,39 +354,40 @@ async fn a_destination_with_a_small_budget_never_stretches_the_cycle() {
     assert_eq!(two.spare_titles(), titles);
 }
 
-/// NEU-21, ENG-23: a command a destination ran counts as a failure even when the cycle has no
-/// time left for the rest of the write: only what wasn't sent waits without one.
+/// NEU-21, ENG-23: a command a destination ran halts the repository and counts as a failure
+/// even when the cycle has no time left for the restore: only what wasn't sent waits without
+/// one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_escape_counts_when_the_rest_of_its_write_waits() {
-    let two = Two::new(r#"budgets.api = { windows = [{ limit = 25, period = "10m" }] }"#).await;
-    two.spare.set_commands(true);
-    for n in 1..=20 {
-        let text = Some("Text\n/close");
+async fn a_failed_escape_halts_and_counts_when_its_restore_has_no_time_left() {
+    let mut restored = Vec::new();
+    for limit in 10..=24 {
+        let window =
+            format!(r#"budgets.api = {{ windows = [{{ limit = {limit}, period = "10m" }}] }}"#);
+        let two = Two::new(&window).await;
+        two.spare.set_commands(true);
         let source = &two.world.source;
-        source.open_issue("acme", "widgets", "ada", &format!("issue {n}"), text);
-    }
-    let registry = registry();
-    let mut daemon = daemon(&two, &registry).await;
-    let mut escapes = 0;
-    let mut cut_short = 0;
-    let mut finished = false;
-    while !finished {
-        let report = cycle(&mut daemon).await;
+        source.open_issue("acme", "widgets", "ada", "One", Some("Text\n/close"));
+        let registry = registry();
+        let mut daemon = daemon(&two, &registry).await;
+        loop {
+            let report = cycle(&mut daemon).await;
+            let halted = report.halted;
+            assert_eq!(report.failures, halted, "{report:?}");
+            if halted == 1 {
+                break;
+            }
+        }
         let log = two.world.log();
-        let logged = log
+        let escapes = log
             .iter()
             .filter(|line| line.entry.kind == Kind::FailedEscape);
-        let logged = logged.count();
-        assert_eq!(report.failures, logged - escapes, "{report:?}");
-        escapes = logged;
-        let copies = two.spare.issues("spares", "widgets");
-        let unlocked = copies.iter().filter(|copy| !copy.locked).count();
-        cut_short += unlocked;
-        finished = copies.len() == 20 && unlocked == 0;
+        assert_eq!(escapes.count(), 1);
+        let copy = two.spare.issues("spares", "widgets").remove(0);
+        restored.push(copy.body.unwrap().ends_with("Text\n`/close`"));
     }
     assert!(
-        cut_short > 0,
-        "no cycle ended between a create and its lock"
+        restored.contains(&true) && restored.contains(&false),
+        "{restored:?}"
     );
 }
 

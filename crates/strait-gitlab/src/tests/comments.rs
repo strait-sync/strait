@@ -142,11 +142,18 @@ async fn a_command_gitlab_ran_is_a_failed_escape() {
     let outcome = write_one(&replay, item(Action::Update, &["body"])).await;
     assert_eq!(outcome, Err(Outcome::NoAccess));
 
-    // A text of commands alone makes no note.
+    // A text of commands alone makes no note, and leaves none to name.
     let replay = Replay::new([respond(
         202,
         json!({ "commands_changes": { "state_event": "close" }, "summary": ["Closed."] }),
     )]);
+    let written = write_one(&replay, item(Action::Create, &["body"]))
+        .await
+        .unwrap();
+    assert_eq!(written.failed_escapes, ["body"]);
+    assert_eq!((written.copy, written.fingerprint), (None, None));
+    // An answer that names no note and no command is GitLab's to explain.
+    let replay = Replay::new([respond(202, json!({ "summary": ["Closed."] }))]);
     let outcome = write_one(&replay, item(Action::Create, &["body"])).await;
     assert!(matches!(outcome, Err(Outcome::ProtocolError { .. })));
 }
