@@ -224,3 +224,38 @@ fn html_code_escapes_its_content() {
     assert_eq!(html_code("[[a<b&c]]"), "<code>[[a&lt;b&amp;c]]</code>");
     assert_eq!(html_code("[[x|y]]"), "<code>[[x&#124;y]]</code>");
 }
+
+/// Where each link's destination starts, and what it reads as.
+#[test]
+fn a_link_s_destination_is_found_where_it_is_written() {
+    let found = |text: &str| -> Vec<(String, String)> {
+        let scan = scan(text, TextKind::Body);
+        let destinations = scan.destinations.into_iter();
+        destinations
+            .map(|found| {
+                let written = &text[found.start..];
+                (written.chars().take(3).collect(), found.url)
+            })
+            .collect()
+    };
+    let one = |start: &str, url: &str| vec![(start.to_string(), url.to_string())];
+    for (text, expected) in [
+        ("[x](abc)", one("abc", "abc")),
+        ("[x]( <abc> \"t\")", one("abc", "abc")),
+        ("[](abc)", one("abc", "abc")),
+        ("a [**b** `](c`](abc)", one("abc", "abc")),
+        ("[a\\]](\nabc)", one("abc", "abc")),
+        ("> [x](\n> abc)", one("abc", "abc")),
+        ("[![i](img)](abc)", one("abc", "abc")),
+        ("[x](&#64;a\\_b)", one("&#6", "@a_b")),
+        // A definition is written once, whatever links take it.
+        (
+            "[r] [x][r]\n\n[r]: <abc> 't'\n[q]: d",
+            [one("abc", "abc"), one("d", "d")].concat(),
+        ),
+        ("[a\\]:]\n\n[a\\]:]: abc", one("abc", "abc")),
+        ("`[x](abc)` ![x](abc) <https://x.org> [x]", vec![]),
+    ] {
+        assert_eq!(found(text), expected, "{text:?}");
+    }
+}
