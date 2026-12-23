@@ -304,7 +304,7 @@ impl Run<'_> {
         Ok((
             ReplicaComment {
                 body: body.text,
-                created_at: None,
+                created_at: Some(second(comment.created_at)),
             },
             degraded,
         ))

@@ -7,6 +7,7 @@
 
 mod capabilities;
 mod config;
+mod gaps;
 mod lfs;
 mod not_provisioned;
 mod objects;
@@ -23,6 +24,7 @@ use std::collections::BTreeMap;
 
 pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Source};
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
+pub(crate) use gaps::GapStore;
 pub(crate) use lfs::{LfsMonth, LfsStore};
 pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvisionedStore};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
@@ -54,6 +56,7 @@ pub(crate) trait Store:
     + RefStore
     + OrphanStore
     + ObjectStore
+    + GapStore
     + PacingStore
     + ScheduleStore
     + SelectionStore
@@ -70,6 +73,7 @@ impl<T> Store for T where
         + RefStore
         + OrphanStore
         + ObjectStore
+        + GapStore
         + PacingStore
         + ScheduleStore
         + SelectionStore

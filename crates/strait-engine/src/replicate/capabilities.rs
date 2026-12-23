@@ -20,6 +20,8 @@
 use std::collections::BTreeSet;
 
 use jiff::{SignedDuration, Timestamp};
+use serde::Serialize;
+use strait_sdk::field_mask::SET_AT_CREATE;
 use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::protocol::{
     CapabilityLevel, CapabilityReason, CapabilityScopeKind, LowerCapability, NamespaceKind,
@@ -43,6 +45,10 @@ pub(crate) const ARCHIVING: &str = "repository.archived";
 /// An issue's milestone, rendered on its fields line where the replica keeps none
 /// (ENG-48).
 pub(crate) const MILESTONE: &str = "issue.milestone";
+
+/// An issue's number, which a copy takes from its source where the destination gives it to
+/// the account (GL-21).
+const NUMBER: &str = "issue.number";
 
 /// The value of a capability a probe found not held.
 const NOT_HELD: &str = "not_held";
@@ -90,6 +96,15 @@ pub(crate) enum Why<'a> {
 }
 
 impl Destination {
+    /// Whether the destination's connector names `capability` in its manifest.
+    fn names(&self, capability: &str) -> bool {
+        let manifest = self.connected.connector.manifest();
+        manifest
+            .capabilities
+            .iter()
+            .any(|declared| declared.name == capability)
+    }
+
     /// The scopes a capability of this destination may be lowered in, the widest first:
     /// its instance, its namespace once probed, and `replica` when there is one.
     pub(crate) fn scopes(&self, replica: Option<&str>) -> Vec<String> {
@@ -189,6 +204,51 @@ impl Run<'_> {
         Ok(self
             .store
             .lowered(&destination.scopes(replica), capability)?)
+    }
+
+    /// Whether a copy created in `replica` takes `capability` at its create, as no later write
+    /// can set it: the destination's connector names it, and it is full (GL-8).
+    fn set_at_create(
+        &self,
+        destination: &Destination,
+        replica: &str,
+        capability: &str,
+    ) -> Result<bool, Error> {
+        Ok(destination.names(capability)
+            && !self.lowered(destination, Some(replica), capability)?)
+    }
+
+    /// The fields of `rendered`, of an object of `kind`, that its create in `replica` sets
+    /// and no later write does: its source's number and date (GL-21, GL-26).
+    pub(super) fn fields_at_create(
+        &self,
+        destination: &Destination,
+        replica: &str,
+        kind: ObjectKind,
+        rendered: &impl Serialize,
+    ) -> Result<Vec<String>, Error> {
+        // A plain struct of the protocol: it always serializes.
+        let rendered = serde_json::to_value(rendered).unwrap_or_default();
+        let mut fields = Vec::new();
+        for field in SET_AT_CREATE {
+            if rendered.get(field).is_some_and(|value| !value.is_null())
+                && self.set_at_create(destination, replica, &format!("{kind}.{field}"))?
+            {
+                fields.push(field.to_string());
+            }
+        }
+        Ok(fields)
+    }
+
+    /// Whether an issue created in `replica` takes its source's number, as on GitLab with
+    /// Owner: a rejected or deleted one leaves a gap there, and no stub (ENG-81, ENG-92).
+    /// Elsewhere numbers follow the order of creation.
+    pub(super) fn numbers_issues(
+        &self,
+        destination: &Destination,
+        replica: &str,
+    ) -> Result<bool, Error> {
+        self.set_at_create(destination, replica, NUMBER)
     }
 
     /// Whether `destination` takes a kind at all: its probe may find it not held, as a kind
@@ -568,13 +628,17 @@ impl Run<'_> {
     }
 
     /// Queues again the copies whose rendering depends on `capability` within `scope`
-    /// (ENG-38): its kind's, for a field or a whole kind, and a replica's settings.
+    /// (ENG-38): its kind's, for a field or a whole kind, and a replica's settings. A copy
+    /// that exists depends on nothing its create alone sets.
     pub(crate) fn rerender(&mut self, scope: &Scope, capability: &str) -> Result<(), Error> {
         if capability == SETTINGS {
             self.store.resignpost(scope)?;
             return Ok(());
         }
-        let kind = capability.split('.').next().unwrap_or_default();
+        let (kind, field) = capability.split_once('.').unwrap_or((capability, ""));
+        if SET_AT_CREATE.contains(&field) {
+            return Ok(());
+        }
         if let Some(kind) = ObjectKind::parse(kind)
             && kind != ObjectKind::Repository
         {

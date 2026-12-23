@@ -16,10 +16,10 @@ use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Outcome, ReadCopy, ReplicaObject};
 
 use super::copies::CopyWrite;
-use super::rejections::Sorted;
+use super::rejections::{Sorted, Subject};
 use super::{Destination, Run};
 use crate::Error;
-use crate::store::{Authority, RecordedCopy, Replica, RepositoryStore};
+use crate::store::{Authority, GapStore, RecordedCopy, Replica, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
 
 /// What a read before write found of a copy.
@@ -286,6 +286,40 @@ impl Run<'_> {
         } else {
             format!("{}-{}", highest + 1, taken - 1)
         };
+        self.log_native_numbers(destination, origin, skipped, taken, copy)
+    }
+
+    /// Reports a create that asked for its source's number and took another: a native object
+    /// holds it, and the copy took the next free one (ENG-33, GL-21). Not where one of
+    /// Strait's own copies holds it, having taken it the same way.
+    pub(super) fn report_number_taken(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+        asked: u64,
+        copy: &CopyKey,
+    ) -> Result<(), Error> {
+        let Some(taken) = copy.number.filter(|taken| *taken != asked) else {
+            return Ok(());
+        };
+        if self
+            .store
+            .copy_holds(write.repository, &destination.id, asked)?
+        {
+            return Ok(());
+        }
+        self.log_native_numbers(destination, write.origin, asked.to_string(), taken, copy)
+    }
+
+    /// Logs the numbers native objects were found holding, and the one the copy took.
+    fn log_native_numbers(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        skipped: String,
+        taken: u64,
+        copy: &CopyKey,
+    ) -> Result<(), Error> {
         let entry = Entry {
             origin: Some(origin.clone()),
             copy: Some(destination.copy_of(&copy.key)),

@@ -140,7 +140,8 @@ impl Run<'_> {
         }
         let mut copy = write.copy;
         let mut recreated = false;
-        // The highest issue number a copy holds in the replica, before a first create.
+        // The highest issue number a copy holds in the replica, before a first create: what
+        // tells a native object's number where numbers follow the order of creation.
         let highest = match (copy, write.number) {
             (None, Some(_)) => Some(
                 self.store
@@ -180,6 +181,14 @@ impl Run<'_> {
             }
         }
         let created = copy.is_none();
+        let mut set = write.mask.to_vec();
+        if created {
+            set.extend(self.fields_at_create(destination, &replica_key, kind, write.rendered)?);
+        }
+        // The number the create asks for, if the destination gives it one.
+        let asked = write
+            .number
+            .filter(|_| set.iter().any(|field| field == "number"));
         let item = WriteItem {
             action: if created {
                 Action::Create
@@ -190,7 +199,7 @@ impl Run<'_> {
             copy: copy.map(|copy| copy.key.clone()),
             parent: if created { write.parent.cloned() } else { None },
             object: (write.object)(write.rendered.clone()),
-            mask: write.mask.to_vec(),
+            mask: set,
         };
         // An archived replica is unarchived first, once a batch (ENG-25).
         if !self.ready(destination).await? {
@@ -247,8 +256,16 @@ impl Run<'_> {
             self.store
                 .forget_comment_copies(write.origin, &destination.id)?;
         }
-        if let Some(highest) = highest {
-            self.report_native_numbers(destination, write.origin, highest, written_copy)?;
+        // One the destination dropped is no native object's.
+        let asked = asked.filter(|_| !written.dropped.iter().any(|field| field == "number"));
+        match (asked, highest) {
+            (Some(asked), _) => {
+                self.report_number_taken(destination, &write.subject(), asked, written_copy)?;
+            }
+            (None, Some(highest)) => {
+                self.report_native_numbers(destination, write.origin, highest, written_copy)?;
+            }
+            (None, None) => {}
         }
         // Its later call failed: the copy is there, and waits as any other (ENG-83).
         let rejected = match &unfinished {
@@ -271,7 +288,8 @@ impl Run<'_> {
         let mut degraded = written.degraded.clone();
         degraded.extend(write.degraded);
         let copy = destination.copy_of(&written_copy.key);
-        self.log_degraded(write.origin, destination, copy, &degraded)?;
+        self.log_degraded(write.origin, destination, copy.clone(), &degraded)?;
+        self.log_failed_escapes(write.origin, destination, copy, &written.failed_escapes)?;
         // A field the read-back found dropped downgrades its capability for its scope: the
         // copies of its kind there are queued again, to be rewritten with the field's
         // rendering or without it (ENG-37, PROTO-A10).

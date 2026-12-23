@@ -22,7 +22,9 @@ use super::labels::LabelsRead;
 use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render;
-use crate::store::{ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore};
+use crate::store::{
+    GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore,
+};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
@@ -245,6 +247,7 @@ impl Run<'_> {
 
     /// Records an issue as read, if its source fingerprint changed (ENG-17, ST-6).
     fn record_issue(&mut self, issue: &Issue) -> Result<String, Error> {
+        self.store.found(&issue.origin)?;
         let fingerprint = source_fingerprint(issue);
         if self.store.fingerprint(&issue.origin)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(fingerprint);
@@ -273,7 +276,8 @@ impl Run<'_> {
     /// Copies keep the source's order (FJ-20): when this pass's listing left an issue of the
     /// repository unrecorded, nothing is created; and an issue that can't be read or
     /// created yet stops the creates after it. One the destination refuses to create gets a
-    /// stub in its place, and the creates after it go on (ENG-81). Updates go on either way.
+    /// stub in its place, or leaves its number free where the destination gives issues theirs,
+    /// and the creates after it go on (ENG-81). Updates go on either way.
     ///
     /// Returns whether every issue's copy is up to date, or set aside: provisioning
     /// completes only then (GIT-28).
@@ -325,6 +329,16 @@ impl Run<'_> {
             };
             let issue = match fetched {
                 Fetched::Found(issue) => issue,
+                Fetched::Gone
+                    if copy.is_none() && self.numbers_issues(destination, &replica.key.key)? =>
+                {
+                    // Gone before any copy: its number stays free, and nothing waits there
+                    // for it (ENG-92).
+                    self.store
+                        .leave_gap(&queued.origin, &destination.id, true)?;
+                    self.clear_rejection(&destination.id, &queued.origin, None)?;
+                    continue;
+                }
                 Fetched::Gone if copy.is_none() => {
                     // Gone before any copy: a stub takes its number, and the creates after
                     // it go on (ENG-92).
@@ -374,6 +388,13 @@ impl Run<'_> {
                     complete &= rejected;
                 }
                 Wrote::Rejected { missing: false } => {}
+                // Its number stays free, and a retry gives it (ENG-81, GL-22).
+                Wrote::Rejected { missing: true }
+                    if self.numbers_issues(destination, &replica.key.key)? =>
+                {
+                    self.store
+                        .leave_gap(&issue.origin, &destination.id, false)?;
+                }
                 // A stub takes its number, and the creates after it go on (ENG-81).
                 Wrote::Rejected { missing: true } => {
                     let place = (repository, &replica, None);
@@ -393,10 +414,9 @@ impl Run<'_> {
     }
 
     /// Writes a stub in place of an issue with no copy on a destination, so that its numbers
-    /// keep the source's: Forgejo numbers issues in creation order (FJ-20). One stands for
-    /// an issue the source reports not found before any copy of it was written (ENG-92),
-    /// another for one the destination refused (ENG-81); GitLab with Owner, where the gap
-    /// stays instead, comes with its connector. `copy` is the stub itself where an earlier
+    /// keep the source's where the destination numbers issues in creation order, as Forgejo
+    /// does (FJ-20). One stands for an issue the source reports not found before any copy of
+    /// it was written (ENG-92), another for one the destination refused (ENG-81). `copy` is the stub itself where an earlier
     /// write created it and was cut short: it is finished. Returns whether the creates after
     /// it go on: they do when the destination refuses the stub too, and later numbers shift.
     async fn write_stub(
@@ -586,8 +606,8 @@ impl Run<'_> {
                 state: issue.state,
                 locked,
                 lock_reason,
-                number: None,
-                created_at: None,
+                number: Some(issue.number),
+                created_at: Some(second(issue.created_at)),
             },
             fallbacks,
         ))

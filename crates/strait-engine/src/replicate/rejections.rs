@@ -20,7 +20,7 @@ use super::{Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
 use crate::store::{
-    CapabilityStore, DestinationId, Keys, ObjectStore, Queued, RecordedCopy, Rejection,
+    CapabilityStore, DestinationId, GapStore, Keys, ObjectStore, Queued, RecordedCopy, Rejection,
     RejectionStore, Replica,
 };
 use crate::sync_log::{CopyOf, Entry, Kind};
@@ -111,6 +111,11 @@ impl Run<'_> {
     /// now, in their queue's order. A rejected copy is left out while everything its refusal
     /// depended on stays as it was (ENG-28). A rejection whose copy is no longer behind,
     /// such as an edit the source took back, is cleared: nothing is refused any more.
+    ///
+    /// Where numbers follow the order of creation again, an issue that left a gap while its
+    /// destination gave issues their number, and that a later issue's copy follows, stays
+    /// rejected: it would take another number (ENG-81, ADR 0015). With no later copy, its gap
+    /// is the next number, which it or a stub takes.
     pub(super) fn due(
         &mut self,
         destination: &Destination,
@@ -118,6 +123,17 @@ impl Run<'_> {
         replica: &Replica,
         kind: ObjectKind,
     ) -> Result<Due, Error> {
+        let numbers =
+            kind == ObjectKind::Issue && self.numbers_issues(destination, &replica.key.key)?;
+        let copied = if kind == ObjectKind::Issue && !numbers {
+            let copied = self.store.highest_copied(repository, &destination.id)?;
+            let copied = copied.unwrap_or(0);
+            self.store
+                .reopen_gaps(repository, &destination.id, copied)?;
+            copied
+        } else {
+            0
+        };
         let queue = self
             .store
             .queue(repository, kind, &destination.id, RENDERING_VERSION)?;
@@ -127,7 +143,15 @@ impl Run<'_> {
             stubs: BTreeSet::new(),
         };
         for queued in queue {
-            let Some(rejection) = rejected.remove(&queued.origin.key) else {
+            let rejection = rejected.remove(&queued.origin.key);
+            let followed = queued.number.is_some_and(|number| number < copied);
+            if queued.gap && queued.copy.is_none() && followed {
+                if rejection.is_none() {
+                    self.reject_gap(destination, repository, replica, &queued)?;
+                }
+                continue;
+            }
+            let Some(rejection) = rejection else {
                 due.queued.push(queued);
                 continue;
             };
@@ -141,7 +165,7 @@ impl Run<'_> {
                 due.queued.push(queued);
             } else if kind == ObjectKind::Issue
                 && !rejection.stub_refused
-                && queued.copy.as_ref().is_none_or(unfinished_stub)
+                && queued.copy.as_ref().map_or(!numbers, unfinished_stub)
             {
                 due.stubs.insert(queued.origin.key.clone());
                 due.queued.push(queued);
@@ -366,6 +390,29 @@ impl Run<'_> {
         self.store
             .reject(write.repository, &destination.id, &rejection)?;
         Ok(())
+    }
+
+    /// Rejects again an issue that left a gap and whose record a person's retry cleared: the
+    /// account lost the role that gives it its number (ENG-81).
+    fn reject_gap(
+        &mut self,
+        destination: &Destination,
+        repository: &Origin,
+        replica: &Replica,
+        queued: &Queued,
+    ) -> Result<(), Error> {
+        let subject = Subject {
+            origin: &queued.origin,
+            repository,
+            replica,
+            copy: None,
+            mask: &[],
+            source_fingerprint: &queued.fingerprint,
+            capability: queued.origin.kind.as_str(),
+            stands_in: false,
+        };
+        let outcome = Outcome::refused("the role that gives an issue its source's number");
+        self.reject(destination, &subject, &outcome)
     }
 
     /// After the destination took a copy, or was found holding it at `key`: it is rejected no
