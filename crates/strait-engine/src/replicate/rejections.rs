@@ -20,8 +20,8 @@ use super::{Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
 use crate::store::{
-    CapabilityStore, DestinationId, GapStore, Keys, ObjectStore, Queued, RecordedCopy, Rejection,
-    RejectionStore, Replica,
+    CapabilityStore, DestinationId, Gap, GapStore, Keys, ObjectStore, Queued, RecordedCopy,
+    Rejection, RejectionStore, Replica,
 };
 use crate::sync_log::{CopyOf, Entry, Kind};
 
@@ -382,6 +382,16 @@ impl Run<'_> {
             last: now,
             stub_refused: false,
         };
+        // Where issues keep their source's number, that of one with no copy stays free, and a
+        // retry gives it (ENG-81, GL-22). Before the rejection: a stop between the two must
+        // not leave an issue rejected whose number nothing keeps.
+        if write.origin.kind == ObjectKind::Issue
+            && write.copy.is_none()
+            && self.numbers_issues(destination, &write.replica.key.key)?
+        {
+            self.store
+                .leave_gap(write.origin, &destination.id, Gap::Refused)?;
+        }
         self.store
             .reject(write.repository, &destination.id, &rejection)?;
         Ok(())

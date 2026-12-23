@@ -388,13 +388,9 @@ impl Run<'_> {
                     complete &= rejected;
                 }
                 Wrote::Rejected { missing: false } => {}
-                // Its number stays free, and a retry gives it (ENG-81, GL-22).
+                // Its number stays free, which its rejection recorded (ENG-81, GL-22).
                 Wrote::Rejected { missing: true }
-                    if self.numbers_issues(destination, &replica.key.key)? =>
-                {
-                    self.store
-                        .leave_gap(&issue.origin, &destination.id, Gap::Refused)?;
-                }
+                    if self.numbers_issues(destination, &replica.key.key)? => {}
                 // A stub takes its number, and the creates after it go on (ENG-81).
                 Wrote::Rejected { missing: true } => {
                     let place = (repository, &replica, None);

@@ -331,6 +331,38 @@ async fn a_gap_no_later_issue_follows_waits_for_owner_too() {
     );
 }
 
+/// ADR 0015: Strait stopped while it sets a refused issue aside still knows that the issue
+/// left its number free, and gives it no other once its account is no longer Owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_cut_short_never_loses_its_gap() {
+    let world = owned().await;
+    open(&world, "One");
+    world.run_once().await;
+    open(&world, "Two");
+    refuse(&world, "Two");
+    let state = || rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
+    let stop = "CREATE TRIGGER stop BEFORE INSERT ON rejections
+                BEGIN SELECT RAISE(ABORT, 'stopped'); END";
+    state().execute_batch(stop).unwrap();
+    let stopped = next(&world).await;
+    assert_eq!(
+        (stopped.failures, stopped.issues_created),
+        (1, 0),
+        "{stopped:?}"
+    );
+    state().execute_batch("DROP TRIGGER stop").unwrap();
+
+    set_owner(&world, false);
+    world.destination.accept_writes();
+    let report = next(&world).await;
+    assert_eq!(
+        (report.issues_created, report.stubs_created, report.failures),
+        (0, 0, 0),
+        "{report:?}"
+    );
+    assert_eq!(numbered(&world), expected(&[(1, "One")]));
+}
+
 /// The world after a first cycle whose creates of "Gone" and what follows failed, and "Gone",
 /// with its comment, deleted on the source since: before any copy of it.
 async fn gone_before_its_copy(world: &World, after: &[&str]) {
