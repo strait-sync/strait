@@ -387,6 +387,8 @@ fn each_syntax_gitlab_alone_links_carries_its_technique() {
             "\\~\"two words\"",
             Label,
         ),
+        // GitLab takes one more quote for the name's first character, and drops it.
+        ("~\"\"bug\"", "`~\"\"bug\"`", "\\~\"\"bug\"", Label),
         ("a/b~bug", "a/b`~bug`", "a/b\\~bug", Label),
         ("%1", "`%1`", "\\%1", Milestone),
         ("%v1.0)", "`%v1.0`)", "\\%v1.0)", Milestone),
@@ -491,11 +493,10 @@ fn each_syntax_gitlab_alone_links_carries_its_technique() {
 fn what_gitlab_links_nowhere_is_left_as_it_is() {
     let same = "#1abc 50% off, 100 % sure, ~ 5, ~/x, ~..., a & b, AT&T, [issue: 1], [issues:1], \
                 [a] [ b], a > b, b>c, x->y, *it*, ^2, GL-x, ABC-1, AB_C-12, 1.5...2.5, \
-                deadbeef, a@b, me@deadbeef.org, [ ] x";
-    let same = same.replace("me@deadbeef.org", "me@example.org");
-    assert_eq!(body(&same), same);
-    assert_eq!(title(&same), same);
-    assert_eq!(proven(TextKind::Body, &same).text, same);
+                deadbeef, a@b, me@example.org, [ ] x";
+    assert_eq!(body(same), same);
+    assert_eq!(title(same), same);
+    assert_eq!(proven(TextKind::Body, same).text, same);
 }
 
 /// NEU-8: where Markdown isn't read, no backslash is, and a sigil in a quoted name links by

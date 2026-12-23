@@ -307,6 +307,28 @@ async fn a_reopen_is_three_writes() {
     assert!(written.degraded.is_empty() && written.dropped.is_empty());
 }
 
+/// ENG-57, GL-24: the restore of a reopen a command stopped finds the issue unlocked, and
+/// locks it as well.
+#[tokio::test]
+async fn a_reopen_locks_an_issue_found_unlocked() {
+    let unlocked = json!({ "state": "closed", "discussion_locked": false });
+    let replay = Replay::new([
+        listed(unlocked.clone()),
+        answered(200, unlocked),
+        answered(200, json!({})),
+        answered(200, json!({})),
+        listed(json!({})),
+    ]);
+    let written = write_one(&replay, update(issue(), &["body", "state", "locked"]))
+        .await
+        .unwrap();
+    assert_eq!(replay.sent(), [LIST, PUT, PUT, PUT, LIST]);
+    assert_eq!(replay.form(1), pairs(&[("description", "On Tuesdays.")]));
+    assert_eq!(replay.form(2), pairs(&[("state_event", "reopen")]));
+    assert_eq!(replay.form(3), pairs(&[("discussion_locked", "true")]));
+    assert!(written.degraded.is_empty() && written.dropped.is_empty());
+}
+
 #[tokio::test]
 async fn an_issue_that_cannot_be_reopened_is_locked_again() {
     let closed = json!({ "state": "closed" });

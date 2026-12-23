@@ -352,8 +352,13 @@ fn quoted(text: &str) -> Option<usize> {
     Some(1 + end + 1)
 }
 
-/// A label's name, its scope included, or its id.
+/// A label's name, its scope included, or its id. GitLab takes any first character between
+/// quotes, one more quote too: `~""bug"` is `bug`.
 fn label(text: &str) -> usize {
+    let doubled = text.starts_with("\"\"").then(|| quoted(&text[1..]));
+    if let Some(length) = doubled.flatten() {
+        return 1 + length;
+    }
     if let Some(length) = quoted(text) {
         return length;
     }
