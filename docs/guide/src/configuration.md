@@ -54,7 +54,7 @@ Each duration here is longer than `0` and at most `"3650d"`: another is refused.
 | `attribution_bound` | `"1h"` | Parsed; the preview doesn't act on it yet. |
 | `relation_probe_interval` | `"1h"`, or `cycle` when longer | Parsed, and refused below `cycle`; the preview doesn't act on it yet. |
 | `collection_listing_interval` | `"1h"` | How often Strait lists a repository's labels and milestones in full. A change to one beyond the first 100 is seen only then. |
-| `rejected_retry_interval` | `"24h"` | How long Strait waits before it tries again an object that made Forgejo fail three times in a row, or a branch or tag one of its protections refused ([What Forgejo refuses](replicas.md#what-forgejo-refuses)). |
+| `rejected_retry_interval` | `"24h"` | How long Strait waits before it tries again an object that made the destination fail three times in a row, or a branch or tag one of its protections refused ([What Forgejo refuses](replicas.md#what-forgejo-refuses)). |
 | `stale_after` | 3 × `cycle` | Parsed; the preview doesn't act on it yet. |
 | `escalate_after` | `"24h"` | Parsed; the preview doesn't act on it yet. |
 | `expiry_warning` | `"30d"` | Parsed; the preview doesn't act on it yet. |

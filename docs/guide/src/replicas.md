@@ -60,7 +60,7 @@ A repository Forgejo can't host isn't provisioned there, and the end of a run co
 
 ## What Forgejo refuses
 
-**An issue, comment, label or milestone Forgejo refuses** is set aside, and Strait goes on with the others. It is *rejected*: Strait doesn't send it again every cycle, since it would be refused the same way. It tries again when something the refusal depended on changes:
+**An issue, comment, label or milestone Forgejo refuses,** or GitLab, is set aside, and Strait goes on with the others. It is *rejected*: Strait doesn't send it again every cycle, since it would be refused the same way. It tries again when something the refusal depended on changes:
 
 - the object itself, on GitHub;
 - Strait's version;
@@ -147,7 +147,7 @@ Both also work before the 90 days are up. **Keeping the replica of a deleted rep
 
 A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. It holds the source's issues and comments too, written [as below](#how-a-copy-reads). **It holds no labels or milestones yet:** those come later, and a replica counts as complete without them. An issue goes without its labels, and names its milestone in its header. What else differs:
 
-- **Issue numbers and dates.** Where Strait's account is Owner, an issue keeps its GitHub number and the date it was opened, and a comment keeps its date. A number a pull request took on GitHub stays free, and so does that of an issue GitLab [refuses](#what-forgejo-refuses): it gets no stub, and takes its number once GitLab takes it. When someone opened an issue of their own on the replica and it holds the number, the copy takes the next free one, and a warning in the log names both. With another role, GitLab numbers the issues itself, as Forgejo does, and dates each copy the day it is made: the header has the source's date.
+- **Issue numbers and dates.** Where Strait's account is Owner, an issue keeps its GitHub number and the date it was opened, and a comment keeps its date. A number a pull request took on GitHub stays free, and so does that of an issue GitLab [refuses](#what-forgejo-refuses): it gets no stub, and takes its number once GitLab takes it. If Strait's account is no longer Owner by then, the issue waits until it is again, rather than take another number. When someone opened an issue of their own on the replica and it holds the number, the copy takes the next free one, and a warning in the log names both. With another role, GitLab numbers the issues itself, as Forgejo does, and dates each copy the day it is made: the header has the source's date.
 - **Issues are locked,** so that only the project's members can comment. GitLab reopens no locked issue: to reopen a copy, Strait unlocks it, reopens it and locks it again, and its history shows both.
 
 - **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. A person who is Maintainer of the group can turn CI/CD back on, and the replica then runs the source's pipelines on Strait's next push: keep Maintainer and Owner to Strait's account, and give people Reporter at most. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
@@ -183,7 +183,7 @@ Neither Forgejo nor GitLab can post as someone else, so every issue and comment 
 - when set, who it is assigned to and who closed it;
 - a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy.
 
-These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. Mentions and references are written so that they don't notify anyone or link to the wrong object on the replica: an `#123` links to the issue on GitHub. On GitLab, a line that starts with a quick action, such as `/close`, is written as code, so that GitLab doesn't run it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
+These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. Mentions and references are written so that they don't notify anyone or link to the wrong object on the replica: an `#123` links to the issue on GitHub. On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command, and so are mentions, `#123` and `!123`. GitLab's other references, such as `~bug` or `%"v1"`, are left as they are for now ([the limits](limits.md#the-limits)). A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
 
 **Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes.
 
