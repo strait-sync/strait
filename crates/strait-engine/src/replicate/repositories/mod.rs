@@ -410,6 +410,7 @@ impl Run<'_> {
             authority: Authority::Provisioning,
             visibility: created,
             widening: None,
+            narrowing_refused: false,
             rearchive: false,
             archived: false,
             named_for: Some(repository.name.clone()),

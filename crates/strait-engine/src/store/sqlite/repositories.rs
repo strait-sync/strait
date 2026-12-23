@@ -87,7 +87,7 @@ impl RepositoryStore for Sqlite {
             .query_row(
                 "SELECT c.copy_key, c.copy_owner, c.copy_name, a.state, a.visibility,
                         a.widening, a.rearchive, a.archived, a.named_for, a.fields,
-                        a.signposted_for, a.lfs, a.settings
+                        a.signposted_for, a.lfs, a.settings, a.narrowing_refused
                  FROM copies c JOIN authority a
                    ON a.instance = c.instance AND a.repository = c.key
                   AND a.sync = c.sync AND a.destination = c.destination
@@ -123,6 +123,7 @@ impl RepositoryStore for Sqlite {
                         widening: widening
                             .map(|widening| parse_visibility(5, &widening))
                             .transpose()?,
+                        narrowing_refused: row.get(13)?,
                         rearchive: row.get(6)?,
                         archived: row.get(7)?,
                         named_for: row.get(8)?,
@@ -359,6 +360,26 @@ impl RepositoryStore for Sqlite {
                 destination.sync,
                 destination.destination,
                 widening.map(|widening| widening.to_string())
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn set_narrowing_refused(
+        &mut self,
+        repository: &Origin,
+        destination: &DestinationId,
+        refused: bool,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE authority SET narrowing_refused = ?5
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                refused
             ],
         )?;
         Ok(())

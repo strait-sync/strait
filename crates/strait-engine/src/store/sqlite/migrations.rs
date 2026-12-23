@@ -5,8 +5,8 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 18] = [
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
+pub(super) const MIGRATIONS: [&str; 19] = [
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
 ];
 
 pub(super) const V1: &str = "
@@ -436,6 +436,13 @@ CREATE TABLE issue_gaps (
 );
 ";
 
+/// Whether the destination refused to narrow a halted replica (ENG-61): as it did for each
+/// one an earlier release halted, for that alone.
+pub(super) const V19: &str = "
+ALTER TABLE authority ADD COLUMN narrowing_refused INTEGER NOT NULL DEFAULT 0;
+UPDATE authority SET narrowing_refused = 1 WHERE state = 'halted';
+";
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -540,6 +547,39 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((replica.lfs, replica.lfs_unreported), (false, false));
+    }
+
+    /// ENG-61: an earlier release halted a repository for a narrowing refused, and nothing
+    /// else, which isn't asked for again.
+    #[test]
+    fn a_repository_an_earlier_release_halted_had_its_narrowing_refused() {
+        for (state, refused) in [("halted", true), ("replicating", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("state.sqlite");
+            {
+                let connection = Connection::open(&path).unwrap();
+                for step in &MIGRATIONS[..18] {
+                    connection.execute_batch(step).unwrap();
+                }
+                connection
+                    .execute_batch(&format!(
+                        "INSERT INTO copies (instance, kind, key, sync, destination,
+                                             copy_instance, copy_key, copy_owner, copy_name,
+                                             status)
+                         VALUES ('github', 'repository', '4242', 'main', 'home', 'home', '17',
+                                 'replicas', 'widgets', 'written');
+                         INSERT INTO authority (instance, repository, sync, destination, state,
+                                                since, visibility)
+                         VALUES ('github', '4242', 'main', 'home', '{state}',
+                                 '1970-01-01T00:00:00Z', 'public');
+                         PRAGMA user_version = 18;"
+                    ))
+                    .unwrap();
+            }
+            let store = Sqlite::open(&path).unwrap();
+            let replica = store.replica(&repository(), &destination()).unwrap();
+            assert_eq!(replica.unwrap().narrowing_refused, refused, "{state}");
+        }
     }
 
     #[test]

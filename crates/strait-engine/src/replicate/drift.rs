@@ -210,12 +210,17 @@ impl Run<'_> {
         authority: Authority,
     ) -> Result<(), Error> {
         let current = self.store.replica(repository, &destination.id)?;
-        let stays = |current: Authority| {
-            current == authority
-                || (current == Authority::Halted && authority == Authority::Disconnected)
-        };
-        if current.is_some_and(|replica| stays(replica.authority)) {
-            return Ok(());
+        match current.map(|replica| replica.authority) {
+            Some(current) if current == authority => return Ok(()),
+            Some(Authority::Halted) if authority == Authority::Disconnected => {
+                tracing::warn!(
+                    repository = %repository.key,
+                    destination = %destination.id.destination,
+                    "the halted replica can't be read"
+                );
+                return Ok(());
+            }
+            _ => {}
         }
         self.store
             .set_authority(repository, &destination.id, authority, self.clock.now())?;

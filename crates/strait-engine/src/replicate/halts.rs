@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Halting a repository on a destination: Strait stops writing to it until a person resumes
-//! it (ADR 0006). A narrowing the destination refuses does, and a command it ran in a copy's
+//! Halting a repository on a destination: Strait stops writing to it, but for a narrowing
+//! (ENG-61), until a person resumes it (ADR 0006). A narrowing the destination refuses does, and a command it ran in a copy's
 //! text, whose copy is restored once after that (ENG-57, NEU-21).
 
 use serde::Serialize;
