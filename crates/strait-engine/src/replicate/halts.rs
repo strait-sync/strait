@@ -26,8 +26,8 @@ const RESTORED: [&str; 3] = ["body", "state", "locked"];
 impl Run<'_> {
     /// Halts a repository on a destination, `field` naming what of the repository itself it
     /// couldn't write. The `halted` entry names the replica, and the state the entry that
-    /// caused it (ST-12): the first one, where it was halted already. Returns what the log
-    /// answered: one that can't be written leaves the repository halted all the same.
+    /// caused it (ST-12): the first one, where it was halted already. Returns how naming it
+    /// went, once the repository is halted all the same.
     pub(super) fn halt(
         &mut self,
         destination: &Destination,
@@ -36,7 +36,7 @@ impl Run<'_> {
         field: Option<&str>,
     ) -> Result<Result<(), Error>, Error> {
         self.halt_first(destination, repository)?;
-        self.log_halted(destination, repository, replica, field, None)
+        Ok(self.log_halted(destination, repository, replica, field, None))
     }
 
     /// Halts it in the state, before anything is logged: a run cut short in between writes
@@ -57,7 +57,7 @@ impl Run<'_> {
         replica: &Replica,
         field: Option<&str>,
         cause: Option<i64>,
-    ) -> Result<Result<(), Error>, Error> {
+    ) -> Result<(), Error> {
         let now = self.clock.now();
         let entry = Entry {
             origin: Some(repository.clone()),
@@ -70,14 +70,14 @@ impl Run<'_> {
             self.store
                 .halt(repository, &destination.id, Some(entry), now)?;
         }
-        Ok(halted.map(|_| ()).map_err(Error::Log))
+        halted.map(|_| ()).map_err(Error::Log)
     }
 
     /// Halts the repository of a write whose text the destination ran a command in, `fields`
     /// naming the texts that held it, and `copy` what it made, if anything: the command may
     /// have done what can't be undone. What escapes them failed, which a person must know of:
-    /// it is logged once for the object, and the run failed (NEU-21). Returns what the log
-    /// answered, as `halt` does.
+    /// it is logged once for the object, and the run failed (NEU-21). Returns how logging it
+    /// went, as `halt` does.
     pub(super) fn halt_for_escape<T>(
         &mut self,
         destination: &Destination,
@@ -108,7 +108,7 @@ impl Run<'_> {
         };
         let escape = self.log.append(&entry);
         let cause = escape.as_ref().ok().copied();
-        let halted = self.log_halted(destination, repository, write.replica, None, cause)?;
+        let halted = self.log_halted(destination, repository, write.replica, None, cause);
         Ok(escape.map_err(Error::Log).and(halted))
     }
 

@@ -175,6 +175,39 @@ async fn a_repository_halts_even_where_the_log_cannot_be_written() {
     }
 }
 
+/// ENG-57: nor does a state that fails to take what comes after the halt cost the copy its
+/// restore.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_restored_even_where_the_state_fails_after_the_halt() {
+    for failing in [
+        "UPDATE OF halted_by ON authority WHEN NEW.halted_by IS NOT NULL",
+        "INSERT ON copies WHEN NEW.kind = 'issue' AND NEW.written_fingerprint IS NULL",
+    ] {
+        let world = World::new().await;
+        world.run_once().await;
+        world.destination.set_commands(true);
+        let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
+        state
+            .execute_batch(&format!(
+                "CREATE TRIGGER failing BEFORE {failing}
+                 BEGIN SELECT RAISE(ABORT, 'failing'); END;"
+            ))
+            .unwrap();
+        open(&world, "One", "/close");
+        let report = next(&world).await;
+        assert_eq!(report.halted, 1, "{failing}: {report:?}");
+        assert!(report.failures >= 2, "{failing}: {report:?}");
+        assert_eq!(authority(&world).0, "halted");
+        let copy = world.destination.issues("replicas", "widgets").remove(0);
+        let body = copy.body.unwrap();
+        assert!(
+            body.ends_with("`/close`") && copy.locked,
+            "{failing}: {body}"
+        );
+        assert_eq!(recorded(&world, "issue"), [true]);
+    }
+}
+
 /// ENG-57: the state says that the repository is halted before the log is even asked: a run
 /// cut short there sends nothing more to it.
 #[tokio::test(flavor = "multi_thread")]

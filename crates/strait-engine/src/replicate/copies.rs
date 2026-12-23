@@ -272,25 +272,14 @@ impl Run<'_> {
             }
             false => Ok(()),
         };
-        self.store.record_copy(
-            write.origin,
-            &destination.id,
-            &record(
-                destination,
-                &write,
-                written_copy,
-                fingerprint.filter(|_| !ran),
-            ),
-        )?;
-        if recreated && kind == ObjectKind::Issue {
-            // Its comments went with it: they are created again under the new copy.
-            self.store
-                .forget_comment_copies(write.origin, &destination.id)?;
-        }
+        let written_fingerprint = fingerprint.filter(|_| !ran);
+        let record = record(destination, &write, written_copy, written_fingerprint);
+        let recorded = self.record_written(destination, write.origin, &record, recreated);
         if ran {
-            // Before what is left to log, which may fail.
+            // Whatever the state and the log answered: no later run restores it.
             self.restore(destination, &write, written_copy).await?;
         }
+        recorded?;
         // One the destination dropped is no native object's.
         let asked = asked.filter(|_| !written.dropped.iter().any(|field| field == "number"));
         match (asked, highest) {
@@ -341,6 +330,22 @@ impl Run<'_> {
         } else {
             Wrote::Written { created }
         })
+    }
+
+    /// Records a copy just written, and forgets an issue's comments' where it was `recreated`:
+    /// they went with it, and are created again under the new copy.
+    fn record_written(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        record: &CopyRecord<'_>,
+        recreated: bool,
+    ) -> Result<(), Error> {
+        self.store.record_copy(origin, &destination.id, record)?;
+        if recreated && origin.kind == ObjectKind::Issue {
+            self.store.forget_comment_copies(origin, &destination.id)?;
+        }
+        Ok(())
     }
 
     /// Forgets a copy deleted on the destination that it refused to take again, and an
