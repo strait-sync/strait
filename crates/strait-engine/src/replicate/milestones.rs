@@ -7,8 +7,9 @@
 //!
 //! A milestone queued that this pass didn't read is looked for in a listing of its
 //! repository's milestones. Deletions are #39's: one the source no longer lists leaves the
-//! queue and keeps its copy. A field the destination holds degraded whatever its value,
-//! such as Forgejo's `closed_at`, is recorded once per capability scope (ADR 0014).
+//! queue and keeps its copy. A field the destination can't hold whatever its value, such as
+//! `closed_at`, which Forgejo stamps itself and GitLab has no place for, is recorded once per
+//! capability scope (ADR 0014).
 
 use std::collections::BTreeSet;
 
@@ -220,13 +221,14 @@ impl Run<'_> {
                 Wrote::Unchanged => {}
                 Wrote::Written { created } => {
                     self.report.count_written(ObjectKind::Milestone, created);
-                    // Only once the close landed, whose time the destination stamped.
-                    if milestone.closed_at.is_some() && read.readable.contains("closed_at") {
-                        self.degraded_in_scope(destination, "closed_at")?;
-                    }
+                    self.degraded_in_scope(destination, read, ["number", "created_at"])?;
+                    // Only once the close landed, whose time a destination may stamp.
+                    let closed = milestone.closed_at.map(|_| "closed_at");
+                    self.degraded_in_scope(destination, read, closed)?;
                 }
                 Wrote::Unfinished { created, rejected } => {
                     self.report.count_written(ObjectKind::Milestone, created);
+                    self.degraded_in_scope(destination, read, ["number", "created_at"])?;
                     complete &= rejected;
                 }
                 // Set aside: the issues using it are written without it (ENG-80).
@@ -242,17 +244,26 @@ impl Run<'_> {
         Ok(complete)
     }
 
-    /// Records, once per capability scope, a milestone field the destination holds
-    /// degraded whatever its value, if its probe declared it so: Forgejo stamps its own
-    /// close time on a milestone (FJ-33, ADR 0014). The scope is the destination's
-    /// instance, where that holds.
-    fn degraded_in_scope(&mut self, destination: &Destination, field: &str) -> Result<(), Error> {
-        if !destination
-            .degraded
-            .contains(&(ObjectKind::Milestone, field.to_string()))
-        {
-            return Ok(());
+    /// Records, once per capability scope, each of a milestone's `fields` the source reads and
+    /// the destination can't hold whatever its value, if its probe declared it so: Forgejo stamps its own close time on a
+    /// milestone (FJ-33), and GitLab holds neither that, nor its number, nor when it was
+    /// created (GL-37, ADR 0014). The scope is the destination's instance, where that holds.
+    fn degraded_in_scope(
+        &mut self,
+        destination: &Destination,
+        read: &MilestonesRead,
+        fields: impl IntoIterator<Item = &'static str>,
+    ) -> Result<(), Error> {
+        for field in fields {
+            let declared = (ObjectKind::Milestone, field.to_string());
+            if read.readable.contains(field) && destination.degraded.contains(&declared) {
+                self.log_in_scope(destination, field)?;
+            }
         }
+        Ok(())
+    }
+
+    fn log_in_scope(&mut self, destination: &Destination, field: &str) -> Result<(), Error> {
         let scope = &destination.connected.instance;
         let field = format!("{}.{field}", ObjectKind::Milestone);
         if self
