@@ -3167,7 +3167,7 @@
               "type": "null"
             }
           ],
-          "description": "The item's text fields the destination ran a command in, or stripped a line of as one: `compose` failed to escape it (NEU-21, GL-40). The engine logs one failed-escape entry for the object, naming each. What the command changed of the object is in neither `degraded` nor `dropped`."
+          "description": "The item's text fields the destination ran a command in, or stripped a line of as one: `compose` failed to escape it (NEU-21, GL-40). The engine logs one failed-escape entry for the object, naming each, halts its repository on the destination, then writes the copy again once (ENG-57). With no `copy`, the text was commands alone, and the destination made nothing of it. What the command changed of the object is in neither `degraded` nor `dropped`."
         },
         "fingerprint": {
           "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set but `number` and `created_at`, which no later write can set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.",

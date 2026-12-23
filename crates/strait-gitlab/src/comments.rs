@@ -53,22 +53,27 @@ struct Note {
     commands_changes: Map<String, Value>,
 }
 
-/// The answer to a write whose text was commands and nothing else: no note was made.
+/// The answer to a write, which has no `id` when its text was commands and nothing else: no
+/// note was made.
 #[derive(Debug, Deserialize)]
 struct Made {
     id: Option<u64>,
+    #[serde(default)]
+    commands_changes: Map<String, Value>,
 }
 
 impl Note {
-    /// Reads the answer to a write.
-    fn answered(answer: &[u8]) -> Result<Self, Outcome> {
+    /// Reads the answer to a write: none when GitLab ran all of its text as commands, and
+    /// made no note of it.
+    fn answered(answer: &[u8]) -> Result<Option<Self>, Outcome> {
         let made: Made = crate::client::decode(answer)?;
-        if made.id.is_none() {
-            return Err(Outcome::ProtocolError {
-                detail: "GitLab ran a comment as commands and made no note".into(),
-            });
+        match made.id {
+            Some(_) => crate::client::decode(answer).map(Some),
+            None if !made.commands_changes.is_empty() => Ok(None),
+            None => Err(Outcome::ProtocolError {
+                detail: "GitLab answered a comment's write with no note".into(),
+            }),
         }
-        crate::client::decode(answer)
     }
 
     /// Whether GitLab ran a command in the text sent (NEU-21). One that changes nothing
@@ -121,7 +126,10 @@ pub(crate) async fn create(
         })?);
     }
     let answer = client.call(&built(create.build())?).await;
-    let created = Note::answered(&answer.map_err(refused_field)?)?;
+    let Some(created) = Note::answered(&answer.map_err(refused_field)?)? else {
+        let none = written(replica, Vec::new(), Vec::new());
+        return Ok(with_failed_escape(none, true));
+    };
     let ran = created.ran_command(&comment.body);
     let copy = CopyKey {
         key: created.id.to_string(),
@@ -158,7 +166,8 @@ pub(crate) async fn update(
             .body(comment.body.as_str())
             .build();
         let answer = client.call(&built(edit)?).await;
-        ran = Note::answered(&answer.map_err(refused_field)?)?.ran_command(&comment.body);
+        let edited = Note::answered(&answer.map_err(refused_field)?)?;
+        ran = edited.is_none_or(|edited| edited.ran_command(&comment.body));
     }
     let reread = reread(client, replica.clone(), &copy, &comment, mask).await;
     updated(reread, replica, copy, ran)

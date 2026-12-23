@@ -2625,7 +2625,7 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub dropped: ::std::vec::Vec<::std::string::String>,
-        ///The item's text fields the destination ran a command in, or stripped a line of as one: `compose` failed to escape it (NEU-21, GL-40). The engine logs one failed-escape entry for the object, naming each. What the command changed of the object is in neither `degraded` nor `dropped`.
+        ///The item's text fields the destination ran a command in, or stripped a line of as one: `compose` failed to escape it (NEU-21, GL-40). The engine logs one failed-escape entry for the object, naming each, halts its repository on the destination, then writes the copy again once (ENG-57). With no `copy`, the text was commands alone, and the destination made nothing of it. What the command changed of the object is in neither `degraded` nor `dropped`.
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
