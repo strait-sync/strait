@@ -204,6 +204,7 @@ async fn reread(
         degraded: mask.differing(sent, &written),
         copy: Some(copy),
         fingerprint: Some(mask.fingerprint(&written)),
+        failed_escapes: Vec::new(),
     })
 }
 

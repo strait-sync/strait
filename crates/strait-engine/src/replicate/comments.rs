@@ -301,7 +301,13 @@ impl Run<'_> {
         if fenced {
             degraded.push("minimized".to_string());
         }
-        Ok((ReplicaComment { body: body.text }, degraded))
+        Ok((
+            ReplicaComment {
+                body: body.text,
+                created_at: None,
+            },
+            degraded,
+        ))
     }
 }
 

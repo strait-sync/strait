@@ -186,6 +186,8 @@ fn issue_stub(origin: &Origin, title: &str, text: &str) -> ReplicaIssue {
         state: IssueState::Closed,
         locked: true,
         lock_reason: None,
+        number: None,
+        created_at: None,
     }
 }
 

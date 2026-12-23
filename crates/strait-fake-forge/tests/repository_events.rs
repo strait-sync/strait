@@ -356,6 +356,8 @@ async fn an_archived_repository_takes_nothing_but_its_unarchiving() {
             lock_reason: None,
             labels: Vec::new(),
             milestone: None,
+            number: None,
+            created_at: None,
         }),
         mask: vec!["title".into(), "body".into(), "state".into()],
     };

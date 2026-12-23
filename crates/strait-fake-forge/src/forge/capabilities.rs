@@ -33,6 +33,8 @@ pub(super) struct Capabilities {
     /// repository itself, any other every write to an issue, a comment, a label or a
     /// milestone.
     missing_scope: Option<String>,
+    /// Whether a line starting with `/` is a command the forge runs and strips.
+    commands: bool,
 }
 
 impl Forge {
@@ -106,6 +108,13 @@ impl Forge {
         }
     }
 
+    /// Makes the forge take a line that starts with `/`, in an issue's body or a comment, for
+    /// a command, or no longer: it strips the line and says it ran one, as GitLab does with
+    /// its quick actions.
+    pub fn set_commands(&self, commands: bool) {
+        self.state().capabilities.commands = commands;
+    }
+
     /// Makes the token lack `scope`, one of [`api::TOKEN_SCOPES`], or lack none. Without
     /// `write:repository`, every change to a repository itself, its settings included, is
     /// refused with `403` and an [`api::Refusal`] naming it; without any other scope, every
@@ -162,6 +171,18 @@ impl Forge {
 }
 
 impl Capabilities {
+    /// A body as the forge stores it, and whether it ran a line of it as a command.
+    pub(super) fn after_commands(&self, body: Option<String>) -> (Option<String>, bool) {
+        let Some(text) = body
+            .as_deref()
+            .filter(|text| self.commands && text.lines().any(|line| line.starts_with('/')))
+        else {
+            return (body, false);
+        };
+        let kept: Vec<&str> = text.lines().filter(|line| !line.starts_with('/')).collect();
+        (Some(kept.join("\n")), true)
+    }
+
     fn permission(&self, key: &(String, String)) -> api::Permissions {
         self.permissions.get(key).copied().unwrap_or_default()
     }

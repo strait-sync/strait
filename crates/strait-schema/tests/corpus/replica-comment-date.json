@@ -1,0 +1,10 @@
+{
+  "type": "ReplicaComment",
+  "about": "a comment copy to create with its source's date",
+  "value": {
+    "body": "Same here",
+    "created_at": "2026-05-01T09:30:00Z"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

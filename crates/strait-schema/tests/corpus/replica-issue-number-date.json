@@ -1,0 +1,14 @@
+{
+  "type": "ReplicaIssue",
+  "about": "an issue copy to create with its source's number and date",
+  "value": {
+    "title": "Widgets break",
+    "body": "<!-- strait:attribution -->\n",
+    "state": "open",
+    "locked": true,
+    "number": 42,
+    "created_at": "2026-05-01T09:30:00Z"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

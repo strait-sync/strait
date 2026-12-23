@@ -363,6 +363,7 @@ pub(crate) fn written(key: ReplicaKey, dropped: Vec<String>, degraded: Vec<Strin
         unfinished: None,
         copy: None,
         fingerprint: None,
+        failed_escapes: Vec::new(),
     }
 }
 

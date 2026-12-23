@@ -43,6 +43,8 @@ impl Forge {
             state: IssueState::Open,
             labels: Vec::new(),
             milestone: None,
+            number: None,
+            created_at: None,
         };
         state.create_issue(repository, author, create, now).number
     }
@@ -152,18 +154,22 @@ impl ForgeState {
         now: Timestamp,
     ) -> api::Issue {
         let id = self.next_id();
+        let (body, ran_command) = self.capabilities.after_commands(create.body);
         let next_number = self.next_numbers.get(&repository).copied().unwrap_or(1);
         let issues = self.issues.entry(repository).or_default();
         let after_last = issues.keys().next_back().map_or(1, |last| last + 1);
-        let number = after_last.max(next_number);
+        // One created with its number leaves a gap before it, which no later issue fills, as on
+        // GitLab.
+        let next = after_last.max(next_number);
+        let number = create.number.unwrap_or(next);
         let issue = api::Issue {
             id,
             number,
             title: create.title,
-            body: create.body,
+            body,
             author,
             state: create.state,
-            created_at: now,
+            created_at: create.created_at.unwrap_or(now),
             updated_at: now,
             closed_at: (create.state == IssueState::Closed).then_some(now),
             locked: false,
@@ -173,9 +179,10 @@ impl ForgeState {
             labels: create.labels,
             milestone: create.milestone,
             milestone_title: None,
+            ran_command,
         };
         issues.insert(number, issue.clone());
-        self.next_numbers.insert(repository, number + 1);
+        self.next_numbers.insert(repository, next.max(number + 1));
         issue
     }
 }
@@ -255,6 +262,16 @@ pub(super) async fn create_issue(
     if !fits(&state.limits, &create.title) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
+    if !state.owners.contains(&(owner, account.login.clone())) {
+        (create.number, create.created_at) = (None, None);
+    }
+    let issues = state.issues.get(&repository);
+    if create
+        .number
+        .is_some_and(|number| issues.is_some_and(|issues| issues.contains_key(&number)))
+    {
+        return StatusCode::CONFLICT.into_response();
+    }
     let author = Some(api::User {
         id: account.id,
         login: account.login,
@@ -307,6 +324,9 @@ pub(super) async fn edit_issue(
     {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
+    let edited = edit
+        .body
+        .map(|body| state.capabilities.after_commands(Some(body)));
     let Some(issue) = state
         .issues
         .get_mut(&repository)
@@ -317,8 +337,8 @@ pub(super) async fn edit_issue(
     if let Some(title) = edit.title {
         issue.title = title;
     }
-    if let Some(body) = edit.body {
-        issue.body = Some(body);
+    if let Some((body, ran_command)) = edited {
+        (issue.body, issue.ran_command) = (body, ran_command);
     }
     if let Some(state) = edit.state {
         if state != issue.state {

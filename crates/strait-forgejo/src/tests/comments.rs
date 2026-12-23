@@ -22,7 +22,10 @@ fn replica() -> ReplicaKey {
 const BODY: &str = "<!-- strait:attribution -->\nocto on GitHub · 2026-11-02\n<!-- /strait -->\n";
 
 fn comment() -> ReplicaComment {
-    ReplicaComment { body: BODY.into() }
+    ReplicaComment {
+        body: BODY.into(),
+        created_at: None,
+    }
 }
 
 fn mask() -> Vec<String> {
@@ -145,6 +148,7 @@ async fn a_comment_update_edits_its_body_by_id_then_re_reads() {
             parent: None,
             object: ReplicaObject::Comment(ReplicaComment {
                 body: stored.clone(),
+                created_at: None,
             }),
             mask: mask(),
         }])

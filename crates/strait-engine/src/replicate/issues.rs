@@ -586,6 +586,8 @@ impl Run<'_> {
                 state: issue.state,
                 locked,
                 lock_reason,
+                number: None,
+                created_at: None,
             },
             fallbacks,
         ))

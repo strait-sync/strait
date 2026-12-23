@@ -198,7 +198,7 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct CapabilityDeclaration {
-        ///The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`).
+        ///The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`). A field a copy takes at its create alone, `issue.number`, `issue.created_at` or `comment.created_at`, is asked only of a destination whose connector names it (GL-8).
         pub name: ::std::string::String,
         pub scope: CapabilityScopeKind,
     }
@@ -523,7 +523,7 @@ pub mod types {
         pub degraded: ::std::vec::Vec<Fallback>,
         pub text: ::std::string::String,
     }
-    ///An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7).
+    ///An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7). A comment's number, where its forge finds one only under its issue, is its issue's (GL-26).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct CopyKey {
@@ -1771,12 +1771,18 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct ReplicaComment {
         pub body: ::std::string::String,
+        ///When it was created on the source, in whole seconds (GL-26). Set at the create alone: the mask of an update never names it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub created_at: ::std::option::Option<::jiff::Timestamp>,
     }
     ///An issue as the engine writes it to one destination: its title and body already rendered for it (ENG-41), its state native (FJ-23), and its lock as policy sets it (ENG-68).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReplicaIssue {
         pub body: ::std::string::String,
+        ///When it was created on the source, in whole seconds (GL-21). Set at the create alone, as `number` is.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub created_at: ::std::option::Option<::jiff::Timestamp>,
         ///The keys of the label copies it carries natively, in the replica, sorted: a label with no copy there is left out, and the issue is written without it (FJ-23, ADR 0015).
         #[serde(
             default,
@@ -1792,6 +1798,9 @@ pub mod types {
         ///The key of the milestone copy it belongs to natively; absent when it has none, or its milestone has no copy there (FJ-23, ENG-48).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub milestone: ::std::option::Option<::std::string::String>,
+        ///Its number on the source, which the copy asks for (GL-21). Set at the create alone: the mask of an update never names it. Where a native object holds the number, the copy takes the next free one, which its `CopyKey` names, and nothing is dropped.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub number: ::std::option::Option<u64>,
         pub state: IssueState,
         pub title: ::std::string::String,
     }
@@ -2228,7 +2237,7 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub size: ::std::option::Option<u64>,
     }
-    ///A syntax a destination autolinks that the source didn't link there (NEU-5, NEU-6), or a reference or mention a title can't keep.
+    ///A syntax a destination autolinks that the source didn't link there (NEU-5, NEU-6), a line it would run as a command (NEU-10), or a reference or mention a title can't keep.
     #[derive(
         ::serde::Deserialize,
         ::serde::Serialize,
@@ -2262,6 +2271,8 @@ pub mod types {
         FederatedPull,
         #[serde(rename = "external_reference")]
         ExternalReference,
+        #[serde(rename = "quick_action")]
+        QuickAction,
     }
     impl ::std::fmt::Display for Syntax {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -2276,6 +2287,7 @@ pub mod types {
                 Self::FederatedMention => f.write_str("federated_mention"),
                 Self::FederatedPull => f.write_str("federated_pull"),
                 Self::ExternalReference => f.write_str("external_reference"),
+                Self::QuickAction => f.write_str("quick_action"),
             }
         }
     }
@@ -2295,6 +2307,7 @@ pub mod types {
                 "federated_mention" => Ok(Self::FederatedMention),
                 "federated_pull" => Ok(Self::FederatedPull),
                 "external_reference" => Ok(Self::ExternalReference),
+                "quick_action" => Ok(Self::QuickAction),
                 _ => Err("invalid value".into()),
             }
         }
@@ -2529,7 +2542,7 @@ pub mod types {
         ///The copy an update of an object inside the replica writes to.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub copy: ::std::option::Option<CopyKey>,
-        ///Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, and one that names `archived` names nothing else; a repository's create and its settings set every field they carry.
+        ///Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, and one that names `archived` names nothing else; a repository's create and its settings set every field they carry. `number` and `created_at` are named by a create alone, and only where the connector's manifest names their capability and it is full (GL-8, GL-21, GL-26).
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -2565,7 +2578,14 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub dropped: ::std::vec::Vec<::std::string::String>,
-        ///For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.
+        ///The item's text fields the destination ran a command in, or stripped a line of as one: `compose` failed to escape it (NEU-21, GL-40). The engine logs one failed-escape entry for the object, naming each. What the command changed of the object is in neither `degraded` nor `dropped`.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub failed_escapes: ::std::vec::Vec<::std::string::String>,
+        ///For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set but `number` and `created_at`, which no later write can set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub fingerprint: ::std::option::Option<::std::string::String>,
         pub key: ReplicaKey,
@@ -2629,7 +2649,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 17,
+        minor: 18,
         patch: 0,
     };
     pub use super::types::{

@@ -120,6 +120,7 @@ async fn reread(
         degraded: mask.differing(sent, &written),
         copy: Some(copy),
         fingerprint: Some(mask.fingerprint(&written)),
+        failed_escapes: Vec::new(),
     })
 }
 
@@ -132,6 +133,7 @@ pub(crate) fn stored_comment(stored: Comment) -> Result<(CopyKey, ReplicaComment
     };
     let comment = ReplicaComment {
         body: stored.body.unwrap_or_default(),
+        created_at: None,
     };
     Ok((copy, comment))
 }

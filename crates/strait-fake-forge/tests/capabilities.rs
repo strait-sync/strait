@@ -3,7 +3,8 @@
 
 //! What the forge lets the token's account do, and what its probes report of it: the role
 //! in an organization, the version, each replica's permissions, a milestone a repository
-//! drops, and a token scope the token lacks (PROTO-30, PROTO-31).
+//! drops, a number and a date it takes from an owner alone, a command it runs, and a token
+//! scope the token lacks (PROTO-30, PROTO-31).
 
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
@@ -35,6 +36,15 @@ impl World {
 
     fn connector(&self) -> FakeForge {
         FakeForge::new(ConnectorContext {
+            instance: "fake".into(),
+            url: self.forge.url().clone(),
+            transport: self.forge.transport(BOT_TOKEN),
+        })
+    }
+
+    /// The connector of a forge that takes numbers and dates from an owner.
+    fn numbering(&self) -> FakeForge {
+        FakeForge::numbering(ConnectorContext {
             instance: "fake".into(),
             url: self.forge.url().clone(),
             transport: self.forge.transport(BOT_TOKEN),
@@ -330,6 +340,8 @@ fn issue(milestone: Option<String>) -> WriteItem {
             state: IssueState::Open,
             locked: false,
             lock_reason: None,
+            number: None,
+            created_at: None,
         }),
         mask: ["title", "body", "state", "milestone"]
             .map(String::from)
@@ -415,4 +427,83 @@ async fn a_missing_scope_is_named_in_the_refusal() {
     item.replica = Some(world.replica());
     let results = world.connector().write(vec![item]).await;
     assert_eq!(results[0], Err(Outcome::refused("a permission")));
+}
+
+/// An issue to create at the number and date its source gives it.
+fn numbered(world: &World, number: u64) -> WriteItem {
+    let mut item = issue(None);
+    item.replica = Some(world.replica());
+    item.mask.extend(["number", "created_at"].map(String::from));
+    if let ReplicaObject::Issue(issue) = &mut item.object {
+        issue.number = Some(number);
+        issue.created_at = Some(OPENED);
+    }
+    item
+}
+
+const OPENED: jiff::Timestamp = jiff::Timestamp::constant(1_700_000_000, 0);
+
+/// GL-21, GL-22: an owner gives an issue its number and its date. A number another issue
+/// holds makes it take the next free one, dropping nothing, and a gap is filled by an issue
+/// that asks for it, never by one that doesn't.
+#[tokio::test]
+async fn an_owner_gives_an_issue_its_number_and_date() {
+    let world = World::new();
+    world.forge.set_owner("replicas", "strait-bot", true);
+    let connector = world.numbering();
+    assert!(connector.probe(&replicas()).await.unwrap().lower.is_empty());
+    let mut taken = Vec::new();
+    for asked in [3, 3, 1] {
+        let item = numbered(&world, asked);
+        let written = connector.write(vec![item]).await.remove(0).unwrap();
+        assert!(written.dropped.is_empty(), "{:?}", written.dropped);
+        assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+        taken.push(written.copy.unwrap().number.unwrap());
+    }
+    assert_eq!(taken, [3, 4, 1]);
+    let native = world
+        .forge
+        .open_issue("replicas", "widgets", "strait-bot", "Native", None);
+    assert_eq!(native, 5);
+    let issues = world.forge.issues("replicas", "widgets");
+    let dated: Vec<bool> = issues
+        .iter()
+        .map(|issue| issue.created_at == OPENED)
+        .collect();
+    assert_eq!(dated, [true, true, true, false]);
+}
+
+/// GL-8, GL-40: anyone else's number and date are dropped without a word, which the probe says
+/// beforehand and the re-read reports.
+#[tokio::test]
+async fn a_number_and_a_date_from_another_account_are_dropped() {
+    let world = World::new();
+    let connector = world.numbering();
+    let lower = connector.probe(&replicas()).await.unwrap().lower;
+    for capability in ["issue.number", "issue.created_at", "comment.created_at"] {
+        assert!(lower.contains(&not_held(capability)), "{capability}");
+        let declared = strait_fake_forge::numbering_manifest().capabilities;
+        assert!(declared.iter().any(|declared| declared.name == capability));
+    }
+    let item = numbered(&world, 3);
+    let written = connector.write(vec![item]).await.remove(0).unwrap();
+    assert_eq!(written.dropped, ["number", "created_at"]);
+    assert_eq!(written.copy.unwrap().number, Some(1));
+}
+
+/// NEU-21: a line the forge ran as a command is reported, and nothing it changed as a loss.
+#[tokio::test]
+async fn a_command_the_forge_ran_is_a_failed_escape() {
+    let world = World::new();
+    world.forge.set_commands(true);
+    let mut item = issue(None);
+    item.replica = Some(world.replica());
+    if let ReplicaObject::Issue(issue) = &mut item.object {
+        issue.body = "Steps\n/close\nDone".into();
+    }
+    let written = world.connector().write(vec![item]).await.remove(0).unwrap();
+    assert_eq!(written.failed_escapes, ["body"]);
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+    let stored = &world.forge.issues("replicas", "widgets")[0];
+    assert_eq!(stored.body.as_deref(), Some("Steps\nDone"));
 }
