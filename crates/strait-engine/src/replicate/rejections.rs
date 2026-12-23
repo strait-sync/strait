@@ -113,9 +113,9 @@ impl Run<'_> {
     /// such as an edit the source took back, is cleared: nothing is refused any more.
     ///
     /// Where numbers follow the order of creation again, an issue that left a gap while its
-    /// destination gave issues their number, and that a later issue's copy follows, stays
-    /// rejected: it would take another number (ENG-81, ADR 0015). With no later copy, its gap
-    /// is the next number, which it or a stub takes.
+    /// destination gave issues their number stays rejected: it would take another number
+    /// (ENG-81, ADR 0015). One deleted at the source before any copy gets its stub, at its
+    /// turn, unless a later issue has a copy (ENG-92).
     pub(super) fn due(
         &mut self,
         destination: &Destination,
@@ -125,15 +125,11 @@ impl Run<'_> {
     ) -> Result<Due, Error> {
         let numbers =
             kind == ObjectKind::Issue && self.numbers_issues(destination, &replica.key.key)?;
-        let copied = if kind == ObjectKind::Issue && !numbers {
+        if kind == ObjectKind::Issue && !numbers {
             let copied = self.store.highest_copied(repository, &destination.id)?;
-            let copied = copied.unwrap_or(0);
             self.store
-                .reopen_gaps(repository, &destination.id, copied)?;
-            copied
-        } else {
-            0
-        };
+                .requeue_deleted(repository, &destination.id, copied.unwrap_or(0))?;
+        }
         let queue = self
             .store
             .queue(repository, kind, &destination.id, RENDERING_VERSION)?;
@@ -144,8 +140,7 @@ impl Run<'_> {
         };
         for queued in queue {
             let rejection = rejected.remove(&queued.origin.key);
-            let followed = queued.number.is_some_and(|number| number < copied);
-            if queued.gap && queued.copy.is_none() && followed {
+            if queued.gap && queued.copy.is_none() && !numbers {
                 if rejection.is_none() {
                     self.reject_gap(destination, repository, replica, &queued)?;
                 }

@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Source};
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
-pub(crate) use gaps::GapStore;
+pub(crate) use gaps::{Gap, GapStore};
 pub(crate) use lfs::{LfsMonth, LfsStore};
 pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvisionedStore};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};

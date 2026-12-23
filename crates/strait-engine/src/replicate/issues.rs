@@ -23,7 +23,7 @@ use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render;
 use crate::store::{
-    GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore,
+    Gap, GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore,
 };
 use crate::{ConnectorOperation, Error};
 
@@ -247,7 +247,7 @@ impl Run<'_> {
 
     /// Records an issue as read, if its source fingerprint changed (ENG-17, ST-6).
     fn record_issue(&mut self, issue: &Issue) -> Result<String, Error> {
-        self.store.found(&issue.origin)?;
+        self.store.requeue_found(&issue.origin)?;
         let fingerprint = source_fingerprint(issue);
         if self.store.fingerprint(&issue.origin)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(fingerprint);
@@ -335,7 +335,7 @@ impl Run<'_> {
                     // Gone before any copy: its number stays free, and nothing waits there
                     // for it (ENG-92).
                     self.store
-                        .leave_gap(&queued.origin, &destination.id, true)?;
+                        .leave_gap(&queued.origin, &destination.id, Gap::Deleted)?;
                     self.clear_rejection(&destination.id, &queued.origin, None)?;
                     continue;
                 }
@@ -393,7 +393,7 @@ impl Run<'_> {
                     if self.numbers_issues(destination, &replica.key.key)? =>
                 {
                     self.store
-                        .leave_gap(&issue.origin, &destination.id, false)?;
+                        .leave_gap(&issue.origin, &destination.id, Gap::Refused)?;
                 }
                 // A stub takes its number, and the creates after it go on (ENG-81).
                 Wrote::Rejected { missing: true } => {
@@ -416,9 +416,10 @@ impl Run<'_> {
     /// Writes a stub in place of an issue with no copy on a destination, so that its numbers
     /// keep the source's where the destination numbers issues in creation order, as Forgejo
     /// does (FJ-20). One stands for an issue the source reports not found before any copy of
-    /// it was written (ENG-92), another for one the destination refused (ENG-81). `copy` is the stub itself where an earlier
-    /// write created it and was cut short: it is finished. Returns whether the creates after
-    /// it go on: they do when the destination refuses the stub too, and later numbers shift.
+    /// it was written (ENG-92), another for one the destination refused (ENG-81). `copy` is
+    /// the stub itself where an earlier write created it and was cut short: it is finished.
+    /// Returns whether the creates after it go on: they do when the destination refuses the
+    /// stub too, and later numbers shift.
     async fn write_stub(
         &mut self,
         destination: &Destination,

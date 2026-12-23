@@ -7,15 +7,10 @@ use rusqlite::params;
 use strait_sdk::model::Origin;
 
 use super::{Sqlite, count, stored};
-use crate::store::{DestinationId, GapStore, Result};
+use crate::store::{DestinationId, Gap, GapStore, Result};
 
 impl GapStore for Sqlite {
-    fn leave_gap(
-        &mut self,
-        issue: &Origin,
-        destination: &DestinationId,
-        deleted: bool,
-    ) -> Result<()> {
+    fn leave_gap(&mut self, issue: &Origin, destination: &DestinationId, gap: Gap) -> Result<()> {
         self.connection.execute(
             "INSERT INTO issue_gaps (instance, issue, sync, destination, deleted)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -26,13 +21,13 @@ impl GapStore for Sqlite {
                 issue.key,
                 destination.sync,
                 destination.destination,
-                deleted
+                gap == Gap::Deleted
             ],
         )?;
         Ok(())
     }
 
-    fn found(&mut self, issue: &Origin) -> Result<()> {
+    fn requeue_found(&mut self, issue: &Origin) -> Result<()> {
         self.connection.execute(
             "UPDATE issue_gaps SET deleted = 0 WHERE instance = ?1 AND issue = ?2 AND deleted",
             params![issue.instance, issue.key],
@@ -40,14 +35,14 @@ impl GapStore for Sqlite {
         Ok(())
     }
 
-    fn reopen_gaps(
+    fn requeue_deleted(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         above: u64,
     ) -> Result<()> {
         self.connection.execute(
-            "UPDATE issue_gaps SET deleted = 0
+            "DELETE FROM issue_gaps
              WHERE instance = ?1 AND sync = ?3 AND destination = ?4 AND deleted
                AND issue IN (SELECT key FROM objects
                               WHERE instance = ?1 AND kind = 'issue' AND repository = ?2
@@ -184,7 +179,9 @@ mod tests {
         record(&mut store, "1", 1, "f", &[]);
         record(&mut store, "2", 2, "f", &[]);
         comment_on(&mut store, "71", &issue("1"), 1);
-        store.leave_gap(&issue("1"), &destination(), true).unwrap();
+        store
+            .leave_gap(&issue("1"), &destination(), Gap::Deleted)
+            .unwrap();
 
         let (issues, comments) = (ObjectKind::Issue, ObjectKind::Comment);
         assert_eq!(
@@ -195,7 +192,7 @@ mod tests {
         assert_eq!(queued(&store, issues, &elsewhere()).len(), 2);
         assert_eq!(queued(&store, comments, &elsewhere()).len(), 1);
 
-        store.found(&issue("1")).unwrap();
+        store.requeue_found(&issue("1")).unwrap();
         assert_eq!(
             queued(&store, issues, &destination()),
             [("1".into(), true), ("2".into(), false)]
@@ -208,7 +205,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         record(&mut store, "1", 1, "f", &[]);
-        store.leave_gap(&issue("1"), &destination(), false).unwrap();
+        store
+            .leave_gap(&issue("1"), &destination(), Gap::Refused)
+            .unwrap();
         let issues = ObjectKind::Issue;
         assert_eq!(queued(&store, issues, &destination()), [("1".into(), true)]);
         assert_eq!(queued(&store, issues, &elsewhere()), [("1".into(), false)]);
@@ -230,7 +229,9 @@ mod tests {
             record(&mut store, key, number, "f", &[]);
         }
         for key in ["1", "3"] {
-            store.leave_gap(&issue(key), &destination(), true).unwrap();
+            store
+                .leave_gap(&issue(key), &destination(), Gap::Deleted)
+                .unwrap();
         }
         assert_eq!(
             store.highest_copied(&repository(), &destination()).unwrap(),
@@ -247,10 +248,12 @@ mod tests {
         };
         assert_eq!((holds(5), holds(2)), (true, false));
 
-        store.reopen_gaps(&repository(), &destination(), 2).unwrap();
+        store
+            .requeue_deleted(&repository(), &destination(), 2)
+            .unwrap();
         assert_eq!(
             queued(&store, ObjectKind::Issue, &destination()),
-            [("3".into(), true)]
+            [("3".into(), false)]
         );
     }
 
@@ -260,7 +263,7 @@ mod tests {
         let mut store = open(&dir);
         record(&mut store, "1", 1, "f", &[]);
         for on in [destination(), elsewhere()] {
-            store.leave_gap(&issue("1"), &on, true).unwrap();
+            store.leave_gap(&issue("1"), &on, Gap::Deleted).unwrap();
         }
         store.forget_replica(&repository(), &destination()).unwrap();
         let left: i64 = store

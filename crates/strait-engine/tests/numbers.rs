@@ -284,36 +284,48 @@ async fn a_gap_waits_for_owner() {
     );
 }
 
-/// ENG-81: with Owner lost and no later issue copied yet, a gap is the next number: the
-/// issue takes it, or a stub does.
+/// ENG-81, ADR 0015: a gap waits for Owner even when no later issue has a copy yet. The next
+/// number isn't its own: here a number deleted at the source is before it. No stub takes one
+/// for it, and the issues after it go on.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_gap_no_later_issue_follows_is_the_next_number() {
+async fn a_gap_no_later_issue_follows_waits_for_owner_too() {
     let world = owned().await;
-    for title in ["One", "Two"] {
-        open(&world, title);
-    }
-    refuse(&world, "Two");
+    open(&world, "One");
+    let never_seen = open(&world, "Never seen");
+    world.source.delete_issue("acme", "widgets", never_seen);
+    open(&world, "Three");
+    refuse(&world, "Three");
     world.run_once().await;
     set_owner(&world, false);
-    open(&world, "Three");
+    world.destination.accept_writes();
     let report = next(&world).await;
     assert_eq!(
-        (
-            report.issues_created,
-            report.stubs_created,
-            report.native_found,
-            report.failures
-        ),
-        (1, 1, 0, 0),
+        (report.issues_created, report.stubs_created, report.failures),
+        (0, 0, 0),
         "{report:?}"
     );
+    assert_eq!(numbered(&world), expected(&[(1, "One")]));
+
+    open(&world, "Four");
+    let report = next(&world).await;
+    assert_eq!(
+        (report.issues_created, report.stubs_created, report.failures),
+        (1, 0, 0),
+        "{report:?}"
+    );
+    assert_eq!(numbered(&world), expected(&[(1, "One"), (2, "Four")]));
+
+    set_owner(&world, true);
+    let within = Within {
+        repository: None,
+        destination: None,
+        object: None,
+    };
+    world.retry_within(within).await.unwrap();
+    next(&world).await;
     assert_eq!(
         numbered(&world),
-        expected(&[
-            (1, "One"),
-            (2, "Not available on this replica"),
-            (3, "Three")
-        ])
+        expected(&[(1, "One"), (2, "Four"), (3, "Three")])
     );
 }
 

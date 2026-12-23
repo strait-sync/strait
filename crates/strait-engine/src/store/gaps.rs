@@ -11,22 +11,27 @@ use strait_sdk::model::Origin;
 
 use super::{DestinationId, Result};
 
+/// Why an issue left its number free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gap {
+    /// The destination refused it: it stays queued there.
+    Refused,
+    /// It was deleted at the source before any copy: it leaves that destination's queue, its
+    /// comments with it, until a read finds it again.
+    Deleted,
+}
+
 pub(crate) trait GapStore {
     /// Records that `issue`, which has no copy on a destination, leaves its number free
-    /// there. One `deleted` at the source leaves that destination's queue, its comments with
-    /// it, until a read finds it again. A copy of the issue recorded there closes the gap.
-    fn leave_gap(
-        &mut self,
-        issue: &Origin,
-        destination: &DestinationId,
-        deleted: bool,
-    ) -> Result<()>;
-    /// A read found `issue`: the gaps it left as deleted wait for it again.
-    fn found(&mut self, issue: &Origin) -> Result<()>;
+    /// there. A copy of the issue recorded there closes the gap.
+    fn leave_gap(&mut self, issue: &Origin, destination: &DestinationId, gap: Gap) -> Result<()>;
+    /// A read found `issue`, which isn't deleted, or no longer: it is queued again where it
+    /// left a gap as deleted, and the gap stays.
+    fn requeue_found(&mut self, issue: &Origin) -> Result<()>;
     /// Queues again the deleted issues of a repository that left a gap above the source
-    /// number `above`: a destination that numbers issues in creation order from now on owes
-    /// each a stub, since no later issue has its number yet.
-    fn reopen_gaps(
+    /// number `above`, and forgets the gaps: a destination that numbers issues in creation
+    /// order from now on owes each a stub, since no later issue has its number yet.
+    fn requeue_deleted(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
