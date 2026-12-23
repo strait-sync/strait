@@ -411,23 +411,32 @@ async fn a_body_answered_otherwise_is_a_failed_escape() {
         .unwrap();
     assert_eq!(written.failed_escapes, ["body"]);
 
-    // Nor does a later request that fails hide it: a reopen, a lock or the read back.
-    let closed = json!({ "description": "On", "state": "closed" });
-    let fails = || respond(403, json!({}));
-    let ok = || answered(200, json!({}));
-    for after in [
-        vec![fails(), ok()],
-        vec![ok(), fails()],
-        vec![ok(), ok(), fails()],
+    // Nothing is written after it (NEU-21), no close, no reopen and no lock, and a read back
+    // that fails doesn't hide it.
+    let closed = json!({ "description": "On", "state": "closed", "discussion_locked": true });
+    let closing = ReplicaIssue {
+        state: IssueState::Closed,
+        ..issue()
+    };
+    let open = json!({ "description": "On" });
+    let fields = ["title", "body", "state", "locked"];
+    for (before, item) in [
+        (vec![answered(201, open.clone())], create(closing, &fields)),
+        (
+            vec![listed(closed.clone()), answered(200, closed.clone())],
+            update(issue(), &fields),
+        ),
     ] {
-        let edited = [listed(closed.clone()), answered(200, closed.clone())];
-        let replay = Replay::new(edited.into_iter().chain(after));
-        let written = write_one(&replay, update(issue(), &["body", "state", "locked"]))
-            .await
-            .unwrap();
+        let writes = before.len();
+        let read = before.into_iter().chain([respond(403, json!({}))]);
+        let replay = Replay::new(read);
+        let written = write_one(&replay, item).await.unwrap();
         assert_eq!(written.failed_escapes, ["body"]);
         assert_eq!(written.unfinished, Some(Outcome::refused("a permission")));
         assert_eq!((written.copy, written.fingerprint), (Some(copy()), None));
+        let requests = replay.requests.lock().unwrap();
+        let methods = requests[writes..].iter().map(Request::method);
+        assert_eq!(methods.collect::<Vec<_>>(), [http::Method::GET]);
     }
 
     // The `\r` and the spaces at the end it takes out of any body are no command.

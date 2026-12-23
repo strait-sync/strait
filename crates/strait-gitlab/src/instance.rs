@@ -53,6 +53,10 @@ const UPLOAD_URL_BY_ID: Version = Version(17, 1);
 const UPLOADS_API: Version = Version(17, 2);
 /// The release line the conformance kit proves (SCOPE-9).
 const PROVEN_LINE: Version = Version(19, 6);
+/// The release lines on which the kit proved the backslash in bodies and before a quick
+/// action (NEU-17). A line enters it from a passing run alone (KIT-4), and none ran yet: until
+/// one does (#42, #55), `compose` writes what works on any version.
+const PROVEN_TECHNIQUES: [Version; 0] = [];
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -276,6 +280,13 @@ impl Instance {
     fn reaches(&self, version: Version) -> bool {
         self.line().is_some_and(|line| line >= version)
     }
+}
+
+/// Whether the kit proved the techniques of `compose` on an instance's version, as it
+/// reports it.
+pub(crate) fn proves_techniques(version: Option<&str>) -> bool {
+    let line = version.and_then(Version::parse);
+    line.is_some_and(|line| PROVEN_TECHNIQUES.contains(&line))
 }
 
 /// What GitLab told, or nothing where it refused to. An instance that failed to answer, or a

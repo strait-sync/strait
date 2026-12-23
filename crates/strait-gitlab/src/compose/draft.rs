@@ -7,13 +7,16 @@ use std::ops::Range;
 
 use strait_sdk::dialect::Run;
 use strait_sdk::protocol::{
-    ComposeText, Composed, Fallback, Outcome, Rendering, Syntax, Technique,
+    ComposeText, Composed, Fallback, Outcome, Rendering, Syntax, Technique, TextKind,
 };
 
-use super::syntax::{Occurrence, occurrences_between};
+use super::Options;
+use super::syntax::{Kept, Occurrence, Reader};
 
 /// A text being composed: its spans and its block lines follow each change to it.
 pub(super) struct Draft<'a> {
+    pub(super) options: Options,
+    kind: TextKind,
     pub(super) text: String,
     pub(super) spans: Vec<(Range<usize>, &'a Rendering)>,
     pub(super) blocks: Vec<Range<usize>>,
@@ -29,7 +32,7 @@ pub(super) struct Edit {
 impl<'a> Draft<'a> {
     /// The text and its ranges, checked: inside the text, on character boundaries, in order,
     /// and none overlapping another.
-    pub(super) fn new(text: &'a ComposeText) -> Result<Self, Outcome> {
+    pub(super) fn new(text: &'a ComposeText, options: Options) -> Result<Self, Outcome> {
         let source = &text.text;
         let spans = text.spans.iter().map(|span| (span.start, span.end));
         let blocks = text.blocks.iter().map(|block| (block.start, block.end));
@@ -40,6 +43,8 @@ impl<'a> Draft<'a> {
         }
         let renderings = text.spans.iter().map(|span| &span.rendering);
         let mut draft = Draft {
+            options,
+            kind: text.kind,
             text: source.clone(),
             spans: spans.into_iter().zip(renderings).collect(),
             blocks,
@@ -88,22 +93,45 @@ impl<'a> Draft<'a> {
         self.text = text;
     }
 
+    /// What looks for GitLab's syntax in it.
+    pub(super) fn reader(&self) -> Reader {
+        Reader {
+            kind: self.kind,
+            tracker: self.options.external_tracker,
+        }
+    }
+
     /// The occurrences of a text node, outside its spans.
     pub(super) fn occurrences(&self, run: &Run) -> Vec<Occurrence> {
         let text = run.text();
-        let chars = text.char_indices().map(|(at, c)| at..at + c.len_utf8());
-        let held = chars.filter(|range| self.in_span(&run.source(range.clone())));
-        occurrences_between(text, held)
+        let mut kept: Vec<(Range<usize>, usize)> = Vec::new();
+        for (at, c) in text.char_indices() {
+            let range = at..at + c.len_utf8();
+            let Some(span) = self.span_over(&run.source(range.clone())) else {
+                continue;
+            };
+            match kept.last_mut().filter(|(_, last)| *last == span) {
+                Some((last, _)) => last.end = range.end,
+                None => kept.push((range, span)),
+            }
+        }
+        let kept = kept.into_iter();
+        let kept = kept.map(|(range, span)| (range, Kept::of(self.spans[span].1)));
+        self.reader().occurrences_between(text, kept)
+    }
+
+    /// Which span holds some of `range`.
+    fn span_over(&self, range: &Range<usize>) -> Option<usize> {
+        let next = self
+            .spans
+            .partition_point(|(span, _)| span.end <= range.start);
+        let (span, _) = self.spans.get(next)?;
+        overlaps(span, range).then_some(next)
     }
 
     /// Whether a span holds some of `range`.
     pub(super) fn in_span(&self, range: &Range<usize>) -> bool {
-        let next = self
-            .spans
-            .partition_point(|(span, _)| span.end <= range.start);
-        self.spans
-            .get(next)
-            .is_some_and(|(span, _)| overlaps(span, range))
+        self.span_over(range).is_some()
     }
 
     pub(super) fn in_block(&self, offset: usize) -> bool {

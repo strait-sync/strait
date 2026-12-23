@@ -10,7 +10,7 @@ use strait_sdk::dialect::{self, Autolinked, Context, Run, Scan};
 use strait_sdk::protocol::{Composed, Rendering, Syntax, TextKind};
 
 use super::draft::{Draft, Edit, overlaps};
-use super::syntax::syntaxes;
+use super::syntax::Occurrence;
 use super::{STRIPPED, as_stored, native};
 
 /// The elements whose tags GitLab drops and in which it reads no other element. GitHub shows
@@ -38,9 +38,17 @@ pub(super) fn body(mut draft: Draft) -> Composed {
             edits = tag_ends(&draft, &scan);
         }
         if edits.is_empty() {
-            edits = escapes(&draft, &scan);
+            edits = brackets(&draft, &scan);
         }
         if edits.is_empty() {
+            edits = destinations(&draft, &scan);
+        }
+        if edits.is_empty() {
+            edits = escapes(&draft, &scan);
+        }
+        if edits.is_empty() && !codes_commands(&draft) {
+            edits = inserted("\\", lines_starting("/", &draft, &scan));
+        } else if edits.is_empty() {
             edits = command_lines(&draft, &scan);
             let lines = edits.iter().map(|edit| edit.range.start);
             let lines = lines.map(|at| (at, Syntax::QuickAction));
@@ -81,25 +89,157 @@ fn filtered_tags(draft: &Draft, scan: &Scan) -> Vec<Edit> {
 /// A space before each `/>` that starts a line outside code: it ends a tag begun on another
 /// line, which code would break, and no line may start with `/` (ADR 0011).
 fn tag_ends(draft: &Draft, scan: &Scan) -> Vec<Edit> {
-    let spaced = lines_starting("/>", draft, scan).map(|at| Edit {
+    let mut ends = inserted(" ", lines_starting("/>", draft, scan));
+    if draft.options.command_ran {
+        // What GitLab ran may be what is read as code here: a space changes nothing else.
+        let coded =
+            lines(draft).filter(|at| draft.text[*at..].starts_with('/') && in_code(scan, *at));
+        ends.extend(inserted(" ", coded));
+    }
+    ends
+}
+
+fn inserted(text: &str, at: impl Iterator<Item = usize>) -> Vec<Edit> {
+    let edits = at.map(|at| Edit {
         range: at..at,
-        replacement: " ".into(),
+        replacement: text.into(),
     });
-    spaced.collect()
+    edits.collect()
+}
+
+/// Where each line starts, but Strait's block lines.
+fn lines(draft: &Draft) -> impl Iterator<Item = usize> {
+    let ends = draft.text.match_indices('\n').map(|(at, _)| at + 1);
+    let starts = std::iter::once(0).chain(ends);
+    starts.filter(|at| !draft.in_block(*at))
+}
+
+fn in_code(scan: &Scan, at: usize) -> bool {
+    scan.code.iter().any(|code| code.contains(&at))
 }
 
 /// Where each line that starts with `prefix` does, outside code and Strait's block lines.
-fn lines_starting<'a>(
-    prefix: &'a str,
-    draft: &'a Draft,
-    scan: &'a Scan,
-) -> impl Iterator<Item = usize> + 'a {
-    let ends = draft.text.match_indices('\n').map(|(at, _)| at + 1);
-    std::iter::once(0).chain(ends).filter(move |at| {
-        draft.text[*at..].starts_with(prefix)
-            && !draft.in_block(*at)
-            && !scan.code.iter().any(|code| code.contains(at))
-    })
+fn lines_starting(prefix: &str, draft: &Draft, scan: &Scan) -> impl Iterator<Item = usize> {
+    lines(draft).filter(move |at| draft.text[*at..].starts_with(prefix) && !in_code(scan, *at))
+}
+
+/// Whether a line GitLab may run is written as code, and not with a backslash before its `/`:
+/// on a version nothing proves (NEU-10), or once one ran all the same (ENG-57).
+fn codes_commands(draft: &Draft) -> bool {
+    !draft.options.proven || draft.options.command_ran
+}
+
+/// One bracket of each `[[` that GitLab would start a wiki link at and that isn't text to
+/// neutralise whole: one of the two starts a link, or something else than text is inside.
+/// Escaped, the one that is text reads the same.
+fn brackets(draft: &Draft, scan: &Scan) -> Vec<Edit> {
+    let text = draft.text.as_str();
+    if !text.contains("[[") {
+        return Vec::new();
+    }
+    let mut neutralised = Vec::new();
+    for run in linkable(scan) {
+        for found in draft.occurrences(run) {
+            match backslashed(draft, run, &found) {
+                Some(sigils) => {
+                    neutralised.extend(sigils.iter().map(|at| run.source(*at..*at + 1)));
+                }
+                None => neutralised.push(run.source(found.range)),
+            }
+        }
+    }
+    // The brackets that are text, and whether each is written as it is, in text order.
+    let mut read: Vec<(usize, char, bool)> = Vec::new();
+    for run in scan.runs.iter().chain(&scan.others) {
+        for (at, bracket) in run.text().match_indices(['[', ']']) {
+            let range = run.source(at..at + 1);
+            let written = run.context() == Context::Markdown && range.len() == 1;
+            read.push((
+                range.end - 1,
+                bracket.chars().next().unwrap_or('['),
+                written,
+            ));
+        }
+    }
+    read.sort_unstable();
+    let is_text = |at: usize| read.binary_search_by_key(&at, |(at, ..)| *at).is_ok();
+    let mut escaped = Vec::new();
+    for paragraph in paragraphs(text) {
+        let Some(last) = text[paragraph.clone()].rfind("]]") else {
+            continue;
+        };
+        let closes = paragraph.start + last;
+        let from = read.partition_point(|(at, ..)| *at < paragraph.start);
+        for (index, (at, bracket, written)) in read.iter().enumerate().skip(from) {
+            if *at >= closes {
+                break;
+            }
+            if *bracket != '['
+                || !written
+                || draft.in_block(*at)
+                || draft.in_span(&(*at..at + 1))
+                || neutralised.iter().any(|range| range.contains(at))
+            {
+                continue;
+            }
+            if text[..*at].ends_with('[') && !is_text(at - 1) {
+                // The one before starts a link, whose text keeps its brackets in pairs.
+                escaped.push(*at);
+                escaped.extend(closing(&read[index..]));
+            } else if text[at + 1..].starts_with('[') && !in_link(scan, *at) {
+                escaped.push(*at);
+            }
+        }
+    }
+    escaped.sort_unstable();
+    escaped.dedup();
+    inserted("\\", escaped.into_iter())
+}
+
+/// Where the bracket that `brackets` starts with closes.
+fn closing(brackets: &[(usize, char, bool)]) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut written = brackets.iter().filter(|(.., written)| *written);
+    let closing = written.find(|(_, bracket, _)| {
+        depth = match bracket {
+            '[' => depth + 1,
+            _ => depth.saturating_sub(1),
+        };
+        depth == 0
+    });
+    closing.map(|(at, ..)| *at)
+}
+
+/// Whether the text at `at` is a link's: GitLab reads no wiki link in one.
+fn in_link(scan: &Scan, at: usize) -> bool {
+    let mut linkable = linkable(scan);
+    !linkable.any(|run| run.source(0..run.text().len()).contains(&at))
+}
+
+/// The destination of each link that GitLab would take for a reference, or for a mention, as
+/// the same address written another way.
+fn destinations(draft: &Draft, scan: &Scan) -> Vec<Edit> {
+    let reader = draft.reader();
+    let found = scan.destinations.iter();
+    let found =
+        found.filter(|found| !draft.in_block(found.start) && reader.is_reference(&found.url));
+    let edits = found.map(|found| Edit {
+        range: found.start..found.start,
+        replacement: match found.url.as_bytes()[0] {
+            b'#' => "?",
+            b'/' => "/.",
+            _ => "./",
+        }
+        .into(),
+    });
+    edits.collect()
+}
+
+/// The characters of `found` to write a backslash before, where one unlinks it: Markdown is
+/// read there, and the kit proved it (NEU-8, NEU-17).
+fn backslashed<'a>(draft: &Draft, run: &Run, found: &'a Occurrence) -> Option<&'a [usize]> {
+    let read = draft.options.proven && run.context() == Context::Markdown;
+    found.sigils.as_deref().filter(|_| read)
 }
 
 /// Whether the `:` or the `~` at `at` starts a definition on GitLab: a space after it, and
@@ -142,19 +282,28 @@ fn command_lines(draft: &Draft, scan: &Scan) -> Vec<Edit> {
     lines.collect()
 }
 
-/// The spans formatted, and the mentions and references of the rest of the text as code.
+/// The spans formatted, and the mentions and references of the rest of the text neutralised.
 fn links(draft: &mut Draft, scan: &Scan) -> Vec<Edit> {
     let text = draft.text.as_str();
     let spans = draft.spans.iter().map(|(range, _)| range.clone());
     let spans: Vec<_> = spans.collect();
+    let mut edits = Vec::new();
     let mut found: Vec<(Range<usize>, Context, String, Vec<Syntax>)> = Vec::new();
     for run in linkable(scan) {
         for occurrence in draft.occurrences(run) {
             let range = run.source(occurrence.range.clone());
-            if !draft.blocks.iter().any(|block| overlaps(block, &range)) {
-                let content = run.text()[occurrence.range].to_string();
-                found.push((range, run.context(), content, occurrence.syntaxes));
+            if draft.blocks.iter().any(|block| overlaps(block, &range)) {
+                continue;
             }
+            if let Some(sigils) = backslashed(draft, run, &occurrence) {
+                edits.extend(sigils.iter().map(|at| Edit {
+                    range: run.source(*at..*at + 1),
+                    replacement: format!("\\{}", &run.text()[*at..*at + 1]),
+                }));
+                continue;
+            }
+            let content = run.text()[occurrence.range].replace('\n', " ");
+            found.push((range, run.context(), content, occurrence.syntaxes));
         }
     }
     // Where the text on either side of an edit is, or will be, a backtick.
@@ -167,9 +316,19 @@ fn links(draft: &mut Draft, scan: &Scan) -> Vec<Edit> {
             || ends.contains(&range.start)
             || starts.contains(&range.end)
     };
-    let mut edits = Vec::new();
+    // A backslash before a letter is text: before what is written there, it would escape it.
+    let kept = |range: &Range<usize>, context: Context, written: String| {
+        let before = &text[..range.start];
+        let slashes = before.len() - before.trim_end_matches('\\').len();
+        let escapes = context == Context::Markdown && slashes % 2 == 1;
+        if escapes && written.starts_with(|c: char| c.is_ascii_punctuation()) {
+            format!("\\{written}")
+        } else {
+            written
+        }
+    };
     for (range, context, content, syntaxes) in found {
-        let replacement = code(&content, context, joins(&range));
+        let replacement = kept(&range, context, code(&content, context, joins(&range)));
         draft
             .degraded
             .extend(syntaxes.into_iter().map(|syntax| (range.start, syntax)));
@@ -179,12 +338,14 @@ fn links(draft: &mut Draft, scan: &Scan) -> Vec<Edit> {
         let context = scan.context_at(range.start);
         // After a `!` a link would be an image, and after a `]` the address of another.
         let markdown = context == Context::Markdown && !text[..range.start].ends_with(['!', ']']);
-        let (replacement, syntaxes) = format(rendering, context, markdown, joins(range));
+        let (replacement, syntaxes) = format(draft, rendering, context, markdown, joins(range));
         draft
             .degraded
             .extend(syntaxes.into_iter().map(|syntax| (range.start, syntax)));
-        let range = range.clone();
-        edits.push(Edit { range, replacement });
+        edits.push(Edit {
+            range: range.clone(),
+            replacement: kept(range, context, replacement),
+        });
     }
     edits
 }
@@ -211,8 +372,10 @@ fn escapes(draft: &Draft, scan: &Scan) -> Vec<Edit> {
     for (span, _) in &draft.spans {
         backticks[of(span.start)] = true;
     }
-    for line in commands(draft, scan) {
-        backticks[of(line.start)] = true;
+    if codes_commands(draft) {
+        for line in commands(draft, scan) {
+            backticks[of(line.start)] = true;
+        }
     }
     for run in linkable(scan) {
         for found in draft.occurrences(run) {
@@ -270,6 +433,7 @@ fn paragraphs(text: &str) -> Vec<Range<usize>> {
 /// How a resolved span is written, and the syntax neutralised in it. `markdown` says whether
 /// a Markdown link can be, and `joins` whether a fence would join what is next to it.
 fn format(
+    draft: &Draft,
     rendering: &Rendering,
     context: Context,
     markdown: bool,
@@ -281,22 +445,29 @@ fn format(
     };
     let formatted = match rendering {
         Rendering::Text { text } => {
-            let found = syntaxes(text);
-            if !found.is_empty() {
-                return (code(text, context, joins), found);
-            }
+            let found = draft.reader().occurrences(text);
+            let escaped = draft.options.proven && context == Context::Markdown;
+            let sigils = found.iter().map(|found| found.sigils.clone());
+            let sigils: Option<Vec<_>> = sigils.collect();
+            let sigils = sigils.filter(|_| escaped || found.is_empty());
+            let Some(sigils) = sigils else {
+                let syntaxes = found.into_iter().flat_map(|found| found.syntaxes);
+                return (code(text, context, joins), syntaxes.collect());
+            };
             match context {
                 Context::Html => dialect::escape_html(text),
-                Context::Markdown | Context::Title => escape_markdown(text),
+                Context::Markdown | Context::Title => escape_markdown(text, &sigils.concat()),
             }
         }
         Rendering::Link { text, url } if markdown => {
             let target = url.replace('(', "%28").replace(')', "%29");
-            format!("[{}]({target})", escape_markdown(text))
+            format!("[{}]({target})", escape_markdown(text, &[]))
         }
         Rendering::Link { text, url } => link(text, url),
         // GitLab links no address in raw HTML, and would read a mention in this one.
-        Rendering::Url { url } if context == Context::Html && !syntaxes(url).is_empty() => {
+        Rendering::Url { url }
+            if context == Context::Html && !draft.reader().syntaxes(url).is_empty() =>
+        {
             link(url, url)
         }
         plain => native(plain),
@@ -305,20 +476,32 @@ fn format(
 }
 
 /// `content` as inline code (NEU-14). It is raw `<code>` where Markdown isn't read, where a
-/// backtick next to it would join its fence, and where a `|` would split a table's cell.
+/// backtick next to it would join its fence, and where a `|` would split a table's cell. Where
+/// Markdown is read, GitLab reads it in raw `<code>` too: what would start some is an entity.
 fn code(content: &str, context: Context, joins: bool) -> String {
-    if context == Context::Html || joins || content.contains('|') {
-        dialect::html_code(content)
-    } else {
-        dialect::inline_code(content)
+    if context == Context::Html {
+        return dialect::html_code(content);
     }
+    if !joins && !content.contains('|') {
+        return dialect::inline_code(content);
+    }
+    let mut code = String::new();
+    for c in dialect::html_code(content).chars() {
+        match c {
+            '\\' | '`' | '*' | '_' | '[' | ']' | '~' | '$' => {
+                code.push_str(&format!("&#{};", u32::from(c)));
+            }
+            c => code.push(c),
+        }
+    }
+    code
 }
 
-/// Text as Markdown that reads as the text.
-fn escape_markdown(text: &str) -> String {
+/// Text as Markdown that reads as the text, the characters at `sigils` escaped too.
+fn escape_markdown(text: &str, sigils: &[usize]) -> String {
     let mut escaped = String::with_capacity(text.len());
-    for c in text.chars() {
-        if "\\`*_[]<>&!~$".contains(c) {
+    for (at, c) in text.char_indices() {
+        if "\\`*_[]<>&!~$".contains(c) || sigils.contains(&at) {
             escaped.push('\\');
         }
         escaped.push(c);

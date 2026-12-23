@@ -29,6 +29,8 @@ mod repositories;
 mod uploads;
 mod written;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use async_trait::async_trait;
 use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
@@ -128,6 +130,9 @@ fn capabilities() -> Vec<CapabilityDeclaration> {
 pub struct GitLab {
     client: Client,
     groups: Groups,
+    /// Whether the techniques of `compose` are proven on the version the last probe read:
+    /// not before one read any (NEU-17).
+    proven: AtomicBool,
 }
 
 impl GitLab {
@@ -135,6 +140,7 @@ impl GitLab {
         GitLab {
             client: Client::new(&context.url, context.transport),
             groups: Groups::default(),
+            proven: AtomicBool::default(),
         }
     }
 
@@ -203,7 +209,10 @@ impl Connector for GitLab {
     }
 
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
-        probe::probe(&self.client, &self.groups, namespace).await
+        let probed = probe::probe(&self.client, &self.groups, namespace).await?;
+        let proven = instance::proves_techniques(probed.version.as_deref());
+        self.proven.store(proven, Ordering::Relaxed);
+        Ok(probed)
     }
 
     async fn probe_container(&self, arguments: ProbeContainer) -> Result<ProbedContainer, Outcome> {
@@ -226,7 +235,13 @@ impl Connector for GitLab {
     }
 
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
-        arguments.texts.iter().map(compose::compose).collect()
+        let options = compose::Options {
+            proven: self.proven.load(Ordering::Relaxed),
+            external_tracker: arguments.external_tracker.unwrap_or(false),
+            command_ran: arguments.command_ran.unwrap_or(false),
+        };
+        let texts = arguments.texts.iter();
+        texts.map(|text| compose::compose(text, options)).collect()
     }
 
     /// The path a source repository takes on GitLab: its name, or one derived by the pinned

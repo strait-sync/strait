@@ -8,16 +8,17 @@ use std::ops::Range;
 use strait_sdk::protocol::{Composed, Fallback, Rendering, Technique};
 
 use super::draft::{Draft, overlaps};
-use super::syntax::{Occurrence, occurrences_between, syntaxes};
+use super::syntax::{Kept, Occurrence};
 use super::{native, title_as_stored};
 
 /// A title: its spans written, then what GitLab would link or notify in it as inline code
 /// (NEU-9). A span the engine gave as text or as a link takes it whole.
 pub(super) fn title(draft: &Draft) -> Composed {
     let source = &draft.text;
+    let reader = draft.reader();
     let mut text = String::with_capacity(source.len());
     let mut found: Vec<Occurrence> = Vec::new();
-    let mut kept: Vec<Range<usize>> = Vec::new();
+    let mut kept: Vec<(Range<usize>, Kept)> = Vec::new();
     let mut at = 0;
     for (range, rendering) in &draft.spans {
         text.push_str(&source[at..range.start]);
@@ -26,20 +27,40 @@ pub(super) fn title(draft: &Draft) -> Composed {
         at = range.end;
         let range = start..text.len();
         if let Rendering::Text { text: shown } | Rendering::Link { text: shown, .. } = rendering {
-            let syntaxes = syntaxes(shown);
+            let syntaxes = reader.syntaxes(shown);
             if !syntaxes.is_empty() {
                 let range = range.clone();
-                found.push(Occurrence { range, syntaxes });
+                found.push(Occurrence {
+                    range,
+                    syntaxes,
+                    sigils: None,
+                });
             }
         }
-        kept.push(range);
+        kept.push((range, Kept::of(rendering)));
     }
     text.push_str(&source[at..]);
-    found.extend(occurrences_between(&text, kept));
-    found.sort_by_key(|found| found.range.start);
-
     let (pairs, lone) = title_code(&text);
     found.retain(|found| !pairs.iter().any(|pair| overlaps(pair, &found.range)));
+    // What code and spans leave is a text node each. A lone backtick is text, which a form in
+    // brackets may hold: that one is code up to it, and what follows it is read apart.
+    let code = |range: &Range<usize>| (range.clone(), Kept::Other);
+    let nodes = merged(kept.into_iter().chain(pairs.iter().map(code)).collect());
+    let mut inside = reader.occurrences_between(&text, nodes.clone());
+    if let Some(lone) = lone {
+        let lone = lone..lone + 1;
+        inside.retain(|found| overlaps(&found.range, &lone));
+        for cut in &mut inside {
+            cut.range.end = lone.start;
+        }
+        inside.retain(|cut| !cut.range.is_empty());
+        let nodes = merged(nodes.into_iter().chain([code(&lone)]).collect());
+        let mut apart = reader.occurrences_between(&text, nodes);
+        apart.retain(|found| !inside.iter().any(|cut| overlaps(&cut.range, &found.range)));
+        inside.extend(apart);
+    }
+    found.extend(inside);
+    found.sort_by_key(|found| found.range.start);
     let mut composed = String::with_capacity(text.len());
     let mut at = 0;
     for Occurrence { range, .. } in &found {
@@ -75,6 +96,22 @@ pub(super) fn title(draft: &Draft) -> Composed {
             })
             .collect(),
     }
+}
+
+/// `kept` in order, those that overlap as one.
+fn merged(mut kept: Vec<(Range<usize>, Kept)>) -> Vec<(Range<usize>, Kept)> {
+    kept.sort_by_key(|(range, _)| range.start);
+    let mut merged: Vec<(Range<usize>, Kept)> = Vec::new();
+    for (range, kind) in kept {
+        match merged.last_mut().filter(|(last, _)| range.start < last.end) {
+            Some((last, kind)) => {
+                last.end = last.end.max(range.end);
+                *kind = Kept::Other;
+            }
+            None => merged.push((range, kind)),
+        }
+    }
+    merged
 }
 
 /// The code of a title as GitLab reads it, each pair of backticks with what is between, and

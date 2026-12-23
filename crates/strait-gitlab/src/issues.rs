@@ -182,7 +182,8 @@ impl Issue {
 ///
 /// A number another issue holds gives way to the next free one, which GitLab picks. Once
 /// the issue exists, a request that fails leaves the item unfinished, never failed, so that
-/// it is never created again (ENG-83).
+/// it is never created again (ENG-83). Once GitLab ran a command in its body, nothing more is
+/// written: the engine halts its repository first (NEU-21).
 pub(crate) async fn create(
     client: &Client,
     replica: ReplicaKey,
@@ -227,7 +228,7 @@ pub(crate) async fn create(
     };
     let ran = mask.has("body") && ran_command(&issue.body, created.description.as_deref());
     let finished = async {
-        if mask.has("state") && issue.state == IssueState::Closed {
+        if !ran && mask.has("state") && issue.state == IssueState::Closed {
             let close = edit(project, created.iid)
                 .state_event(IssueStateEvent::Close)
                 .build();
@@ -254,7 +255,7 @@ pub(crate) async fn create(
 /// Sets the issue's fields the mask names, in one request, then re-reads it. A reopen is
 /// three (GL-24): GitLab reopens no locked issue, whatever else the request says, so it is
 /// unlocked with the other fields, reopened, and locked again, even when it can't be
-/// reopened.
+/// reopened. As in a create, nothing is written after GitLab ran a command.
 pub(crate) async fn update(
     client: &Client,
     replica: ReplicaKey,
@@ -318,7 +319,7 @@ pub(crate) async fn update(
         ran = mask.has("body") && ran_command(&issue.body, answered.description.as_deref());
     }
     let finished = async {
-        if reopened {
+        if reopened && !ran {
             let reopen = edit(project, iid)
                 .state_event(IssueStateEvent::Reopen)
                 .build();

@@ -4,11 +4,12 @@
 //! `compose`: a text in GitLab's dialect, its resolved spans formatted, and what GitLab would
 //! link, notify or run in the rest of it neutralised (NEU-2, NEU-3).
 //!
-//! It writes only the fallbacks that work by construction, each recorded as degraded
-//! (NEU-18): inline code for a mention and a reference, in bodies (NEU-14) and in titles
-//! (NEU-9), and for a whole line that starts with `/`, which GitLab may run (NEU-10). The
-//! syntax it takes is `@name`, `#N` and `!N`, with whatever is before them, and quick actions.
-//! The rest of NEU-5, and the techniques a version is proven for, come with #32.
+//! On a version nothing proves, it writes only what works by construction, each recorded as
+//! degraded (NEU-18): inline code for a mention and a reference, in bodies (NEU-14) and in
+//! titles (NEU-9), and for a whole line that starts with `/`, which GitLab may run (NEU-10).
+//! On a proven one, it writes a backslash in bodies: before the sigil, before the `:` of a
+//! bracket form, and before the `/` (NEU-8). Titles, and the forms a backslash doesn't unlink
+//! (`GL-N`, `ABC-N`, `ns/project>`, `project@sha`, `sha...sha`), are inline code on both.
 //!
 //! What GitLab reads differently from CommonMark, measured on 19.6, decides how:
 //!
@@ -22,6 +23,9 @@
 //!   closes no code, it takes one code span of a length for code, and no other. Near
 //!   neutralised text or code, such a `$` or backtick is escaped, which reads the same.
 //! - In a title, a pair of single backticks is code, and nothing else is.
+//! - It reads `[[` as a wiki link before it reads any link, `[[1]](url)` included.
+//! - It takes a link's whole destination for a reference where it reads as one, a mention
+//!   included: `[x](@name)` notifies.
 //!
 //! Nothing inside code is touched (NEU-7), nor inside Strait's block lines (ENG-51).
 
@@ -37,9 +41,21 @@ use draft::Draft;
 /// What GitLab strips at the end of a text, as Ruby's `strip` does.
 const STRIPPED: [char; 7] = [' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\0'];
 
+/// What decides how a text is composed, beside the text.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Options {
+    /// Whether the kit proved the backslash on the instance's version (NEU-17).
+    pub(crate) proven: bool,
+    /// Whether the project has an external tracker, whose `ABC-N` GitLab links (GL-45).
+    pub(crate) external_tracker: bool,
+    /// Whether GitLab ran a command in the text before (ENG-57): what kept its lines from
+    /// running failed, so that none may start with `/`, in what is read as code included.
+    pub(crate) command_ran: bool,
+}
+
 /// What `compose` makes of one text.
-pub(crate) fn compose(text: &ComposeText) -> Result<Composed, Outcome> {
-    let draft = Draft::new(text)?;
+pub(crate) fn compose(text: &ComposeText, options: Options) -> Result<Composed, Outcome> {
+    let draft = Draft::new(text, options)?;
     Ok(match text.kind {
         TextKind::Title => title::title(&draft),
         TextKind::Body => body::body(draft),
