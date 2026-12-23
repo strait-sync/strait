@@ -132,7 +132,7 @@ impl Run {
 
 /// A link's destination, where it is written: in the link, or in the definition it takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Destination {
+pub struct LinkDestination {
     /// The byte it starts at, inside its `<` when it has one.
     pub start: usize,
     /// What it reads as, its escapes and entities decoded.
@@ -155,7 +155,7 @@ pub struct Scan {
     pub autolinks: Vec<Range<usize>>,
     /// The destinations of Markdown's links, in text order, each definition's once. Those of
     /// images aren't among them.
-    pub destinations: Vec<Destination>,
+    pub destinations: Vec<LinkDestination>,
 }
 
 impl Scan {
@@ -403,7 +403,7 @@ impl<'a> Scanner<'a> {
             }
         }
         let rest = rest.strip_prefix('<').unwrap_or(rest);
-        self.scan.destinations.push(Destination {
+        self.scan.destinations.push(LinkDestination {
             start: self.source.len() - rest.len(),
             url: url.to_string(),
         });

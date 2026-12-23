@@ -27,7 +27,8 @@
 //! - It takes a link's whole destination for a reference where it reads as one, a mention
 //!   included: `[x](@name)` notifies.
 //!
-//! Nothing inside code is touched (NEU-7), nor inside Strait's block lines (ENG-51).
+//! Nothing inside code is touched (NEU-7), nor inside Strait's block lines (ENG-51); but for a
+//! restore, in which a line of code that starts with `/` gets a space before it (ENG-57).
 
 mod body;
 mod draft;

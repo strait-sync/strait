@@ -28,24 +28,26 @@ pub(super) const FILTERED: [&str; 10] = [
     "xmp",
 ];
 
+/// What changes a body before its commands and its spans, each looked at once those before it
+/// find nothing more to change.
+const PASSES: [fn(&Draft, &Scan) -> Vec<Edit>; 6] = [
+    filtered_tags,
+    tag_ends,
+    coded_commands,
+    brackets,
+    destinations,
+    escapes,
+];
+
 /// A body: first what decides where its code is, until nothing in it changes any more, then
 /// its spans and what is left to neutralise.
 pub(super) fn body(mut draft: Draft) -> Composed {
     let scan = loop {
         let scan = dialect::scan(&draft.text, TextKind::Body);
-        let mut edits = filtered_tags(&draft, &scan);
-        if edits.is_empty() {
-            edits = tag_ends(&draft, &scan);
-        }
-        if edits.is_empty() {
-            edits = brackets(&draft, &scan);
-        }
-        if edits.is_empty() {
-            edits = destinations(&draft, &scan);
-        }
-        if edits.is_empty() {
-            edits = escapes(&draft, &scan);
-        }
+        let passes = PASSES.iter().map(|pass| pass(&draft, &scan));
+        let mut edits = { passes }
+            .find(|edits| !edits.is_empty())
+            .unwrap_or_default();
         if edits.is_empty() && !codes_commands(&draft) {
             edits = inserted("\\", lines_starting("/", &draft, &scan));
         } else if edits.is_empty() {
@@ -89,14 +91,17 @@ fn filtered_tags(draft: &Draft, scan: &Scan) -> Vec<Edit> {
 /// A space before each `/>` that starts a line outside code: it ends a tag begun on another
 /// line, which code would break, and no line may start with `/` (ADR 0011).
 fn tag_ends(draft: &Draft, scan: &Scan) -> Vec<Edit> {
-    let mut ends = inserted(" ", lines_starting("/>", draft, scan));
-    if draft.options.command_ran {
-        // What GitLab ran may be what is read as code here: a space changes nothing else.
-        let coded =
-            lines(draft).filter(|at| draft.text[*at..].starts_with('/') && in_code(scan, *at));
-        ends.extend(inserted(" ", coded));
-    }
-    ends
+    inserted(" ", lines_starting("/>", draft, scan))
+}
+
+/// Once GitLab ran a command, a space before each line that starts with `/` in code: what it
+/// ran may be what is read as code here. The one change ever made inside code, which NEU-7
+/// leaves alone otherwise (ENG-57).
+fn coded_commands(draft: &Draft, scan: &Scan) -> Vec<Edit> {
+    let coded = lines(draft)
+        .filter(|at| draft.text[*at..].starts_with('/') && in_code(scan, *at))
+        .filter(|_| draft.options.command_ran);
+    inserted(" ", coded)
 }
 
 fn inserted(text: &str, at: impl Iterator<Item = usize>) -> Vec<Edit> {
