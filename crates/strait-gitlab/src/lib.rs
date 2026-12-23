@@ -139,7 +139,7 @@ impl GitLab {
     }
 
     /// Writes one item. A `404` on a copy is `not_found` only while the replica answers
-    /// (GL-41).
+    /// (GL-41), one that a create meets after it made the copy included.
     async fn item(&self, item: WriteItem) -> Result<Written, Outcome> {
         let copies = matches!(
             item.object,
@@ -149,6 +149,11 @@ impl GitLab {
         match (self.write_item(item).await, replica) {
             (Err(Outcome::NotFound), Some(replica)) => {
                 Err(read::not_found_or_no_access(&self.client, &replica).await)
+            }
+            (Ok(mut written), Some(replica)) if written.unfinished == Some(Outcome::NotFound) => {
+                let outcome = read::not_found_or_no_access(&self.client, &replica).await;
+                written.unfinished = Some(outcome);
+                Ok(written)
             }
             (result, _) => result,
         }

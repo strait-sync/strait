@@ -411,6 +411,25 @@ async fn a_body_answered_otherwise_is_a_failed_escape() {
         .unwrap();
     assert_eq!(written.failed_escapes, ["body"]);
 
+    // Nor does a later request that fails hide it: a reopen, a lock or the read back.
+    let closed = json!({ "description": "On", "state": "closed" });
+    let fails = || respond(403, json!({}));
+    let ok = || answered(200, json!({}));
+    for after in [
+        vec![fails(), ok()],
+        vec![ok(), fails()],
+        vec![ok(), ok(), fails()],
+    ] {
+        let edited = [listed(closed.clone()), answered(200, closed.clone())];
+        let replay = Replay::new(edited.into_iter().chain(after));
+        let written = write_one(&replay, update(issue(), &["body", "state", "locked"]))
+            .await
+            .unwrap();
+        assert_eq!(written.failed_escapes, ["body"]);
+        assert_eq!(written.unfinished, Some(Outcome::refused("a permission")));
+        assert_eq!((written.copy, written.fingerprint), (Some(copy()), None));
+    }
+
     // The `\r` and the spaces at the end it takes out of any body are no command.
     let replay = Replay::new([answered(201, json!({})), listed(json!({}))]);
     let spaced = ReplicaIssue {

@@ -21,7 +21,7 @@ use crate::compose::{as_stored, title_as_stored};
 use crate::outcome::Refusal;
 use crate::projects::id_of;
 use crate::repositories::built;
-use crate::written::{ran_command, unfinished, with_failed_escape, written};
+use crate::written::{ran_command, unfinished, updated, with_failed_escape, written};
 
 /// The fields GitLab drops whatever their value, without a word, where the account's role
 /// doesn't let it set them (GL-8, GL-24): the others it changes for the value they have.
@@ -317,19 +317,21 @@ pub(crate) async fn update(
             .map_err(refused_field)?;
         ran = mask.has("body") && ran_command(&issue.body, answered.description.as_deref());
     }
-    if reopened {
-        let reopen = edit(project, iid)
-            .state_event(IssueStateEvent::Reopen)
-            .build();
-        let reopened = client.call(&built(reopen)?).await;
-        if locked {
-            let lock = edit(project, iid).discussion_locked(true).build();
-            client.call(&built(lock)?).await?;
+    let finished = async {
+        if reopened {
+            let reopen = edit(project, iid)
+                .state_event(IssueStateEvent::Reopen)
+                .build();
+            let reopened = client.call(&built(reopen)?).await;
+            if locked {
+                let lock = edit(project, iid).discussion_locked(true).build();
+                client.call(&built(lock)?).await?;
+            }
+            reopened?;
         }
-        reopened?;
-    }
-    let written = reread(client, replica, &copy, &issue, mask).await?;
-    Ok(with_failed_escape(written, ran))
+        reread(client, replica.clone(), &copy, &issue, mask).await
+    };
+    updated(finished.await, replica.clone(), copy.clone(), ran)
 }
 
 /// An issue's copy as GitLab stores it (GL-39).

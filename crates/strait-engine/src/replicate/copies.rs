@@ -62,9 +62,10 @@ pub(super) enum Wrote {
     Unchanged,
     /// Created or updated, and recorded.
     Written { created: bool },
-    /// Created, then a later call of the item failed: recorded with no written fingerprint,
-    /// it is written again as an update, never created again (ENG-83): next pass, or, when
-    /// the destination `rejected` that call, once something changes (ENG-78).
+    /// Created, or updated with a command run in it (NEU-21), then a later call of the item
+    /// failed: recorded with no written fingerprint, it is written again as an update, never
+    /// created again (ENG-83): next pass, or, when the destination `rejected` that call, once
+    /// something changes (ENG-78).
     Unfinished { created: bool, rejected: bool },
     /// The destination refused it, and it is set aside until something changes (ENG-78):
     /// `missing` when there is no copy of it there, its create refused.
@@ -267,6 +268,9 @@ impl Run<'_> {
             }
             (None, None) => {}
         }
+        // Before anything ends the write here: no later write would report it (NEU-21).
+        let copy = destination.copy_of(&written_copy.key);
+        self.log_failed_escapes(write.origin, destination, copy, &written.failed_escapes)?;
         // Its later call failed: the copy is there, and waits as any other (ENG-83).
         let rejected = match &unfinished {
             Some(outcome) => {
@@ -288,8 +292,7 @@ impl Run<'_> {
         let mut degraded = written.degraded.clone();
         degraded.extend(write.degraded);
         let copy = destination.copy_of(&written_copy.key);
-        self.log_degraded(write.origin, destination, copy.clone(), &degraded)?;
-        self.log_failed_escapes(write.origin, destination, copy, &written.failed_escapes)?;
+        self.log_degraded(write.origin, destination, copy, &degraded)?;
         // A field the read-back found dropped downgrades its capability for its scope: the
         // copies of its kind there are queued again, to be rewritten with the field's
         // rendering or without it (ENG-37, PROTO-A10).

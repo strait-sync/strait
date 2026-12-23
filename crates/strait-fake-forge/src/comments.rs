@@ -17,7 +17,7 @@ use strait_sdk::protocol::{
 use strait_sdk::request::url_with_segments;
 use url::Url;
 
-use crate::issues::failed_escapes;
+use crate::issues::{failed_escapes, unfinished, updated};
 use crate::{FakeForge, api};
 
 impl FakeForge {
@@ -89,17 +89,20 @@ impl FakeForge {
         Ok(self
             .reread_comment(replica.clone(), &id, &comment, mask)
             .await
-            .unwrap_or_else(|outcome| Written {
-                dropped: Vec::new(),
-                key: replica,
-                copy: Some(CopyKey {
+            .unwrap_or_else(|outcome| {
+                let copy = CopyKey {
                     key: id,
                     number: None,
-                }),
-                degraded: Vec::new(),
-                fingerprint: None,
-                unfinished: Some(outcome),
-                failed_escapes: Vec::new(),
+                };
+                let answered = ReplicaComment {
+                    created_at: Some(created.created_at),
+                    ..comment.clone()
+                };
+                Written {
+                    dropped: mask.differing(&comment, &answered),
+                    failed_escapes: failed_escapes(created.ran_command, mask),
+                    ..unfinished(replica, copy, outcome)
+                }
             }))
     }
 
@@ -117,15 +120,17 @@ impl FakeForge {
                 detail: "a comment update names no copy".into(),
             });
         };
+        let mut ran = Vec::new();
         if mask.has("body") {
             let edit = api::EditComment {
                 body: comment.body.clone(),
             };
             let url = self.comment_url(&replica.path, &copy.key);
-            let _: api::Comment = self.call(Method::PATCH, url, Some(&edit)).await?;
+            let edited: api::Comment = self.call(Method::PATCH, url, Some(&edit)).await?;
+            ran = failed_escapes(edited.ran_command, mask);
         }
-        self.reread_comment(replica, &copy.key, &comment, mask)
-            .await
+        let reread = self.reread_comment(replica.clone(), &copy.key, &comment, mask);
+        updated(reread.await, replica, copy, ran)
     }
 
     /// A written comment's result, from a re-read: its key, the fingerprint of the fields

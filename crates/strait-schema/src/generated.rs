@@ -2589,7 +2589,7 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub fingerprint: ::std::option::Option<::std::string::String>,
         pub key: ReplicaKey,
-        ///For an object the item created, the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83).
+        ///For an object the item created, or one it updated with a command run in its text (`failed_escapes`), the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub unfinished: ::std::option::Option<Outcome>,
     }

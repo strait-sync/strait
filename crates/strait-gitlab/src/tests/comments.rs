@@ -122,7 +122,7 @@ async fn a_command_gitlab_ran_is_a_failed_escape() {
         json!({ "commands_changes": { "state_event": "close" } }),
         json!({ "body": "Same" }),
     ];
-    for changes in ran {
+    for changes in &ran {
         for (action, status) in [(Action::Create, 201), (Action::Update, 200)] {
             let replay = Replay::new([note(status, changes.clone()), note(200, changes.clone())]);
             let written = write_one(&replay, item(action, &["body"])).await.unwrap();
@@ -130,6 +130,18 @@ async fn a_command_gitlab_ran_is_a_failed_escape() {
             assert!(written.degraded.is_empty());
         }
     }
+    // Nothing later says so: an edit cut short after it is unfinished, not failed.
+    let replay = Replay::new([note(200, ran[0].clone()), respond(401, json!({}))]);
+    let written = write_one(&replay, item(Action::Update, &["body"]))
+        .await
+        .unwrap();
+    assert_eq!(written.failed_escapes, ["body"]);
+    assert_eq!(written.unfinished, Some(Outcome::NoAccess));
+    assert_eq!((written.copy, written.fingerprint), (Some(copy()), None));
+    let replay = Replay::new([note(200, json!({})), respond(401, json!({}))]);
+    let outcome = write_one(&replay, item(Action::Update, &["body"])).await;
+    assert_eq!(outcome, Err(Outcome::NoAccess));
+
     // A text of commands alone makes no note.
     let replay = Replay::new([respond(
         202,
@@ -189,6 +201,14 @@ async fn a_404_is_not_found_only_while_the_replica_answers() {
             assert_eq!(outcome, Err(expected.clone()), "{action:?}");
         }
     }
+    // So is one not found once it was created.
+    let replay = Replay::new([note(201, json!({})), not_found(), not_found()]);
+    let written = write_one(&replay, item(Action::Create, &["body"]))
+        .await
+        .unwrap();
+    assert_eq!(written.unfinished, Some(Outcome::NoAccess));
+    assert_eq!(written.copy, Some(copy()));
+
     let replay = Replay::new([note(200, json!({}))]);
     let stored = gitlab(&replay).read_copy(read).await.unwrap();
     assert_eq!(stored, ReplicaObject::Comment(comment()));

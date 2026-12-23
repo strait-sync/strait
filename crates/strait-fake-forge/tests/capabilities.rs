@@ -6,12 +6,12 @@
 //! drops, a number and a date it takes from an owner alone, a command it runs, and a token
 //! scope the token lacks (PROTO-30, PROTO-31).
 
-use strait_fake_forge::{FakeForge, Forge};
+use strait_fake_forge::{Answer, FakeForge, Forge};
 use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     Action, CapabilityLevel, CapabilityReason, CapabilityScopeKind, LowerCapability, Namespace,
-    NamespaceKind, Outcome, ProbeContainer, ReplicaIssue, ReplicaKey, ReplicaObject,
-    ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem,
+    NamespaceKind, Outcome, ProbeContainer, ReplicaComment, ReplicaIssue, ReplicaKey,
+    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -506,4 +506,60 @@ async fn a_command_the_forge_ran_is_a_failed_escape() {
     assert!(written.degraded.is_empty(), "{:?}", written.degraded);
     let stored = &world.forge.issues("replicas", "widgets")[0];
     assert_eq!(stored.body.as_deref(), Some("Steps\nDone"));
+}
+
+/// NEU-21, GL-40: what the answer to a write says of a command, a number or a date is
+/// reported even when a later request fails, since no other write would find it.
+#[tokio::test]
+async fn a_write_cut_short_still_reports_what_its_first_answer_said() {
+    let world = World::new();
+    world.forge.set_commands(true);
+    let connector = world.numbering();
+    let cut_short = || {
+        let answers = [Answer::Serve, Answer::Unavailable(503)];
+        world.forge.answer_api(answers);
+    };
+    let mut item = numbered(&world, 3);
+    if let ReplicaObject::Issue(issue) = &mut item.object {
+        issue.body = "Steps\n/close".into();
+    }
+    cut_short();
+    let written = connector.write(vec![item.clone()]).await.remove(0).unwrap();
+    assert_eq!(written.unfinished, Some(Outcome::Unavailable));
+    assert_eq!(written.failed_escapes, ["body"]);
+    assert_eq!(written.dropped, ["number", "created_at"]);
+
+    let copy = written.copy;
+    item.action = Action::Update;
+    item.copy = copy.clone();
+    item.mask = vec!["body".into()];
+    cut_short();
+    let written = connector.write(vec![item]).await.remove(0).unwrap();
+    assert_eq!(written.unfinished, Some(Outcome::Unavailable));
+    assert_eq!(written.failed_escapes, ["body"]);
+    assert_eq!(written.copy, copy);
+
+    let mut item = WriteItem {
+        action: Action::Create,
+        replica: Some(world.replica()),
+        copy: None,
+        parent: copy,
+        object: ReplicaObject::Comment(ReplicaComment {
+            body: "Same\n/close".into(),
+            created_at: Some(OPENED),
+        }),
+        mask: vec!["body".into(), "created_at".into()],
+    };
+    cut_short();
+    let written = connector.write(vec![item.clone()]).await.remove(0).unwrap();
+    assert_eq!(written.failed_escapes, ["body"]);
+    assert_eq!(written.dropped, ["created_at"]);
+
+    item.action = Action::Update;
+    item.copy = written.copy;
+    item.mask = vec!["body".into()];
+    cut_short();
+    let written = connector.write(vec![item]).await.remove(0).unwrap();
+    assert_eq!(written.unfinished, Some(Outcome::Unavailable));
+    assert_eq!(written.failed_escapes, ["body"]);
 }

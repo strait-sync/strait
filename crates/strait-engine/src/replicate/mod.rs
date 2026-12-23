@@ -308,7 +308,8 @@ impl Run<'_> {
             "failed escape: the destination ran a line of the copy's text as a command, and \
              stripped it"
         );
-        self.failure();
+        // Of a write that was sent, whatever time this run has left.
+        self.report.failures += 1;
         Ok(())
     }
 }

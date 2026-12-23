@@ -17,7 +17,7 @@ use crate::compose::as_stored;
 use crate::outcome::Refusal;
 use crate::projects::id_of;
 use crate::repositories::built;
-use crate::written::{ran_command, unfinished, with_failed_escape, written};
+use crate::written::{ran_command, unfinished, updated, with_failed_escape, written};
 
 /// `GET /projects/:id/issues/:iid/notes/:note_id`: the `gitlab` crate only lists them.
 #[derive(Debug)]
@@ -160,8 +160,8 @@ pub(crate) async fn update(
         let answer = client.call(&built(edit)?).await;
         ran = Note::answered(&answer.map_err(refused_field)?)?.ran_command(&comment.body);
     }
-    let written = reread(client, replica, &copy, &comment, mask).await?;
-    Ok(with_failed_escape(written, ran))
+    let reread = reread(client, replica.clone(), &copy, &comment, mask).await;
+    updated(reread, replica, copy, ran)
 }
 
 /// Deletes a note, which its author may at any role (GL-27).

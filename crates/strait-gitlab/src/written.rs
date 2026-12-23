@@ -48,6 +48,21 @@ pub(crate) fn with_failed_escape(mut written: Written, ran: bool) -> Written {
     written
 }
 
+/// An update's result, `ran` saying whether GitLab ran a command in its body. One that failed
+/// after that is unfinished, so that it reports it: no later answer would (NEU-21).
+pub(crate) fn updated(
+    result: Result<Written, Outcome>,
+    replica: ReplicaKey,
+    copy: CopyKey,
+    ran: bool,
+) -> Result<Written, Outcome> {
+    let written = match result {
+        Err(outcome) if ran => unfinished(replica, copy, Vec::new(), outcome),
+        result => result?,
+    };
+    Ok(with_failed_escape(written, ran))
+}
+
 /// Whether GitLab ran a command in a body: it takes the lines it ran out of the text it
 /// answers.
 pub(crate) fn ran_command(sent: &str, answered: Option<&str>) -> bool {
