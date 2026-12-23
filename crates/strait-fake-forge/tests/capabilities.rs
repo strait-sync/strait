@@ -12,7 +12,7 @@ use strait_sdk::protocol::{
     Action, CapabilityLevel, CapabilityReason, CapabilityScopeKind, Compose, ComposeText,
     LowerCapability, Namespace, NamespaceKind, Outcome, ProbeContainer, ReplicaComment,
     ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
-    TextKind, WriteItem,
+    Syntax, TextKind, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -536,6 +536,24 @@ async fn a_command_the_forge_ran_is_a_failed_escape() {
     };
     assert_eq!(composed(None), ["/T", "Steps\n/close\nDone"]);
     assert_eq!(composed(Some(true)), ["/T", "Steps\n`/close`\nDone"]);
+
+    // Each fallback is told, in the text's order.
+    let composed = world.connector().compose(Compose {
+        texts: vec![text(TextKind::Body, "ABC-1\n/close ABC-2\nSee ABC-3")],
+        external_tracker: Some(true),
+        command_ran: Some(true),
+    });
+    let [composed] = composed.unwrap().try_into().unwrap();
+    assert_eq!(composed.text, "`ABC-1`\n`/close ABC-2`\nSee `ABC-3`");
+    let syntaxes: Vec<_> = composed.degraded.iter().map(|told| told.syntax).collect();
+    assert_eq!(
+        syntaxes,
+        [
+            Syntax::ExternalReference,
+            Syntax::QuickAction,
+            Syntax::ExternalReference
+        ]
+    );
 }
 
 /// NEU-21, GL-40: what the answer to a write says of a command, a number or a date is

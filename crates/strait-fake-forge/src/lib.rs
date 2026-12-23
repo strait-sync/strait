@@ -641,33 +641,29 @@ impl Connector for FakeForge {
                 }
                 composed.push_str(text.text.get(at..).unwrap_or_default());
                 let mut degraded = Vec::new();
-                if external_tracker {
-                    let words = composed.split_inclusive(char::is_whitespace).map(|word| {
+                let mut code = |syntax, text: &str| {
+                    degraded.push(Fallback {
+                        syntax,
+                        technique: Technique::InlineCode,
+                    });
+                    inline_code(text)
+                };
+                let commands = command_ran && text.kind == TextKind::Body;
+                let lines = composed.split('\n').map(|line| {
+                    if commands && line.starts_with('/') {
+                        return code(Syntax::QuickAction, line);
+                    }
+                    let words = line.split_inclusive(char::is_whitespace).map(|word| {
                         let reference = word.trim_end();
-                        if !is_tracked(reference) {
+                        if !external_tracker || !is_tracked(reference) {
                             return word.to_string();
                         }
-                        degraded.push(Fallback {
-                            syntax: Syntax::ExternalReference,
-                            technique: Technique::InlineCode,
-                        });
-                        format!("{}{}", inline_code(reference), &word[reference.len()..])
+                        let coded = code(Syntax::ExternalReference, reference);
+                        coded + &word[reference.len()..]
                     });
-                    composed = words.collect();
-                }
-                if command_ran && text.kind == TextKind::Body {
-                    let lines = composed.split('\n').map(|line| {
-                        if !line.starts_with('/') {
-                            return line.to_string();
-                        }
-                        degraded.push(Fallback {
-                            syntax: Syntax::QuickAction,
-                            technique: Technique::InlineCode,
-                        });
-                        inline_code(line)
-                    });
-                    composed = lines.collect::<Vec<_>>().join("\n");
-                }
+                    words.collect()
+                });
+                let composed = lines.collect::<Vec<String>>().join("\n");
                 Ok(Composed {
                     text: composed,
                     degraded,
