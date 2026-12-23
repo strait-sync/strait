@@ -147,8 +147,11 @@ impl Run<'_> {
                 }
             };
             let source_fingerprint = self.record_comment(&comment, number)?;
-            let (object, degraded) =
-                self.render_comment(source, destination, swept, &comment, number)?;
+            let render = |run: &Run<'_>, command_ran| {
+                let read = (&comment, number);
+                run.render_comment(source, destination, swept, read, command_ran)
+            };
+            let (object, degraded) = render(self, false)?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -164,6 +167,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded,
+                        restored: Some(&|run| render(run, true)),
                         stands_in: false,
                     },
                 )
@@ -184,6 +188,10 @@ impl Run<'_> {
                         stopped.insert(issue_key);
                     }
                     complete = false;
+                }
+                Wrote::Halted { created } => {
+                    self.report.count_written(ObjectKind::Comment, created);
+                    return Ok(false);
                 }
                 Wrote::ReplicaLost => return Ok(false),
             }
@@ -238,7 +246,8 @@ impl Run<'_> {
     }
 
     /// A comment's copy as the destination gets it: one `parse` on the source, one
-    /// `compose` on the destination (ENG-42). Returns it with the fields its rendering
+    /// `compose` on the destination (ENG-42). `command_ran` renders its restore, once the
+    /// destination ran a command in it (ENG-57). Returns it with the fields its rendering
     /// degraded: the body for a `compose` fallback, `minimized` for a collapse that holds
     /// the text fenced (ENG-46).
     fn render_comment(
@@ -246,8 +255,8 @@ impl Run<'_> {
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
-        comment: &Comment,
-        number: u64,
+        (comment, number): (&Comment, u64),
+        command_ran: bool,
     ) -> Result<(ReplicaComment, Vec<String>), Error> {
         let path = path_of(&swept.repository);
         let parsed = source
@@ -284,7 +293,7 @@ impl Run<'_> {
             .compose(Compose {
                 texts: vec![body],
                 external_tracker: None,
-                command_ran: None,
+                command_ran: command_ran.then_some(true),
             })
             .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
         let Ok([body]) = <[_; 1]>::try_from(composed) else {

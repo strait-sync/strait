@@ -313,9 +313,13 @@ impl Run<'_> {
             if due.stubs.contains(&queued.origin.key) {
                 let place = (repository, &replica, copy);
                 let stub = (&queued, Stub::Rejected);
-                creating &= self
+                let placed = self
                     .write_stub(destination, place, stub, &mut complete)
                     .await?;
+                let Some(goes_on) = placed else {
+                    return Ok(false);
+                };
+                creating &= goes_on;
                 continue;
             }
             let fetched = match read.issues.get(&queued.origin.key) {
@@ -344,9 +348,13 @@ impl Run<'_> {
                     // it go on (ENG-92).
                     let place = (repository, &replica, None);
                     let stub = (&queued, Stub::Deleted);
-                    creating &= self
+                    let placed = self
                         .write_stub(destination, place, stub, &mut complete)
                         .await?;
+                    let Some(goes_on) = placed else {
+                        return Ok(false);
+                    };
+                    creating &= goes_on;
                     continue;
                 }
                 Fetched::Gone | Fetched::Unread => {
@@ -359,8 +367,11 @@ impl Run<'_> {
             // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
             // from the issue after the write that found it dropped.
             let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
-            let (object, fallbacks) =
-                self.render_issue(source, destination, (swept, milestones), &issue)?;
+            let render = |run: &Run<'_>, command_ran| {
+                let place = (swept, milestones);
+                run.render_issue(source, destination, place, &issue, command_ran)
+            };
+            let (object, fallbacks) = render(self, false)?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -376,6 +387,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded: fallbacks,
+                        restored: Some(&|run| render(run, true)),
                         stands_in: false,
                     },
                 )
@@ -395,13 +407,21 @@ impl Run<'_> {
                 Wrote::Rejected { missing: true } => {
                     let place = (repository, &replica, None);
                     let stub = (&queued, Stub::Rejected);
-                    creating &= self
+                    let placed = self
                         .write_stub(destination, place, stub, &mut complete)
                         .await?;
+                    let Some(goes_on) = placed else {
+                        return Ok(false);
+                    };
+                    creating &= goes_on;
                 }
                 Wrote::Failed => {
                     creating &= copy.is_some();
                     complete = false;
+                }
+                Wrote::Halted { created } => {
+                    self.report.count_written(ObjectKind::Issue, created);
+                    return Ok(false);
                 }
                 Wrote::ReplicaLost => return Ok(false),
             }
@@ -415,14 +435,14 @@ impl Run<'_> {
     /// it was written (ENG-92), another for one the destination refused (ENG-81). `copy` is
     /// the stub itself where an earlier write created it and was cut short: it is finished.
     /// Returns whether the creates after it go on: they do when the destination refuses the
-    /// stub too, and later numbers shift.
+    /// stub too, and later numbers shift. None once nothing more is written to the replica.
     async fn write_stub(
         &mut self,
         destination: &Destination,
         (repository, replica, copy): (&Origin, &Replica, Option<&RecordedCopy>),
         (queued, stub): (&Queued, Stub),
         complete: &mut bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<bool>, Error> {
         let object = match stub {
             Stub::Deleted => render::deleted_issue_stub(&queued.origin),
             Stub::Rejected => render::rejected_issue_stub(&queued.origin),
@@ -443,11 +463,12 @@ impl Run<'_> {
                     mask: &mask,
                     source_fingerprint: &queued.fingerprint,
                     degraded: Vec::new(),
+                    restored: None,
                     stands_in: stub == Stub::Rejected,
                 },
             )
             .await?;
-        Ok(match wrote {
+        Ok(Some(match wrote {
             Wrote::Unchanged => true,
             Wrote::Written { created } => {
                 self.report.stubs_created += usize::from(created);
@@ -469,11 +490,12 @@ impl Run<'_> {
                 *complete = false;
                 copy.is_some()
             }
-            Wrote::ReplicaLost => {
-                *complete = false;
-                false
+            Wrote::Halted { created } => {
+                self.report.stubs_created += usize::from(created);
+                return Ok(None);
             }
-        })
+            Wrote::ReplicaLost => return Ok(None),
+        }))
     }
 
     /// Reads one queued issue that this pass's listing didn't cover. One the source can't
@@ -522,7 +544,8 @@ impl Run<'_> {
     /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), its
     /// lock (ENG-68), and its labels and milestone by the keys of their copies, where they
     /// have one (FJ-23); its milestone on the fields line where `milestones` says the
-    /// replica keeps none (ENG-37). Returns it with the fallbacks `compose` used, each a
+    /// replica keeps none (ENG-37). `command_ran` renders its restore, once the destination
+    /// ran a command in it (ENG-57). Returns it with the fallbacks `compose` used, each a
     /// degraded field.
     fn render_issue(
         &self,
@@ -530,6 +553,7 @@ impl Run<'_> {
         destination: &Destination,
         (swept, milestones): (&Swept, bool),
         issue: &Issue,
+        command_ran: bool,
     ) -> Result<(ReplicaIssue, Vec<String>), Error> {
         let path = path_of(&swept.repository);
         let (labels, milestone) = self.native_collections(destination, issue)?;
@@ -574,7 +598,7 @@ impl Run<'_> {
                     .compose(Compose {
                         texts: vec![texts.title, texts.body],
                         external_tracker: None,
-                        command_ran: None,
+                        command_ran: command_ran.then_some(true),
                     })
                     .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
                 <[_; 2]>::try_from(composed).map_err(|_| {

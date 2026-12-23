@@ -211,6 +211,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded: Vec::new(),
+                        restored: None,
                         stands_in: false,
                     },
                 )
@@ -225,6 +226,10 @@ impl Run<'_> {
                 // Set aside: the issues using it are written without it (ENG-80).
                 Wrote::Rejected { .. } => {}
                 Wrote::Failed => complete = false,
+                Wrote::Halted { created } => {
+                    self.report.count_written(ObjectKind::Label, created);
+                    return Ok(false);
+                }
                 Wrote::ReplicaLost => return Ok(false),
             }
         }

@@ -17,12 +17,11 @@ use strait_sdk::protocol::{
     Action, Outcome, ReadCopy, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
 };
 
-use super::{copy_of, visibility_dropped};
+use super::visibility_dropped;
 use crate::replicate::capabilities::{ARCHIVING, Why};
 use crate::replicate::drift::Access;
 use crate::replicate::{Destination, Run, outcome_error, write_one};
 use crate::store::{Authority, Replica, RepositoryStore, StopReason};
-use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error};
 
 pub(crate) use crate::replicate::capabilities::WIDENING;
@@ -250,13 +249,13 @@ impl Run<'_> {
                         continue;
                     }
                     Change::Refused(outcome) => {
-                        self.halt(destination, swept, &replica, &outcome)?;
+                        self.halt_looser(destination, swept, &replica, &outcome)?;
                         continue;
                     }
                     // A narrowing never asks for what a destination forces.
                     Change::Dropped => {
                         let outcome = Outcome::refused("a narrowing the destination kept");
-                        self.halt(destination, swept, &replica, &outcome)?;
+                        self.halt_looser(destination, swept, &replica, &outcome)?;
                         continue;
                     }
                 }
@@ -700,8 +699,7 @@ impl Run<'_> {
     }
 
     /// Halts a repository whose narrowing failed: its replica is looser than its source.
-    /// The `halted` entry names the replica, and the state names the entry (ST-12).
-    fn halt(
+    fn halt_looser(
         &mut self,
         destination: &Destination,
         swept: &Swept,
@@ -709,16 +707,7 @@ impl Run<'_> {
         outcome: &Outcome,
     ) -> Result<(), Error> {
         let origin = &swept.repository.origin;
-        let now = self.clock.now();
-        let entry = Entry {
-            origin: Some(origin.clone()),
-            copy: Some(copy_of(destination, replica)),
-            field: Some("visibility".to_string()),
-            ..Entry::new(Kind::Halted, now)
-        };
-        let id = self.log.append(&entry).map_err(Error::Log)?;
-        self.store.halt(origin, &destination.id, id, now)?;
-        self.report.halted += 1;
+        self.halt(destination, origin, replica, Some("visibility"), None)?;
         tracing::error!(
             repository = %origin.key,
             destination = %destination.id.destination,

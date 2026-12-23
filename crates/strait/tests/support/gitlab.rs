@@ -43,6 +43,8 @@ struct Shared {
     issues: Mutex<Vec<(u64, Value)>>,
     /// The access level of Strait's account in the group.
     level: AtomicU64,
+    /// What the next text GitLab gets with it in a line loses that line for, as a command.
+    command: Mutex<Option<String>>,
 }
 
 impl GitLab {
@@ -57,6 +59,7 @@ impl GitLab {
             projects: Mutex::default(),
             issues: Mutex::default(),
             level: AtomicU64::new(OWNER),
+            command: Mutex::default(),
         });
         let app = Router::new().fallback(handler).with_state(shared.clone());
         GitLab {
@@ -88,6 +91,13 @@ impl GitLab {
     /// Gives Strait's account another role in the group, by its access level.
     pub fn set_level(&self, level: u64) {
         self.shared.level.store(level, Ordering::Relaxed);
+    }
+
+    /// Takes the line that holds `command` in the next text written with one for a quick
+    /// action, however it is written, as an escape that failed would be: an issue loses it and
+    /// is closed, and a comment makes no note.
+    pub fn run_once(&self, command: &str) {
+        *self.shared.command.lock().unwrap() = Some(command.into());
     }
 
     pub fn repository(&self, name: &str) -> PathBuf {
@@ -356,8 +366,26 @@ fn on_issues(
             }
             answer(StatusCode::OK, issue.clone())
         }
+        (&Method::POST, [_, "notes"]) if ran(shared, &body["body"]).is_some() => {
+            let changes = json!({ "state_event": "close" });
+            answer(
+                StatusCode::ACCEPTED,
+                json!({ "commands_changes": changes, "summary": ["Closed this issue."] }),
+            )
+        }
         _ => status(StatusCode::NOT_FOUND),
     }
+}
+
+/// `text` without the line GitLab ran in it, if it ran one.
+fn ran(shared: &Shared, text: &Value) -> Option<String> {
+    let mut command = shared.command.lock().unwrap();
+    let text = text.as_str()?;
+    let line = command.as_deref().filter(|line| text.contains(line))?;
+    let left: Vec<&str> = text.lines().filter(|held| !held.contains(line)).collect();
+    let left = left.join("\n");
+    *command = None;
+    Some(left)
 }
 
 fn create_issue(shared: &Shared, project: u64, option: &Value, level: u64) -> Response {
@@ -375,7 +403,7 @@ fn create_issue(shared: &Shared, project: u64, option: &Value, level: u64) -> Re
             json!({ "message": "Duplicated issue" }),
         );
     }
-    let issue = json!({
+    let mut issue = json!({
         "id": 301 + issues.len(),
         "iid": iid,
         "title": option["title"],
@@ -386,6 +414,10 @@ fn create_issue(shared: &Shared, project: u64, option: &Value, level: u64) -> Re
         "discussion_locked": option.get("discussion_locked"),
         "created_at": given("created_at").unwrap_or(&json!("2026-12-23T08:00:00.000Z")),
     });
+    if let Some(left) = ran(shared, &issue["description"]) {
+        issue["description"] = left.into();
+        issue["state"] = "closed".into();
+    }
     issues.push((project, issue.clone()));
     answer(StatusCode::CREATED, issue)
 }

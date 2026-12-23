@@ -2,18 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Issues on a destination that gives them their source's number and date to an owner alone,
-//! as GitLab does (ticket #31: ENG-33, ENG-81, ENG-92, GL-21, GL-22, GL-26), and a command a
-//! destination ran in a copy's text (NEU-21).
+//! as GitLab does (ticket #31: ENG-33, ENG-81, ENG-92, GL-21, GL-22, GL-26).
 
 #[allow(dead_code)]
 mod support;
 
-use http::Method;
 use jiff::{SignedDuration, Timestamp};
 use strait_engine::Report;
 use strait_engine::retry::Within;
 use strait_engine::sync_log::{Entry, Kind};
-use strait_fake_forge::Answer;
 use support::{World, numbering_registry};
 
 /// A world whose destination takes numbers and dates from Strait's account, an owner.
@@ -474,87 +471,4 @@ fn set_owner_before_provisioning(world: &World) {
     world
         .destination
         .set_can_create("replicas", "strait-bot", true);
-}
-
-/// NEU-21, GL-26: a line the destination ran as a command is logged once for the object,
-/// naming its field and never its text, and fails the run.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_escape_is_logged_and_counted() {
-    let world = owned().await;
-    world.run_once().await;
-    world.destination.set_commands(true);
-    open(&world, "One");
-    world
-        .source
-        .comment("acme", "widgets", 1, "ada", "Thanks\n/close SENTINEL");
-    let report = next(&world).await;
-    assert_eq!(
-        (
-            report.issues_created,
-            report.comments_created,
-            report.failures
-        ),
-        (1, 1, 1),
-        "{report:?}"
-    );
-    let logged = entries(&world, Kind::FailedEscape);
-    let [entry] = logged.as_slice() else {
-        panic!("one entry: {logged:#?}");
-    };
-    assert_eq!(entry.field.as_deref(), Some("body"));
-    assert!(entry.origin.is_some() && entry.copy.is_some());
-    assert!(!format!("{entry:?}").contains("SENTINEL"), "{entry:?}");
-    assert!(entries(&world, Kind::Degraded).is_empty());
-}
-
-/// NEU-21: it is logged and counted even when the write is cut short after it, since nothing
-/// later says so: the replica lost before the read back, or an edit that isn't read back.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_escape_is_logged_whatever_comes_after() {
-    let world = owned().await;
-    open(&world, "One");
-    let source = &world.source;
-    let comment = source.comment("acme", "widgets", 1, "ada", "Thanks");
-    world.run_once().await;
-    world.destination.set_commands(true);
-
-    let destination = world.destination.clone();
-    world.destination.on_api_request(move |method, _| {
-        if *method == Method::PATCH {
-            destination.answer_api([Answer::Serve, Answer::Unavailable(503)]);
-        }
-    });
-    world.clock.advance(SignedDuration::from_mins(1));
-    source.edit_comment("acme", "widgets", comment, |comment| {
-        comment.body = Some("Thanks\n/close".into());
-    });
-    let report = next(&world).await;
-    assert_eq!(entries(&world, Kind::FailedEscape).len(), 1, "{report:?}");
-    assert!(report.failures >= 1, "{report:?}");
-
-    // Written again, and nobody else changed it.
-    world.destination.on_api_request(|_, _| {});
-    world.destination.set_commands(false);
-    let report = next(&world).await;
-    assert_eq!(report.failures, 0, "{report:?}");
-    assert!(entries(&world, Kind::Correction).is_empty());
-    let copy = world
-        .destination
-        .comments("replicas", "widgets", 1)
-        .remove(0);
-    let body = copy.body.unwrap();
-    assert!(body.ends_with("Thanks\n/close"), "{body}");
-
-    world.destination.set_commands(true);
-    let destination = world.destination.clone();
-    world.destination.on_api_request(move |method, path| {
-        if *method == Method::GET && path.contains("/comments/") {
-            destination.answer_api([Answer::NotFound]);
-            destination.set_access("replicas", "widgets", false);
-        }
-    });
-    source.comment("acme", "widgets", 1, "ada", "And\n/close");
-    let report = next(&world).await;
-    assert_eq!(report.disconnected, 1, "{report:?}");
-    assert_eq!(entries(&world, Kind::FailedEscape).len(), 2, "{report:?}");
 }

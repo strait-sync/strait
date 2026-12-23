@@ -6,7 +6,7 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
 - **A GitLab replica holds no labels or milestones yet.** Its issues go without their labels, and name their milestone in their header ([On GitLab](replicas.md#on-gitlab)).
-- **Some text can link to the wrong object on GitLab.** GitLab has short forms GitHub doesn't: `~bug` for a label, `%"v1"` for a milestone, `&12` for an epic, `$12` for a snippet, `GL-12` or `[issue:12]` for an issue. Strait doesn't neutralise them yet ([#32](https://github.com/strait-sync/strait/issues/32)): one that names something of the replica or its group becomes a link to it.
+- **Raw HTML can still mention someone on GitLab.** Strait never changes the tags of raw HTML in a text, and GitLab takes a link such as `<a href="@name">` for a mention of its own user `name`. A Markdown link, `[text](@name)`, mentions nobody.
 - **GitLab isn't a source yet,** nor Forgejo: only GitHub is.
 - **Strait is tested against Forgejo 17.0.** On another version it logs once, as a `capability` entry, that how it keeps mentions and references from notifying anyone is unproven there (`the capability neutralisation is degraded: unproven version`), and goes on as on 17.0.
 - **Strait was tried by hand on a live GitLab 19.6,** for repositories, branches, tags, Git LFS, issues and comments. GitLab.com wasn't tried: how Strait reads a group's plan, and the limits it keeps to there, are tested against simulated answers only. On a version other than 19.6 it logs the same entry, and goes on as on 19.6. On one before 17.2 it logs others, for release assets, attachments and the uploads that hold them, which change no replica yet: Strait copies no release or attachment.
@@ -27,7 +27,7 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 - **Nothing checks a replica's settings after it is created:** someone with Admin on it can turn its Actions back on.
 - **The LFS allowance counts Strait's own downloads,** not what GitHub billed the namespace this month: your developers' downloads draw on the same quota ([Git LFS](replicas.md#git-lfs)).
-- **A halted repository stays halted** until a command to resume it comes ([#50](https://github.com/strait-sync/strait/issues/50)). See [Visibility](replicas.md#visibility).
+- **A halted repository stays halted** until a command to resume it comes ([#50](https://github.com/strait-sync/strait/issues/50)). A replica halts when it [can't be made private](replicas.md#visibility), or when GitLab [ran a command](replicas.md#when-gitlab-runs-a-command) in a text.
 - **A repository waiting under `auto_join = false`** can't be let in on its own: turning `auto_join` on lets in every one that waits.
 
 ## What doesn't exist yet

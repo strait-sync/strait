@@ -36,7 +36,8 @@ use layout::{After, Layout, Part, fixed, text_span};
 /// Version 3 adds the reactions footer (ENG-45). Version 4 sets an issue's labels and
 /// milestone natively, and renders a milestone on the fields line only where it has no copy
 /// (FJ-23, ENG-48). Version 5 neutralises what raw HTML writes with entities (NEU-7).
-pub(crate) const RENDERING_VERSION: u64 = 5;
+/// Version 6 neutralises every syntax GitLab alone links, and an external tracker's (NEU-5).
+pub(crate) const RENDERING_VERSION: u64 = 6;
 
 /// What the attribution line names of the source.
 pub(crate) struct Source<'a> {
