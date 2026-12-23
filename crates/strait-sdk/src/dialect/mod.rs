@@ -364,7 +364,7 @@ impl HtmlTokens {
         while index < bytes.len() {
             match &mut self.state {
                 HtmlState::Text => {
-                    let rest = &html[index..];
+                    let rest = &bytes[index..];
                     let opener = [
                         ("<!--", "-->"),
                         ("<![CDATA[", "]]>"),
@@ -372,7 +372,7 @@ impl HtmlTokens {
                         ("<!", ">"),
                     ]
                     .into_iter()
-                    .find(|(open, _)| rest.starts_with(open));
+                    .find(|(open, _)| rest.starts_with(open.as_bytes()));
                     let tag = bytes[index] == b'<'
                         && bytes.get(index + 1).is_some_and(|next| {
                             next.is_ascii_alphabetic()
@@ -389,9 +389,9 @@ impl HtmlTokens {
                         index += open.len();
                         // `<!-->` and `<!--->` are whole comments.
                         if open == "<!--"
-                            && (rest[4..].starts_with('>') || rest[4..].starts_with("->"))
+                            && (rest[4..].starts_with(b">") || rest[4..].starts_with(b"->"))
                         {
-                            index += if rest[4..].starts_with('>') { 1 } else { 2 };
+                            index += if rest[4..].starts_with(b">") { 1 } else { 2 };
                             self.state = HtmlState::Text;
                             tokens.push(Token::Other);
                         }
@@ -457,7 +457,7 @@ impl HtmlTokens {
                     index += 1;
                 }
                 HtmlState::Other(terminator) => {
-                    if html[index..].starts_with(*terminator) {
+                    if bytes[index..].starts_with(terminator.as_bytes()) {
                         index += terminator.len();
                         self.state = HtmlState::Text;
                         tokens.push(Token::Other);

@@ -37,6 +37,16 @@ fn text_between_raw_html_tags_is_a_run_in_html_context() {
 }
 
 #[test]
+fn raw_html_holds_any_character() {
+    let body = "<details><summary>D\u{e9}tails #1 \u{1f44d}</summary>\n<!-- \u{e9} -->\n</details>";
+    assert_eq!(
+        texts(&scan(body, TextKind::Body)),
+        ["D\u{e9}tails #1 \u{1f44d}"]
+    );
+    assert!(is_closed(body));
+}
+
+#[test]
 fn a_run_maps_rendered_offsets_back_to_the_source_escapes_and_entities_whole() {
     let body = "a \\#1 b &#35;2 c #3";
     let scan = scan(body, TextKind::Body);
