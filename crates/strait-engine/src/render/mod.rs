@@ -209,6 +209,10 @@ pub(crate) fn comment_parse_texts(comment: &Comment) -> Vec<SourceText> {
 /// which can lengthen it, such as a reference neutralised in the link form's text: a title
 /// that fits as written and not as composed is composed once more, with its full text on the
 /// fields line (ENG-48).
+///
+/// A cut can fall inside what neutralises a mention, such as between the backticks of inline
+/// code, and lay it bare: what is left is composed again, as text, and cut shorter while
+/// that makes it too long.
 pub(crate) fn compose_issue<E>(
     issue: &Issue,
     source: &Source<'_>,
@@ -222,7 +226,23 @@ pub(crate) fn compose_issue<E>(
     if !cut && too_long(&title.text, limit) {
         [title, body] = compose(self::issue(issue, source, parsed, true, url_of))?;
     }
-    title.text = cut_title(title.text, limit);
+    let whole = title.text.clone();
+    for keep in (1..=limit.unwrap_or(0)).rev() {
+        if !too_long(&title.text, limit) {
+            break;
+        }
+        let text = |kind, text| ComposeText {
+            kind,
+            text,
+            spans: Vec::new(),
+            blocks: Vec::new(),
+        };
+        let [cut, _] = compose(Texts {
+            title: text(TextKind::Title, cut_title(whole.clone(), Some(keep))),
+            body: text(TextKind::Body, String::new()),
+        })?;
+        title.text = cut.text;
+    }
     Ok([title, body])
 }
 
