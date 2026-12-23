@@ -9,7 +9,7 @@
 //! while it is locked.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -45,6 +45,8 @@ struct Shared {
     level: AtomicU64,
     /// What the next text GitLab gets with it in a line loses that line for, as a command.
     command: Mutex<Option<String>>,
+    /// Whether an issue's lock is dropped without a word, as for a role that can't set it.
+    drops_locks: AtomicBool,
 }
 
 impl GitLab {
@@ -60,6 +62,7 @@ impl GitLab {
             issues: Mutex::default(),
             level: AtomicU64::new(OWNER),
             command: Mutex::default(),
+            drops_locks: AtomicBool::default(),
         });
         let app = Router::new().fallback(handler).with_state(shared.clone());
         GitLab {
@@ -98,6 +101,11 @@ impl GitLab {
     /// is closed, and a comment makes no note.
     pub fn run_once(&self, command: &str) {
         *self.shared.command.lock().unwrap() = Some(command.into());
+    }
+
+    /// Drops the lock of every issue written from now on, which stays unlocked.
+    pub fn drop_locks(&self) {
+        self.shared.drops_locks.store(true, Ordering::Relaxed);
     }
 
     pub fn repository(&self, name: &str) -> PathBuf {
@@ -364,6 +372,7 @@ fn on_issues(
                     issue[field] = value.clone();
                 }
             }
+            drop_lock(shared, issue);
             answer(StatusCode::OK, issue.clone())
         }
         (&Method::POST, [_, "notes"]) if ran(shared, &body["body"]).is_some() => {
@@ -374,6 +383,12 @@ fn on_issues(
             )
         }
         _ => status(StatusCode::NOT_FOUND),
+    }
+}
+
+fn drop_lock(shared: &Shared, issue: &mut Value) {
+    if shared.drops_locks.load(Ordering::Relaxed) {
+        issue["discussion_locked"] = false.into();
     }
 }
 
@@ -418,6 +433,7 @@ fn create_issue(shared: &Shared, project: u64, option: &Value, level: u64) -> Re
         issue["description"] = left.into();
         issue["state"] = "closed".into();
     }
+    drop_lock(shared, &mut issue);
     issues.push((project, issue.clone()));
     answer(StatusCode::CREATED, issue)
 }

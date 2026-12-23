@@ -1562,6 +1562,38 @@ async fn a_quick_action_gitlab_ran_halts_the_repository_there() {
     }
 }
 
+/// ENG-57, GL-24: a restore whose lock GitLab dropped says so, and that the account can't set
+/// it, since nothing more is written to put it right.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_gitlab_dropped_from_a_restore_is_reported() {
+    let lab = GitLab::serve().await;
+    let world = World::build(Setup {
+        extra: r#"
+            [syncs.main.destinations.lab]
+            credential = "gl"
+            org = "replicas"
+            "#,
+        syncs: &lab.instance(),
+        ..Setup::default()
+    })
+    .await;
+    lab.run_once("/close");
+    lab.drop_locks();
+    world.open_issue(1, "First", "Steps\n/close\nDone", "2026-12-02T10:00:00Z");
+    let output = world.run_once().await;
+    let logs = logs(&output);
+    assert_eq!(output.status.code(), Some(1), "{logs}");
+    let copy = lab.issues("widgets").remove(0);
+    assert_eq!(copy["discussion_locked"], false);
+    let told = |line: &str| line.contains("didn't take") && line.contains("locked");
+    assert!(logs.lines().any(told), "{logs}");
+    assert!(logs.contains("issue.locked"), "{logs}");
+
+    lab.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(lab.writes(), Vec::<String>::new());
+}
+
 /// One sync with a Forgejo and a GitLab destination replicates the same repository, refs and
 /// issues to both. GitLab's replica gets GitLab's own protections before any of the source's
 /// content, and is complete without the kinds its connector doesn't write (SCOPE-4, ENG-23,

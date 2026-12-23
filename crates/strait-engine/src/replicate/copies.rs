@@ -235,7 +235,7 @@ impl Run<'_> {
         };
         if written.copy.is_none() && !written.failed_escapes.is_empty() {
             // Its text was commands alone, which leave no copy: there is none to restore.
-            self.halt_for_escape(destination, &write, None, &written.failed_escapes)?;
+            self.halt_for_escape(destination, &write, None, &written.failed_escapes)??;
             return Ok(Wrote::Halted { created: false });
         }
         let Some(written_copy) = &written.copy else {
@@ -265,10 +265,10 @@ impl Run<'_> {
         let ran = !written.failed_escapes.is_empty();
         // Halted before the copy is even recorded: cut short in between, no later run sends the
         // line again (NEU-21).
-        let halted = match ran {
+        let logged = match ran {
             true => {
                 let copy = Some(written_copy);
-                self.halt_for_escape(destination, &write, copy, &written.failed_escapes)
+                self.halt_for_escape(destination, &write, copy, &written.failed_escapes)?
             }
             false => Ok(()),
         };
@@ -282,11 +282,14 @@ impl Run<'_> {
                 fingerprint.filter(|_| !ran),
             ),
         )?;
-        halted?;
         if recreated && kind == ObjectKind::Issue {
             // Its comments went with it: they are created again under the new copy.
             self.store
                 .forget_comment_copies(write.origin, &destination.id)?;
+        }
+        if ran {
+            // Before what is left to log, which may fail.
+            self.restore(destination, &write, written_copy).await?;
         }
         // One the destination dropped is no native object's.
         let asked = asked.filter(|_| !written.dropped.iter().any(|field| field == "number"));
@@ -300,8 +303,8 @@ impl Run<'_> {
             (None, None) => {}
         }
         if ran {
+            logged?;
             self.accepted(destination, &write.subject(), &written_copy.key)?;
-            self.restore(destination, &write, written_copy).await?;
             return Ok(Wrote::Halted { created });
         }
         // Its later call failed: the copy is there, and waits as any other (ENG-83).

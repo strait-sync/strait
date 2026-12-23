@@ -15,7 +15,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
-use strait_engine::sync_log::Kind;
+use strait_engine::sync_log::{Kind, Logged};
 use strait_fake_forge::Forge;
 use strait_sdk::model::Visibility;
 use support::World;
@@ -545,10 +545,17 @@ async fn an_archive_the_narrowing_couldnt_restore_is_restored_next_cycle() {
 }
 
 /// ENG-57, ENG-61: a narrowing under way when the replica's queue halts it leaves it halted,
-/// whether it lands or finds the replica lost: only a person resumes it.
+/// whether it lands, is refused or finds the replica lost: only a person resumes it, from
+/// what halted it first (ST-12).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_narrowing_does_not_undo_a_halt_found_meanwhile() {
-    for lost in [false, true] {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Narrowing {
+        Lands,
+        Refused,
+        Lost,
+    }
+    for narrowing in [Narrowing::Lands, Narrowing::Refused, Narrowing::Lost] {
         let world =
             World::with("ceiling = \"public\"\ninclude = [{ visibility = \"public\" }]").await;
         world.run_once().await;
@@ -560,18 +567,30 @@ async fn a_narrowing_does_not_undo_a_halt_found_meanwhile() {
                 // What a queue that still runs does once a command ran in a copy.
                 rusqlite::Connection::open(&state)
                     .unwrap()
-                    .execute("UPDATE authority SET state = 'halted'", [])
+                    .execute("UPDATE authority SET state = 'halted', halted_by = 41", [])
                     .unwrap();
-                if lost {
+                if narrowing == Narrowing::Lost {
                     destination.set_access("replicas", "widgets", false);
                 }
             }
         });
+        let refused = narrowing == Narrowing::Refused;
+        world.destination.refuse_visibility_changes(refused);
         narrow_source(&world);
         world.clock.advance(SignedDuration::from_mins(5));
         let report = world.run_once().await;
         assert_eq!((report.stopped, report.disconnected), (0, 0), "{report:?}");
-        assert_eq!(row(&world).state, "halted", "lost: {lost}");
+        assert_eq!(report.halted, 0, "its queue counted it: {report:?}");
+        let halted = row(&world);
+        assert_eq!(
+            (halted.state.as_str(), halted.halted_by),
+            ("halted", Some(41)),
+            "{narrowing:?}"
+        );
+        // The log still says that the replica is looser than its source.
+        let log = world.log();
+        let looser = |logged: &&Logged| logged.entry.field.as_deref() == Some("visibility");
+        assert_eq!(log.iter().filter(looser).count(), usize::from(refused));
     }
 }
 

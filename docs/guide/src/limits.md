@@ -6,7 +6,7 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
 - **A GitLab replica holds no labels or milestones yet.** Its issues go without their labels, and name their milestone in their header ([On GitLab](replicas.md#on-gitlab)).
-- **Raw HTML can still mention someone on GitLab.** Strait never changes the tags of raw HTML in a text, and GitLab takes a link such as `<a href="@name">` for a mention of its own user `name`. A Markdown link, `[text](@name)`, mentions nobody.
+- **Raw HTML can still mention someone on GitLab.** Strait never changes the address of a link written in raw HTML, and GitLab takes a link such as `<a href="@name">` for a mention of its own user `name`. A Markdown link, `[text](@name)`, mentions nobody.
 - **GitLab isn't a source yet,** nor Forgejo: only GitHub is.
 - **Strait is tested against Forgejo 17.0.** On another version it logs once, as a `capability` entry, that how it keeps mentions and references from notifying anyone is unproven there (`the capability neutralisation is degraded: unproven version`), and goes on as on 17.0.
 - **Strait was tried by hand on a live GitLab 19.6,** for repositories, branches, tags, Git LFS, issues and comments. GitLab.com wasn't tried: how Strait reads a group's plan, and the limits it keeps to there, are tested against simulated answers only. On a version other than 19.6 it logs the same entry, and goes on as on 19.6. On one before 17.2 it logs others, for release assets, attachments and the uploads that hold them, which change no replica yet: Strait copies no release or attachment.

@@ -141,8 +141,7 @@ async fn a_failed_escape_halts_the_repository_then_restores_the_copy_once() {
 }
 
 /// ENG-57: a sync log that can't be written doesn't leave the repository open to the next
-/// write: it is halted, with no entry to name, and the copy is recorded, so that resuming
-/// doesn't create it again.
+/// write: it is halted, naming an entry only if one was written, and its copy restored.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repository_halts_even_where_the_log_cannot_be_written() {
     for unwritable in ["'failed escape', 'halted'", "'failed escape'", "'halted'"] {
@@ -163,7 +162,10 @@ async fn a_repository_halts_even_where_the_log_cannot_be_written() {
         let (state, entry) = authority(&world);
         assert_eq!(state, "halted", "{unwritable}");
         assert_eq!(entry.is_some(), unwritable.split(", ").count() == 1);
-        assert_eq!(recorded(&world, "issue"), [false]);
+        let copy = world.destination.issues("replicas", "widgets").remove(0);
+        let body = copy.body.unwrap();
+        assert!(body.ends_with("`/close`") && copy.locked, "{body}");
+        assert_eq!(recorded(&world, "issue"), [true]);
 
         log.execute_batch("DROP TRIGGER full").unwrap();
         let seen = world.destination.requests().len();
@@ -171,6 +173,81 @@ async fn a_repository_halts_even_where_the_log_cannot_be_written() {
         assert_eq!(writes(&world, seen), []);
         assert_eq!(world.destination.issues("replicas", "widgets").len(), 1);
     }
+}
+
+/// ENG-57: the state says that the repository is halted before the log is even asked: a run
+/// cut short there sends nothing more to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_is_halted_before_its_escape_is_logged() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.destination.set_commands(true);
+    let (log, state) = (
+        world.dir.join("data/log.sqlite"),
+        world.dir.join("data/state.sqlite"),
+    );
+    let (told, halted) = std::sync::mpsc::channel();
+    world.destination.on_api_request(move |method, path| {
+        if *method != Method::POST || !path.ends_with("/issues") {
+            return;
+        }
+        // From here on, the log can't be written until the state says so, or for 3 seconds.
+        let log = rusqlite::Connection::open(&log).unwrap();
+        log.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let state = rusqlite::Connection::open(&state).unwrap();
+        let told = told.clone();
+        std::thread::spawn(move || {
+            let halted = || {
+                let query = "SELECT state = 'halted' FROM authority";
+                state.query_row(query, [], |row| row.get(0)).unwrap()
+            };
+            let tries = (0..300).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                halted()
+            });
+            log.execute_batch("ROLLBACK").unwrap();
+            told.send(tries).unwrap();
+        });
+    });
+    open(&world, "One", "/close");
+    let report = next(&world).await;
+    assert!(halted.recv().unwrap(), "halted while the log waited");
+    assert_eq!((report.halted, report.failures), (1, 1), "{report:?}");
+    // The state names the entry once there is one.
+    let [escape] = logged(&world, Kind::FailedEscape).try_into().unwrap();
+    assert_eq!(authority(&world), ("halted".into(), Some(escape.id)));
+}
+
+/// ENG-57, ENG-39: a restore whose lock the destination didn't keep says so: the copy isn't as
+/// Strait asked, and nothing more is written to put it right.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_the_destination_kept_in_part_is_reported() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.destination.set_commands(true);
+    let destination = world.destination.clone();
+    let locked = Mutex::new(false);
+    world.destination.on_api_request(move |method, path| {
+        let mut locked = locked.lock().unwrap();
+        if *method == Method::PUT && path.ends_with("/lock") {
+            *locked = true;
+        } else if *method == Method::GET && *locked {
+            destination.edit_issue("replicas", "widgets", 1, |issue| issue.locked = false);
+        }
+    });
+    open(&world, "One", "/close");
+    let report = next(&world).await;
+    assert_eq!(report.halted, 1, "{report:?}");
+    let degraded = logged(&world, Kind::Degraded);
+    let fields: Vec<_> = degraded
+        .iter()
+        .filter_map(|logged| logged.entry.field.as_deref())
+        .collect();
+    assert!(
+        fields.iter().any(|field| field.contains("locked")),
+        "{fields:?}"
+    );
+    assert_eq!(recorded(&world, "issue"), [true]);
 }
 
 /// ENG-27: nothing is written to it after that, whatever the source does.

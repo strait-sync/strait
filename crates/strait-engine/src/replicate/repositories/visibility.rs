@@ -710,14 +710,14 @@ impl Run<'_> {
         outcome: &Outcome,
     ) -> Result<(), Error> {
         let origin = &swept.repository.origin;
-        self.halt(destination, origin, replica, Some("visibility"), None)?;
+        let logged = self.halt(destination, origin, replica, Some("visibility"))?;
         tracing::error!(
             repository = %origin.key,
             destination = %destination.id.destination,
             "halted: the replica couldn't be narrowed and is looser than its source; \
              a person resolves it: {outcome}"
         );
-        Ok(())
+        logged
     }
 }
 

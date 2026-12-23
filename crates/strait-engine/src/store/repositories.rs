@@ -247,15 +247,16 @@ pub(crate) trait RepositoryStore {
     /// (ENG-59). A `missing` or `halted` one keeps its state, which a person resolves.
     /// Returns how many were stopped.
     fn stop_removed(&mut self, configured: &[DestinationId], since: Timestamp) -> Result<usize>;
-    /// Halts a replica, naming the sync-log entry that caused it (ST-12), none where the log
-    /// couldn't be written.
+    /// Halts a replica, naming the sync-log entry that caused it (ST-12), none while it isn't
+    /// written. One halted already keeps its `since`, and its entry once it has one. Returns
+    /// whether it wasn't halted yet.
     fn halt(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         entry: Option<i64>,
         since: Timestamp,
-    ) -> Result<()>;
+    ) -> Result<bool>;
     /// Records a widening about to be asked for, or that its outcome is known (ENG-61).
     fn set_widening(
         &mut self,
