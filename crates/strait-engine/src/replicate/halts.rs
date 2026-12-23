@@ -10,20 +10,23 @@ use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Action, CopyKey, WriteItem};
 
 use super::copies::{CopyWrite, record};
+use super::rejections::copy_on;
 use super::repositories::copy_of;
 use super::{Destination, Run, write_one};
 use crate::Error;
 use crate::store::{CopyRecord, ObjectStore, Replica, RepositoryStore};
-use crate::sync_log::{CopyOf, Entry, Kind};
+use crate::sync_log::{Entry, Kind};
 
 /// What a restore writes of a copy, of the fields its write names: what holds the line the
-/// destination ran, and the state the command may have changed (ENG-57).
-const RESTORED: [&str; 2] = ["body", "state"];
+/// destination ran, and the state the command may have changed (ENG-57), with the lock a
+/// write that stopped there may have lifted to reopen it, or not have put yet (GL-24).
+const RESTORED: [&str; 3] = ["body", "state", "locked"];
 
 impl Run<'_> {
     /// Halts a repository on a destination, `field` naming what of the repository itself it
     /// couldn't write. The `halted` entry names the replica, and the state the entry that
-    /// caused it: `cause`, or the `halted` one itself (ST-12).
+    /// caused it: `cause`, or the `halted` one itself (ST-12). A log that can't be written is
+    /// an error, once the repository is halted all the same.
     pub(super) fn halt(
         &mut self,
         destination: &Destination,
@@ -39,49 +42,56 @@ impl Run<'_> {
             field: field.map(str::to_string),
             ..Entry::new(Kind::Halted, now)
         };
-        let halted = self.log.append(&entry).map_err(Error::Log)?;
-        self.store
-            .halt(repository, &destination.id, cause.unwrap_or(halted), now)?;
+        let halted = self.log.append(&entry);
+        let entry = cause.or(halted.as_ref().ok().copied());
+        self.store.halt(repository, &destination.id, entry, now)?;
         self.report.halted += 1;
+        halted.map_err(Error::Log)?;
         Ok(())
     }
 
-    /// Halts the repository of a copy the destination ran a command in, `fields` naming the
-    /// texts that held it: the command may have done what can't be undone. What escapes them
-    /// failed, which a person must know of: it is logged once for the object, and the run
-    /// failed (NEU-21).
-    pub(super) fn halt_for_escape(
+    /// Halts the repository of a write whose text the destination ran a command in, `fields`
+    /// naming the texts that held it, and `copy` what it made, if anything: the command may
+    /// have done what can't be undone. What escapes them failed, which a person must know of:
+    /// it is logged once for the object, and the run failed (NEU-21).
+    pub(super) fn halt_for_escape<T>(
         &mut self,
         destination: &Destination,
-        (repository, replica): (&Origin, &Replica),
-        (origin, copy): (&Origin, CopyOf),
+        write: &CopyWrite<'_, T>,
+        copy: Option<&CopyKey>,
         fields: &[String],
     ) -> Result<(), Error> {
         let fields = fields.join(", ");
+        let copy = copy.map(|copy| copy.key.clone());
         let entry = Entry {
-            origin: Some(origin.clone()),
-            copy: Some(copy),
+            origin: Some(write.origin.clone()),
+            copy: Some(copy_on(&destination.id, copy)),
             field: Some(fields.clone()),
             ..Entry::new(Kind::FailedEscape, self.clock.now())
         };
-        let escape = self.log.append(&entry).map_err(Error::Log)?;
-        self.halt(destination, repository, replica, None, Some(escape))?;
+        let escape = self.log.append(&entry);
+        let repository = write.repository;
+        let cause = escape.as_ref().ok().copied();
+        let halted = self.halt(destination, repository, write.replica, None, cause);
         // Of a write that was sent, whatever time this run has left.
         self.report.failures += 1;
         tracing::error!(
-            object = %origin.key,
-            kind = %origin.kind,
+            object = %write.origin.key,
+            kind = %write.origin.kind,
             repository = %repository.key,
             destination = %destination.id.destination,
             fields,
             "halted: failed escape, the destination ran a line of the copy's text as a \
              command, and stripped it; a person checks what it did"
         );
-        Ok(())
+        escape.map_err(Error::Log)?;
+        halted
     }
 
     /// Restores a copy the destination ran a command in, once its repository is halted: one
-    /// write of its body and its state, no line of which it can run (ENG-57). Never sent
+    /// write of its body and its state, no line of which it can run (ENG-57). It is then
+    /// recorded as up to date, so that nothing sends the line again by itself: what else the
+    /// command changed, such as a title, is for whoever resumes the repository to see to. Never sent
     /// twice: where it fails, nothing says what the copy holds, and resuming the repository
     /// writes it again (ENG-70).
     pub(super) async fn restore<T: Serialize + Clone>(
@@ -90,8 +100,8 @@ impl Run<'_> {
         write: &CopyWrite<'_, T>,
         copy: &CopyKey,
     ) -> Result<(), Error> {
-        let (rendered, degraded) = match write.restored {
-            Some(restored) => restored(self)?,
+        let (rendered, degraded) = match write.render_restore {
+            Some(render) => render(self)?,
             None => (write.rendered.clone(), Vec::new()),
         };
         let mut mask = write.mask.to_vec();

@@ -273,8 +273,11 @@ impl Run<'_> {
                 } else {
                     StopReason::Deselected
                 };
-                self.store
-                    .stop(origin, &destination.id, reason, self.clock.now())?;
+                let now = self.clock.now();
+                if !self.store.stop(origin, &destination.id, reason, now)? {
+                    // Its queue, still running, halted it meanwhile.
+                    continue;
+                }
                 self.report.stopped += 1;
                 tracing::info!(
                     repository = %origin.key,

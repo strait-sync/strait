@@ -544,6 +544,37 @@ async fn an_archive_the_narrowing_couldnt_restore_is_restored_next_cycle() {
     assert_eq!(report.issues_created, 1);
 }
 
+/// ENG-57, ENG-61: a narrowing under way when the replica's queue halts it leaves it halted,
+/// whether it lands or finds the replica lost: only a person resumes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_narrowing_does_not_undo_a_halt_found_meanwhile() {
+    for lost in [false, true] {
+        let world =
+            World::with("ceiling = \"public\"\ninclude = [{ visibility = \"public\" }]").await;
+        world.run_once().await;
+        assert_eq!(replica_visibility(&world), Visibility::Public);
+        let state = world.dir.join("data/state.sqlite");
+        let destination = world.destination.clone();
+        world.destination.on_api_request(move |method, _| {
+            if *method == http::Method::PATCH {
+                // What a queue that still runs does once a command ran in a copy.
+                rusqlite::Connection::open(&state)
+                    .unwrap()
+                    .execute("UPDATE authority SET state = 'halted'", [])
+                    .unwrap();
+                if lost {
+                    destination.set_access("replicas", "widgets", false);
+                }
+            }
+        });
+        narrow_source(&world);
+        world.clock.advance(SignedDuration::from_mins(5));
+        let report = world.run_once().await;
+        assert_eq!((report.stopped, report.disconnected), (0, 0), "{report:?}");
+        assert_eq!(row(&world).state, "halted", "lost: {lost}");
+    }
+}
+
 /// ENG-61: a replica Strait lost access to, whose source went private and left the
 /// selection meanwhile, is narrowed once it can be read again, then stopped.
 #[tokio::test(flavor = "multi_thread")]

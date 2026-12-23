@@ -244,11 +244,6 @@ impl Destination {
     pub(crate) fn copy_of(&self, key: &str) -> CopyOf {
         copy_on(&self.id, Some(key.to_string()))
     }
-
-    /// The same, for an object it holds no copy of.
-    pub(super) fn no_copy(&self) -> CopyOf {
-        copy_on(&self.id, None)
-    }
 }
 
 impl Run<'_> {

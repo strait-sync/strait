@@ -232,25 +232,28 @@ pub(crate) trait RepositoryStore {
         authority: Authority,
         since: Timestamp,
     ) -> Result<()>;
-    /// Stops a replica for `reason`, from `since` unless it is already stopped (ENG-59).
+    /// Stops a replica for `reason`, from `since` unless it is already stopped (ENG-59). A
+    /// `halted` one keeps its state, which a person resolves, even where the caller read it
+    /// before it was halted. Returns whether it is stopped.
     fn stop(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         reason: StopReason,
         since: Timestamp,
-    ) -> Result<()>;
+    ) -> Result<bool>;
     /// Stops, from `since`, every replica Strait still acts on whose destination isn't one
     /// of `configured`: its destination or its sync was removed from the configuration
     /// (ENG-59). A `missing` or `halted` one keeps its state, which a person resolves.
     /// Returns how many were stopped.
     fn stop_removed(&mut self, configured: &[DestinationId], since: Timestamp) -> Result<usize>;
-    /// Halts a replica, naming the sync-log entry that caused it (ST-12).
+    /// Halts a replica, naming the sync-log entry that caused it (ST-12), none where the log
+    /// couldn't be written.
     fn halt(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
-        entry: i64,
+        entry: Option<i64>,
         since: Timestamp,
     ) -> Result<()>;
     /// Records a widening about to be asked for, or that its outcome is known (ENG-61).

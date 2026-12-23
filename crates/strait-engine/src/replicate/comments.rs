@@ -167,7 +167,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded,
-                        restored: Some(&|run| render(run, true)),
+                        render_restore: Some(&|run| render(run, true)),
                         stands_in: false,
                     },
                 )

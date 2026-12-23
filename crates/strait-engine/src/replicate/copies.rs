@@ -40,17 +40,17 @@ pub(super) struct CopyWrite<'a, T> {
     pub(super) source_fingerprint: &'a str,
     /// The fields the rendering itself degraded, such as a `compose` fallback (ENG-39).
     pub(super) degraded: Vec<String>,
-    /// The object rendered again so that no line of it is a command, with the fields that
-    /// degraded, once the destination ran one in it (ENG-57); absent where no text of it is
-    /// the source's, which is written as it was.
-    pub(super) restored: Option<&'a Restored<'a, T>>,
+    /// Renders the object again for its restore, once the destination ran a command in it
+    /// (ENG-57); absent for a kind whose text no destination takes for one, and for a stub,
+    /// whose text is Strait's: those are restored as they were rendered.
+    pub(super) render_restore: Option<&'a RenderRestore<'a, T>>,
     /// Whether it is the stub standing in for an issue the destination refused: the issue
     /// stays rejected, and queued, until it is written itself (ENG-81).
     pub(super) stands_in: bool,
 }
 
-/// Renders an object for its restore.
-pub(super) type Restored<'a, T> = dyn Fn(&Run<'_>) -> Result<(T, Vec<String>), Error> + 'a;
+/// Renders an object so that no line of its text is a command, with the fields that degraded.
+pub(super) type RenderRestore<'a, T> = dyn Fn(&Run<'_>) -> Result<(T, Vec<String>), Error> + 'a;
 
 /// What a source `read` of one queued object answered.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,9 +69,9 @@ pub(super) enum Wrote {
     Unchanged,
     /// Created or updated, and recorded.
     Written { created: bool },
-    /// Created, then a later call of the item failed: recorded with no written fingerprint, it is written again as an update, never
-    /// created again (ENG-83): next pass, or, when the destination `rejected` that call, once
-    /// something changes (ENG-78).
+    /// Created, then a later call of the item failed: recorded with no written fingerprint,
+    /// it is written again as an update, never created again (ENG-83): next pass, or, when
+    /// the destination `rejected` that call, once something changes (ENG-78).
     Unfinished { created: bool, rejected: bool },
     /// The destination refused it, and it is set aside until something changes (ENG-78):
     /// `missing` when there is no copy of it there, its create refused.
@@ -235,9 +235,7 @@ impl Run<'_> {
         };
         if written.copy.is_none() && !written.failed_escapes.is_empty() {
             // Its text was commands alone, which leave no copy: there is none to restore.
-            let place = (write.repository, write.replica);
-            let escaped = (write.origin, destination.no_copy());
-            self.halt_for_escape(destination, place, escaped, &written.failed_escapes)?;
+            self.halt_for_escape(destination, &write, None, &written.failed_escapes)?;
             return Ok(Wrote::Halted { created: false });
         }
         let Some(written_copy) = &written.copy else {
@@ -265,6 +263,15 @@ impl Run<'_> {
         };
         // Nothing says what the copy holds once a command ran in it.
         let ran = !written.failed_escapes.is_empty();
+        // Halted before the copy is even recorded: cut short in between, no later run sends the
+        // line again (NEU-21).
+        let halted = match ran {
+            true => {
+                let copy = Some(written_copy);
+                self.halt_for_escape(destination, &write, copy, &written.failed_escapes)
+            }
+            false => Ok(()),
+        };
         self.store.record_copy(
             write.origin,
             &destination.id,
@@ -275,12 +282,7 @@ impl Run<'_> {
                 fingerprint.filter(|_| !ran),
             ),
         )?;
-        if ran {
-            // Before any other write, whatever else the answer says (NEU-21).
-            let place = (write.repository, write.replica);
-            let escaped = (write.origin, destination.copy_of(&written_copy.key));
-            self.halt_for_escape(destination, place, escaped, &written.failed_escapes)?;
-        }
+        halted?;
         if recreated && kind == ObjectKind::Issue {
             // Its comments went with it: they are created again under the new copy.
             self.store

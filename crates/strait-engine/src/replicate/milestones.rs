@@ -211,7 +211,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded: Vec::new(),
-                        restored: None,
+                        render_restore: None,
                         stands_in: false,
                     },
                 )

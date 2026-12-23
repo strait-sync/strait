@@ -239,7 +239,7 @@ impl RepositoryStore for Sqlite {
         destination: &DestinationId,
         reason: StopReason,
         since: Timestamp,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let state = Held::Stopped(reason);
         self.hold(repository, destination, state, since)
     }
@@ -293,10 +293,11 @@ impl RepositoryStore for Sqlite {
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
-        entry: i64,
+        entry: Option<i64>,
         since: Timestamp,
     ) -> Result<()> {
-        self.hold(repository, destination, Held::Halted(entry), since)
+        self.hold(repository, destination, Held::Halted(entry), since)?;
+        Ok(())
     }
 
     fn set_widening(
@@ -499,28 +500,30 @@ pub(super) fn parse_visibility(column: usize, text: &str) -> rusqlite::Result<Vi
 /// halted it (ST-12).
 enum Held {
     Stopped(StopReason),
-    Halted(i64),
+    Halted(Option<i64>),
 }
 
 impl Sqlite {
     /// Puts a replica in a state that waits, from `since` unless it is in that state
-    /// already: a state set again keeps its `since`, and takes the reason or entry given.
+    /// already: a state set again keeps its `since`, and takes the reason or entry given. One
+    /// that is halted isn't stopped. Returns whether it is in that state.
     fn hold(
         &mut self,
         repository: &Origin,
         destination: &DestinationId,
         held: Held,
         since: Timestamp,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let (state, reason, halted_by) = match held {
             Held::Stopped(reason) => (Authority::Stopped, Some(reason.as_str()), None),
-            Held::Halted(entry) => (Authority::Halted, None, Some(entry)),
+            Held::Halted(entry) => (Authority::Halted, None, entry),
         };
-        self.connection.execute(
+        let held = self.connection.execute(
             "UPDATE authority
                 SET since = CASE WHEN state = ?5 THEN since ELSE ?8 END,
                     state = ?5, reason = ?6, halted_by = ?7
-             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
+             WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4
+               AND (state <> ?9 OR ?5 = ?9)",
             params![
                 repository.instance,
                 repository.key,
@@ -529,10 +532,11 @@ impl Sqlite {
                 state.as_str(),
                 reason,
                 halted_by,
-                time(since)
+                time(since),
+                Authority::Halted.as_str()
             ],
         )?;
-        Ok(())
+        Ok(held > 0)
     }
 }
 
@@ -735,9 +739,12 @@ mod tests {
         );
 
         // Stopped once, then again for another reason: from when it stopped.
-        store
-            .stop(&repository, &destination, StopReason::Deselected, at(4))
-            .unwrap();
+        let deselected = StopReason::Deselected;
+        assert!(
+            store
+                .stop(&repository, &destination, deselected, at(4))
+                .unwrap()
+        );
         store
             .stop(&repository, &destination, StopReason::CannotHold, at(5))
             .unwrap();
@@ -752,8 +759,19 @@ mod tests {
         );
 
         // Halted, naming its entry; a restart keeps it all (ST-A3).
-        store.halt(&repository, &destination, 41, at(6)).unwrap();
-        store.halt(&repository, &destination, 42, at(7)).unwrap();
+        store
+            .halt(&repository, &destination, Some(41), at(6))
+            .unwrap();
+        store
+            .halt(&repository, &destination, Some(42), at(7))
+            .unwrap();
+        // Only a person takes it out: what a cycle found before it halted doesn't.
+        let reason = StopReason::CannotHold;
+        assert!(
+            !store
+                .stop(&repository, &destination, reason, at(7))
+                .unwrap()
+        );
         drop(store);
         let mut store = open(&dir);
         assert_eq!(

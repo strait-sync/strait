@@ -76,8 +76,8 @@ fn from(writes: &[(Method, String)], method: &Method, path: &str) -> Vec<(Method
 }
 
 /// ENG-A15, NEU-A6: a create whose answer shows a command halts the repository before any
-/// other write, then writes its restore and nothing more: no lock, no other issue, no
-/// comment, no widening.
+/// other write, then writes its restore and nothing more: no other issue, no comment, no
+/// widening. The lock is the restore's, which the create stopped before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_escape_halts_the_repository_then_restores_the_copy_once() {
     let world = World::with("ceiling = \"public\"").await;
@@ -102,7 +102,8 @@ async fn a_failed_escape_halts_the_repository_then_restores_the_copy_once() {
     assert_eq!(*restored_in.lock().unwrap(), ["halted"]);
     let after = from(&writes(&world, 0), &Method::POST, "/issues");
     let methods: Vec<_> = after.iter().map(|(method, _)| method.clone()).collect();
-    assert_eq!(methods, [Method::POST, Method::PATCH], "{after:#?}");
+    let restored = [Method::POST, Method::PATCH, Method::PUT];
+    assert_eq!(methods, restored, "{after:#?}");
     assert_eq!(
         (report.issues_created, report.issues_updated, report.halted),
         (1, 0, 1),
@@ -114,6 +115,7 @@ async fn a_failed_escape_halts_the_repository_then_restores_the_copy_once() {
     let [copy] = copies.as_slice() else {
         panic!("one copy: {copies:#?}");
     };
+    assert!(copy.locked);
     let body = copy.body.as_deref().unwrap();
     assert!(
         body.ends_with("Steps\n`/close SENTINEL`\nDone"),
@@ -136,6 +138,39 @@ async fn a_failed_escape_halts_the_repository_then_restores_the_copy_once() {
     assert_eq!(degraded.entry.origin, escape.entry.origin);
     // It is what Strait last wrote: no later write sends the line again by itself.
     assert_eq!(recorded(&world, "issue"), [true]);
+}
+
+/// ENG-57: a sync log that can't be written doesn't leave the repository open to the next
+/// write: it is halted, with no entry to name, and the copy is recorded, so that resuming
+/// doesn't create it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_halts_even_where_the_log_cannot_be_written() {
+    for unwritable in ["'failed escape', 'halted'", "'failed escape'", "'halted'"] {
+        let world = World::new().await;
+        world.run_once().await;
+        world.destination.set_commands(true);
+        let log = rusqlite::Connection::open(world.dir.join("data/log.sqlite")).unwrap();
+        log.execute_batch(&format!(
+            "CREATE TRIGGER full BEFORE INSERT ON entries WHEN NEW.kind IN ({unwritable})
+             BEGIN SELECT RAISE(ABORT, 'full'); END;"
+        ))
+        .unwrap();
+        open(&world, "One", "/close");
+        open(&world, "Two", "Text");
+        world.clock.advance(SignedDuration::from_hours(1));
+        let report = world.run_once().await;
+        assert!(report.failures >= 1, "{report:?}");
+        let (state, entry) = authority(&world);
+        assert_eq!(state, "halted", "{unwritable}");
+        assert_eq!(entry.is_some(), unwritable.split(", ").count() == 1);
+        assert_eq!(recorded(&world, "issue"), [false]);
+
+        log.execute_batch("DROP TRIGGER full").unwrap();
+        let seen = world.destination.requests().len();
+        next(&world).await;
+        assert_eq!(writes(&world, seen), []);
+        assert_eq!(world.destination.issues("replicas", "widgets").len(), 1);
+    }
 }
 
 /// ENG-27: nothing is written to it after that, whatever the source does.
