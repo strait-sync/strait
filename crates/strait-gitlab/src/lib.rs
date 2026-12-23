@@ -9,8 +9,8 @@
 //! GitLab's own API description, pinned in the NOTICE, checks both; nothing is generated
 //! from it, and none of its text is here (GL-2).
 //!
-//! It writes repositories, their settings and their refs, issues and comments. Labels and
-//! milestones aren't written yet, which its probe says.
+//! It writes repositories, their settings and their refs, issues, comments, labels and
+//! milestones.
 
 mod client;
 mod comments;
@@ -18,6 +18,7 @@ mod compose;
 mod cost;
 mod instance;
 mod issues;
+mod labels;
 mod milestones;
 mod outcome;
 mod probe;
@@ -85,7 +86,7 @@ pub fn manifest() -> Manifest {
 /// The scope each capability the connector names varies at (PROTO-30, ADR 0014): what takes
 /// Owner, per group; a replica's settings, per project, those only GitLab takes named each
 /// (GL-15), which are the protections it has for one (GL-12); and what depends on the version
-/// (SCOPE-11), with the kinds it doesn't write yet, per instance.
+/// (SCOPE-11), per instance.
 fn capabilities() -> Vec<CapabilityDeclaration> {
     let owners = probe::TAKING_OWNER.map(|(name, _)| (name, CapabilityScopeKind::Organization));
     let settings = [
@@ -111,14 +112,10 @@ fn capabilities() -> Vec<CapabilityDeclaration> {
         instance::NEUTRALISATION,
     ]
     .map(|name| (name, CapabilityScopeKind::Instance));
-    let unwritten = probe::UNWRITTEN
-        .iter()
-        .map(|kind| (kind.as_str(), CapabilityScopeKind::Instance));
     owners
         .into_iter()
         .chain(settings)
         .chain(versions)
-        .chain(unwritten)
         .map(|(name, scope)| CapabilityDeclaration {
             name: name.to_string(),
             scope,
@@ -149,7 +146,10 @@ impl GitLab {
     async fn item(&self, item: WriteItem) -> Result<Written, Outcome> {
         let copies = matches!(
             item.object,
-            ReplicaObject::Issue(_) | ReplicaObject::Comment(_)
+            ReplicaObject::Issue(_)
+                | ReplicaObject::Comment(_)
+                | ReplicaObject::Label(_)
+                | ReplicaObject::Milestone(_)
         );
         let replica = item.replica.clone().filter(|_| copies);
         match (self.write_item(item).await, replica) {
@@ -194,6 +194,18 @@ impl GitLab {
             }
             (Action::Delete, ReplicaObject::Comment(_), Some(replica)) => {
                 comments::delete(&self.client, replica, item.copy).await
+            }
+            (Action::Create, ReplicaObject::Label(label), Some(replica)) => {
+                labels::create(&self.client, replica, label, mask).await
+            }
+            (Action::Update, ReplicaObject::Label(label), Some(replica)) => {
+                labels::update(&self.client, replica, item.copy, label, mask).await
+            }
+            (Action::Create, ReplicaObject::Milestone(milestone), Some(replica)) => {
+                milestones::create(&self.client, replica, milestone, mask).await
+            }
+            (Action::Update, ReplicaObject::Milestone(milestone), Some(replica)) => {
+                milestones::update(&self.client, replica, item.copy, milestone, mask).await
             }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the GitLab connector doesn't take".into(),

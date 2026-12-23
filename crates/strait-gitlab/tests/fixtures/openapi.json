@@ -216,6 +216,18 @@
    "response": "APIEntitiesNote",
    "status": 201
   },
+  "POST /projects/{id}/labels": {
+   "body": "postApiV4ProjectsIdLabelsRequest",
+   "query": [],
+   "response": "APIEntitiesProjectLabel",
+   "status": 201
+  },
+  "POST /projects/{id}/milestones": {
+   "body": "postApiV4ProjectsIdMilestonesRequest",
+   "query": [],
+   "response": "APIEntitiesMilestone",
+   "status": 201
+  },
   "POST /projects/{id}/protected_branches": {
    "body": "postApiV4ProjectsIdProtectedBranchesRequest",
    "query": [],
@@ -255,6 +267,12 @@
    "body": "putApiV4ProjectsIdIssuesNoteableIdNotesNoteIdRequest",
    "query": [],
    "response": "APIEntitiesNote",
+   "status": 200
+  },
+  "PUT /projects/{id}/labels/{name}": {
+   "body": "putApiV4ProjectsIdLabelsNameRequest",
+   "query": [],
+   "response": "APIEntitiesProjectLabel",
    "status": 200
   },
   "PUT /projects/{id}/milestones/{milestone_id}": {
@@ -1725,6 +1743,19 @@
    "title": "string",
    "weight": "integer"
   },
+  "postApiV4ProjectsIdLabelsRequest": {
+   "archived": "boolean",
+   "color": "string",
+   "description": "string",
+   "name": "string",
+   "priority": "integer"
+  },
+  "postApiV4ProjectsIdMilestonesRequest": {
+   "description": "string",
+   "due_date": "string",
+   "start_date": "string",
+   "title": "string"
+  },
   "postApiV4ProjectsIdProtectedBranchesRequest": {
    "allow_force_push": "boolean",
    "allowed_to_merge": [
@@ -2114,6 +2145,13 @@
   "putApiV4ProjectsIdIssuesNoteableIdNotesNoteIdRequest": {
    "body": "string",
    "confidential": "boolean"
+  },
+  "putApiV4ProjectsIdLabelsNameRequest": {
+   "archived": "boolean",
+   "color": "string",
+   "description": "string",
+   "new_name": "string",
+   "priority": "integer"
   },
   "putApiV4ProjectsIdMilestonesMilestoneIdRequest": {
    "description": "string",

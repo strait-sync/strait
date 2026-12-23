@@ -53,7 +53,7 @@ grep -rn -i -E "\b(the|our) docs\b|docs' setup|stated in the docs" docs/adr docs
 - [x] Reaction counts refresh only when something else on the object changes. [ADR 0004](https://github.com/strait-sync/strait/blob/main/docs/adr/0004-canonical-model.md) → [What a replica holds](replicas.md#how-a-copy-reads)
 - [x] State the documented renderings, the text that stands for a field the destination can't hold. [ADR 0014](https://github.com/strait-sync/strait/blob/main/docs/adr/0014-destination-rules.md#outcomes), [CONTEXT.md](https://github.com/strait-sync/strait/blob/main/CONTEXT.md) → [What a replica holds](replicas.md#how-a-copy-reads), for the issues and comments of Forgejo and GitLab.
 - [ ] Carry ADR 0014's tables, each field's outcome per destination. [ADR 0014](https://github.com/strait-sync/strait/blob/main/docs/adr/0014-destination-rules.md#capabilities-at-a-finer-scope-amends-adr-0004-adr-0006-adr-0011). Open: the preview's page covers what Forgejo and GitLab hold of the kinds it copies; the tables follow as the milestone's kinds land.
-- [ ] On GitLab, filtering by `priority::high` on a replica finds nothing. [ADR 0014](https://github.com/strait-sync/strait/blob/main/docs/adr/0014-destination-rules.md#label). Waits for [#33](https://github.com/strait-sync/strait/issues/33).
+- [x] On GitLab, filtering by `priority::high` on a replica finds nothing. [ADR 0014](https://github.com/strait-sync/strait/blob/main/docs/adr/0014-destination-rules.md#label) → [On GitLab](replicas.md#on-gitlab)
 - [ ] A token can't download a release asset from a private GitLab replica. [Spec README](https://github.com/strait-sync/strait/blob/main/docs/spec/README.md). Waits for [#36](https://github.com/strait-sync/strait/issues/36).
 
 ## Attribution and removal

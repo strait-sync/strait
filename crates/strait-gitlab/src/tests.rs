@@ -25,6 +25,8 @@ mod api;
 mod comments;
 mod compose;
 mod issues;
+mod labels;
+mod milestones;
 mod probe;
 mod protections;
 mod repositories;

@@ -8,7 +8,6 @@
 
 use gitlab::api::endpoint_prelude::*;
 use gitlab::api::projects::issues::{EditIssue, IssueStateEvent};
-use gitlab::api::projects::labels::Label as GetLabel;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
@@ -18,6 +17,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaIssue, ReplicaKey, Written};
 
 use crate::client::Client;
 use crate::compose::{as_stored, title_as_stored};
+use crate::labels;
 use crate::outcome::Refusal;
 use crate::projects::id_of;
 use crate::repositories::built;
@@ -135,13 +135,6 @@ enum State {
 #[derive(Debug, Clone, Deserialize)]
 struct Id {
     id: u64,
-}
-
-/// A label, as GitLab answers one.
-#[derive(Debug, Clone, Deserialize)]
-struct Label {
-    id: u64,
-    name: String,
 }
 
 impl Issue {
@@ -409,8 +402,7 @@ fn milestone(issue: &ReplicaIssue) -> Option<u64> {
 }
 
 /// The names the label copies have now, which is what GitLab takes. One that is gone is left
-/// out, and the read back names the labels. GitLab looks a name up by the same path: an
-/// answer with another id isn't the label.
+/// out, and the read back names the labels.
 async fn label_names(
     client: &Client,
     project: u64,
@@ -418,12 +410,10 @@ async fn label_names(
 ) -> Result<Vec<String>, Outcome> {
     let mut names = Vec::with_capacity(copies.len());
     for id in copies.iter().filter_map(|key| key.parse::<u64>().ok()) {
-        let get = GetLabel::builder().project(project).label(id).build();
-        match client.get::<Label, _>(&built(get)?).await {
-            Ok(label) if label.id == id => names.push(label.name),
-            Ok(_) => {}
-            Err(refusal) if refusal.outcome == Outcome::NotFound => {}
-            Err(refusal) => return Err(refusal.into()),
+        match labels::find(client, project, id).await {
+            Ok(label) => names.push(label.name),
+            Err(Outcome::NotFound) => {}
+            Err(outcome) => return Err(outcome),
         }
     }
     Ok(names)
@@ -431,11 +421,5 @@ async fn label_names(
 
 /// The outcome of a refused write, the field GitLab names under the protocol's name.
 fn refused_field(refusal: Refusal) -> Outcome {
-    let field = [("title", "title"), ("description", "body")]
-        .into_iter()
-        .find(|(named, _)| refusal.names(named));
-    match field {
-        Some((_, field)) => refusal.of_field(field),
-        None => refusal.outcome,
-    }
+    refusal.of_named(&[("title", "title"), ("description", "body")])
 }

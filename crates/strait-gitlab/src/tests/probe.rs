@@ -4,9 +4,10 @@
 //! The probe of a destination group: the account's standing in it, what its instance says of
 //! itself, and what both make lower than full (GL-6 to GL-13, SCOPE-11).
 
+use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
     AccountRole, AttachmentLimits, BucketLimit, CapabilityLevel, CapabilityReason, FeatureAccess,
-    FeatureAccessLevel, ProbedNamespace,
+    FeatureAccessLevel, KindFields, ProbedNamespace,
 };
 
 use super::*;
@@ -87,12 +88,11 @@ async fn probed_at(url: &str, rest: impl IntoIterator<Item = Response<Bytes>>) -
 const SELF_MANAGED: &str = "https://gitlab.example/";
 const GITLAB_COM: &str = "https://gitlab.com/";
 
-/// What the probe found lower than full, but for the kinds not written yet.
+/// What the probe found lower than full.
 fn lower(probe: &Probe) -> Vec<(&str, CapabilityLevel, CapabilityReason)> {
     probe
         .lower
         .iter()
-        .filter(|lower| lower.reason != CapabilityReason::Connector)
         .map(|lower| (lower.capability.as_str(), lower.level, lower.reason))
         .collect()
 }
@@ -480,10 +480,10 @@ async fn a_maintainer_creates_and_holds_none_of_what_takes_owner() {
     }
 }
 
-/// The kinds the connector doesn't write are declared and not held, so that the engine
-/// writes no copy of them and waits for none.
+/// GL-37: every kind a source has is written, and what GitLab holds nothing of is named, for
+/// the engine to record once.
 #[tokio::test]
-async fn the_kinds_not_written_yet_are_not_held() {
+async fn every_kind_is_written_and_a_milestones_losses_are_named() {
     let replay = Replay::new([
         user(),
         group(),
@@ -492,15 +492,16 @@ async fn the_kinds_not_written_yet_are_not_held() {
         token(json!(null)),
     ]);
     let probe = gitlab(&replay).probe(&acme()).await.unwrap();
-    let unwritten: Vec<&str> = probe
-        .lower
-        .iter()
-        .filter(|lower| {
-            lower.level == CapabilityLevel::NotHeld && lower.reason == CapabilityReason::Connector
-        })
-        .map(|lower| lower.capability.as_str())
-        .collect();
-    assert_eq!(unwritten, ["label", "milestone"]);
+    let unwritten = |(_, _, reason): &(_, _, _)| *reason == CapabilityReason::Connector;
+    assert!(!lower(&probe).iter().any(unwritten), "{:?}", probe.lower);
+    let losses = ["number", "created_at", "closed_at"];
+    assert_eq!(
+        probe.degraded,
+        [KindFields {
+            kind: ObjectKind::Milestone,
+            fields: losses.map(str::to_string).to_vec(),
+        }]
+    );
     assert_eq!(probe.title_limit.map(u64::from), Some(255));
     let declared: Vec<String> = manifest()
         .capabilities

@@ -15,7 +15,7 @@ use strait_sdk::protocol::{Outcome, ReadCopy, ReplicaKey, ReplicaObject, Replica
 use crate::client::Client;
 use crate::projects::id_of;
 use crate::repositories::get;
-use crate::{comments, issues};
+use crate::{comments, issues, labels, milestones};
 
 pub(crate) async fn copy(client: &Client, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
     let replica = &arguments.replica;
@@ -30,6 +30,12 @@ pub(crate) async fn copy(client: &Client, arguments: ReadCopy) -> Result<Replica
         (ObjectKind::Comment, Some(copy)) => comments::read(client, replica, copy)
             .await
             .map(ReplicaObject::Comment),
+        (ObjectKind::Label, Some(copy)) => labels::read(client, replica, copy)
+            .await
+            .map(ReplicaObject::Label),
+        (ObjectKind::Milestone, Some(copy)) => milestones::read(client, replica, copy)
+            .await
+            .map(ReplicaObject::Milestone),
         (kind, _) => return Err(Outcome::refused(format!("a read of a {kind} copy"))),
     };
     match read {
