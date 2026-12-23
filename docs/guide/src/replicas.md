@@ -73,7 +73,7 @@ An object that makes Forgejo fail three times in a row, while it answers everyth
 Meanwhile:
 
 - **A rejected change** leaves the copy as it was before it.
-- **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift.
+- **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift. On GitLab with Owner there is no stub: the number stays free, and the issue takes it once GitLab takes the issue.
 - **A rejected label or milestone** is left off the issues that use it.
 - **Rejected settings** of a new replica, such as its website field, keep the replica empty: [its protections](#the-settings-strait-sets) come before anything of its source.
 - **A rejected description, topics or default branch** stays as it was on the replica, and everything else is copied.
@@ -183,7 +183,7 @@ Neither Forgejo nor GitLab can post as someone else, so every issue and comment 
 - when set, who it is assigned to and who closed it;
 - a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy.
 
-These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. Mentions and references are written so that they don't notify anyone or link to the wrong object on the replica: an `#123` links to the issue on GitHub. On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command, and so are mentions, `#123` and `!123`. GitLab's other references, such as `~bug` or `%"v1"`, are left as they are for now ([the limits](limits.md#the-limits)). A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
+These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. Mentions and references are written so that they don't notify anyone or link to the wrong object on the replica: an `#123` links to the issue on GitHub. On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command, and so are mentions, `!123`, and a `#123` that GitHub doesn't link either, as in `v2#123`. GitLab's other references, such as `~bug` or `%"v1"`, are left as they are for now ([the limits](limits.md#the-limits)). A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
 
 **Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes.
 
