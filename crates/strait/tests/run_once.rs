@@ -1512,6 +1512,58 @@ async fn issues_reach_gitlab_with_the_numbers_and_dates_its_role_allows() {
     assert_eq!(lab.writes(), Vec::<String>::new());
 }
 
+/// A world that replicates to a GitLab group too.
+async fn world_with(lab: &GitLab) -> World {
+    World::build(Setup {
+        extra: r#"
+            [syncs.main.destinations.lab]
+            credential = "gl"
+            org = "replicas"
+            "#,
+        syncs: &lab.instance(),
+        ..Setup::default()
+    })
+    .await
+}
+
+/// A milestone as GitHub answers it, due on 2026-12-24.
+fn milestone(number: u64, title: &str, state: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": 7000 + number,
+        "node_id": format!("MI_{number}"),
+        "number": number,
+        "title": title,
+        "description": "A release",
+        "state": state,
+        "created_at": "2026-12-01T09:00:00Z",
+        "updated_at": "2026-12-01T09:00:00Z",
+        "due_on": "2026-12-24T08:00:00Z",
+        "closed_at": (state == "closed").then_some("2026-12-01T09:00:00Z"),
+    })
+}
+
+/// Each `degraded` and `rejected` entry about GitLab: its kind, what it is of, and its field.
+fn told_of_lab(world: &World) -> Vec<(Kind, String, String)> {
+    let log = SyncLog::open(&world.dir.join("data/log.sqlite")).unwrap();
+    let entries = log
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|logged| logged.entry);
+    let told = entries.filter(|entry| {
+        let copy = entry.copy.as_ref();
+        matches!(entry.kind, Kind::Degraded | Kind::Rejected)
+            && (entry.scope.as_deref() == Some("lab")
+                || copy.is_some_and(|copy| copy.destination == "lab"))
+    });
+    told.map(|entry| {
+        let origin = entry.origin.map(|of| format!("{} {}", of.kind, of.key));
+        let of = origin.or(entry.scope).unwrap();
+        (entry.kind, of, entry.field.unwrap_or_default())
+    })
+    .collect()
+}
+
 /// GL-A6 (part): labels and milestones reach GitLab as the project's own, and its issues carry
 /// them. A name with `::` is written with a zero-width space, one `degraded` entry for the
 /// label, and reads back as it was: the next run finds no drift. A title a milestone of the
@@ -1521,16 +1573,7 @@ async fn issues_reach_gitlab_with_the_numbers_and_dates_its_role_allows() {
 async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
     let lab = GitLab::serve().await;
     lab.create_group_milestone("v2.0");
-    let world = World::build(Setup {
-        extra: r#"
-            [syncs.main.destinations.lab]
-            credential = "gl"
-            org = "replicas"
-            "#,
-        syncs: &lab.instance(),
-        ..Setup::default()
-    })
-    .await;
+    let world = world_with(&lab).await;
     let label = |id: u64, name: &str, color: &str| {
         serde_json::json!({
             "id": id,
@@ -1541,20 +1584,6 @@ async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
             "description": null,
             "created_at": "2026-12-01T09:00:00Z",
             "updated_at": "2026-12-01T09:00:00Z",
-        })
-    };
-    let milestone = |number: u64, title: &str, state: &str| {
-        serde_json::json!({
-            "id": 7000 + number,
-            "node_id": format!("MI_{number}"),
-            "number": number,
-            "title": title,
-            "description": "A release",
-            "state": state,
-            "created_at": "2026-12-01T09:00:00Z",
-            "updated_at": "2026-12-01T09:00:00Z",
-            "due_on": "2026-12-24T08:00:00Z",
-            "closed_at": (state == "closed").then_some("2026-12-01T09:00:00Z"),
         })
     };
     let labels = vec![
@@ -1611,42 +1640,21 @@ async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
     });
     assert_eq!(headers, [false, true]);
 
-    // Each entry about GitLab: its kind, what it is of, and its field.
-    let logged = || -> Vec<(Kind, String, String)> {
-        let log = SyncLog::open(&world.dir.join("data/log.sqlite")).unwrap();
-        let entries = log
-            .entries()
-            .unwrap()
-            .into_iter()
-            .map(|logged| logged.entry);
-        let told = entries.filter(|entry| {
-            let copy = entry.copy.as_ref();
-            matches!(entry.kind, Kind::Degraded | Kind::Rejected)
-                && (entry.scope.as_deref() == Some("lab")
-                    || copy.is_some_and(|copy| copy.destination == "lab"))
-        });
-        told.map(|entry| {
-            let origin = entry.origin.map(|of| format!("{} {}", of.kind, of.key));
-            let of = origin.or(entry.scope).unwrap();
-            (entry.kind, of, entry.field.unwrap_or_default())
-        })
-        .collect()
-    };
     let entry = |kind, of: &str, field: &str| (kind, of.to_string(), field.to_string());
-    let mut expected = vec![
+    let expected = [
         entry(Kind::Degraded, "label 41", "name"),
         entry(Kind::Degraded, "lab", "milestone.number"),
         entry(Kind::Degraded, "lab", "milestone.created_at"),
         entry(Kind::Degraded, "lab", "milestone.closed_at"),
         entry(Kind::Rejected, "milestone 7002", "title"),
     ];
-    assert_eq!(logged(), expected);
+    assert_eq!(told_of_lab(&world), expected);
 
     // Nothing changed: nothing is written, or told again.
     lab.clear();
     assert_success(&world.run_once().await);
     assert_eq!(lab.writes(), Vec::<String>::new());
-    assert_eq!(logged(), expected);
+    assert_eq!(told_of_lab(&world), expected);
 
     // The milestone reopened with no due date, and the label's colour, reach their copies.
     {
@@ -1681,9 +1689,37 @@ async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
     let v1 = &lab.milestones("widgets")[0];
     assert_eq!(v1["state"], "active");
     assert!(v1["due_date"].is_null(), "{v1}");
-    // The copy was found as Strait left it: its name was no drift.
-    expected.push(entry(Kind::Degraded, "label 41", "name"));
-    assert_eq!(logged(), expected);
+    // The copy was found as Strait left it: its name was no drift, and its loss is told once.
+    assert_eq!(told_of_lab(&world), expected);
+}
+
+/// A milestone closed on GitLab whose read back failed is found as it was sent by the next
+/// run, which writes nothing: what GitLab holds nothing of is told all the same (GL-37).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestones_losses_are_told_when_its_read_back_failed() {
+    let lab = GitLab::serve().await;
+    lab.garble_next_milestone();
+    let world = world_with(&lab).await;
+    let milestones = vec![milestone(1, "v1.0", "closed")];
+    *world.github.milestones.lock().unwrap() =
+        BTreeMap::from([("acme/widgets".to_string(), milestones)]);
+    assert!(!world.run_once().await.status.success());
+    assert_eq!(lab.milestones("widgets")[0]["state"], "closed");
+
+    lab.clear();
+    assert_success(&world.run_once().await);
+    let writes = lab.writes();
+    let of_milestones = |write: &&String| write.contains("milestones");
+    assert_eq!(writes.iter().find(of_milestones), None);
+    let fields = told_of_lab(&world).into_iter().map(|(_, _, field)| field);
+    assert_eq!(
+        fields.collect::<Vec<_>>(),
+        [
+            "milestone.number",
+            "milestone.created_at",
+            "milestone.closed_at"
+        ]
+    );
 }
 
 /// NEU-A6, ENG-A15: a quick action GitLab ran, told by the line an issue's answer lacks or by

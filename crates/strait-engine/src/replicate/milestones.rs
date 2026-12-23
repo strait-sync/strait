@@ -218,9 +218,12 @@ impl Run<'_> {
                 )
                 .await?;
             match wrote {
-                Wrote::Unchanged => {}
-                Wrote::Written { created } => {
-                    self.report.count_written(ObjectKind::Milestone, created);
+                // Also where the copy is as it should be already: a write whose read back
+                // failed told only a part.
+                Wrote::Unchanged | Wrote::Written { .. } => {
+                    if let Wrote::Written { created } = wrote {
+                        self.report.count_written(ObjectKind::Milestone, created);
+                    }
                     self.degraded_in_scope(destination, read, ["number", "created_at"])?;
                     // Only once the close landed, whose time a destination may stamp.
                     let closed = milestone.closed_at.map(|_| "closed_at");

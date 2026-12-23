@@ -222,6 +222,31 @@ impl SyncLog {
         )
     }
 
+    /// Whether an entry says that `copy`, of an object of `kind`, holds `field` degraded, alone
+    /// or among others.
+    pub fn has_degraded(
+        &self,
+        kind: ObjectKind,
+        copy: &CopyOf,
+        field: &str,
+    ) -> rusqlite::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM entries
+                             WHERE kind = ?1 AND sync = ?2 AND destination = ?3
+                               AND copy_key = ?4 AND origin_kind = ?5
+                               AND instr(', ' || field || ', ', ', ' || ?6 || ', ') > 0)",
+            params![
+                Kind::Degraded.as_str(),
+                copy.sync,
+                copy.destination,
+                copy.key,
+                kind.as_str(),
+                field,
+            ],
+            |row| row.get(0),
+        )
+    }
+
     /// Every entry, oldest first.
     pub fn entries(&self) -> rusqlite::Result<Vec<Logged>> {
         let mut statement = self.connection.prepare(
@@ -353,6 +378,38 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn a_field_a_copy_holds_degraded_is_found_for_that_copy_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = SyncLog::open(&dir.path().join("log.sqlite")).unwrap();
+        let of = |kind, key: &str| Entry {
+            origin: Some(Origin {
+                instance: "alpha".into(),
+                kind,
+                key: "7".into(),
+            }),
+            copy: Some(CopyOf {
+                key: Some(key.into()),
+                ..correction(0).copy.unwrap()
+            }),
+            field: Some("name, color".into()),
+            ..Entry::new(Kind::Degraded, Timestamp::from_second(1_000).unwrap())
+        };
+        let label = of(ObjectKind::Label, "12");
+        log.append(&label).unwrap();
+        // Another kind's copy may have the same key.
+        let milestone = of(ObjectKind::Milestone, "13");
+        log.append(&milestone).unwrap();
+        let told = |entry: &Entry, field| {
+            let origin = entry.origin.as_ref().unwrap();
+            let copy = entry.copy.as_ref().unwrap();
+            log.has_degraded(origin.kind, copy, field).unwrap()
+        };
+        assert!(told(&label, "name") && told(&label, "color"));
+        assert!(!told(&label, "description") && !told(&label, "nam"));
+        assert!(!told(&of(ObjectKind::Label, "13"), "name"));
     }
 
     #[test]

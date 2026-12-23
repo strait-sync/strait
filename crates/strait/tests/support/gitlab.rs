@@ -53,6 +53,8 @@ struct Shared {
     command: Mutex<Option<String>>,
     /// Whether an issue's lock is dropped without a word, as for a role that can't set it.
     drops_locks: AtomicBool,
+    /// Whether the next read of one milestone gets an answer nothing can read.
+    garbles_milestone: AtomicBool,
 }
 
 impl GitLab {
@@ -72,6 +74,7 @@ impl GitLab {
             level: AtomicU64::new(OWNER),
             command: Mutex::default(),
             drops_locks: AtomicBool::default(),
+            garbles_milestone: AtomicBool::default(),
         });
         let app = Router::new().fallback(handler).with_state(shared.clone());
         GitLab {
@@ -115,6 +118,11 @@ impl GitLab {
     /// Drops the lock of every issue written from now on, which stays unlocked.
     pub fn drop_locks(&self) {
         self.shared.drops_locks.store(true, Ordering::Relaxed);
+    }
+
+    /// Answers the next read of one milestone with nothing that reads as one.
+    pub fn garble_next_milestone(&self) {
+        self.shared.garbles_milestone.store(true, Ordering::Relaxed);
     }
 
     pub fn repository(&self, name: &str) -> PathBuf {
@@ -549,6 +557,9 @@ fn on_milestones(
             let Some((_, milestone)) = milestones.iter_mut().find(held) else {
                 return status(StatusCode::NOT_FOUND);
             };
+            if method == Method::GET && shared.garbles_milestone.swap(false, Ordering::Relaxed) {
+                return answer(StatusCode::OK, json!({}));
+            }
             if method == Method::PUT {
                 match body["state_event"].as_str() {
                     Some("close") => milestone["state"] = "closed".into(),
