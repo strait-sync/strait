@@ -7,7 +7,8 @@
 //! items carrying `pull_request` are dropped, since pull requests are rollout step 2. The
 //! listing doesn't carry `closed_by`, so each closed issue is read once more on its own,
 //! and each issue's comments are read in one paginated call, which an issue with none
-//! skips (GH-18). The labels the issues carry are reported whole after them, each once, so
+//! skips (GH-18). The relations of every issue listed are read again with it, since changing
+//! one moves no issue's `updated_at` (GH-19). The labels the issues carry are reported whole after them, each once, so
 //! that an edit an issue read reveals reaches the replica in the same pass (GH-20). A field
 //! the connector failed to read makes the issue incomplete, never an empty value.
 
@@ -20,7 +21,8 @@ use strait_sdk::model::{
     ObjectKind, Origin, Snapshot,
 };
 use strait_sdk::protocol::{
-    Cursor, CursorNow, IncompleteObject, List, Listed, Outcome, Read, RepositoryPath,
+    Cursor, CursorNow, IncompleteObject, IssueRelations, List, Listed, Outcome, Read, ReadObject,
+    RepositoryPath,
 };
 use strait_sdk::request::{url_with_segments, with_query};
 use url::Url;
@@ -31,6 +33,7 @@ use crate::comments::{self, OfIssue};
 use crate::endpoints::Endpoints;
 use crate::labels::RestLabel;
 use crate::reactions::RestReactions;
+use crate::relations::{self, Reading};
 use crate::rest;
 
 /// Issues per page, GitHub's most.
@@ -44,6 +47,10 @@ const PER_PAGE: &str = "100";
 struct IssueCursor {
     version: u32,
     since: Option<Timestamp>,
+    /// Whether the reads up to it read relations. A cursor from before they were isn't read
+    /// from: every issue is read again, once (GH-19).
+    #[serde(default)]
+    relations: bool,
 }
 
 const CURSOR_VERSION: u32 = 1;
@@ -54,6 +61,7 @@ impl IssueCursor {
             return Ok(IssueCursor {
                 version: CURSOR_VERSION,
                 since: None,
+                relations: true,
             });
         };
         match serde_json::from_str::<IssueCursor>(text) {
@@ -87,7 +95,7 @@ pub(crate) async fn list(
     ] {
         url = with_query(url, name, value);
     }
-    if let Some(since) = cursor.since {
+    if let Some(since) = cursor.since.filter(|_| cursor.relations) {
         url = with_query(url, "since", &since.to_string());
     }
     let listing: rest::Listing<RestIssue> = rest::all_pages(client, url.as_str(), "issues").await?;
@@ -95,19 +103,36 @@ pub(crate) async fn list(
     let next = IssueCursor {
         version: CURSOR_VERSION,
         since: Some(listing.date),
+        relations: true,
     };
     let mut listed = Listed {
         snapshots: Vec::new(),
+        relations: Vec::new(),
         incomplete: Vec::new(),
         cursor: next.encode(),
     };
+    // Pull requests are rollout step 2 (GH-18, SCOPE-23).
+    let issues: Vec<RestIssue> = listing
+        .items
+        .into_iter()
+        .filter(|item| item.pull_request.is_none())
+        .collect();
+    let mut relations = read_relations(client, endpoints, instance, &issues).await?;
     // The labels the issues carry, each once, by id (GH-20).
     let mut labels = BTreeMap::new();
-    for item in listing.items {
-        // Pull requests are rollout step 2 (GH-18, SCOPE-23).
-        if item.pull_request.is_some() {
-            continue;
-        }
+    for item in issues {
+        let relations = match relations
+            .remove(&item.id)
+            .unwrap_or(Err("no node id".into()))
+        {
+            Ok(relations) => relations,
+            Err(reason) => {
+                listed
+                    .incomplete
+                    .push(without_relations(instance, item.id, reason));
+                continue;
+            }
+        };
         let closed_by = if item.state == "closed" {
             match closer(client, endpoints, &arguments.path, item.number, item.id).await {
                 Ok(closed_by) => closed_by,
@@ -177,6 +202,7 @@ pub(crate) async fn list(
         }
         // The issue, then its comments in the order GitHub created them.
         listed.snapshots.push(Snapshot::Issue(issue));
+        listed.relations.push(relations);
         listed.snapshots.extend(read_comments);
         for label in carried.into_iter().flatten() {
             labels.entry(label.id).or_insert(label);
@@ -206,18 +232,19 @@ pub(crate) async fn cursor_now(
     Ok(IssueCursor {
         version: CURSOR_VERSION,
         since: Some(rest::require_server_date(answer.date)?),
+        relations: true,
     }
     .encode())
 }
 
-/// One issue, by the number the sync state recorded for it. Another issue at that number,
+/// One issue and its relations, by the number the sync state recorded for it. Another issue at that number,
 /// or a pull request, is `not_found`: deletions and transfers are confirmed apart (GH-22).
 pub(crate) async fn read(
     client: &Client,
     endpoints: &Endpoints,
     instance: &str,
     arguments: Read,
-) -> Result<Snapshot, Outcome> {
+) -> Result<ReadObject, Outcome> {
     let (Some(repository), Some(number), ObjectKind::Issue) = (
         arguments.repository.as_ref(),
         arguments.number,
@@ -241,12 +268,58 @@ pub(crate) async fn read(
     } else {
         None
     };
-    match item.into_issue(instance, repository, closed_by) {
-        Ok(issue) => Ok(Snapshot::Issue(issue)),
-        Err(incomplete) => Err(Outcome::Incomplete {
+    let issues = std::slice::from_ref(&item);
+    let relations = read_relations(client, endpoints, instance, issues)
+        .await?
+        .remove(&item.id)
+        .unwrap_or(Err("no node id".into()));
+    relations
+        .map_err(|reason| without_relations(instance, item.id, reason))
+        .and_then(|relations| {
+            let issue = item.into_issue(instance, repository, closed_by)?;
+            Ok(ReadObject {
+                snapshot: Snapshot::Issue(issue),
+                relations: Some(relations),
+            })
+        })
+        .map_err(|incomplete| Outcome::Incomplete {
             reason: incomplete.reason,
             fields: incomplete.fields,
-        }),
+        })
+}
+
+/// The relations of each of these issues, by its id, or why they weren't read (GH-19). An
+/// issue GitHub answered without a node id has none.
+async fn read_relations(
+    client: &Client,
+    endpoints: &Endpoints,
+    instance: &str,
+    issues: &[RestIssue],
+) -> Result<BTreeMap<u64, Result<IssueRelations, String>>, Outcome> {
+    let (ids, node_ids): (Vec<u64>, Vec<&str>) = issues
+        .iter()
+        .filter_map(|issue| Some((issue.id, issue.node_id.as_deref()?)))
+        .unzip();
+    let read = relations::of_issues(client, endpoints, instance, &node_ids).await?;
+    let read = ids.into_iter().zip(read).map(|(id, reading)| {
+        let reading = match reading {
+            Reading::Whole(relations) if relations.issue == origin(instance, id) => Ok(relations),
+            Reading::Whole(_) => Err("another issue answered at its node id".into()),
+            Reading::Partial { reason, .. } => Err(reason),
+            Reading::Gone => Err("no issue answered at its node id".into()),
+        };
+        (id, reading)
+    });
+    Ok(read.collect())
+}
+
+/// An issue whose relations weren't all read: not propagated, and the cursor stays before it
+/// (GH-36).
+fn without_relations(instance: &str, id: u64, reason: String) -> IncompleteObject {
+    IncompleteObject {
+        origin: origin(instance, id),
+        fields: vec![relations::FIELD.into()],
+        reason,
     }
 }
 
@@ -288,6 +361,10 @@ fn origin(instance: &str, id: u64) -> Origin {
 #[derive(Debug, Clone, Deserialize)]
 struct RestIssue {
     id: u64,
+    /// What GraphQL reads its relations by (GH-19); absent from an answer that cut it, which
+    /// leaves the issue incomplete (GH-36).
+    #[serde(default)]
+    node_id: Option<String>,
     number: u64,
     title: String,
     body: Option<String>,

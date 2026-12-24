@@ -862,4 +862,5 @@ mod collections;
 mod events;
 mod issues;
 mod pages;
+mod relations;
 mod repositories;

@@ -7,6 +7,7 @@
 use strait_sdk::model::{ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{Changed, CursorNow, KnownCount, List, Listed, ObjectPath, Read};
 
+use super::relations::no_relations;
 use super::*;
 
 const ISSUES_1: &str = include_str!("../../tests/fixtures/issues-page-1.json");
@@ -31,6 +32,7 @@ fn known(counts: &[(&str, u64)]) -> Known {
             })
             .collect(),
         collections_due: None,
+        relations_due: None,
     }
 }
 
@@ -183,6 +185,7 @@ fn list_arguments(cursor: Option<Cursor>) -> List {
             name: "widgets".into(),
         },
         cursor,
+        issues: Vec::new(),
     }
 }
 
@@ -208,6 +211,7 @@ fn recorded_listing_of(page_1: &str, page_2: &str) -> Replay {
             r#"</repositories/4242/issues?state=all&page=2>; rel="next""#,
         ),
         ok(page_2),
+        no_relations(&[900003, 900006, 900007, 900008]),
         ok(COMMENTS_3),
         ok(ISSUE_6),
         ok(ISSUE_7),
@@ -243,6 +247,7 @@ async fn a_full_read_drops_pull_requests_and_reads_who_closed_each_closed_issue(
     let uris: Vec<String> = replay
         .requests()
         .into_iter()
+        .filter(|(_, _, bucket, _)| *bucket != Some(GRAPHQL))
         .map(|(method, uri, bucket, _)| {
             assert_eq!((method.as_str(), bucket), ("GET", Some(REST)));
             uri
@@ -304,6 +309,7 @@ async fn each_changed_issues_comments_are_read_once() {
 async fn an_issue_whose_comments_were_cut_off_is_incomplete_and_names_them() {
     let replay = Replay::new([
         ok(ISSUES_1),
+        no_relations(&[900003, 900006]),
         with_link(
             COMMENTS_3,
             r#"<https://api.github.com/repositories/4242/issues/3/comments?page=2>; rel="next""#,
@@ -364,6 +370,7 @@ async fn the_next_delta_read_starts_when_the_server_answered_the_first_page() {
             .body(Bytes::from(ISSUES_1))
             .unwrap(),
         ok(ISSUES_2),
+        no_relations(&[900003, 900006, 900007, 900008]),
         ok(COMMENTS_3),
         ok(ISSUE_6),
         ok(ISSUE_7),
@@ -491,6 +498,7 @@ async fn a_listing_cut_off_mid_pagination_is_incomplete_never_shorter() {
 async fn an_issue_whose_closer_cant_be_read_is_incomplete_and_names_the_field() {
     let replay = Replay::new([
         ok(ISSUES_1),
+        no_relations(&[900003, 900006]),
         ok(COMMENTS_3),
         ok(&ISSUE_6.replace("900006", "123")),
     ]);
@@ -514,7 +522,11 @@ async fn an_issue_without_its_comment_count_or_reactions_is_incomplete_and_names
     let issue = issue.as_object_mut().unwrap();
     issue.remove("comments");
     issue.remove("reactions");
-    let replay = Replay::new([ok(&page.to_string()), ok(ISSUE_6)]);
+    let replay = Replay::new([
+        ok(&page.to_string()),
+        no_relations(&[900003, 900006]),
+        ok(ISSUE_6),
+    ]);
     let listed: Listed = connector(&replay, "https://github.com")
         .list(list_arguments(None))
         .await
@@ -544,9 +556,12 @@ fn read_arguments(key: &str, number: u64) -> Read {
 
 #[tokio::test]
 async fn a_read_gets_one_issue_by_its_recorded_number() {
-    let replay = Replay::new([ok(ISSUE_8)]);
+    let replay = Replay::new([ok(ISSUE_8), no_relations(&[900008])]);
     let github = connector(&replay, "https://github.com");
-    let Snapshot::Issue(issue) = github.read(read_arguments("900008", 8)).await.unwrap() else {
+    let read = github.read(read_arguments("900008", 8)).await.unwrap();
+    // Its relations are read with it (GH-19).
+    assert_eq!(read.relations.unwrap().issue.key, "900008");
+    let Snapshot::Issue(issue) = read.snapshot else {
         panic!("an issue read answers an issue");
     };
     assert_eq!(
@@ -620,6 +635,7 @@ async fn a_read_gets_one_comment_on_its_recorded_issue() {
         .read(comment_read("1300001", 3))
         .await
         .unwrap()
+        .snapshot
     else {
         panic!("a comment read answers a comment");
     };
@@ -708,8 +724,8 @@ async fn an_issue_read_reports_the_labels_it_carries() {
             ("208045947", "area/ui", "#c5def5", None),
         ]
     );
-    // Nothing more was asked than the issues' own listing.
-    assert_eq!(replay.requests().len(), 7);
+    // Nothing more was asked than the issues' own listing and their relations.
+    assert_eq!(replay.requests().len(), 8);
 }
 
 /// GH-36: an issue answered without its labels is incomplete, never read as carrying none.

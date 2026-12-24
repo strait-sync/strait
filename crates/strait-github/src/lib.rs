@@ -15,6 +15,7 @@ mod cost;
 mod cursor;
 mod endpoints;
 mod estimate;
+mod events;
 mod graphql;
 mod issues;
 mod labels;
@@ -25,16 +26,17 @@ mod pages;
 mod parse;
 mod probe;
 mod reactions;
+mod relations;
 mod repositories;
 mod rest;
 mod sweep;
 
 use async_trait::async_trait;
-use strait_sdk::model::{ObjectKind, Snapshot};
+use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
     CredentialKind, Cursor, CursorNow, Detection, Estimate, GitRemote, Known, List, Listed,
     Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, Read,
-    RepositoryPath, Role, Side,
+    ReadObject, RepositoryPath, Role, Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -129,7 +131,18 @@ impl Connector for GitHub {
                     Default::default()
                 }
             };
-        Ok(previous.detection(swept, &collections, known))
+        let probed = if known.relations_due.unwrap_or(false) {
+            events::probe(
+                &self.client,
+                &self.endpoints,
+                &swept.repositories,
+                |repository| previous.events(repository),
+            )
+            .await
+        } else {
+            Default::default()
+        };
+        Ok(previous.detection(swept, &collections, probed, known))
     }
 
     async fn estimate(&self, pass: Pass) -> Result<Estimate, Outcome> {
@@ -141,17 +154,20 @@ impl Connector for GitHub {
         match arguments.kind {
             ObjectKind::Label => labels::list(client, endpoints, instance, arguments).await,
             ObjectKind::Milestone => milestones::list(client, endpoints, instance, arguments).await,
+            ObjectKind::Relation => relations::list(client, endpoints, instance, arguments).await,
             _ => issues::list(client, endpoints, instance, arguments).await,
         }
     }
 
-    async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
+    async fn read(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         let (client, endpoints, instance) = (&self.client, &self.endpoints, &self.instance);
         match arguments.origin.kind {
-            ObjectKind::Repository => {
-                repositories::read(client, endpoints, instance, arguments).await
-            }
-            ObjectKind::Comment => comments::read(client, endpoints, instance, arguments).await,
+            ObjectKind::Repository => repositories::read(client, endpoints, instance, arguments)
+                .await
+                .map(ReadObject::from),
+            ObjectKind::Comment => comments::read(client, endpoints, instance, arguments)
+                .await
+                .map(ReadObject::from),
             _ => issues::read(client, endpoints, instance, arguments).await,
         }
     }

@@ -68,7 +68,7 @@ impl PageSize {
 pub(crate) async fn sized(
     client: &Client,
     page: &mut PageSize,
-    request: impl Fn(u32) -> Request<Bytes>,
+    mut request: impl FnMut(u32) -> Request<Bytes>,
 ) -> Result<(Bytes, Option<Timestamp>), Outcome> {
     loop {
         let held = Held::new();

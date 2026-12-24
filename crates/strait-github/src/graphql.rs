@@ -3,6 +3,8 @@
 
 //! Sending a GraphQL query and reading its envelope.
 
+use std::collections::BTreeSet;
+
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request};
 use http_body_util::BodyExt;
@@ -71,30 +73,57 @@ pub(crate) enum NotFound {
     IsNull,
 }
 
+/// What a query over `nodes(ids:)` answered: its data, and the nodes, by their place among the
+/// ids asked for, that an error kept from being read whole. An error GitHub ties to no node
+/// makes the whole answer `incomplete`, as [`data`] does (GH-36).
+pub(crate) fn nodes<T: DeserializeOwned>(body: &[u8]) -> Result<(T, BTreeSet<usize>), Outcome> {
+    let envelope: Envelope<T> = decode(body)?;
+    let mut unread = BTreeSet::new();
+    for error in envelope.errors.iter().filter(|error| !error.is_not_found()) {
+        let mut path = error.path.iter();
+        let (Some("nodes"), Some(place)) = (
+            path.next().and_then(serde_json::Value::as_str),
+            path.next().and_then(serde_json::Value::as_u64),
+        ) else {
+            return Err(errors());
+        };
+        unread.insert(place as usize);
+    }
+    let data = envelope.data.ok_or_else(|| missing("nodes"))?;
+    Ok((data, unread))
+}
+
 /// The envelope's `data`. Any other error makes the answer `incomplete`: a partial answer
 /// is never read as if it were whole (GH-36).
 pub(crate) fn data<T: DeserializeOwned>(
     body: &[u8],
     not_found: NotFound,
 ) -> Result<Option<T>, Outcome> {
-    let envelope: Envelope<T> = serde_json::from_slice(body).map_err(|error| {
+    let envelope: Envelope<T> = decode(body)?;
+    if not_found == NotFound::IsOutcome && envelope.errors.iter().any(GraphqlError::is_not_found) {
+        return Err(Outcome::NotFound);
+    }
+    if envelope.errors.iter().any(|error| !error.is_not_found()) {
+        return Err(errors());
+    }
+    Ok(envelope.data)
+}
+
+fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<Envelope<T>, Outcome> {
+    serde_json::from_slice(body).map_err(|error| {
         // Where, never serde's message, which quotes the forge's values (ADR 0016).
         Outcome::from(Unreadable::Body {
             line: error.line() as u64,
             column: error.column() as u64,
         })
-    })?;
-    let is_not_found = |error: &GraphqlError| error.kind.as_deref() == Some("NOT_FOUND");
-    if not_found == NotFound::IsOutcome && envelope.errors.iter().any(is_not_found) {
-        return Err(Outcome::NotFound);
+    })
+}
+
+fn errors() -> Outcome {
+    Outcome::Incomplete {
+        reason: "the query answered GraphQL errors".into(),
+        fields: Vec::new(),
     }
-    if envelope.errors.iter().any(|error| !is_not_found(error)) {
-        return Err(Outcome::Incomplete {
-            reason: "the query answered GraphQL errors".into(),
-            fields: Vec::new(),
-        });
-    }
-    Ok(envelope.data)
 }
 
 pub(crate) fn missing(field: &str) -> Outcome {
@@ -114,4 +143,13 @@ struct Envelope<T> {
 struct GraphqlError {
     #[serde(rename = "type")]
     kind: Option<String>,
+    /// The field it kept from being read, from the root, a list's member by its place.
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
+impl GraphqlError {
+    fn is_not_found(&self) -> bool {
+        self.kind.as_deref() == Some("NOT_FOUND")
+    }
 }

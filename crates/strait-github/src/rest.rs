@@ -43,9 +43,20 @@ pub(crate) async fn send(
     client: &Client,
     uri: &str,
 ) -> Result<(StatusCode, HeaderMap, Answer), Outcome> {
-    let mut request = Request::builder()
-        .method(Method::GET)
-        .uri(uri)
+    send_unless(client, uri, None).await
+}
+
+/// [`send`], answered `304` with no body while the resource still has `etag` (GH-16).
+pub(crate) async fn send_unless(
+    client: &Client,
+    uri: &str,
+    etag: Option<&str>,
+) -> Result<(StatusCode, HeaderMap, Answer), Outcome> {
+    let mut request = Request::builder().method(Method::GET).uri(uri);
+    if let Some(etag) = etag {
+        request = request.header(http::header::IF_NONE_MATCH, etag);
+    }
+    let mut request = request
         .body(Bytes::new())
         .map_err(|_| Outcome::ProtocolError {
             detail: "a REST URI the connector built doesn't parse".into(),

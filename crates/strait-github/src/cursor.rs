@@ -13,6 +13,7 @@ use strait_sdk::protocol::{
 };
 
 use crate::collections::Collections;
+use crate::events::{Mark, Probed};
 use crate::page::PageSize;
 use crate::sweep::{Newest, PAGE_SIZE, Swept as SweptNamespace};
 
@@ -81,6 +82,11 @@ struct Marks {
     releases: Option<Timestamp>,
     #[serde(default)]
     release_count: Option<u64>,
+    /// Where the relation probe last read its issue events to (GH-16). A cursor from before
+    /// it was kept has none, and has the repository's issues read again, with the relations
+    /// no earlier read asked for.
+    #[serde(default)]
+    events: Option<Mark>,
     /// What the repository was as the last sweep read it, which its events are reported
     /// against (GH-12). A cursor from before it was kept has none, and reports no rename,
     /// archiving or visibility change.
@@ -151,6 +157,11 @@ impl GitHubCursor {
         }
     }
 
+    /// Where a repository's issue events were last read to, by its key (GH-16).
+    pub(crate) fn events(&self, repository: &str) -> Option<&Mark> {
+        self.repositories.get(repository)?.events.as_ref()
+    }
+
     fn encode(&self) -> Cursor {
         Cursor(serde_json::to_string(self).expect("a cursor always serializes"))
     }
@@ -161,7 +172,8 @@ impl GitHubCursor {
     /// newest issue passed the cursor's mark or was updated at or after the window start, or
     /// whose issue count isn't the count the engine knows, has its issues reported changed
     /// (GH-13, GH-41), unless the cursor's count, which a complete read explained, is the
-    /// sweep's. Pull requests count on neither side. Milestones and labels are flagged by
+    /// sweep's. Pull requests count on neither side. The issues a relation probe named are
+    /// reported as they are (GH-16). Milestones and labels are flagged by
     /// [`milestones_changed`] and [`labels_changed`]. Against a cursor, a repository it
     /// doesn't know was created, one it knows that the sweep didn't find vanished, and one
     /// whose name, archived flag or visibility moved reports that event (GH-12).
@@ -169,6 +181,7 @@ impl GitHubCursor {
         &self,
         swept: SweptNamespace,
         collections: &BTreeMap<String, Collections>,
+        mut probed: BTreeMap<String, Probed>,
         known: &Known,
     ) -> Detection {
         // Labels past the first 100 were listed this cycle if any repository's were.
@@ -188,6 +201,7 @@ impl GitHubCursor {
             received: false,
         };
         let mut changed = Vec::new();
+        let swept_at = swept.started;
         // A first sweep has nothing to report an event against; a cursor of a namespace
         // that held no repository, written before the window start was kept, is no first.
         let first = !self.received;
@@ -237,10 +251,13 @@ impl GitHubCursor {
                 });
                 let count = known_count(known, &key, ObjectKind::Issue);
                 let counted = swept.issues.count == count || Some(swept.issues.count) == explained;
-                if passed || !counted {
+                let without_relations =
+                    previous.is_some_and(|marks| marks.events.is_none()) && swept.issues.count > 0;
+                if passed || !counted || without_relations {
                     changed.push(Changed {
                         repository: key.clone(),
                         kind: ObjectKind::Issue,
+                        issues: Vec::new(),
                     });
                 }
                 let empty = Marks::default();
@@ -249,6 +266,7 @@ impl GitHubCursor {
                     changed.push(Changed {
                         repository: key.clone(),
                         kind: ObjectKind::Milestone,
+                        issues: Vec::new(),
                     });
                 }
                 let listed = collections.get(&key);
@@ -257,8 +275,26 @@ impl GitHubCursor {
                     changed.push(Changed {
                         repository: key.clone(),
                         kind: ObjectKind::Label,
+                        issues: Vec::new(),
                     });
                 }
+                // One no probe read keeps the mark it has.
+                let events = match probed.remove(&key) {
+                    Some(probed) => {
+                        if !probed.issues.is_empty() {
+                            changed.push(Changed {
+                                repository: key.clone(),
+                                kind: ObjectKind::Relation,
+                                issues: probed.issues,
+                            });
+                        }
+                        probed.mark
+                    }
+                    None => match &previous.events {
+                        Some(mark) => mark.clone(),
+                        None => Mark::new(swept_at),
+                    },
+                };
                 // A repository the collection listing missed keeps its marks.
                 let beyond = listed.and_then(|listed| listed.labels_edited_beyond);
                 next.repositories.insert(
@@ -287,6 +323,7 @@ impl GitHubCursor {
                             Some(listed) => Some(listed.releases.count),
                             None => previous.release_count,
                         },
+                        events: Some(events),
                         standing: Some(standing),
                     },
                 );
