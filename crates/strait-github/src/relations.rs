@@ -22,6 +22,7 @@ use strait_sdk::protocol::{
 
 use crate::client::Client;
 use crate::endpoints::Endpoints;
+use crate::issues::origin;
 use crate::page::{self, PageSize};
 use crate::{WHOLE_LISTING, graphql};
 
@@ -30,6 +31,9 @@ const BATCH: u32 = 100;
 
 /// What an issue whose relations weren't read is missing.
 pub(crate) const FIELD: &str = "relations";
+
+/// Why an issue GitHub answered an error for is incomplete.
+pub(crate) const UNREAD: &str = "GitHub answered an error for its relations";
 
 /// An issue at the other end of a relation, by the id its origin carries: `databaseId` is a
 /// 32-bit integer, which issue ids have outgrown.
@@ -75,6 +79,8 @@ pub(crate) enum Reading {
     Whole(IssueRelations),
     /// Not all of them, and why: the issue isn't propagated (GH-36).
     Partial { issue: Origin, reason: String },
+    /// An error in place of the issue: which one it is, and whether it exists, isn't known.
+    Unread,
     /// GitHub answers no issue at that node id: deleted, or out of the token's reach.
     Gone,
 }
@@ -107,10 +113,11 @@ pub(crate) async fn of_issues(
         }
         for (place, (node, node_id)) in data.nodes.into_iter().zip(batch).enumerate() {
             read.push(match node {
+                None if unread.contains(&place) => Reading::Unread,
                 None => Reading::Gone,
                 Some(node) if unread.contains(&place) => Reading::Partial {
                     issue: origin(instance, node.full_database_id),
-                    reason: "GitHub answered an error for its relations".into(),
+                    reason: UNREAD.into(),
                 },
                 Some(node) => whole(client, endpoints, instance, node_id, node).await?,
             });
@@ -120,7 +127,8 @@ pub(crate) async fn of_issues(
 }
 
 /// The relations of the issues a probe named, on their own (GH-16). One deleted since is
-/// left out.
+/// left out. One GitHub answered an error for, and nothing else, can't be named in the answer,
+/// so it is the outcome of the read, which is made again.
 pub(crate) async fn list(
     client: &Client,
     endpoints: &Endpoints,
@@ -142,6 +150,12 @@ pub(crate) async fn list(
                 fields: vec![FIELD.into()],
                 reason,
             }),
+            Reading::Unread => {
+                return Err(Outcome::Incomplete {
+                    reason: UNREAD.into(),
+                    fields: vec![FIELD.into()],
+                });
+            }
             Reading::Gone => {}
         }
     }
@@ -239,14 +253,6 @@ fn cut_off() -> Outcome {
     Outcome::Incomplete {
         reason: "a relation's connection was cut off mid-pagination".into(),
         fields: vec![FIELD.into()],
-    }
-}
-
-fn origin(instance: &str, id: u64) -> Origin {
-    Origin {
-        instance: instance.to_string(),
-        kind: ObjectKind::Issue,
-        key: id.to_string(),
     }
 }
 

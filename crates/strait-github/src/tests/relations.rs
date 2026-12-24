@@ -205,6 +205,24 @@ async fn an_error_on_one_issue_leaves_the_others_read() {
     assert_eq!(listed.incomplete[0].origin, issue("20"));
 }
 
+/// GH-36: an error that takes a whole node with it isn't an issue that is gone: the read isn't
+/// done, and the probe's cursor waits for it.
+#[tokio::test]
+async fn an_error_in_place_of_an_issue_is_not_a_deletion() {
+    let body = json!({
+        "data": { "nodes": [null, node(21)] },
+        "errors": [{ "path": ["nodes", 0, "blockedBy"], "message": "Something went wrong" }],
+    });
+    let replay = Replay::new([ok(&body.to_string())]);
+    let read = connector(&replay, "https://github.com")
+        .list(list(&["I_20", "I_21"]))
+        .await;
+    let Err(Outcome::Incomplete { fields, .. }) = read else {
+        panic!("{read:?}");
+    };
+    assert_eq!(fields, ["relations"]);
+}
+
 /// An issue deleted since a probe named it has no relation to read, and one the token can't
 /// read at the other end is no relation it can show.
 #[tokio::test]

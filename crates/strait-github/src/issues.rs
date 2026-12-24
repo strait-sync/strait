@@ -8,9 +8,10 @@
 //! listing doesn't carry `closed_by`, so each closed issue is read once more on its own,
 //! and each issue's comments are read in one paginated call, which an issue with none
 //! skips (GH-18). The relations of every issue listed are read again with it, since changing
-//! one moves no issue's `updated_at` (GH-19). The labels the issues carry are reported whole after them, each once, so
-//! that an edit an issue read reveals reaches the replica in the same pass (GH-20). A field
-//! the connector failed to read makes the issue incomplete, never an empty value.
+//! one moves no issue's `updated_at` (GH-19). The labels the issues carry are reported whole
+//! after them, each once, so that an edit an issue read reveals reaches the replica in the same
+//! pass (GH-20). A field the connector failed to read makes the issue incomplete, never an
+//! empty value.
 
 use std::collections::BTreeMap;
 
@@ -237,8 +238,9 @@ pub(crate) async fn cursor_now(
     .encode())
 }
 
-/// One issue and its relations, by the number the sync state recorded for it. Another issue at that number,
-/// or a pull request, is `not_found`: deletions and transfers are confirmed apart (GH-22).
+/// One issue and its relations, by the number the sync state recorded for it. Another issue at
+/// that number, or a pull request, is `not_found`: deletions and transfers are confirmed apart
+/// (GH-22).
 pub(crate) async fn read(
     client: &Client,
     endpoints: &Endpoints,
@@ -306,6 +308,7 @@ async fn read_relations(
             Reading::Whole(relations) if relations.issue == origin(instance, id) => Ok(relations),
             Reading::Whole(_) => Err("another issue answered at its node id".into()),
             Reading::Partial { reason, .. } => Err(reason),
+            Reading::Unread => Err(relations::UNREAD.into()),
             Reading::Gone => Err("no issue answered at its node id".into()),
         };
         (id, reading)
@@ -349,7 +352,8 @@ fn issues_url(endpoints: &Endpoints, path: &RepositoryPath) -> Url {
     )
 }
 
-fn origin(instance: &str, id: u64) -> Origin {
+/// An issue, by GitHub's database id of it.
+pub(crate) fn origin(instance: &str, id: u64) -> Origin {
     Origin {
         instance: instance.to_string(),
         kind: ObjectKind::Issue,
