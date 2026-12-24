@@ -5,8 +5,8 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 20] = [
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+pub(super) const MIGRATIONS: [&str; 21] = [
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
 ];
 
 pub(super) const V1: &str = "
@@ -481,6 +481,67 @@ INSERT INTO repository_names (instance, name, repository)
 SELECT instance, lower(name), min(key) FROM objects
  WHERE kind = 'repository' AND name IS NOT NULL
  GROUP BY instance, lower(name) HAVING count(*) = 1;
+";
+
+/// Relations between issues (ST-9), each keyed by its kind and ends, on one instance; where the
+/// issue at an end of one is on the source, for an issue the state may not hold; and, per copy
+/// of an issue, the relations its body shows, which go with the copy whatever forgets it. An
+/// issue shows each relation it is an end of, a duplicate's original aside (ENG-49):
+/// `shown_relations` has a row per relation and issue that shows it. `issue_places` says where
+/// each issue is, by what the state holds of it first. Nothing yet of a state an earlier
+/// release wrote: its issues are read again, with their relations.
+pub(super) const V21: &str = "
+CREATE TABLE relations (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    from_key TEXT NOT NULL,
+    to_key TEXT NOT NULL,
+    PRIMARY KEY (instance, kind, from_key, to_key)
+) WITHOUT ROWID;
+CREATE INDEX relations_from ON relations (instance, from_key);
+CREATE INDEX relations_to ON relations (instance, to_key);
+CREATE TABLE relation_ends (
+    instance TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    name TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    PRIMARY KEY (instance, issue)
+) WITHOUT ROWID;
+CREATE TABLE relation_copies (
+    instance TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    from_key TEXT NOT NULL,
+    to_key TEXT NOT NULL,
+    PRIMARY KEY (instance, issue, sync, destination, kind, from_key, to_key)
+) WITHOUT ROWID;
+CREATE TRIGGER forgotten_issue_copy AFTER DELETE ON copies WHEN old.kind = 'issue' BEGIN
+    DELETE FROM relation_copies
+     WHERE instance = old.instance AND issue = old.key
+       AND sync = old.sync AND destination = old.destination;
+END;
+CREATE VIEW shown_relations AS
+SELECT instance, from_key AS issue, kind, from_key, to_key FROM relations
+UNION ALL
+SELECT instance, to_key AS issue, kind, from_key, to_key FROM relations
+ WHERE kind <> 'duplicate_of';
+CREATE VIEW issue_places AS
+SELECT o.instance, o.key AS issue, o.repository, r.name, o.number
+  FROM objects o JOIN objects r
+    ON r.instance = o.instance AND r.kind = 'repository' AND r.key = o.repository
+ WHERE o.kind = 'issue' AND o.number IS NOT NULL AND r.name IS NOT NULL
+UNION ALL
+SELECT e.instance, e.issue, e.repository, coalesce(r.name, e.name), e.number
+  FROM relation_ends e LEFT JOIN objects r
+    ON r.instance = e.instance AND r.kind = 'repository' AND r.key = e.repository
+ WHERE NOT EXISTS (SELECT 1 FROM objects o JOIN objects held
+                       ON held.instance = o.instance AND held.kind = 'repository'
+                      AND held.key = o.repository
+                    WHERE o.instance = e.instance AND o.kind = 'issue' AND o.key = e.issue
+                      AND o.number IS NOT NULL AND held.name IS NOT NULL);
 ";
 
 #[cfg(test)]

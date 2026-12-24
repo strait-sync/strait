@@ -135,20 +135,10 @@ impl Resolver<'_> {
     /// Resolves what one span points at (ENG-43).
     async fn resolve(&mut self, target: &Target) -> Result<Rendering, Error> {
         Ok(match target {
-            Target::Number { repository, number } => match self.issue(repository, *number)? {
-                NamedIssue::Copied { repository, number } => Rendering::Reference {
-                    repository: self.elsewhere(&repository)?,
-                    number,
-                },
-                NamedIssue::Deleted => Rendering::Text {
-                    text: format!("{}/{}#{number}", repository.owner, repository.name),
-                },
-                NamedIssue::Elsewhere(repository) => {
-                    let text = format!("{}/{}#{number}", repository.owner, repository.name);
-                    let number = *number;
-                    self.link(text, &ObjectPath::Issue { repository, number })
-                }
-            },
+            Target::Number { repository, number } => {
+                let named = self.issue(repository, *number)?;
+                self.reference(named, (repository, *number))?
+            }
             Target::Commit { repository, sha } => match self.replicated(repository)? {
                 Replicated::Here(repository) => Rendering::Commit {
                     repository: self.elsewhere(&repository)?,
@@ -372,17 +362,41 @@ impl Resolver<'_> {
             })?;
             return Ok(NamedIssue::Elsewhere(named.path));
         };
+        self.issue_of(named, &origin)
+    }
+
+    /// What an issue of a repository the state knows comes to on the destination.
+    fn issue_of(&mut self, repository: Named, issue: &Origin) -> Result<NamedIssue, Error> {
         let deleted = self.used(Dependency::Copy {
-            origin: origin.clone(),
+            origin: issue.clone(),
         })? == Some(DELETED.to_string());
-        let copy = self.store.copy(&origin, self.id)?;
+        let copy = self.store.copy(issue, self.id)?;
         Ok(match copy.and_then(|copy| copy.key.number) {
-            Some(number) => NamedIssue::Copied {
-                repository: named,
+            Some(number) => NamedIssue::Copied { repository, number },
+            None if deleted => NamedIssue::Deleted,
+            None => NamedIssue::Elsewhere(repository.path),
+        })
+    }
+
+    /// What `named`, the issue `number` of `repository` on the source, is in a copy: a native
+    /// reference to its copy, its name as text once deleted, or the link form.
+    fn reference(
+        &mut self,
+        named: NamedIssue,
+        (repository, number): (&RepositoryPath, u64),
+    ) -> Result<Rendering, Error> {
+        Ok(match named {
+            NamedIssue::Copied { repository, number } => Rendering::Reference {
+                repository: self.elsewhere(&repository)?,
                 number,
             },
-            None if deleted => NamedIssue::Deleted,
-            None => NamedIssue::Elsewhere(named.path),
+            NamedIssue::Deleted => Rendering::Text {
+                text: format!("{}/{}#{number}", repository.owner, repository.name),
+            },
+            NamedIssue::Elsewhere(repository) => {
+                let text = format!("{}/{}#{number}", repository.owner, repository.name);
+                self.link(text, &ObjectPath::Issue { repository, number })
+            }
         })
     }
 
@@ -464,6 +478,8 @@ fn heading(page: &ObjectPath) -> bool {
         } | ObjectPath::Tree { .. }
     )
 }
+
+mod relations;
 
 #[cfg(test)]
 pub(crate) mod fixture;

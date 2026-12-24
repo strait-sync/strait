@@ -86,6 +86,7 @@ impl Run<'_> {
                 repository: repository.clone(),
                 path: path_of(&swept.repository),
                 cursor: None,
+                issues: Vec::new(),
             })
             .await;
         let listed = self

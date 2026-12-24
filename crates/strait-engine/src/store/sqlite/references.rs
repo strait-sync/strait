@@ -11,7 +11,7 @@ use crate::address::Repository;
 use crate::store::{Dependency, DestinationId, ReferenceStore, Result, Uses};
 
 /// What the dependency `d` comes to now: `d` is a row of `render_dependencies`, or one of its
-/// shape. A `target` that is neither of the first three is an object's kind.
+/// shape. A `target` that is none of the first four is an object's kind.
 pub(super) const CURRENT: &str = "
     CASE d.target
     WHEN 'name' THEN
@@ -26,6 +26,9 @@ pub(super) const CURRENT: &str = "
         (SELECT o.key FROM objects o
           WHERE o.instance = d.target_instance AND o.repository = d.target_key
             AND o.kind = 'issue' AND o.number = d.number LIMIT 1)
+    WHEN 'place' THEN
+        (SELECT p.name || '#' || p.number FROM issue_places p
+          WHERE p.instance = d.target_instance AND p.issue = d.target_key)
     ELSE coalesce(
         (SELECT CASE t.kind WHEN 'issue' THEN CAST(t.copy_number AS TEXT) ELSE t.copy_key END
            FROM copies t
@@ -52,6 +55,7 @@ fn row(dependency: &Dependency) -> (&'static str, &str, String, i64) {
             repository.key.clone(),
             stored(*number),
         ),
+        Dependency::Place { issue } => ("place", &issue.instance, issue.key.clone(), 0),
         Dependency::Copy { origin } => (
             origin.kind.as_str(),
             &origin.instance,
@@ -225,11 +229,11 @@ mod tests {
     /// What a rendering that uses each of `dependencies` now records.
     fn uses(store: &Sqlite, dependencies: &[Dependency]) -> Uses {
         Uses {
-            source_name: None,
             dependencies: dependencies
                 .iter()
                 .map(|used| (used.clone(), store.current(used, &destination()).unwrap()))
                 .collect(),
+            ..Uses::default()
         }
     }
 

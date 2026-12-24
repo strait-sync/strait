@@ -9,8 +9,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http::Request;
 use jiff::Timestamp;
-use strait_sdk::model::Visibility;
-use strait_sdk::protocol::{CopyKey, ReplicaKey};
+use strait_sdk::model::{Relation, Visibility};
+use strait_sdk::protocol::{CopyKey, IssueRelations, RelationEnd, ReplicaKey};
 use strait_sdk::transport::{HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
@@ -18,8 +18,9 @@ use tower::util::BoxCloneSyncService;
 
 use super::*;
 use crate::git::Git;
+use crate::render::ShownRelation;
 use crate::replicate::cache_of;
-use crate::store::{CopyRecord, Gap, GapStore, ObjectRecord};
+use crate::store::{CopyRecord, Gap, GapStore, ObjectRecord, RelationStore};
 
 /// `parse`, `compose` and `url_of` send nothing: a transport that answers nothing proves it.
 fn context(instance: &str, url: &str) -> ConnectorContext {
@@ -85,7 +86,7 @@ impl State {
     }
 
     /// The source has the repository `name`, whose key is `key`.
-    pub(super) fn repository(&mut self, key: &str, name: &str) {
+    pub(crate) fn repository(&mut self, key: &str, name: &str) {
         let repository = origin(ObjectKind::Repository, key);
         let (public, at) = (Visibility::Public, Timestamp::UNIX_EPOCH);
         self.store
@@ -94,7 +95,7 @@ impl State {
     }
 
     /// The repository `key` has a replica at `owner/name`.
-    pub(super) fn replica(&mut self, key: &str, owner: &str, name: &str) {
+    pub(crate) fn replica(&mut self, key: &str, owner: &str, name: &str) {
         let replica = replica_key(owner, name);
         self.store
             .record_replica(
@@ -142,7 +143,7 @@ impl State {
     }
 
     /// The repository has the issue `number`, whose key is `issue`.
-    pub(super) fn issue(&mut self, repository: &str, issue: &str, number: u64) {
+    pub(crate) fn issue(&mut self, repository: &str, issue: &str, number: u64) {
         let record = ObjectRecord {
             origin: &origin(ObjectKind::Issue, issue),
             repository: &origin(ObjectKind::Repository, repository),
@@ -158,7 +159,7 @@ impl State {
     }
 
     /// `of` has a copy with `key`, and for an issue `number`.
-    pub(super) fn copy(&mut self, of: &Origin, key: &str, number: Option<u64>) {
+    pub(crate) fn copy(&mut self, of: &Origin, key: &str, number: Option<u64>) {
         let record = CopyRecord {
             instance: "home",
             replica: &replica_key("replicas", "widgets"),
@@ -177,11 +178,54 @@ impl State {
     }
 
     /// The source deleted the issue before any copy of it.
-    pub(super) fn deleted(&mut self, issue: &str) {
+    pub(crate) fn deleted(&mut self, issue: &str) {
         let issue = origin(ObjectKind::Issue, issue);
         self.store
             .leave_gap(&issue, &self.id, Gap::Deleted)
             .unwrap();
+    }
+
+    /// `issue` was read with `relations`, and where the issues at their other ends are.
+    pub(crate) fn relations(&mut self, issue: &str, relations: &[Relation], ends: &[RelationEnd]) {
+        let read = IssueRelations {
+            issue: origin(ObjectKind::Issue, issue),
+            relations: relations.to_vec(),
+            ends: ends.to_vec(),
+        };
+        self.store.record_relations(&read).unwrap();
+    }
+
+    /// The relations an issue of `path`, the repository whose key is 4242, shows.
+    pub(crate) fn shown(
+        &self,
+        source: &dyn Connector,
+        destination: &dyn Connector,
+        path: &RepositoryPath,
+        issue: &Origin,
+    ) -> (Vec<ShownRelation>, Uses) {
+        let repository = origin(ObjectKind::Repository, "4242");
+        let mut resolver = self.resolver(source, destination, (&repository, path));
+        let relations = resolver.relations(issue).unwrap();
+        (relations, resolver.uses)
+    }
+
+    fn resolver<'a>(
+        &'a self,
+        source: &'a dyn Connector,
+        destination: &'a dyn Connector,
+        (repository, path): (&'a Origin, &'a RepositoryPath),
+    ) -> Resolver<'a> {
+        Resolver {
+            store: &self.store,
+            git: &self.git,
+            cache_root: self.dir.path(),
+            source,
+            destination,
+            id: &self.id,
+            repository,
+            path,
+            uses: Uses::default(),
+        }
     }
 
     /// Resolves the texts of an object of `path`, the repository whose key is 4242.
@@ -192,17 +236,8 @@ impl State {
         path: &RepositoryPath,
         texts: Vec<SourceText>,
     ) -> (Vec<Resolved>, Uses) {
-        let mut resolver = Resolver {
-            store: &self.store,
-            git: &self.git,
-            cache_root: self.dir.path(),
-            source,
-            destination,
-            id: &self.id,
-            repository: &origin(ObjectKind::Repository, "4242"),
-            path,
-            uses: Uses::default(),
-        };
+        let repository = origin(ObjectKind::Repository, "4242");
+        let mut resolver = self.resolver(source, destination, (&repository, path));
         let resolved = resolver.texts(texts).await.unwrap();
         (resolved, resolver.uses)
     }

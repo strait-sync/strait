@@ -238,7 +238,7 @@ impl Run<'_> {
                 parent: Some(issue.clone()),
             })
             .await;
-        match self.settle(source, read)? {
+        match self.settle(source, read)?.map(|read| read.snapshot) {
             Ok(Snapshot::Comment(comment)) => Ok(Fetched::Found(comment)),
             Ok(_) => Err(outcome_error(
                 ConnectorOperation::Read,
