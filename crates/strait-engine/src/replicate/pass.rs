@@ -35,7 +35,7 @@ impl<'a> Run<'a> {
     ) -> Result<(), Error> {
         let front = until.front(self.clock.now(), self.config);
         let mut sweeps = Vec::new();
-        // The cadences a sweep of a namespace carries this cycle: one sweep does.
+        // The namespaces whose collection listing a sweep carries this cycle: one sweep does.
         let mut carried = BTreeSet::new();
         for &key in order {
             if self.stopping() {

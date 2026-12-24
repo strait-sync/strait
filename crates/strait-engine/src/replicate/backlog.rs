@@ -64,9 +64,9 @@ pub(crate) struct Pending {
     detections: Vec<(Timestamp, Cursor)>,
     /// A collection listing whose reads still wait: it isn't run again meanwhile, and its
     /// cadence moves on once they landed (ENG-10).
-    pub(super) listing: Option<Listing>,
+    pub(super) listing: Option<CadenceRun>,
     /// A relation probe whose reads still wait, alike.
-    pub(super) probing: Option<Listing>,
+    pub(super) probing: Option<CadenceRun>,
     /// Per repository, the issues whose relations wait to be read, by the references detection
     /// gave them.
     relations: BTreeMap<String, BTreeSet<String>>,
@@ -79,9 +79,9 @@ pub(crate) struct Pending {
     pub(super) catching_up: BTreeSet<String>,
 }
 
-/// A collection listing or a relation probe a sweep carried.
+/// A run of a cadence a sweep carries: a collection listing or a relation probe.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Listing {
+pub(super) struct CadenceRun {
     /// The next-due time that let the sweep carry it.
     pub(super) due: Option<Timestamp>,
     /// When the sweep started.

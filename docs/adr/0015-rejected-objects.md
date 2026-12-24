@@ -50,7 +50,7 @@ The engine sorts each outcome into one class, from a fixed table. A connector re
 ### Retry triggers
 
 - **The write queue skips a rejected copy** while every key in its record still matches (amends ADR 0008). It is retried when:
-  - the source fingerprint changes;
+  - the source fingerprint changes; _Amended after [the milestone spec](../spec/README.md): or an issue's relations do, which its body shows and its fingerprint doesn't cover;_
   - the rendering version changes: a `validation` rejection is often caused by Strait's own render, and a fixed render ships in a new version that no other key detects;
   - the destination connector's version changes, for the same reason on the connector's side;
   - the probe result for its capability scope changes. A daily probe that finds the same capabilities retries nothing;

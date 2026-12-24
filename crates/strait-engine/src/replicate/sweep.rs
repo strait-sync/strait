@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Detection, Known, Outcome, Pass, Side, Swept};
 
-use super::backlog::{Listing, Pending, Reads, Until, Work, spent_since};
+use super::backlog::{CadenceRun, Pending, Reads, Until, Work, spent_since};
 use super::connect::Reach;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
@@ -31,8 +31,8 @@ pub(super) struct Sweep {
     pub(super) destinations: Vec<Destination>,
     pub(super) detection: Detection,
     /// The collection listing and the relation probe the sweep carried, where due (ENG-10).
-    pub(super) listing: Option<Listing>,
-    pub(super) probing: Option<Listing>,
+    pub(super) listing: Option<CadenceRun>,
+    pub(super) probing: Option<CadenceRun>,
     /// What the sweep costs, as the ledger corrects its estimate: what each budget holds
     /// back for the sweeps to come (ENG-9).
     pub(super) keep: Costs,
@@ -68,7 +68,7 @@ impl Run<'_> {
         &mut self,
         key: &str,
         pending: &mut Pending,
-        carried: &mut BTreeSet<(Slot, String, String)>,
+        carried: &mut BTreeSet<(String, String)>,
         (busy, front): (&BTreeSet<QueueKey>, Option<Timestamp>),
     ) -> Result<Sweep, Error> {
         let sync = &self.config.syncs[key];
@@ -104,15 +104,18 @@ impl Run<'_> {
                 .cursor(&source.instance, scope, ObjectKind::Repository)?,
         };
         // Collections past their first 100 items are listed, and relation changes probed for,
-        // each at its own cadence, by one sweep of the namespace, and not again while what the
-        // last one found waits (ENG-10).
+        // each at its own cadence, and not again while what the last one found waits (ENG-10).
+        // One sweep of the namespace lists the collections. Every sync probes: what one finds
+        // in a repository only another selects would be lost, its cursor past it.
         let listing = match pending.listing {
             Some(_) => None,
-            None => self.carried(&source, Slot::CollectionListing, scope, carried)?,
+            None => self
+                .due_run(&source, Slot::CollectionListing, scope)?
+                .filter(|_| carried.insert((source.instance.clone(), scope.clone()))),
         };
         let probing = match pending.probing {
             Some(_) => None,
-            None => self.carried(&source, Slot::RelationProbe, scope, carried)?,
+            None => self.due_run(&source, Slot::RelationProbe, scope)?,
         };
         let known = Known {
             counts: self.store.known(&source.instance)?,
@@ -219,20 +222,17 @@ impl Run<'_> {
         })
     }
 
-    /// The run of a cadence the sweep of `scope` carries, if it is due and no other sweep of
-    /// the cycle carries it.
-    fn carried(
+    /// The run of a cadence the sweep of `scope` would carry, if it is due.
+    fn due_run(
         &self,
         source: &Connected,
         slot: Slot,
         scope: &str,
-        carried: &mut BTreeSet<(Slot, String, String)>,
-    ) -> Result<Option<Listing>, Error> {
+    ) -> Result<Option<CadenceRun>, Error> {
         let started = self.clock.now();
         let due = self.store.due(&source.instance, scope, &slot.name())?;
-        let carries = due.is_none_or(|due| due <= started)
-            && carried.insert((slot, source.instance.clone(), scope.to_string()));
-        Ok(carries.then_some(Listing { due, started }))
+        let is_due = due.is_none_or(|due| due <= started);
+        Ok(is_due.then_some(CadenceRun { due, started }))
     }
 
     /// Records that a cadence a sweep carried ran, once what it found is read; once only, when
@@ -242,10 +242,10 @@ impl Run<'_> {
         source: &Connected,
         slot: Slot,
         scope: &str,
-        listing: Listing,
+        run: CadenceRun,
     ) -> Result<(), Error> {
-        if self.store.due(&source.instance, scope, &slot.name())? == listing.due {
-            self.ran(source, slot, scope, listing.started)?;
+        if self.store.due(&source.instance, scope, &slot.name())? == run.due {
+            self.ran(source, slot, scope, run.started)?;
         }
         Ok(())
     }

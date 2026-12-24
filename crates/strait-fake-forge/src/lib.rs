@@ -523,9 +523,9 @@ impl Connector for FakeForge {
         }
     }
 
-    /// One issue with its relations, by its number, or one comment, by its id on its issue; another issue at
-    /// that number, or a comment on another issue, is `not_found`. A repository the sweep
-    /// no longer finds, wherever it is now.
+    /// One issue with its relations, by its number, or one comment, by its id on its issue;
+    /// another issue at that number, or a comment on another issue, is `not_found`. A
+    /// repository the sweep no longer finds, wherever it is now.
     async fn read(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         match arguments.origin.kind {
             ObjectKind::Repository => self

@@ -281,3 +281,69 @@ async fn relations_that_could_not_be_read_are_read_again() {
         Some("Blocks #2")
     );
 }
+
+/// GH-16, ENG-58: two syncs of one namespace each find the relation changes of the repositories
+/// they select, in the same cycle: neither's probe takes them from the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_sync_of_a_namespace_finds_the_changes_of_its_own_repositories() {
+    let world = World::with(
+        r#"include = [{ name = "widgets" }]
+
+        [syncs.second]
+        source = { credential = "ada", org = "acme" }
+
+        [syncs.second.destinations.home]
+        credential = "bot"
+        org = "replicas"
+        include = [{ name = "gadgets" }]"#,
+    )
+    .await;
+    world.source.repository("acme", "gadgets");
+    for repository in ["widgets", "gadgets"] {
+        for title in ["First", "Second"] {
+            world
+                .source
+                .open_issue("acme", repository, "ada", title, None);
+        }
+    }
+    after(&world, CYCLE).await;
+    for repository in ["widgets", "gadgets"] {
+        world.source.relate(
+            RelationKind::Blocks,
+            ("acme", repository, 1),
+            ("acme", repository, 2),
+        );
+    }
+    after(&world, SignedDuration::from_hours(1)).await;
+    for repository in ["widgets", "gadgets"] {
+        assert_eq!(
+            line(&world, repository, "Second").as_deref(),
+            Some("Blocked by #1"),
+            "{repository}"
+        );
+    }
+}
+
+/// ENG-52, ENG-78: a copy refused for its relations is tried again once they change, though
+/// nothing else of its issue did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_copy_is_retried_when_its_relations_change() {
+    let world = with_issues(&["First", "Second"]).await;
+    world
+        .source
+        .relate(RelationKind::Blocks, widgets(1), widgets(2));
+    world.destination.refuse_writes(422, |_, at, body| {
+        at.contains("/issues") && body.contains("Blocked by")
+    });
+    let report = after(&world, CYCLE).await;
+    assert_eq!(report.rejected, 1, "{report:?}");
+    let mut seen = world.destination.requests().len();
+    after(&world, CYCLE).await;
+    assert_eq!(writes(&world, &mut seen), Vec::<String>::new());
+
+    world
+        .source
+        .unrelate(RelationKind::Blocks, widgets(1), widgets(2));
+    after(&world, SignedDuration::from_hours(1)).await;
+    assert_eq!(line(&world, "widgets", "Second"), None);
+}

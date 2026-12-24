@@ -58,7 +58,7 @@ impl Run<'_> {
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
         for relations in &listed.relations {
-            self.record_relations(relations)?;
+            self.record_relations(ConnectorOperation::List, relations)?;
         }
         for incomplete in &listed.incomplete {
             tracing::warn!(
@@ -72,14 +72,15 @@ impl Run<'_> {
 
     /// Records the relations read from one issue's side, for an issue the state holds: any other
     /// is read with its relations when it is first read. What a relation's other end isn't said
-    /// to be can't be rendered, so such an answer is refused whole.
-    pub(super) fn record_relations(&mut self, read: &IssueRelations) -> Result<(), Error> {
+    /// to be can't be rendered, so such an answer of `operation` is refused whole.
+    pub(super) fn record_relations(
+        &mut self,
+        operation: ConnectorOperation,
+        read: &IssueRelations,
+    ) -> Result<(), Error> {
         if let Some(detail) = misread(read) {
             let detail = detail.to_string();
-            return Err(outcome_error(
-                ConnectorOperation::List,
-                Outcome::ProtocolError { detail },
-            ));
+            return Err(outcome_error(operation, Outcome::ProtocolError { detail }));
         }
         if self.store.fingerprint(&read.issue)?.is_none() {
             return Ok(());

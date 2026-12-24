@@ -96,8 +96,8 @@ impl Forge {
         }
     }
 
-    /// Deletes the issue `number` of `owner/name` with its comments and relations; its number is never
-    /// given again.
+    /// Deletes the issue `number` of `owner/name` with its comments and relations; its number is
+    /// never given again.
     pub fn delete_issue(&self, owner: &str, name: &str, number: u64) {
         let mut state = self.state();
         let repository = state.repository_id(owner, name);

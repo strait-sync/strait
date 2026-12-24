@@ -22,7 +22,7 @@ use crate::Error;
 use crate::render::RENDERING_VERSION;
 use crate::store::{
     CapabilityStore, DestinationId, Gap, GapStore, Keys, ObjectStore, Queued, RecordedCopy,
-    Rejection, RejectionStore, Replica,
+    Rejection, RejectionStore, RelationStore, Replica,
 };
 use crate::sync_log::{CopyOf, Entry, Kind};
 
@@ -191,7 +191,7 @@ impl Run<'_> {
         rejection: &Rejection,
         source_fingerprint: &str,
     ) -> Result<bool, Error> {
-        let mut keys = self.keys(destination, replica, source_fingerprint)?;
+        let mut keys = self.keys(destination, replica, &rejection.origin, source_fingerprint)?;
         if !rejection.keys.unchanged(&keys) {
             return Ok(true);
         }
@@ -217,11 +217,14 @@ impl Run<'_> {
         Ok(false)
     }
 
-    /// What a refusal of a copy in `replica` depends on, as it is now (ST-8).
+    /// What a refusal of a copy in `replica` depends on, as it is now (ST-8). An issue's
+    /// relations count with its source fingerprint, which they are no part of: they are the
+    /// source's too, and its body shows them (ENG-52).
     fn keys(
         &self,
         destination: &Destination,
         replica: &Replica,
+        origin: &Origin,
         source_fingerprint: &str,
     ) -> Result<Keys, Error> {
         let mut probes = std::collections::BTreeMap::new();
@@ -229,8 +232,16 @@ impl Run<'_> {
             let hash = self.store.probe_hash(&scope)?;
             probes.insert(scope, hash);
         }
+        let relations = match origin.kind {
+            ObjectKind::Issue => self.store.relations_shown(origin)?,
+            _ => Vec::new(),
+        };
+        let source_fingerprint = match relations.as_slice() {
+            [] => source_fingerprint.to_string(),
+            relations => strait_sdk::fingerprint::of(&(source_fingerprint, relations)),
+        };
         Ok(Keys {
-            source_fingerprint: source_fingerprint.to_string(),
+            source_fingerprint,
             rendering_version: RENDERING_VERSION,
             connector_version: destination.connected.connector.manifest().version,
             probes,
@@ -382,7 +393,12 @@ impl Run<'_> {
             origin: write.origin.clone(),
             outcome: outcome.name().to_string(),
             field,
-            keys: self.keys(destination, write.replica, write.source_fingerprint)?,
+            keys: self.keys(
+                destination,
+                write.replica,
+                write.origin,
+                write.source_fingerprint,
+            )?,
             first: earlier.map_or(now, |earlier| earlier.first),
             last: now,
             stub_refused: false,

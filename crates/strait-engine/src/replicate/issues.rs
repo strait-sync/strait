@@ -192,7 +192,7 @@ impl Run<'_> {
         }
         // After the issues themselves: a relation is recorded for an issue the state holds.
         for relations in &listed.relations {
-            self.record_relations(relations)?;
+            self.record_relations(ConnectorOperation::List, relations)?;
         }
         // A comment is recorded with its issue's number, from the same listing, in the
         // order the source created them (ST-6).
@@ -513,9 +513,9 @@ impl Run<'_> {
     }
 
     /// Reads one queued issue that this pass's listing didn't cover, with its relations, which
-    /// are recorded (GH-19). One the source can't
-    /// read whole, or reports not found while a copy of it exists, keeps its copy where it
-    /// was: deletions and transfers are confirmed apart (#38).
+    /// are recorded (GH-19). One the source can't read whole, or reports not found while a copy
+    /// of it exists, keeps its copy where it was: deletions and transfers are confirmed apart
+    /// (#38).
     async fn read_issue(
         &mut self,
         source: &Connected,
@@ -538,7 +538,7 @@ impl Run<'_> {
                 relations,
             }) => {
                 if let Some(relations) = &relations {
-                    self.record_relations(relations)?;
+                    self.record_relations(ConnectorOperation::Read, relations)?;
                 }
                 Ok(Fetched::Found(issue))
             }

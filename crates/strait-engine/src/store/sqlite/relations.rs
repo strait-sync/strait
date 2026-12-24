@@ -3,6 +3,8 @@
 
 //! `relations`, `relation_ends` and `relation_copies` (ST-9, ENG-21).
 
+use std::collections::BTreeSet;
+
 use rusqlite::{OptionalExtension, Transaction, params};
 use strait_sdk::model::{ObjectKind, Origin, Relation, RelationKind};
 use strait_sdk::protocol::{IssueRelations, RepositoryPath};
@@ -59,16 +61,38 @@ pub(super) fn replace_copies(
     Ok(())
 }
 
-/// Forgets where the issues no relation names any more are.
-fn forget_ends(transaction: &Transaction<'_>, instance: &str) -> Result<()> {
-    transaction.execute(
-        "DELETE FROM relation_ends WHERE instance = ?1
+/// Deletes the relations of `issue` that `which` picks, by its key as `?2`, and returns the
+/// issues at their ends.
+fn delete(transaction: &Transaction<'_>, issue: &Origin, which: &str) -> Result<BTreeSet<String>> {
+    let mut statement = transaction.prepare_cached(&format!(
+        "DELETE FROM relations WHERE instance = ?1 AND ({which}) RETURNING from_key, to_key"
+    ))?;
+    let rows = statement.query_map(params![issue.instance, issue.key], |row| {
+        Ok([row.get(0)?, row.get(1)?])
+    })?;
+    let mut ends = BTreeSet::new();
+    for row in rows {
+        ends.extend(row?);
+    }
+    Ok(ends)
+}
+
+/// Forgets where each of `issues` is, unless a relation still names it.
+fn forget_ends(
+    transaction: &Transaction<'_>,
+    instance: &str,
+    issues: &BTreeSet<String>,
+) -> Result<()> {
+    let mut forget = transaction.prepare_cached(
+        "DELETE FROM relation_ends WHERE instance = ?1 AND issue = ?2
             AND NOT EXISTS (SELECT 1 FROM relations r
                              WHERE r.instance = ?1 AND r.from_key = relation_ends.issue)
             AND NOT EXISTS (SELECT 1 FROM relations r
                              WHERE r.instance = ?1 AND r.to_key = relation_ends.issue)",
-        params![instance],
     )?;
+    for issue in issues {
+        forget.execute(params![instance, issue])?;
+    }
     Ok(())
 }
 
@@ -80,12 +104,11 @@ impl RelationStore for Sqlite {
             ends,
         } = read;
         let transaction = self.connection.transaction()?;
-        let removed = transaction.execute(
-            "DELETE FROM relations
-             WHERE instance = ?1
-               AND ((from_key = ?2 AND kind IN ('parent', 'duplicate_of', 'relates_to'))
-                    OR (to_key = ?2 AND kind IN ('blocks', 'relates_to')))",
-            params![issue.instance, issue.key],
+        let named = delete(
+            &transaction,
+            issue,
+            "(from_key = ?2 AND kind IN ('parent', 'duplicate_of', 'relates_to'))
+             OR (to_key = ?2 AND kind IN ('blocks', 'relates_to'))",
         )?;
         for Relation { kind, from, to } in relations {
             transaction.execute(
@@ -110,21 +133,14 @@ impl RelationStore for Sqlite {
                 ],
             )?;
         }
-        if removed > 0 {
-            forget_ends(&transaction, &issue.instance)?;
-        }
+        forget_ends(&transaction, &issue.instance, &named)?;
         transaction.commit()
     }
 
     fn drop_relations(&mut self, issue: &Origin) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        let removed = transaction.execute(
-            "DELETE FROM relations WHERE instance = ?1 AND (from_key = ?2 OR to_key = ?2)",
-            params![issue.instance, issue.key],
-        )?;
-        if removed > 0 {
-            forget_ends(&transaction, &issue.instance)?;
-        }
+        let named = delete(&transaction, issue, "from_key = ?2 OR to_key = ?2")?;
+        forget_ends(&transaction, &issue.instance, &named)?;
         transaction.commit()
     }
 
