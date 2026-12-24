@@ -63,7 +63,7 @@ The core connector that reads a GitHub.com namespace, an organization or a user.
 
 ## Cursor
 
-- **GH-41.** The cursor holds: the window start, the server's `Date` at which the last completed pass started, never the local clock; per repository, the newest `updatedAt` per kind and `totalCount` per kind; for the relation probe, the events listing's ETag and the newest event id read; during a pass, a checkpoint per repository; for Actors, batch progress only. No login and no text [ADR 0008](../adr/0008-change-detection.md#cursors) [ADR 0006](../adr/0006-sync-state.md#cursors).
+- **GH-41.** The cursor holds: the window start, the server's `Date` at which the last completed pass started, never the local clock; per repository, the newest `updatedAt` per kind and `totalCount` per kind; for the relation probe, the events listing's ETag and the newest event id read, and the server's `Date` at which the sweep that first saw the repository started, which a first probe reads back to; in a repository's issue cursor, whether its issues were read with their relations; during a pass, a checkpoint per repository; for Actors, batch progress only. No login and no text [ADR 0008](../adr/0008-change-detection.md#cursors) [ADR 0006](../adr/0006-sync-state.md#cursors).
 - **GH-42.** A delta read asks for `updated_at >=` the window start, so windows overlap with inclusive bounds. An unknown cursor version, or a position older than GitHub can serve, is reported as `cursor_unusable` [ADR 0008](../adr/0008-change-detection.md#cursors) [ADR 0008](../adr/0008-change-detection.md#full-resync).
 
 ## Acceptance
