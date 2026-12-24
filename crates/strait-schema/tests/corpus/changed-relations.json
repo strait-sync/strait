@@ -1,0 +1,13 @@
+{
+  "type": "Changed",
+  "about": "the issues of a repository whose relations changed",
+  "value": {
+    "repository": "4242",
+    "kind": "relation",
+    "issues": [
+      "I_kwDOAAAQkc4AAAAB"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

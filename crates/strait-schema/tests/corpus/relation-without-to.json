@@ -1,0 +1,14 @@
+{
+  "type": "Relation",
+  "about": "a relation with one end",
+  "value": {
+    "kind": "parent",
+    "from": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900001"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

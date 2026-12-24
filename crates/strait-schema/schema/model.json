@@ -16,7 +16,7 @@
     "ObjectKind": {
       "description": "The kinds of objects Strait syncs.",
       "type": "string",
-      "enum": ["repository", "issue", "milestone", "comment", "label"]
+      "enum": ["repository", "issue", "milestone", "comment", "label", "relation"]
     },
     "Origin": {
       "description": "The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).",
@@ -142,6 +142,22 @@
       "description": "Why an issue's conversation is locked.",
       "type": "string",
       "enum": ["off_topic", "too_heated", "resolved", "spam"]
+    },
+    "RelationKind": {
+      "description": "The kinds of relation between two issues (SCOPE-19).",
+      "type": "string",
+      "enum": ["parent", "blocks", "relates_to", "duplicate_of"]
+    },
+    "Relation": {
+      "description": "A link between two issues, an object of its own, keyed by its kind and ends and never held on an issue (ADR 0004). Each kind has one direction and its reverse view is computed: `parent` goes from the child to the parent, `blocks` from the blocker to the blocked, `duplicate_of` from the duplicate to the original, and `relates_to` from the issue whose origin sorts first.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "from", "to"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/RelationKind" },
+        "from": { "$ref": "model.json#/$defs/Origin" },
+        "to": { "$ref": "model.json#/$defs/Origin" }
+      }
     },
     "MilestoneReference": {
       "description": "The milestone an issue belongs to: its origin, and its title, which a destination with no copy of it renders (ENG-48).",

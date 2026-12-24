@@ -23,6 +23,7 @@ mod forge;
 mod issues;
 mod labels;
 mod milestones;
+mod relations;
 mod repositories;
 mod text;
 
@@ -41,7 +42,8 @@ use strait_sdk::protocol::{
     DerivePath, DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed,
     LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
     Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
-    Readable, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    ReadObject, Readable, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem,
+    Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -482,7 +484,8 @@ impl Connector for FakeForge {
         self.sweep(namespace, cursor, known).await
     }
 
-    /// A sweep is one request; a listing of labels or milestones is one; issues read since a
+    /// A sweep is one request, and one more for each repository a relation changed in, corrected
+    /// from actuals; a listing of labels or milestones is one; issues read since a
     /// cursor take a page and a changed issue's comments, and read in full the request that
     /// dates the cursor, a page and a request per issue for its comments (ENG-6).
     async fn estimate(&self, pass: Pass) -> Result<Estimate, Outcome> {
@@ -515,20 +518,21 @@ impl Connector for FakeForge {
         match arguments.kind {
             ObjectKind::Label => self.list_labels(arguments).await,
             ObjectKind::Milestone => self.list_milestones(arguments).await,
+            ObjectKind::Relation => self.list_relations(arguments).await,
             _ => self.list_issues(arguments).await,
         }
     }
 
-    /// One issue, by its number, or one comment, by its id on its issue; another issue at
+    /// One issue with its relations, by its number, or one comment, by its id on its issue; another issue at
     /// that number, or a comment on another issue, is `not_found`. A repository the sweep
     /// no longer finds, wherever it is now.
-    async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
+    async fn read(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         match arguments.origin.kind {
             ObjectKind::Repository => self
                 .read_repository(&arguments.origin.key, &arguments.path)
                 .await
-                .map(Snapshot::Repository),
-            ObjectKind::Comment => self.read_comment(arguments).await,
+                .map(|repository| Snapshot::Repository(repository).into()),
+            ObjectKind::Comment => self.read_comment(arguments).await.map(ReadObject::from),
             _ => self.read_issue(arguments).await,
         }
     }

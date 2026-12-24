@@ -13,7 +13,7 @@ use strait_sdk::model::{
 };
 use strait_sdk::protocol::{
     CopyKey, Cursor, CursorNow, IncompleteObject, LOCK_SIGNPOST, List, Listed, Outcome, Read,
-    ReplicaIssue, ReplicaKey, RepositoryPath, Written,
+    ReadObject, ReplicaIssue, ReplicaKey, RepositoryPath, Written,
 };
 use strait_sdk::request::url_with_segments;
 use url::Url;
@@ -228,11 +228,13 @@ impl FakeForge {
         let next = cursor::Window::at(started.expect("the first page answered"));
         let mut listed = Listed {
             snapshots: Vec::new(),
+            relations: Vec::new(),
             incomplete: Vec::new(),
             cursor: next.encode(),
         };
-        for issue in issues {
+        for mut issue in issues {
             let commented = issue.comments > 0;
+            let relations = self.issue_relations(issue.id, std::mem::take(&mut issue.relations));
             let issue = match self.issue(&arguments.repository, issue) {
                 Ok(issue) => issue,
                 Err(incomplete) => {
@@ -268,6 +270,7 @@ impl FakeForge {
                 Vec::new()
             };
             listed.snapshots.push(Snapshot::Issue(issue));
+            listed.relations.push(relations);
             for comment in comments {
                 match comment {
                     Ok(comment) => listed.snapshots.push(Snapshot::Comment(comment)),
@@ -278,19 +281,23 @@ impl FakeForge {
         Ok(listed)
     }
 
-    /// One issue, by its number; another issue at that number is `not_found`.
-    pub(crate) async fn read_issue(&self, arguments: Read) -> Result<Snapshot, Outcome> {
+    /// One issue with its relations, by its number; another issue at that number is `not_found`.
+    pub(crate) async fn read_issue(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         let (Some(repository), Some(number)) = (&arguments.repository, arguments.number) else {
             return Err(Outcome::refused("a read by key"));
         };
-        let issue: api::Issue = self
+        let mut issue: api::Issue = self
             .get(self.issues_url(&arguments.path, Some(number)))
             .await?;
         if issue.id.to_string() != arguments.origin.key {
             return Err(Outcome::NotFound);
         }
+        let relations = self.issue_relations(issue.id, std::mem::take(&mut issue.relations));
         match self.issue(repository, issue) {
-            Ok(issue) => Ok(Snapshot::Issue(issue)),
+            Ok(issue) => Ok(ReadObject {
+                snapshot: Snapshot::Issue(issue),
+                relations: Some(relations),
+            }),
             Err(incomplete) => Err(Outcome::Incomplete {
                 reason: incomplete.reason,
                 fields: incomplete.fields,

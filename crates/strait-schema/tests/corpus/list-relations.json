@@ -1,0 +1,21 @@
+{
+  "type": "List",
+  "about": "the relations of the issues a detection named",
+  "value": {
+    "kind": "relation",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "issues": [
+      "I_kwDOAAAQkc4AAAAB"
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -20,6 +20,7 @@ impl FakeForge {
     pub(crate) async fn list_labels(&self, arguments: List) -> Result<Listed, Outcome> {
         let labels: Vec<api::Label> = self.get(self.labels_url(&arguments.path, None)).await?;
         Ok(Listed {
+            relations: Vec::new(),
             snapshots: labels
                 .into_iter()
                 .map(|label| {

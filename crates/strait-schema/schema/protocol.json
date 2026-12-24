@@ -476,6 +476,10 @@
         "collections_due": {
           "description": "Whether the collection-listing cadence is due this cycle: collections are listed past their first 100 items (ENG-10, GH-15). Absent is false.",
           "type": "boolean"
+        },
+        "relations_due": {
+          "description": "Whether the relation-probe cadence is due this cycle: each repository is asked for the relation changes that move nothing else (ENG-10, GH-16). Absent is false.",
+          "type": "boolean"
         }
       }
     },
@@ -564,7 +568,14 @@
           "description": "The repository's native key.",
           "type": "string"
         },
-        "kind": { "$ref": "model.json#/$defs/ObjectKind" }
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "issues": {
+          "description": "For the kind `relation`: the issues whose relations changed, each by a reference the connector chose and the engine passes back as is to `list` (GH-16).",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
+        }
       }
     },
     "CursorNow": {
@@ -602,6 +613,13 @@
         "cursor": {
           "description": "The cursor the last `list` of this repository and kind returned; absent for a full read.",
           "$ref": "protocol.json#/$defs/Cursor"
+        },
+        "issues": {
+          "description": "For the kind `relation`: the issues to read the relations of, by the references `detect` gave them. Such a list reads those issues alone and takes no cursor (GH-16).",
+          "anyOf": [
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
         }
       }
     },
@@ -623,6 +641,10 @@
             },
             "collections_due": {
               "description": "Whether the collection-listing cadence is due, as `detect` will be told (ENG-10). Absent is false.",
+              "type": "boolean"
+            },
+            "relations_due": {
+              "description": "Whether the relation-probe cadence is due, as `detect` will be told (ENG-10). Absent is false.",
               "type": "boolean"
             }
           }
@@ -687,6 +709,13 @@
             { "type": "null" }
           ]
         },
+        "relations": {
+          "description": "The relations of each issue it read, whole: every issue read reads them again, since no relation change moves an issue's update time (GH-19).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/IssueRelations" } },
+            { "type": "null" }
+          ]
+        },
         "incomplete": {
           "description": "The objects it couldn't read whole: never propagated, and no cursor moves past them (GH-36, ENG-18).",
           "anyOf": [
@@ -695,6 +724,59 @@
           ]
         },
         "cursor": { "$ref": "protocol.json#/$defs/Cursor" }
+      }
+    },
+    "ReadObject": {
+      "description": "What a source `read` found: the object, and for an issue its relations.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshot"],
+      "properties": {
+        "snapshot": { "$ref": "model.json#/$defs/Snapshot" },
+        "relations": {
+          "description": "For an issue, its relations, read with it (GH-19). Absent for every other kind.",
+          "$ref": "protocol.json#/$defs/IssueRelations"
+        }
+      }
+    },
+    "IssueRelations": {
+      "description": "The relations read from one issue's side, whole: its `parent` and `duplicate_of` as their `from` end, its `blocks` as their `to` end, and its `relates_to` as either. One the sync state holds on that side and this leaves out is gone (GH-19, ADR 0008).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue"],
+      "properties": {
+        "issue": { "$ref": "model.json#/$defs/Origin" },
+        "relations": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "model.json#/$defs/Relation" } },
+            { "type": "null" }
+          ]
+        },
+        "ends": {
+          "description": "Where the issue at the other end of each relation is, which a copy renders for one the engine doesn't know (ENG-49).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/RelationEnd" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "RelationEnd": {
+      "description": "Where an issue a relation names is on the source.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "repository", "path", "number"],
+      "properties": {
+        "origin": { "$ref": "model.json#/$defs/Origin" },
+        "repository": {
+          "description": "The origin of its repository.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "path": {
+          "description": "Its repository's path on the source.",
+          "$ref": "protocol.json#/$defs/RepositoryPath"
+        },
+        "number": { "type": "integer", "minimum": 0 }
       }
     },
     "IncompleteObject": {

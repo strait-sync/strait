@@ -1,0 +1,23 @@
+{
+  "type": "RelationEnd",
+  "about": "a negative number",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900002"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "number": -1
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

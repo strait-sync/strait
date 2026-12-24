@@ -1,0 +1,15 @@
+{
+  "type": "IssueRelations",
+  "about": "null lists, which read as none",
+  "value": {
+    "issue": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900001"
+    },
+    "relations": null,
+    "ends": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

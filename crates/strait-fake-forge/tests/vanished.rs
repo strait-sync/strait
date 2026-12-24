@@ -7,7 +7,8 @@
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{ObjectKind, Origin, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Action, Outcome, Read, ReplicaKey, ReplicaObject, ReplicaRepository, RepositoryPath, WriteItem,
+    Action, Outcome, Read, ReadObject, ReplicaKey, ReplicaObject, ReplicaRepository,
+    RepositoryPath, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -66,8 +67,8 @@ fn read(key: &str, owner: &str, name: &str) -> Read {
 }
 
 /// Where a read found the repository, by owner and name.
-fn found(read: Result<Snapshot, Outcome>) -> Result<(String, String), Outcome> {
-    match read? {
+fn found(read: Result<ReadObject, Outcome>) -> Result<(String, String), Outcome> {
+    match read?.snapshot {
         Snapshot::Repository(repository) => Ok((repository.owner, repository.name)),
         other => panic!("a repository read answered {other:?}"),
     }

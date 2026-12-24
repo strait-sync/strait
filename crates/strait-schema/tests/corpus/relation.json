@@ -1,0 +1,19 @@
+{
+  "type": "Relation",
+  "about": "a relation from its blocker to the issue it blocks",
+  "value": {
+    "kind": "blocks",
+    "from": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900001"
+    },
+    "to": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900002"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

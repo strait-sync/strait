@@ -22,6 +22,7 @@ impl FakeForge {
         let milestones: Vec<api::Milestone> =
             self.get(self.milestones_url(&arguments.path, None)).await?;
         Ok(Listed {
+            relations: Vec::new(),
             snapshots: milestones
                 .into_iter()
                 .map(|milestone| {

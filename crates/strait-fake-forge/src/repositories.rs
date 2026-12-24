@@ -233,7 +233,8 @@ impl FakeForge {
     /// the cursor was read, or whose issue count is neither the engine's nor the one a
     /// complete read explained, has its issues reported changed; one whose label or
     /// milestone count or newest update moved, or whose newest came at or after that time,
-    /// has its labels or milestones reported changed.
+    /// has its labels or milestones reported changed. At the relation-probe cadence, the
+    /// issues whose relations changed are reported too.
     pub(crate) async fn sweep(
         &self,
         namespace: &Namespace,
@@ -266,6 +267,19 @@ impl FakeForge {
                         kind: RepositoryEventKind::Vanished,
                     }),
             );
+        }
+        for repository in &listed.repositories {
+            // The issues of a repository these marks don't know are read whole after them, with
+            // their relations.
+            let mut newest = previous
+                .relations(repository.id)
+                .unwrap_or(repository.relation_change);
+            if known.relations_due.unwrap_or(false) && newest < repository.relation_change {
+                let found;
+                (found, newest) = self.relations_changed(repository, newest).await;
+                changed.extend(found);
+            }
+            next.record_relations(repository.id, newest);
         }
         let repositories = listed
             .repositories
@@ -300,6 +314,7 @@ impl FakeForge {
                     changed.push(Changed {
                         repository: key.clone(),
                         kind: ObjectKind::Issue,
+                        issues: Vec::new(),
                     });
                 }
                 let labels = (repository.label_count, repository.labels_updated_at);
@@ -308,12 +323,14 @@ impl FakeForge {
                     changed.push(Changed {
                         repository: key.clone(),
                         kind: ObjectKind::Label,
+                        issues: Vec::new(),
                     });
                 }
                 if previous.milestones_moved(repository.id, milestones) {
                     changed.push(Changed {
                         repository: key,
                         kind: ObjectKind::Milestone,
+                        issues: Vec::new(),
                     });
                 }
                 next.record_collections(repository.id, labels, milestones);
