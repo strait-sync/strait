@@ -552,11 +552,11 @@ fn each_object_a_replica_holds_has_its_page() {
         ),
         (
             blob("feature/x/a b.rs", RevisionKind::Branch, Some(3), Some(5)),
-            "blob/feature/x/a%20b.rs#L3-5",
+            "blob/feature/x/a%20b.rs?ref_type=heads#L3-5",
         ),
         (
             blob("v1/a.rs", RevisionKind::Tag, Some(3), None),
-            "blob/v1/a.rs#L3",
+            "blob/v1/a.rs?ref_type=tags#L3",
         ),
         (
             blob("a5c3785/a.rs", RevisionKind::Commit, None, None),
@@ -568,7 +568,7 @@ fn each_object_a_replica_holds_has_its_page() {
                 path: "main/src".into(),
                 revision: Some(RevisionKind::Branch),
             },
-            "tree/main/src",
+            "tree/main/src?ref_type=heads",
         ),
     ];
     for (object, page) in cases {

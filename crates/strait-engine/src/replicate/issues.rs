@@ -250,6 +250,7 @@ impl Run<'_> {
     /// Records an issue as read, if its source fingerprint changed (ENG-17, ST-6).
     fn record_issue(&mut self, issue: &Issue) -> Result<String, Error> {
         self.store.requeue_found(&issue.origin)?;
+        self.store.mark_found(&issue.origin)?;
         let fingerprint = source_fingerprint(issue);
         if self.store.fingerprint(&issue.origin)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(fingerprint);

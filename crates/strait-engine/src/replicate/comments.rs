@@ -33,6 +33,7 @@ impl Run<'_> {
         comment: &Comment,
         number: u64,
     ) -> Result<String, Error> {
+        self.store.mark_found(&comment.origin)?;
         let fingerprint = source_fingerprint(comment);
         if self.store.fingerprint(&comment.origin)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(fingerprint);

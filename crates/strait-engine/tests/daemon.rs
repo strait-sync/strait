@@ -54,13 +54,13 @@ fn detection_cursor(world: &World) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// A world whose source budget holds 20 requests per 5 minutes, with `busy-01` to
-/// `busy-14` beside `widgets`, each with a commit and an issue.
-async fn overloaded() -> (World, Vec<String>) {
+/// A world whose source budget holds `limit` requests per 5 minutes, with `busy-01` to
+/// `busy-14` beside `widgets`, each with a commit and an issue. `extra` ends its configuration.
+async fn overloaded(limit: u64, extra: &str) -> (World, Vec<String>) {
     let world = World::configured(
         "",
-        r#"budgets.api = { windows = [{ limit = 20, period = "5m" }] }"#,
-        "",
+        &format!(r#"budgets.api = {{ windows = [{{ limit = {limit}, period = "5m" }}] }}"#),
+        extra,
     )
     .await;
     let names: Vec<String> = (1..=14).map(|n| format!("busy-{n:02}")).collect();
@@ -217,7 +217,7 @@ async fn run_once_runs_a_slot_only_when_it_is_due() {
 /// an issue whose read waits in the backlog cause one read of it (ENG-A2).
 #[tokio::test(flavor = "multi_thread")]
 async fn under_more_change_than_the_budget_holds_the_cycle_keeps_its_length() {
-    let (world, names) = overloaded().await;
+    let (world, names) = overloaded(20, "").await;
     let last = names.last().unwrap();
     let registry = registry();
     let mut daemon = Daemon::open(
@@ -273,7 +273,7 @@ async fn under_more_change_than_the_budget_holds_the_cycle_keeps_its_length() {
 /// (ENG-9, ENG-19, GIT-A3).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backlog_larger_than_a_cycle_drains_and_reads_each_change_once() {
-    let (world, names) = overloaded().await;
+    let (world, names) = overloaded(20, "").await;
     let registry = registry();
     let mut daemon = Daemon::open(
         &world.config,
@@ -319,11 +319,39 @@ async fn a_backlog_larger_than_a_cycle_drains_and_reads_each_change_once() {
 /// waits for the budget they share.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_gradual_queue_spends_nothing_while_a_source_change_waits_for_the_budget() {
-    let (world, names) = overloaded().await;
+    let (world, names) = overloaded(20, "").await;
+    gradual_work_waits_for(&world, &names, "acme").await;
+}
+
+/// The same where the change is another sync's, whose source is read as the same account.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gradual_queue_waits_for_the_changes_of_every_sync_on_its_budget() {
+    let (world, names) = overloaded(
+        32,
+        r#"
+        [syncs.second]
+        source = { credential = "ada", org = "globex" }
+
+        [syncs.second.destinations.home]
+        credential = "bot"
+        org = "replicas""#,
+    )
+    .await;
+    world.source.organization("globex");
+    world.source.repository("globex", "gadgets");
+    gradual_work_waits_for(&world, &names, "globex").await;
+}
+
+/// Checks that three copies of `owner`'s, which only render otherwise, are read again only
+/// once the changes of acme's `names` all were.
+async fn gradual_work_waits_for(world: &World, names: &[String], owner: &str) {
+    let name = if owner == "acme" {
+        "widgets"
+    } else {
+        "gadgets"
+    };
     for title in ["One", "Two", "Three"] {
-        world
-            .source
-            .open_issue("acme", "widgets", "ada", title, None);
+        world.source.open_issue(owner, name, "ada", title, None);
     }
     let registry = registry();
     let mut daemon = Daemon::open(
@@ -335,27 +363,27 @@ async fn the_gradual_queue_spends_nothing_while_a_source_change_waits_for_the_bu
     )
     .await
     .unwrap();
-    drain(&mut daemon, 12).await;
+    drain(&mut daemon, 24).await;
 
     Connection::open(world.dir.join("data/state.sqlite"))
         .unwrap()
         .execute("UPDATE copies SET rendering_version = 0", [])
         .unwrap();
-    for name in &names {
+    for name in names {
         world.source.edit_issue("acme", name, 1, |issue| {
             issue.title = format!("edited {name}");
         });
     }
-    // The untouched issues of widgets, read again one by one to be rendered.
-    let reads = |world: &World| {
+    // The untouched issues, read again one by one to be rendered.
+    let untouched = format!("/api/repositories/{owner}/{name}/issues/");
+    let reads = || {
         let requests = world.source.requests();
-        let widgets = "/api/repositories/acme/widgets/issues/";
         requests
             .iter()
-            .filter(|request| request.path.starts_with(widgets))
+            .filter(|request| request.path.starts_with(&untouched))
             .count()
     };
-    let before = reads(&world);
+    let before = reads();
     let mut waited = 0;
     loop {
         let report = daemon.next_cycle().await.unwrap();
@@ -364,14 +392,14 @@ async fn the_gradual_queue_spends_nothing_while_a_source_change_waits_for_the_bu
             break;
         }
         waited += 1;
-        assert!(waited < 12, "the backlog never emptied");
-        assert_eq!(reads(&world), before, "{waited}: {report:?}");
+        assert!(waited < 24, "the backlog never emptied");
+        assert_eq!(reads(), before, "{waited}: {report:?}");
     }
     assert!(waited > 0, "the burst fit one cycle");
     for _ in 0..3 {
         daemon.next_cycle().await.unwrap();
     }
-    assert_eq!(reads(&world), before + 3);
+    assert_eq!(reads(), before + 3);
 }
 
 /// One sync's writes don't hold another's reads: every sync is swept and its changes read
@@ -442,7 +470,7 @@ async fn a_sync_s_drain_never_holds_another_sync_s_reads() {
 /// once (ENG-10).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_collection_listing_stays_due_until_its_reads_land() {
-    let (world, names) = overloaded().await;
+    let (world, names) = overloaded(20, "").await;
     let last = names.last().unwrap();
     world.source.create_label("acme", last, "bug", "#d73a4a");
     let registry = registry();

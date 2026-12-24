@@ -118,6 +118,8 @@ pub(crate) trait ObjectStore {
     /// Records that the source reports an object not found, until it is read again: its
     /// copies are no gradual work meanwhile, since a rendering reads the source.
     fn mark_gone(&mut self, origin: &Origin) -> Result<()>;
+    /// Records that the source reports an object, changed or not.
+    fn mark_found(&mut self, origin: &Origin) -> Result<()>;
     /// Whether a repository has gradual work on a destination: a copy, of any kind, that
     /// `queue` would answer as such.
     fn has_gradual(

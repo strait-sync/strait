@@ -45,7 +45,8 @@ pub(super) struct Sweep {
     /// once this cycle's reads are done, for the drains.
     pub(super) refs_waiting: BTreeSet<String>,
     pub(super) reads_waiting: BTreeSet<String>,
-    /// Whether one of those reads waits for the source's budget.
+    /// Whether one of those reads waits for the source's budget, or one of another sync that
+    /// draws on it.
     pub(super) budget_waits: bool,
 }
 

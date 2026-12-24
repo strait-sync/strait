@@ -43,6 +43,7 @@ pub(crate) use queues::Queues;
 pub use report::Report;
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -118,6 +119,10 @@ pub(crate) struct Run<'a> {
     lfs_turn: Rc<tokio::sync::Mutex<()>>,
     /// The batch of the replica a drain is writing to (ENG-25).
     batch: Option<batch::Batch>,
+    /// The replicas this queue brought up to date as far as their issues, each by its
+    /// repository's key: only they take gradual work, so that none goes before a repository's
+    /// own steps (GIT-28).
+    taking_content: BTreeSet<(String, DestinationId)>,
     /// The id each sync's source namespace had at this cycle's probe, which its LFS
     /// allowance is counted by (ADR 0017, GIT-22).
     pub(crate) source_ids: BTreeMap<String, u64>,
@@ -189,6 +194,7 @@ impl<'a> Run<'a> {
             patience: None,
             lfs_turn: Rc::default(),
             batch: None,
+            taking_content: BTreeSet::new(),
             source_ids: BTreeMap::new(),
             container_probes: BTreeMap::new(),
             state_file: data.state_file(),
@@ -296,7 +302,7 @@ impl Run<'_> {
 /// A copy's field mask (ENG-26): each field the engine writes whose source field the source
 /// connector declares readable, so that a field it can't read is never cleared on a
 /// destination.
-fn mask(fields: &[(&str, &str)], readable: &std::collections::BTreeSet<String>) -> Vec<String> {
+fn mask(fields: &[(&str, &str)], readable: &BTreeSet<String>) -> Vec<String> {
     fields
         .iter()
         .filter(|(_, source)| readable.contains(*source))

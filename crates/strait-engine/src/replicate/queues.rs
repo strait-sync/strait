@@ -262,6 +262,7 @@ impl<'a> Run<'a> {
             patience: until.map(Patience::until),
             lfs_turn: self.lfs_turn.clone(),
             batch: None,
+            taking_content: BTreeSet::new(),
             source_ids: self.source_ids.clone(),
             container_probes: Default::default(),
             state_file: self.state_file.clone(),

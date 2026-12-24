@@ -20,6 +20,7 @@ const SHA: &str = "8740309adacd88249d5c2b4a7f37f6857eefebb8";
 ///   issue 4 is copied as 77.
 /// - `acme/gadgets`, at `gizmos`: issue 15 is copied as 115.
 /// - Both hold the commit [`SHA`].
+/// - `acme/parts`, at `parts`: its commit [`SHA`] is fetched, and no push of it landed.
 /// - `acme/secrets`, with no replica: issue 2.
 fn state(namespace: &str) -> State {
     let mut state = State::empty();
@@ -28,6 +29,7 @@ fn state(namespace: &str) -> State {
     state.replica("4242", namespace, "widgets");
     state.refs(
         "4242",
+        SHA,
         &["refs/heads/main", "refs/heads/feature/x", "refs/tags/v1"],
     );
     for (key, number) in [("904", 4), ("905", 5), ("906", 6), ("908", 8)] {
@@ -41,7 +43,10 @@ fn state(namespace: &str) -> State {
     state.replica("77", namespace, "gizmos");
     state.issue("77", "915", 15);
     state.copy(&issue("915"), "2015", Some(115));
-    for key in ["4242", "77"] {
+    state.refs("77", SHA, &["refs/heads/main"]);
+    state.repository("99", "acme/parts");
+    state.replica("99", namespace, "parts");
+    for key in ["4242", "77", "99"] {
         assert_eq!(state.commit(key), SHA);
     }
     state.repository("88", "acme/secrets");
@@ -225,22 +230,22 @@ async fn a_url_to_what_the_replica_holds_leads_there() {
         (
             "widgets/blob/main/src/a.rs#L3-L5",
             "widgets/src/branch/main/src/a.rs#L3-L5",
-            "widgets/-/blob/main/src/a.rs#L3-5",
+            "widgets/-/blob/main/src/a.rs?ref_type=heads#L3-5",
         ),
         (
             "widgets/blob/feature/x/a.rs",
             "widgets/src/branch/feature/x/a.rs",
-            "widgets/-/blob/feature/x/a.rs",
+            "widgets/-/blob/feature/x/a.rs?ref_type=heads",
         ),
         (
             "widgets/tree/v1/src",
             "widgets/src/tag/v1/src",
-            "widgets/-/tree/v1/src",
+            "widgets/-/tree/v1/src?ref_type=tags",
         ),
         (
             "widgets/tree/feature/x",
             "widgets/src/branch/feature/x",
-            "widgets/-/tree/feature/x",
+            "widgets/-/tree/feature/x?ref_type=heads",
         ),
         (
             "widgets/blob/8740309/a.rs",
@@ -251,12 +256,12 @@ async fn a_url_to_what_the_replica_holds_leads_there() {
         (
             "widgets/blob/main/README.md#installation",
             "widgets/src/branch/main/README.md#installation",
-            "widgets/-/blob/main/README.md#installation",
+            "widgets/-/blob/main/README.md?ref_type=heads#installation",
         ),
         (
             "widgets/tree/main/docs#usage",
             "widgets/src/branch/main/docs#usage",
-            "widgets/-/tree/main/docs#usage",
+            "widgets/-/tree/main/docs?ref_type=heads#usage",
         ),
     ];
     for (source, there, on_lab) in cases {
@@ -288,6 +293,9 @@ async fn every_other_url_stays_as_it_is() {
         "https://github.com/acme/widgets/blob/beefbee/a.rs",
         // A branch the source has, whose push the destination refused or that waits.
         "https://github.com/acme/widgets/blob/unpushed/a.rs",
+        // A commit fetched from the source, whose push waits.
+        "https://github.com/acme/parts/commit/8740309",
+        "https://github.com/acme/parts/blob/8740309/a.rs",
         "https://github.com/acme/secrets/issues/2",
         "https://github.com/acme/secrets/commit/8740309",
         "https://github.com/octo/unknown/blob/main/a.rs",

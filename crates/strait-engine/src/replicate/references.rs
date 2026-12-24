@@ -239,7 +239,7 @@ impl Resolver<'_> {
                 let Replicated::Here(named) = self.replicated(repository)? else {
                     return Ok(None);
                 };
-                if !self.is_copied(&named.origin, sha).await? {
+                if !self.is_held(&named.origin, sha).await? {
                     return Ok(None);
                 }
                 let sha = sha.clone();
@@ -292,12 +292,26 @@ impl Resolver<'_> {
         Ok(replica.map(|replica| (replica, number)))
     }
 
-    /// Whether `sha`, whole or abbreviated, is a commit Strait copies with its repository:
-    /// one the source's branches and tags hold, which the cache is fetched from. A pull
-    /// request's own commits aren't, and a replica has no page for them.
-    async fn is_copied(&self, repository: &Origin, sha: &str) -> Result<bool, Error> {
+    /// Whether `sha`, whole or abbreviated, is a commit the repository's replica holds: one a
+    /// branch or a tag pushed there reaches. A pull request's own commits aren't, nor is one
+    /// whose push waits or was refused.
+    async fn is_held(&self, repository: &Origin, sha: &str) -> Result<bool, Error> {
         let cache = cache_of(self.cache_root, repository);
-        Ok(self.git.resolve_commit(&cache, sha).await?.is_some())
+        let Some(commit) = self.git.resolve_commit(&cache, sha).await? else {
+            return Ok(false);
+        };
+        let pushed = self.store.pushed_refs(repository, self.id)?;
+        // The cache is what the source's refs reach: no need to walk it once all are pushed.
+        if let Some(source) = self.store.source_refs(repository)?
+            && source
+                .refs
+                .iter()
+                .all(|(name, tip)| pushed.get(name) == Some(tip))
+        {
+            return Ok(true);
+        }
+        let tips: Vec<&str> = pushed.values().map(String::as_str).collect();
+        self.git.is_reached(&cache, &commit, &tips).await
     }
 
     /// The replica of the repository a text names, and what kind of revision `path` starts
@@ -318,7 +332,7 @@ impl Resolver<'_> {
                 let first = path.split('/').next().unwrap_or_default();
                 let is_sha = (7..=64).contains(&first.len())
                     && first.bytes().all(|byte| byte.is_ascii_hexdigit());
-                if !is_sha || !self.is_copied(origin, first).await? {
+                if !is_sha || !self.is_held(origin, first).await? {
                     return Ok(None);
                 }
                 RevisionKind::Commit

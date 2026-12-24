@@ -4,7 +4,7 @@
 //! The pages of a replica and of what it holds, which the URLs of its source are rewritten to
 //! (CLI-21, ENG-43).
 
-use strait_sdk::protocol::{ObjectPath, Outcome, RepositoryPath};
+use strait_sdk::protocol::{ObjectPath, Outcome, RepositoryPath, RevisionKind};
 use url::Url;
 
 use crate::client::Client;
@@ -13,7 +13,8 @@ use crate::client::Client;
 /// never links one of the destination's (ADR 0007).
 pub(crate) fn url_of(client: &Client, object: &ObjectPath) -> Result<Url, Outcome> {
     // The page at `segments` then `path` under a project's, whose group has a path of its own.
-    // GitLab tells by itself where a revision's name ends in a path.
+    // GitLab tells by itself where a revision's name ends in a path, but takes a name for the
+    // tag's where a branch has it too, unless `ref_type` says which.
     let under = |repository: &RepositoryPath, segments: &[&str], path: &str| {
         let project = repository.owner.split('/').chain([&*repository.name, "-"]);
         client.under(
@@ -21,6 +22,15 @@ pub(crate) fn url_of(client: &Client, object: &ObjectPath) -> Result<Url, Outcom
                 .chain(segments.iter().copied())
                 .chain(path.split('/')),
         )
+    };
+    let at = |mut page: Url, revision: &Option<RevisionKind>| {
+        let kind = match revision {
+            Some(RevisionKind::Branch) => "heads",
+            Some(RevisionKind::Tag) => "tags",
+            Some(RevisionKind::Commit) | None => return page,
+        };
+        page.query_pairs_mut().append_pair("ref_type", kind);
+        page
     };
     let issue = |repository, number: u64| under(repository, &["issues"], &number.to_string());
     Ok(match object {
@@ -41,11 +51,11 @@ pub(crate) fn url_of(client: &Client, object: &ObjectPath) -> Result<Url, Outcom
         ObjectPath::Blob {
             repository,
             path,
+            revision,
             first_line,
             last_line,
-            ..
         } => {
-            let mut page = under(repository, &["blob"], path);
+            let mut page = at(under(repository, &["blob"], path), revision);
             let lines = first_line.map(|first| match last_line {
                 Some(last) => format!("L{first}-{last}"),
                 None => format!("L{first}"),
@@ -54,8 +64,10 @@ pub(crate) fn url_of(client: &Client, object: &ObjectPath) -> Result<Url, Outcom
             page
         }
         ObjectPath::Tree {
-            repository, path, ..
-        } => under(repository, &["tree"], path),
+            repository,
+            path,
+            revision,
+        } => at(under(repository, &["tree"], path), revision),
         ObjectPath::Account { .. } | ObjectPath::Team { .. } => {
             return Err(Outcome::refused("the source role"));
         }

@@ -91,7 +91,9 @@ impl Run<'_> {
             if self.stopping() {
                 return Ok(Some(swept.repository.origin.key.clone()));
             }
-            if !self.has_gradual(&swept.repository.origin, &destination.id)?
+            let replica = (swept.repository.origin.key.clone(), destination.id.clone());
+            if !self.taking_content.contains(&replica)
+                || !self.has_gradual(&swept.repository.origin, &destination.id)?
                 || !self.opened(destination, swept).await
             {
                 continue;
@@ -202,6 +204,8 @@ impl Run<'_> {
                 return Ok(false);
             }
         }
+        self.taking_content
+            .insert((repository.clone(), destination.id.clone()));
         let mut done = done;
         done &= self
             .drain_kinds(source, sweep, destination, swept, Work::Changes)

@@ -110,12 +110,12 @@ impl State {
             .unwrap();
     }
 
-    /// The replica of the repository `key` holds these refs.
-    pub(super) fn refs(&mut self, key: &str, names: &[&str]) {
+    /// The replica of the repository `key` holds these refs, at `tip`.
+    pub(super) fn refs(&mut self, key: &str, tip: &str, names: &[&str]) {
         let repository = origin(ObjectKind::Repository, key);
         for name in names {
             self.store
-                .record_push(&repository, &self.id, name, Some("8740309"))
+                .record_push(&repository, &self.id, name, Some(tip))
                 .unwrap();
         }
     }

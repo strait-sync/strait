@@ -269,3 +269,37 @@ async fn a_copy_whose_source_is_gone_is_asked_for_once() {
     assert_eq!(reads(&world, &mut seen), 0);
     assert_eq!(world.destination.issues("replicas", "widgets").len(), 2);
 }
+
+/// A source that answered "not found" once has the objects still: a listing that reports them
+/// as they were makes their copies gradual work again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_whose_source_is_back_unchanged_is_rendered_again() {
+    let world = World::new().await;
+    open(&world, "Back", "");
+    let comment = world
+        .source
+        .comment("acme", "widgets", 1, "ada", "Back too");
+    world.run_once().await;
+    sql(&world, "UPDATE copies SET rendering_version = 0");
+    sql(
+        &world,
+        "UPDATE objects SET gone = 1 WHERE kind != 'repository'",
+    );
+    // Listed again, with nothing changed.
+    world.source.edit_issue("acme", "widgets", 1, |_| {});
+    world
+        .source
+        .edit_comment("acme", "widgets", comment, |_| {});
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    let behind: i64 = rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM copies
+              WHERE kind IN ('issue', 'comment') AND rendering_version = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(behind, 0);
+}

@@ -447,7 +447,8 @@ UPDATE authority SET narrowing_refused = 1 WHERE state = 'halted';
 /// yet of the copies an earlier release wrote, which this one renders again. A copy's go with
 /// it, whatever forgets it. Whether the source reported an object not found since it was last
 /// read: a copy of it can't be rendered again. And the repository each full name leads to, a
-/// former one included.
+/// former one included: none yet for a name two repositories have in the state, one of which
+/// was renamed since it was read, until the next sweep reads which has it.
 pub(super) const V20: &str = "
 ALTER TABLE objects ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE copies ADD COLUMN source_name TEXT;
@@ -476,9 +477,10 @@ CREATE TABLE repository_names (
     repository TEXT NOT NULL,
     PRIMARY KEY (instance, name)
 );
-INSERT OR REPLACE INTO repository_names (instance, name, repository)
-SELECT instance, lower(name), key FROM objects
- WHERE kind = 'repository' AND name IS NOT NULL ORDER BY rowid;
+INSERT INTO repository_names (instance, name, repository)
+SELECT instance, lower(name), min(key) FROM objects
+ WHERE kind = 'repository' AND name IS NOT NULL
+ GROUP BY instance, lower(name) HAVING count(*) = 1;
 ";
 
 #[cfg(test)]
@@ -488,7 +490,7 @@ mod tests {
     use super::*;
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
-    use crate::store::{NamespaceOf, RefStore, Refs, RepositoryStore};
+    use crate::store::{NamespaceOf, RefStore, ReferenceStore, Refs, RepositoryStore};
 
     #[test]
     fn a_version_2_state_keeps_its_pushed_refs() {
@@ -618,6 +620,35 @@ mod tests {
             let replica = store.replica(&repository(), &destination()).unwrap();
             assert_eq!(replica.unwrap().narrowing_refused, refused, "{state}");
         }
+    }
+
+    /// A repository renamed since it was read still has, in the state, the name another took.
+    #[test]
+    fn a_name_two_repositories_have_leads_to_neither() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for version in &MIGRATIONS[..19] {
+                connection.execute_batch(version).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO objects (instance, kind, key, detected_at, name)
+                     VALUES ('github', 'repository', '1', '1970-01-01T00:00:00Z', 'acme/Taken'),
+                            ('github', 'repository', '2', '1970-01-01T00:00:00Z', 'acme/taken'),
+                            ('github', 'repository', '3', '1970-01-01T00:00:00Z', 'acme/Own');
+                     PRAGMA user_version = 19;",
+                )
+                .unwrap();
+        }
+        let store = Sqlite::open(&path).unwrap();
+        let named = |name| {
+            let named = store.repository_named("github", name).unwrap();
+            named.map(|named| named.origin.key)
+        };
+        assert_eq!(named("acme/taken"), None);
+        assert_eq!(named("acme/own").as_deref(), Some("3"));
     }
 
     #[test]

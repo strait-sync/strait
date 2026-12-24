@@ -109,7 +109,7 @@ impl ObjectStore for Sqlite {
              ON CONFLICT (instance, kind, key) DO UPDATE SET
                  repository = excluded.repository, number = excluded.number,
                  fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at,
-                 parent = excluded.parent, created_at = excluded.created_at, gone = 0",
+                 parent = excluded.parent, created_at = excluded.created_at",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -228,6 +228,14 @@ impl ObjectStore for Sqlite {
     fn mark_gone(&mut self, origin: &Origin) -> Result<()> {
         self.connection.execute(
             "UPDATE objects SET gone = 1 WHERE instance = ?1 AND kind = ?2 AND key = ?3",
+            params![origin.instance, origin.kind.as_str(), origin.key],
+        )?;
+        Ok(())
+    }
+
+    fn mark_found(&mut self, origin: &Origin) -> Result<()> {
+        self.connection.execute(
+            "UPDATE objects SET gone = 0 WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND gone",
             params![origin.instance, origin.kind.as_str(), origin.key],
         )?;
         Ok(())

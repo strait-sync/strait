@@ -199,6 +199,52 @@ async fn a_restore_within_90_days_recovers_the_replica_from_its_cursors() {
     );
 }
 
+/// GIT-28: a recovered replica is provisioned again, and none of its copies is rendered again
+/// before its settings and its signposting landed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovered_replica_s_copies_wait_for_its_settings() {
+    let world = World::new().await;
+    world.source.organization("elsewhere");
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "First", None);
+    world.run_once().await;
+    let origin = world.origin("widgets").key;
+    world.source.transfer("acme", "widgets", "elsewhere");
+    next_cycle(&world).await;
+    world.source.transfer("elsewhere", "widgets", "acme");
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE copies SET rendering_version = 0, written_fingerprint = 'older'",
+            [],
+        )
+        .unwrap();
+    world
+        .destination
+        .edit_issue("replicas", "widgets", 1, |issue| {
+            issue.body = Some("Older".into());
+        });
+    let body = |world: &World| {
+        world.destination.issues("replicas", "widgets")[0]
+            .body
+            .clone()
+    };
+
+    world.destination.refuse_writes(503, |method, path, _| {
+        method == http::Method::PATCH && path == "/api/repositories/replicas/widgets"
+    });
+    next_cycle(&world).await;
+    assert_eq!(held(&world, &origin).state, "provisioning");
+    assert_eq!(body(&world).as_deref(), Some("Older"));
+
+    world.destination.accept_writes();
+    let report = next_cycle(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(held(&world, &origin).state, "replicating");
+    assert_ne!(body(&world).as_deref(), Some("Older"));
+}
+
 /// ENG-63: archiving on entry is an opt-in, and a recovery unarchives.
 #[tokio::test(flavor = "multi_thread")]
 async fn archive_orphaned_archives_on_entry_and_a_recovery_unarchives() {
