@@ -21,6 +21,7 @@ mod issues;
 mod labels;
 mod milestones;
 mod outcome;
+mod pages;
 mod probe;
 mod projects;
 mod protections;
@@ -263,12 +264,9 @@ impl Connector for GitLab {
         Ok(DerivedPath { name })
     }
 
-    /// A replica's page, which `strait replica delete` shows (CLI-21).
+    /// The page of a replica, or of what one holds (CLI-21, ENG-43).
     fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
-        let ObjectPath::Repository { owner, name } = object else {
-            return Err(Outcome::refused("the source role"));
-        };
-        Ok(self.client.under(owner.split('/').chain([name.as_str()])))
+        pages::url_of(&self.client, object)
     }
 
     /// A replica's Git remote, under its group's full path. GitLab takes a token as the

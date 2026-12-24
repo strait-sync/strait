@@ -52,16 +52,27 @@ impl Endpoints {
         url_with_segments(&self.web, [repository.owner.as_str(), &repository.name])
     }
 
+    /// The page at `segments` under a repository's.
+    pub(crate) fn under<'a>(
+        &self,
+        repository: &RepositoryPath,
+        segments: impl IntoIterator<Item = &'a str>,
+    ) -> Url {
+        url_with_segments(&self.repository_page(repository), segments)
+    }
+
     /// An issue's page on the forge.
     pub(crate) fn issue_page(&self, repository: &RepositoryPath, number: u64) -> Url {
-        url_with_segments(
-            &self.web,
-            [
-                repository.owner.as_str(),
-                &repository.name,
-                "issues",
-                &number.to_string(),
-            ],
-        )
+        self.under(repository, ["issues", &number.to_string()])
+    }
+
+    /// An account's profile.
+    pub(crate) fn profile(&self, login: &str) -> Url {
+        url_with_segments(&self.web, [login])
+    }
+
+    /// A team's page.
+    pub(crate) fn team(&self, organization: &str, team: &str) -> Url {
+        url_with_segments(&self.web, ["orgs", organization, "teams", team])
     }
 }

@@ -1,0 +1,14 @@
+{
+  "type": "ObjectPath",
+  "about": "a directory, its revision not told apart yet",
+  "value": {
+    "kind": "tree",
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "path": "main/src"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

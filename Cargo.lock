@@ -2957,6 +2957,7 @@ dependencies = [
  "http",
  "jiff 0.2.46",
  "mime",
+ "percent-encoding",
  "pulldown-cmark",
  "serde",
  "serde_json",

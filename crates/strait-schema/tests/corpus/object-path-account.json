@@ -1,0 +1,10 @@
+{
+  "type": "ObjectPath",
+  "about": "an account's profile",
+  "value": {
+    "kind": "account",
+    "login": "alice"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

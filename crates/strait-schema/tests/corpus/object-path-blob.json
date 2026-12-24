@@ -1,0 +1,17 @@
+{
+  "type": "ObjectPath",
+  "about": "lines of a file on a branch whose name holds a slash",
+  "value": {
+    "kind": "blob",
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "path": "feature/x/src/lib.rs",
+    "revision": "branch",
+    "first_line": 3,
+    "last_line": 5
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

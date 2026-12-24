@@ -313,7 +313,7 @@ fn resolve(
             repository: None,
             sha: sha.clone(),
         },
-        Target::Url { url } => Rendering::Url { url: url.clone() },
+        Target::Url { url, .. } => Rendering::Url { url: url.clone() },
         // A mention is never a ping (ENG-43): neutralised until it takes the profile link.
         // Its name and not the source, which may write a character of it as an entity.
         Target::Mention { login } => Rendering::Text {

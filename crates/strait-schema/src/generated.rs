@@ -1407,6 +1407,35 @@ pub mod types {
         ///A comment, by its issue's repository and number and its own native key.
         #[serde(rename = "comment")]
         Comment { key: ::std::string::String, number: u64, repository: RepositoryPath },
+        ///A commit, by its repository and its SHA, whole or abbreviated.
+        #[serde(rename = "commit")]
+        Commit { repository: RepositoryPath, sha: ::std::string::String },
+        ///A file at a revision. `path` is the revision then the file's path, joined by `/` and decoded: a branch's name may hold a `/`, so a URL alone doesn't tell where one ends. `revision` says what the path starts with: the engine, which knows the repository's refs, sets it for the destination. The lines are those the URL points at.
+        #[serde(rename = "blob")]
+        Blob {
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            first_line: ::std::option::Option<u64>,
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            last_line: ::std::option::Option<u64>,
+            path: ::std::string::String,
+            repository: RepositoryPath,
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            revision: ::std::option::Option<RevisionKind>,
+        },
+        ///A directory at a revision, or a revision's root: its path and its revision are a file's.
+        #[serde(rename = "tree")]
+        Tree {
+            path: ::std::string::String,
+            repository: RepositoryPath,
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            revision: ::std::option::Option<RevisionKind>,
+        },
+        ///An account's profile, by its login.
+        #[serde(rename = "account")]
+        Account { login: ::std::string::String },
+        ///A team of an organization.
+        #[serde(rename = "team")]
+        Team { organization: ::std::string::String, team: ::std::string::String },
     }
     ///The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2062,6 +2091,65 @@ pub mod types {
         pub rendering: Rendering,
         pub start: u64,
     }
+    ///What a revision is named by.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum RevisionKind {
+        #[serde(rename = "branch")]
+        Branch,
+        #[serde(rename = "tag")]
+        Tag,
+        #[serde(rename = "commit")]
+        Commit,
+    }
+    impl ::std::fmt::Display for RevisionKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Branch => f.write_str("branch"),
+                Self::Tag => f.write_str("tag"),
+                Self::Commit => f.write_str("commit"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for RevisionKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "branch" => Ok(Self::Branch),
+                "tag" => Ok(Self::Tag),
+                "commit" => Ok(Self::Commit),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for RevisionKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for RevisionKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
     ///A connector's role.
     #[derive(
         ::serde::Deserialize,
@@ -2387,7 +2475,12 @@ pub mod types {
         Commit { repository: RepositoryPath, sha: ::std::string::String },
         ///A URL the forge links.
         #[serde(rename = "url")]
-        Url { url: ::std::string::String },
+        Url {
+            ///The object of the source the URL is the page of, when it is an issue, a comment, a commit, a file or a directory. None for any other URL, a pull request's included, which is written as it is.
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            object: ::std::option::Option<ObjectPath>,
+            url: ::std::string::String,
+        },
         ///A mention of an account: `@login`.
         #[serde(rename = "mention")]
         Mention { login: ::std::string::String },
@@ -2696,7 +2789,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 19,
+        minor: 20,
         patch: 0,
     };
     pub use super::types::{
@@ -2710,9 +2803,9 @@ pub mod protocol {
         Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
         Readable, Rendering, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
         ReplicaMilestone, ReplicaObject, ReplicaRepository, ReplicaSettings,
-        RepositoryEvent, RepositoryEventKind, RepositoryPath, ResolvedSpan, Role, Side,
-        SourceText, Span, Swept, Syntax, Target, Technique, TextKind, Unreadable,
-        WriteItem, Written,
+        RepositoryEvent, RepositoryEventKind, RepositoryPath, ResolvedSpan, RevisionKind,
+        Role, Side, SourceText, Span, Swept, Syntax, Target, Technique, TextKind,
+        Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -2825,6 +2918,7 @@ pub fn round_trip(
             "RepositoryEventKind" => through::<types::RepositoryEventKind>(value),
             "RepositoryPath" => through::<types::RepositoryPath>(value),
             "ResolvedSpan" => through::<types::ResolvedSpan>(value),
+            "RevisionKind" => through::<types::RevisionKind>(value),
             "Role" => through::<types::Role>(value),
             "Side" => through::<types::Side>(value),
             "Snapshot" => through::<types::Snapshot>(value),

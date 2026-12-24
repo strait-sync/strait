@@ -13,8 +13,8 @@ use http::{Request, Response, StatusCode};
 use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     Account, Action, Namespace, NamespaceKind, ObjectPath, Outcome, Presentation, ProbedNamespace,
-    ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Side,
-    Unreadable, WriteItem,
+    ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, RevisionKind,
+    Side, Unreadable, WriteItem,
 };
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
@@ -399,14 +399,87 @@ fn a_replicas_page_is_its_repositorys() {
         page.unwrap().as_str(),
         "https://forgejo.example/replicas/wid%20gets"
     );
-    let issue = ObjectPath::Issue {
-        repository: RepositoryPath {
-            owner: "replicas".into(),
-            name: "widgets".into(),
-        },
-        number: 1,
+}
+
+/// ENG-43: what a URL to a copied object is rewritten to. An account or a team has no page
+/// here: a mention never links a destination account.
+#[test]
+fn each_object_a_replica_holds_has_its_page() {
+    let connector = forgejo(&Replay::new([]));
+    let repository = || RepositoryPath {
+        owner: "replicas".into(),
+        name: "widgets".into(),
     };
-    assert!(forgejo.url_of(&issue).is_err());
+    let blob = |path: &str, revision, first_line, last_line| ObjectPath::Blob {
+        repository: repository(),
+        path: path.into(),
+        revision: Some(revision),
+        first_line,
+        last_line,
+    };
+    let sha = "a5c3785ed8d6a35868bc169f07e40e889087fd2e";
+    let cases = [
+        (
+            ObjectPath::Issue {
+                repository: repository(),
+                number: 4,
+            },
+            "issues/4",
+        ),
+        (
+            ObjectPath::Comment {
+                repository: repository(),
+                number: 4,
+                key: "88".into(),
+            },
+            "issues/4#issuecomment-88",
+        ),
+        (
+            ObjectPath::Commit {
+                repository: repository(),
+                sha: sha.into(),
+            },
+            "commit/a5c3785ed8d6a35868bc169f07e40e889087fd2e",
+        ),
+        (
+            blob("feature/x/a b.rs", RevisionKind::Branch, Some(3), Some(5)),
+            "src/branch/feature/x/a%20b.rs#L3-L5",
+        ),
+        (
+            blob("v1/a.rs", RevisionKind::Tag, Some(3), None),
+            "src/tag/v1/a.rs#L3",
+        ),
+        (
+            blob("a5c3785/a.rs", RevisionKind::Commit, None, None),
+            "src/commit/a5c3785/a.rs",
+        ),
+        (
+            ObjectPath::Tree {
+                repository: repository(),
+                path: "main/src".into(),
+                revision: Some(RevisionKind::Branch),
+            },
+            "src/branch/main/src",
+        ),
+    ];
+    for (object, page) in cases {
+        let url = connector.url_of(&object).unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!("https://forgejo.example/replicas/widgets/{page}")
+        );
+    }
+    for object in [
+        ObjectPath::Account {
+            login: "octocat".into(),
+        },
+        ObjectPath::Team {
+            organization: "octo".into(),
+            team: "core".into(),
+        },
+    ] {
+        assert!(connector.url_of(&object).is_err());
+    }
 }
 
 #[test]

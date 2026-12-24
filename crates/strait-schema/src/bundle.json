@@ -1311,6 +1311,121 @@
             "key"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A commit, by its repository and its SHA, whole or abbreviated.",
+          "properties": {
+            "kind": {
+              "const": "commit"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            },
+            "sha": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "repository",
+            "sha"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A file at a revision. `path` is the revision then the file's path, joined by `/` and decoded: a branch's name may hold a `/`, so a URL alone doesn't tell where one ends. `revision` says what the path starts with: the engine, which knows the repository's refs, sets it for the destination. The lines are those the URL points at.",
+          "properties": {
+            "first_line": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "blob"
+            },
+            "last_line": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "path": {
+              "type": "string"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            },
+            "revision": {
+              "$ref": "#/$defs/RevisionKind"
+            }
+          },
+          "required": [
+            "kind",
+            "repository",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A directory at a revision, or a revision's root: its path and its revision are a file's.",
+          "properties": {
+            "kind": {
+              "const": "tree"
+            },
+            "path": {
+              "type": "string"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            },
+            "revision": {
+              "$ref": "#/$defs/RevisionKind"
+            }
+          },
+          "required": [
+            "kind",
+            "repository",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An account's profile, by its login.",
+          "properties": {
+            "kind": {
+              "const": "account"
+            },
+            "login": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "login"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A team of an organization.",
+          "properties": {
+            "kind": {
+              "const": "team"
+            },
+            "organization": {
+              "type": "string"
+            },
+            "team": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "organization",
+            "team"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2670,6 +2785,15 @@
       ],
       "type": "object"
     },
+    "RevisionKind": {
+      "description": "What a revision is named by.",
+      "enum": [
+        "branch",
+        "tag",
+        "commit"
+      ],
+      "type": "string"
+    },
     "Role": {
       "description": "A connector's role.",
       "enum": [
@@ -2917,6 +3041,10 @@
           "properties": {
             "kind": {
               "const": "url"
+            },
+            "object": {
+              "$ref": "#/$defs/ObjectPath",
+              "description": "The object of the source the URL is the page of, when it is an issue, a comment, a commit, a file or a directory. None for any other URL, a pull request's included, which is written as it is."
             },
             "url": {
               "format": "uri",

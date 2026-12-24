@@ -4,6 +4,8 @@
 //! GL-A3: replicas created, renamed, narrowed, archived and deleted, and the paths they
 //! take.
 
+use strait_sdk::protocol::RevisionKind;
+
 use super::*;
 
 fn create(name: &str, visibility: Visibility, features_off: Option<bool>) -> WriteItem {
@@ -506,12 +508,85 @@ fn a_replicas_page_is_its_projects() {
         page("acme/replicas", "wid gets").unwrap().as_str(),
         "https://gitlab.example/acme/replicas/wid%20gets"
     );
-    let issue = ObjectPath::Issue {
-        repository: RepositoryPath {
-            owner: "acme/replicas".into(),
-            name: "widgets".into(),
-        },
-        number: 1,
+}
+
+/// ENG-43: what a URL to a copied object is rewritten to. An account or a team has no page
+/// here: a mention never links a destination account.
+#[test]
+fn each_object_a_replica_holds_has_its_page() {
+    let connector = gitlab(&Replay::new([]));
+    let repository = || RepositoryPath {
+        owner: "acme/replicas".into(),
+        name: "widgets".into(),
     };
-    assert!(gitlab.url_of(&issue).is_err());
+    let blob = |path: &str, revision, first_line, last_line| ObjectPath::Blob {
+        repository: repository(),
+        path: path.into(),
+        revision: Some(revision),
+        first_line,
+        last_line,
+    };
+    let sha = "a5c3785ed8d6a35868bc169f07e40e889087fd2e";
+    let cases = [
+        (
+            ObjectPath::Issue {
+                repository: repository(),
+                number: 4,
+            },
+            "issues/4",
+        ),
+        (
+            ObjectPath::Comment {
+                repository: repository(),
+                number: 4,
+                key: "88".into(),
+            },
+            "issues/4#note_88",
+        ),
+        (
+            ObjectPath::Commit {
+                repository: repository(),
+                sha: sha.into(),
+            },
+            "commit/a5c3785ed8d6a35868bc169f07e40e889087fd2e",
+        ),
+        (
+            blob("feature/x/a b.rs", RevisionKind::Branch, Some(3), Some(5)),
+            "blob/feature/x/a%20b.rs#L3-5",
+        ),
+        (
+            blob("v1/a.rs", RevisionKind::Tag, Some(3), None),
+            "blob/v1/a.rs#L3",
+        ),
+        (
+            blob("a5c3785/a.rs", RevisionKind::Commit, None, None),
+            "blob/a5c3785/a.rs",
+        ),
+        (
+            ObjectPath::Tree {
+                repository: repository(),
+                path: "main/src".into(),
+                revision: Some(RevisionKind::Branch),
+            },
+            "tree/main/src",
+        ),
+    ];
+    for (object, page) in cases {
+        let url = connector.url_of(&object).unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!("https://gitlab.example/acme/replicas/widgets/-/{page}")
+        );
+    }
+    for object in [
+        ObjectPath::Account {
+            login: "octocat".into(),
+        },
+        ObjectPath::Team {
+            organization: "octo".into(),
+            team: "core".into(),
+        },
+    ] {
+        assert!(connector.url_of(&object).is_err());
+    }
 }

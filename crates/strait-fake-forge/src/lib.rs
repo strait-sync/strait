@@ -41,8 +41,8 @@ use strait_sdk::protocol::{
     DerivePath, DerivedPath, Detection, Estimate, Fallback, GitRemote, KindFields, Known, List,
     Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
     Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
-    ReadCopy, Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Syntax, Technique,
-    TextKind, Unreadable, WriteItem, Written,
+    ReadCopy, Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Span, Syntax, Target,
+    Technique, TextKind, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -599,19 +599,21 @@ impl Connector for FakeForge {
         Ok(DerivedPath { name })
     }
 
-    /// The fake forge autolinks nothing: every text is closed and has no span.
+    /// The fake forge links an issue's `#N` and `owner/name#N`, wherever a text holds one, and
+    /// nothing else. Every text is closed.
     fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
+        let here = &arguments.repository;
         Ok(arguments
             .texts
             .iter()
-            .map(|_| Parsed {
+            .map(|text| Parsed {
                 closed: true,
-                spans: Vec::new(),
+                spans: references(&text.text, here),
             })
             .collect())
     }
 
-    /// The fake forge links nothing either: each span takes its rendering as plain Markdown,
+    /// Each span takes its rendering as plain Markdown,
     /// and the rest of the text is kept byte for byte, lines the forge may run as commands
     /// included, until it ran one: each is inline code then (ENG-57), as an external
     /// tracker's `ABC-N` is once the replica has one.
@@ -631,6 +633,10 @@ impl Connector for FakeForge {
                     };
                     composed.push_str(before);
                     composed.push_str(&match &span.rendering {
+                        Rendering::Reference {
+                            repository: Some(repository),
+                            number,
+                        } => format!("{}/{}#{number}", repository.owner, repository.name),
                         Rendering::Reference { number, .. } => format!("#{number}"),
                         Rendering::Commit { sha, .. } => sha.clone(),
                         Rendering::Link { text, url } => format!("[{text}]({url})"),
@@ -703,8 +709,43 @@ impl Connector for FakeForge {
                 page.set_fragment(Some(&format!("comment-{key}")));
                 page
             }
+            ObjectPath::Account { login } => {
+                url_with_segments(&self.url, ["users", login.as_str()])
+            }
+            // The fake forge has no page for what Git holds, and no team.
+            ObjectPath::Commit { .. }
+            | ObjectPath::Blob { .. }
+            | ObjectPath::Tree { .. }
+            | ObjectPath::Team { .. } => return Err(Outcome::refused("a page of its own")),
         })
     }
+}
+
+/// The issues a text of `here` names, `#N` or `owner/name#N`, each a word up to what isn't
+/// part of its number.
+fn references(text: &str, here: &RepositoryPath) -> Vec<Span> {
+    let in_path = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.');
+    text.match_indices('#')
+        .filter_map(|(sigil, _)| {
+            let after = &text[sigil + 1..];
+            let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let number = after[..digits].parse().ok()?;
+            let path = &text[text[..sigil].trim_end_matches(in_path).len()..sigil];
+            let repository = match path.split_once('/') {
+                Some((owner, name)) if !name.contains('/') => RepositoryPath {
+                    owner: owner.to_string(),
+                    name: name.to_string(),
+                },
+                None if path.is_empty() => here.clone(),
+                _ => return None,
+            };
+            Some(Span {
+                start: (sigil - path.len()) as u64,
+                end: (sigil + 1 + digits) as u64,
+                target: Target::Number { repository, number },
+            })
+        })
+        .collect()
 }
 
 /// Whether `word` is an external tracker's `ABC-N`.

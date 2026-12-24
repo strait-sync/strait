@@ -785,8 +785,71 @@
             "number": { "type": "integer", "minimum": 0 },
             "key": { "type": "string" }
           }
+        },
+        {
+          "description": "A commit, by its repository and its SHA, whole or abbreviated.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository", "sha"],
+          "properties": {
+            "kind": { "const": "commit" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "sha": { "type": "string" }
+          }
+        },
+        {
+          "description": "A file at a revision. `path` is the revision then the file's path, joined by `/` and decoded: a branch's name may hold a `/`, so a URL alone doesn't tell where one ends. `revision` says what the path starts with: the engine, which knows the repository's refs, sets it for the destination. The lines are those the URL points at.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository", "path"],
+          "properties": {
+            "kind": { "const": "blob" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "path": { "type": "string" },
+            "revision": { "$ref": "protocol.json#/$defs/RevisionKind" },
+            "first_line": { "type": "integer", "minimum": 0 },
+            "last_line": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "A directory at a revision, or a revision's root: its path and its revision are a file's.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository", "path"],
+          "properties": {
+            "kind": { "const": "tree" },
+            "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+            "path": { "type": "string" },
+            "revision": { "$ref": "protocol.json#/$defs/RevisionKind" }
+          }
+        },
+        {
+          "description": "An account's profile, by its login.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "login"],
+          "properties": {
+            "kind": { "const": "account" },
+            "login": { "type": "string" }
+          }
+        },
+        {
+          "description": "A team of an organization.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "organization", "team"],
+          "properties": {
+            "kind": { "const": "team" },
+            "organization": { "type": "string" },
+            "team": { "type": "string" }
+          }
         }
       ]
+    },
+    "RevisionKind": {
+      "description": "What a revision is named by.",
+      "type": "string",
+      "enum": ["branch", "tag", "commit"]
     },
     "Side": {
       "description": "The side of a sync a repository is on.",
@@ -1411,7 +1474,11 @@
           "required": ["kind", "url"],
           "properties": {
             "kind": { "const": "url" },
-            "url": { "type": "string", "format": "uri" }
+            "url": { "type": "string", "format": "uri" },
+            "object": {
+              "description": "The object of the source the URL is the page of, when it is an issue, a comment, a commit, a file or a directory. None for any other URL, a pull request's included, which is written as it is.",
+              "$ref": "protocol.json#/$defs/ObjectPath"
+            }
           }
         },
         {

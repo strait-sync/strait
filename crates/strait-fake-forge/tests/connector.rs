@@ -10,8 +10,9 @@ use jiff::Timestamp;
 use strait_fake_forge::{Answer, FakeForge, Forge, KIND, manifest};
 use strait_sdk::model::{LockReason, ObjectFormat, ObjectKind, Origin, Visibility};
 use strait_sdk::protocol::{
-    Action, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome, Presentation, ReplicaKey,
-    ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side, WriteItem,
+    Action, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Presentation,
+    ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side,
+    SourceText, Target, TextKind, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -1445,5 +1446,41 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             .read_copy(read(ObjectKind::Repository, None))
             .await,
         Err(Outcome::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn an_issue_named_by_its_number_is_a_span() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let path = |name: &str| RepositoryPath {
+        owner: "acme".into(),
+        name: name.into(),
+    };
+    let text = "See #4, acme/gadgets#15; not a#1, x/y/z#2 or #x.";
+    let parsed = connector
+        .parse(Parse {
+            repository: path("widgets"),
+            texts: vec![SourceText {
+                kind: TextKind::Body,
+                text: text.into(),
+            }],
+        })
+        .unwrap();
+    let found: Vec<_> = parsed[0]
+        .spans
+        .iter()
+        .map(|span| (&text[span.start as usize..span.end as usize], &span.target))
+        .collect();
+    let number = |name, number| Target::Number {
+        repository: path(name),
+        number,
+    };
+    assert_eq!(
+        found,
+        [
+            ("#4", &number("widgets", 4)),
+            ("acme/gadgets#15", &number("gadgets", 15))
+        ]
     );
 }

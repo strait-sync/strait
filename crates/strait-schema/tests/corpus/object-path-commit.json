@@ -1,0 +1,14 @@
+{
+  "type": "ObjectPath",
+  "about": "a commit, by an abbreviated SHA",
+  "value": {
+    "kind": "commit",
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "sha": "a5c3785"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

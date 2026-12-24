@@ -9,7 +9,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http::Request;
 use strait_github::GitHub;
-use strait_sdk::protocol::{Parse, Parsed, RepositoryPath, SourceText, Span, Target, TextKind};
+use strait_sdk::protocol::{
+    ObjectPath, Parse, Parsed, RepositoryPath, SourceText, Span, Target, TextKind,
+};
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
@@ -53,8 +55,19 @@ fn commit(owner: &str, name: &str, sha: &str) -> Target {
     }
 }
 
+/// A URL that is no page of an object a replica can hold.
 fn url(url: &str) -> Target {
-    Target::Url { url: url.into() }
+    Target::Url {
+        url: url.into(),
+        object: None,
+    }
+}
+
+fn page(url: &str, object: ObjectPath) -> Target {
+    Target::Url {
+        url: url.into(),
+        object: Some(object),
+    }
 }
 
 fn mention(login: &str) -> Target {
@@ -150,7 +163,13 @@ async fn every_form_github_autolinks_is_a_span_outside_code() {
             ("@bob", mention("bob")),
             (
                 "https://github.com/octo/widgets/issues/17",
-                url("https://github.com/octo/widgets/issues/17")
+                page(
+                    "https://github.com/octo/widgets/issues/17",
+                    ObjectPath::Issue {
+                        repository: here(),
+                        number: 17
+                    }
+                )
             ),
             ("www.example.com/a_(b)", url("http://www.example.com/a_(b)")),
             (
@@ -267,5 +286,145 @@ async fn a_body_ending_in_an_open_construct_isn_t_closed() {
     ] {
         let parsed = &parse(&[(TextKind::Body, body)]).await[0];
         assert_eq!(parsed.closed, closed, "{body:?}");
+    }
+}
+
+/// ENG-43 rewrites the URLs of what a replica holds: the engine needs to know which they are.
+#[tokio::test]
+async fn a_url_names_the_object_it_is_the_page_of() {
+    let gadgets = || repository("octo", "gadgets");
+    let issue = || ObjectPath::Issue {
+        repository: gadgets(),
+        number: 7,
+    };
+    let commit = |sha: &str| ObjectPath::Commit {
+        repository: gadgets(),
+        sha: sha.into(),
+    };
+    let blob = |path: &str, first_line, last_line| ObjectPath::Blob {
+        repository: gadgets(),
+        path: path.into(),
+        revision: None,
+        first_line,
+        last_line,
+    };
+    let tree = |path: &str| ObjectPath::Tree {
+        repository: gadgets(),
+        path: path.into(),
+        revision: None,
+    };
+    let cases = [
+        ("issues/7", issue()),
+        ("issues/7/", issue()),
+        ("issues/7?from=mail#top", issue()),
+        (
+            "issues/7#issuecomment-1300001",
+            ObjectPath::Comment {
+                repository: gadgets(),
+                number: 7,
+                key: "1300001".into(),
+            },
+        ),
+        ("commit/a5c3785", commit("a5c3785")),
+        (&format!("commit/{SHA}#diff-1"), commit(SHA)),
+        ("blob/main/src/lib.rs", blob("main/src/lib.rs", None, None)),
+        (
+            "blob/main/a.md?plain=1#L3",
+            blob("main/a.md", Some(3), None),
+        ),
+        (
+            "blob/main/a%20b.rs#L3-L5",
+            blob("main/a b.rs", Some(3), Some(5)),
+        ),
+        ("blob/v1/a.rs#L3C1-L5C9", blob("v1/a.rs", Some(3), Some(5))),
+        ("tree/feature/x/src", tree("feature/x/src")),
+        ("tree/main", tree("main")),
+    ];
+    for (path, object) in cases {
+        for scheme in ["https://github.com", "http://www.github.com"] {
+            let text = format!("{scheme}/octo/gadgets/{path}");
+            let parsed = &parse(&[(TextKind::Body, &text)]).await[0];
+            assert_eq!(
+                covered(&text, &parsed.spans),
+                [(text.as_str(), page(&text, object.clone()))]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn any_other_url_names_no_object() {
+    let urls = [
+        "https://github.com/octo/gadgets",
+        "https://github.com/octo/gadgets/pull/7",
+        "https://github.com/octo/gadgets/pull/7/commits/a5c3785",
+        "https://github.com/octo/gadgets/issues",
+        "https://github.com/octo/gadgets/issues/new",
+        "https://github.com/octo/gadgets/commit/zzz",
+        "https://github.com/octo/gadgets/blob/main",
+        "https://github.com/octo/gadgets/compare/a...b",
+        "https://gist.github.com/octo/gadgets/issues/7",
+        "https://github.example/octo/gadgets/issues/7",
+        "https://github.com:8443/octo/gadgets/issues/7",
+    ];
+    for text in urls {
+        let parsed = &parse(&[(TextKind::Body, text)]).await[0];
+        assert_eq!(covered(text, &parsed.spans), [(text, url(text))]);
+    }
+}
+
+/// GH-A13: the page of each kind, for link forms, mentions and the attribution line.
+#[tokio::test]
+async fn url_of_is_the_github_com_page_of_each_kind() {
+    let github = connector();
+    let blob = |first_line, last_line| ObjectPath::Blob {
+        repository: here(),
+        path: "feature/x/a b.rs".into(),
+        revision: None,
+        first_line,
+        last_line,
+    };
+    let cases = [
+        (
+            ObjectPath::Commit {
+                repository: here(),
+                sha: SHA.into(),
+            },
+            "octo/widgets/commit/a5c3785ed8d6a35868bc169f07e40e889087fd2e",
+        ),
+        (blob(None, None), "octo/widgets/blob/feature/x/a%20b.rs"),
+        (
+            blob(Some(3), None),
+            "octo/widgets/blob/feature/x/a%20b.rs#L3",
+        ),
+        (
+            blob(Some(3), Some(5)),
+            "octo/widgets/blob/feature/x/a%20b.rs#L3-L5",
+        ),
+        (
+            ObjectPath::Tree {
+                repository: here(),
+                path: "main/src".into(),
+                revision: None,
+            },
+            "octo/widgets/tree/main/src",
+        ),
+        (
+            ObjectPath::Account {
+                login: "octocat".into(),
+            },
+            "octocat",
+        ),
+        (
+            ObjectPath::Team {
+                organization: "octo".into(),
+                team: "core-team".into(),
+            },
+            "orgs/octo/teams/core-team",
+        ),
+    ];
+    for (object, page) in cases {
+        let url = github.url_of(&object).unwrap();
+        assert_eq!(url.as_str(), format!("https://github.com/{page}"));
     }
 }

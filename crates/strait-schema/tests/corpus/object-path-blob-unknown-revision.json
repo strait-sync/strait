@@ -1,0 +1,15 @@
+{
+  "type": "ObjectPath",
+  "about": "a file at a revision of no known kind",
+  "value": {
+    "kind": "blob",
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "path": "v1/README.md",
+    "revision": "stash"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

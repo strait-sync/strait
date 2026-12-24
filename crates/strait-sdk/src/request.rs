@@ -6,6 +6,7 @@
 //! position, never concatenated; in a header each value is validated.
 
 use http::HeaderValue;
+use percent_encoding::percent_decode_str;
 use url::Url;
 
 /// `base` with `segments` appended to its path, each encoded as one path segment: a `/`,
@@ -22,6 +23,19 @@ pub fn url_with_segments<'a>(base: &Url, segments: impl IntoIterator<Item = &'a 
         }
     }
     url
+}
+
+/// The segments of a URL's path, each decoded: what [`url_with_segments`] put there. A `/`
+/// that ends the path opens no segment.
+pub fn path_segments(url: &Url) -> Vec<String> {
+    let mut segments: Vec<String> = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .map(|segment| percent_decode_str(segment).decode_utf8_lossy().into_owned())
+        .collect();
+    segments.pop_if(|last| last.is_empty());
+    segments
 }
 
 /// `url` with a query pair appended, the value encoded as a query value: a `&`, `=` or `#`
@@ -58,6 +72,19 @@ mod tests {
         let segments: Vec<_> = url.path_segments().unwrap().collect();
         assert_eq!(segments.len(), 5);
         assert!(url.fragment().is_none() && url.query().is_none());
+    }
+
+    #[test]
+    fn a_path_reads_back_as_the_segments_it_was_made_of() {
+        let base = Url::parse("https://forge.example/").unwrap();
+        for segments in [vec!["acme", UNTRUSTED], vec!["100%25", "a+b"]] {
+            let url = url_with_segments(&base, segments.iter().copied());
+            assert_eq!(path_segments(&url), segments);
+        }
+        // A `/` at the end opens no segment.
+        let url = Url::parse("https://forge.example/acme/widgets/").unwrap();
+        assert_eq!(path_segments(&url), ["acme", "widgets"]);
+        assert!(path_segments(&base).is_empty());
     }
 
     #[test]
