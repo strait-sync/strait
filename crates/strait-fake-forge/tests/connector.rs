@@ -10,9 +10,9 @@ use jiff::Timestamp;
 use strait_fake_forge::{Answer, FakeForge, Forge, KIND, manifest};
 use strait_sdk::model::{LockReason, ObjectFormat, ObjectKind, Origin, Visibility};
 use strait_sdk::protocol::{
-    Action, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Presentation,
-    ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, Role, Side,
-    SourceText, Target, TextKind, WriteItem,
+    Action, Compose, ComposeText, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome,
+    Parse, Presentation, Rendering, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
+    RepositoryPath, ResolvedSpan, Role, Side, SourceText, Target, TextKind, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -1481,6 +1481,65 @@ async fn an_issue_named_by_its_number_is_a_span() {
         [
             ("#4", &number("widgets", 4)),
             ("acme/gadgets#15", &number("gadgets", 15))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn no_reference_starts_inside_another() {
+    let world = World::new();
+    let text = "#1/a#2 and #3#4";
+    let parsed = world
+        .connector(ADA_TOKEN)
+        .parse(Parse {
+            repository: RepositoryPath {
+                owner: "acme".into(),
+                name: "widgets".into(),
+            },
+            texts: vec![SourceText {
+                kind: TextKind::Body,
+                text: text.into(),
+            }],
+        })
+        .unwrap();
+    let found: Vec<_> = parsed[0]
+        .spans
+        .iter()
+        .map(|span| &text[span.start as usize..span.end as usize])
+        .collect();
+    assert_eq!(found, ["#1", "#3"]);
+}
+
+#[tokio::test]
+async fn a_title_takes_a_link_s_text_alone() {
+    let world = World::new();
+    let text = |kind| ComposeText {
+        kind,
+        text: "See #9".into(),
+        spans: vec![ResolvedSpan {
+            start: 4,
+            end: 6,
+            rendering: Rendering::Link {
+                text: "acme/widgets#9".into(),
+                url: "https://alpha.test/acme/widgets/issues/9".into(),
+            },
+        }],
+        blocks: Vec::new(),
+    };
+    let composed = world
+        .connector(ADA_TOKEN)
+        .compose(Compose {
+            texts: vec![text(TextKind::Title), text(TextKind::Body)],
+            external_tracker: None,
+            command_ran: None,
+        })
+        .unwrap();
+    let composed: Vec<_> = composed.iter().map(|composed| &*composed.text).collect();
+    assert_eq!(
+        composed,
+        [
+            "See acme/widgets#9",
+            "See [acme/widgets#9](https://alpha.test/acme/widgets/issues/9)"
         ]
     );
 }

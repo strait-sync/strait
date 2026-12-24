@@ -23,9 +23,10 @@ pub(crate) fn parse(arguments: &Parse) -> Vec<Parsed> {
         .collect()
 }
 
-/// Each span takes its rendering as plain Markdown, and the rest of the text is kept byte for
-/// byte, lines the forge may run as commands included, until it ran one: each is inline code then (ENG-57), as an external
-/// tracker's `ABC-N` is once the replica has one.
+/// Each span takes its rendering as plain Markdown, a link in a title its text alone, and the
+/// rest of the text is kept byte for byte, lines the forge may run as commands included, until
+/// it ran one: each is inline code then (ENG-57), as an external tracker's `ABC-N` is once the
+/// replica has one.
 pub(crate) fn compose(arguments: Compose) -> Result<Vec<Composed>, Outcome> {
     let command_ran = arguments.command_ran.unwrap_or(false);
     let external_tracker = arguments.external_tracker.unwrap_or(false);
@@ -48,6 +49,9 @@ pub(crate) fn compose(arguments: Compose) -> Result<Vec<Composed>, Outcome> {
                     } => format!("{}/{}#{number}", repository.owner, repository.name),
                     Rendering::Reference { number, .. } => format!("#{number}"),
                     Rendering::Commit { sha, .. } => sha.clone(),
+                    Rendering::Link { text: label, .. } if text.kind == TextKind::Title => {
+                        label.clone()
+                    }
                     Rendering::Link { text, url } => format!("[{text}]({url})"),
                     Rendering::Text { text } => text.clone(),
                     Rendering::Url { url } => url.clone(),
@@ -88,9 +92,10 @@ pub(crate) fn compose(arguments: Compose) -> Result<Vec<Composed>, Outcome> {
 }
 
 /// The issues a text of `here` names, `#N` or `owner/name#N`, each a word up to what isn't
-/// part of its number.
+/// part of its number. None starts inside the one before it.
 fn references(text: &str, here: &RepositoryPath) -> Vec<Span> {
     let in_path = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.');
+    let mut end = 0;
     text.match_indices('#')
         .filter_map(|(sigil, _)| {
             let after = &text[sigil + 1..];
@@ -105,9 +110,14 @@ fn references(text: &str, here: &RepositoryPath) -> Vec<Span> {
                 None if path.is_empty() => here.clone(),
                 _ => return None,
             };
+            let start = sigil - path.len();
+            if start < end {
+                return None;
+            }
+            end = sigil + 1 + digits;
             Some(Span {
-                start: (sigil - path.len()) as u64,
-                end: (sigil + 1 + digits) as u64,
+                start: start as u64,
+                end: end as u64,
                 target: Target::Number { repository, number },
             })
         })
