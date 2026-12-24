@@ -17,7 +17,9 @@ use tower::service_fn;
 use tower::util::BoxCloneSyncService;
 
 use super::*;
-use crate::store::{CopyRecord, Gap, GapStore, ObjectRecord, Refs};
+use crate::git::Git;
+use crate::replicate::cache_of;
+use crate::store::{CopyRecord, Gap, GapStore, ObjectRecord};
 
 /// `parse`, `compose` and `url_of` send nothing: a transport that answers nothing proves it.
 fn context(instance: &str, url: &str) -> ConnectorContext {
@@ -63,7 +65,8 @@ pub(crate) fn origin(kind: ObjectKind, key: &str) -> Origin {
 pub(crate) struct State {
     store: Sqlite,
     id: DestinationId,
-    _dir: tempfile::TempDir,
+    git: Git,
+    dir: tempfile::TempDir,
 }
 
 impl State {
@@ -76,7 +79,8 @@ impl State {
                 sync: "main".into(),
                 destination: "home".into(),
             },
-            _dir: dir,
+            git: Git::new(),
+            dir,
         }
     }
 
@@ -106,16 +110,35 @@ impl State {
             .unwrap();
     }
 
-    /// The repository `key` has these refs.
+    /// The replica of the repository `key` holds these refs.
     pub(super) fn refs(&mut self, key: &str, names: &[&str]) {
-        let refs: Refs = names
-            .iter()
-            .map(|name| (name.to_string(), "a5c3785".to_string()))
-            .collect();
         let repository = origin(ObjectKind::Repository, key);
-        self.store
-            .set_source_refs(&repository, &refs, Timestamp::UNIX_EPOCH)
+        for name in names {
+            self.store
+                .record_push(&repository, &self.id, name, Some("8740309"))
+                .unwrap();
+        }
+    }
+
+    /// The Git cache of the repository `key` holds a commit: its id, always the same.
+    pub(super) fn commit(&self, key: &str) -> String {
+        let cache = cache_of(self.dir.path(), &origin(ObjectKind::Repository, key));
+        std::fs::create_dir_all(&cache).unwrap();
+        let script = "git init -q --bare . &&
+             git commit-tree -m one $(git hash-object -t tree -w --stdin </dev/null)";
+        let committed = std::process::Command::new("sh")
+            .args(["-c", script])
+            .current_dir(&cache)
+            .envs(["AUTHOR", "COMMITTER"].into_iter().flat_map(|who| {
+                [
+                    (format!("GIT_{who}_NAME"), "ada"),
+                    (format!("GIT_{who}_EMAIL"), "ada@example.org"),
+                    (format!("GIT_{who}_DATE"), "1780000000 +0000"),
+                ]
+            }))
+            .output()
             .unwrap();
+        String::from_utf8(committed.stdout).unwrap().trim().into()
     }
 
     /// The repository has the issue `number`, whose key is `issue`.
@@ -162,7 +185,7 @@ impl State {
     }
 
     /// Resolves the texts of an object of `path`, the repository whose key is 4242.
-    pub(crate) fn resolve(
+    pub(crate) async fn resolve(
         &self,
         source: &dyn Connector,
         destination: &dyn Connector,
@@ -171,6 +194,8 @@ impl State {
     ) -> (Vec<Resolved>, Uses) {
         let mut resolver = Resolver {
             store: &self.store,
+            git: &self.git,
+            cache_root: self.dir.path(),
             source,
             destination,
             id: &self.id,
@@ -178,7 +203,7 @@ impl State {
             path,
             uses: Uses::default(),
         };
-        let resolved = resolver.texts(texts).unwrap();
+        let resolved = resolver.texts(texts).await.unwrap();
         (resolved, resolver.uses)
     }
 }

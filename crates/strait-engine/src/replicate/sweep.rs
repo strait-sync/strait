@@ -45,6 +45,8 @@ pub(super) struct Sweep {
     /// once this cycle's reads are done, for the drains.
     pub(super) refs_waiting: BTreeSet<String>,
     pub(super) reads_waiting: BTreeSet<String>,
+    /// Whether one of those reads waits for the source's budget.
+    pub(super) budget_waits: bool,
 }
 
 impl Sweep {
@@ -206,6 +208,7 @@ impl Run<'_> {
             refused,
             refs_waiting: BTreeSet::new(),
             reads_waiting: BTreeSet::new(),
+            budget_waits: false,
         })
     }
 
@@ -225,6 +228,7 @@ impl Run<'_> {
             reads,
             refs_waiting,
             reads_waiting,
+            budget_waits,
             ..
         } = sweep;
         let repositories: BTreeMap<&str, &Swept> = detection
@@ -284,6 +288,7 @@ impl Run<'_> {
         }
         *refs_waiting = pending.refs_waiting();
         *reads_waiting = pending.reads_waiting();
+        *budget_waits = pending.budget_waits();
         Ok(spent)
     }
 }

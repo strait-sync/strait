@@ -315,6 +315,65 @@ async fn a_backlog_larger_than_a_cycle_drains_and_reads_each_change_once() {
     assert_ne!(detection_cursor(&world), Some(imported));
 }
 
+/// ENG-7: a copy that only renders otherwise reads its source again only once no source change
+/// waits for the budget they share.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gradual_queue_spends_nothing_while_a_source_change_waits_for_the_budget() {
+    let (world, names) = overloaded().await;
+    for title in ["One", "Two", "Three"] {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", title, None);
+    }
+    let registry = registry();
+    let mut daemon = Daemon::open(
+        &world.config,
+        &world.data,
+        &registry,
+        &world.pacing,
+        &Stop::default(),
+    )
+    .await
+    .unwrap();
+    drain(&mut daemon, 12).await;
+
+    Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute("UPDATE copies SET rendering_version = 0", [])
+        .unwrap();
+    for name in &names {
+        world.source.edit_issue("acme", name, 1, |issue| {
+            issue.title = format!("edited {name}");
+        });
+    }
+    // The untouched issues of widgets, read again one by one to be rendered.
+    let reads = |world: &World| {
+        let requests = world.source.requests();
+        let widgets = "/api/repositories/acme/widgets/issues/";
+        requests
+            .iter()
+            .filter(|request| request.path.starts_with(widgets))
+            .count()
+    };
+    let before = reads(&world);
+    let mut waited = 0;
+    loop {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!(report.failures, 0, "{report:?}");
+        if report.backlog == 0 {
+            break;
+        }
+        waited += 1;
+        assert!(waited < 12, "the backlog never emptied");
+        assert_eq!(reads(&world), before, "{waited}: {report:?}");
+    }
+    assert!(waited > 0, "the burst fit one cycle");
+    for _ in 0..3 {
+        daemon.next_cycle().await.unwrap();
+    }
+    assert_eq!(reads(&world), before + 3);
+}
+
 /// One sync's writes don't hold another's reads: every sync is swept and its changes read
 /// before any destination is drained, and a drain whose budget would hold it past the
 /// cycle's end leaves the rest to the next (ENG-7, ENG-23).

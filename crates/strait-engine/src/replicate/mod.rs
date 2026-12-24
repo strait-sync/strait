@@ -43,7 +43,7 @@ pub(crate) use queues::Queues;
 pub use report::Report;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use jiff::Timestamp;
@@ -247,9 +247,7 @@ impl Run<'_> {
     }
 
     pub(crate) fn cache(&self, repository: &Origin) -> PathBuf {
-        self.cache_root
-            .join(&repository.instance)
-            .join(format!("{}.git", repository.key))
+        cache_of(&self.cache_root, repository)
     }
 
     /// One `degraded` entry for an object whose own values the destination couldn't hold
@@ -361,6 +359,12 @@ fn settle<T>(
 
 fn outcome_error(operation: ConnectorOperation, outcome: Outcome) -> Error {
     Error::Connector(ConnectorError { operation, outcome })
+}
+
+/// Where the Git cache under `root` keeps a repository.
+pub(crate) fn cache_of(root: &Path, repository: &Origin) -> PathBuf {
+    root.join(&repository.instance)
+        .join(format!("{}.git", repository.key))
 }
 
 #[cfg(test)]

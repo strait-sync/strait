@@ -57,8 +57,6 @@ pub(super) struct Rendered<T> {
     pub(super) object: T,
     /// The fields the rendering degraded.
     pub(super) degraded: Vec<String>,
-    /// What it used of other objects.
-    pub(super) uses: Uses,
 }
 
 /// Renders an object so that no line of its text is a command.

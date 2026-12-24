@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use jiff::{SignedDuration, Timestamp};
 
-/// A priority class, highest first (ENG-7). No narrowing and no gradual work is queued yet:
-/// their classes order the work that will be.
+/// A priority class, highest first (ENG-7). No narrowing and no gradual work is queued here:
+/// each destination's queue does both itself, before and after its other writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[allow(dead_code)]
 pub(crate) enum Class {

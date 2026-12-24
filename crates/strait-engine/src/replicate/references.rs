@@ -8,13 +8,17 @@
 //! A title takes the same resolution: `compose` writes a link there as its text alone,
 //! neutralised (ENG-44).
 
+use std::path::Path;
+
 use strait_sdk::Connector;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
     ObjectPath, Parse, Rendering, RepositoryPath, ResolvedSpan, RevisionKind, SourceText, Target,
 };
+use url::Url;
 
-use super::{Connected, Destination, Run, outcome_error};
+use super::{Connected, Destination, Run, cache_of, outcome_error};
+use crate::git::Git;
 use crate::render::Resolved;
 use crate::store::{
     DELETED, Dependency, DestinationId, ObjectStore, RecordedCopy, RefStore, ReferenceStore,
@@ -25,6 +29,9 @@ use crate::{ConnectorOperation, Error};
 /// Resolves what the texts of one object name, and keeps what it used.
 pub(super) struct Resolver<'a> {
     store: &'a Sqlite,
+    git: &'a Git,
+    /// Where the Git cache is, which holds what the source's branches and tags hold.
+    cache_root: &'a Path,
     source: &'a dyn Connector,
     destination: &'a dyn Connector,
     id: &'a DestinationId,
@@ -45,13 +52,21 @@ struct Named {
 }
 
 /// What an issue a text names comes to on the destination.
-enum Issue {
+enum NamedIssue {
     /// It has a copy, or a stub in its place, at this number of the repository's replica.
     Copied { repository: Named, number: u64 },
     /// The source deleted it, and nothing on the destination holds its place.
     Deleted,
     /// It isn't on the destination, or the state has no record of it: where its repository
     /// is on the source.
+    Elsewhere(RepositoryPath),
+}
+
+/// What a repository a text names comes to on the destination.
+enum Replicated {
+    /// It has a replica there.
+    Here(Named),
+    /// It has none: where it is on the source.
     Elsewhere(RepositoryPath),
 }
 
@@ -66,6 +81,8 @@ impl Run<'_> {
     ) -> Resolver<'a> {
         Resolver {
             store: &self.store,
+            git: &self.git,
+            cache_root: &self.cache_root,
             source: &*source.connector,
             destination: &*destination.connected.connector,
             id: &destination.id,
@@ -81,7 +98,7 @@ impl Run<'_> {
 
 impl Resolver<'_> {
     /// What `parse` finds in an object's texts, in one call, each span resolved (ENG-42).
-    pub(super) fn texts(&mut self, texts: Vec<SourceText>) -> Result<Vec<Resolved>, Error> {
+    pub(super) async fn texts(&mut self, texts: Vec<SourceText>) -> Result<Vec<Resolved>, Error> {
         let parsed = self
             .source
             .parse(Parse {
@@ -96,7 +113,7 @@ impl Resolver<'_> {
                 spans.push(ResolvedSpan {
                     start: span.start,
                     end: span.end,
-                    rendering: self.resolve(&span.target)?,
+                    rendering: self.resolve(&span.target).await?,
                 });
             }
             resolved.push(Resolved {
@@ -116,42 +133,49 @@ impl Resolver<'_> {
     }
 
     /// Resolves what one span points at (ENG-43).
-    fn resolve(&mut self, target: &Target) -> Result<Rendering, Error> {
+    async fn resolve(&mut self, target: &Target) -> Result<Rendering, Error> {
         Ok(match target {
             Target::Number { repository, number } => match self.issue(repository, *number)? {
-                Issue::Copied { repository, number } => Rendering::Reference {
+                NamedIssue::Copied { repository, number } => Rendering::Reference {
                     repository: self.elsewhere(&repository)?,
                     number,
                 },
-                Issue::Deleted => Rendering::Text {
+                NamedIssue::Deleted => Rendering::Text {
                     text: format!("{}/{}#{number}", repository.owner, repository.name),
                 },
-                Issue::Elsewhere(repository) => {
+                NamedIssue::Elsewhere(repository) => {
                     let text = format!("{}/{}#{number}", repository.owner, repository.name);
                     let number = *number;
                     self.link(text, &ObjectPath::Issue { repository, number })
                 }
             },
             Target::Commit { repository, sha } => match self.replicated(repository)? {
-                Ok(repository) => Rendering::Commit {
+                Replicated::Here(repository) => Rendering::Commit {
                     repository: self.elsewhere(&repository)?,
                     sha: sha.clone(),
                 },
-                Err(repository) => {
+                Replicated::Elsewhere(repository) => {
                     let text = format!("{}/{}@{sha}", repository.owner, repository.name);
                     let sha = sha.clone();
                     self.link(text, &ObjectPath::Commit { repository, sha })
                 }
             },
             Target::Url { url, object } => {
-                let rewritten = match object {
-                    Some(object) => self.on_replica(object)?,
+                let page = match object {
+                    Some(object) => self.on_replica(object).await?,
                     None => None,
                 };
                 // The replica's page, or the URL as it is.
-                let rewritten = rewritten.and_then(|page| self.destination.url_of(&page).ok());
+                let page = page.and_then(|page| {
+                    let mut to = self.destination.url_of(&page).ok()?;
+                    if heading(&page) {
+                        // The replica renders the same file, with the same anchors.
+                        to.set_fragment(Url::parse(url).ok()?.fragment());
+                    }
+                    Some(to)
+                });
                 Rendering::Url {
-                    url: rewritten.map_or_else(|| url.clone(), String::from),
+                    url: page.map_or_else(|| url.clone(), String::from),
                 }
             }
             Target::Mention { login } => self.link(
@@ -183,25 +207,17 @@ impl Resolver<'_> {
     }
 
     /// Where an object of the source is on the destination, when a replica there holds it.
-    fn on_replica(&mut self, object: &ObjectPath) -> Result<Option<ObjectPath>, Error> {
+    async fn on_replica(&mut self, object: &ObjectPath) -> Result<Option<ObjectPath>, Error> {
         Ok(match object {
-            ObjectPath::Issue { repository, number } => match self.issue(repository, *number)? {
-                Issue::Copied { repository, number } => self
-                    .replica(&repository.origin)?
-                    .map(|repository| ObjectPath::Issue { repository, number }),
-                Issue::Deleted | Issue::Elsewhere(_) => None,
-            },
+            ObjectPath::Issue { repository, number } => self
+                .issue_page(repository, *number)?
+                .map(|(repository, number)| ObjectPath::Issue { repository, number }),
             ObjectPath::Comment {
                 repository,
                 number,
                 key,
             } => {
-                let issue = ObjectPath::Issue {
-                    repository: repository.clone(),
-                    number: *number,
-                };
-                let Some(ObjectPath::Issue { repository, number }) = self.on_replica(&issue)?
-                else {
+                let Some((repository, number)) = self.issue_page(repository, *number)? else {
                     return Ok(None);
                 };
                 let comment = Origin {
@@ -219,16 +235,17 @@ impl Resolver<'_> {
                     None => ObjectPath::Issue { repository, number },
                 })
             }
-            ObjectPath::Commit { repository, sha } => match self.replicated(repository)? {
-                Ok(repository) => {
-                    self.replica(&repository.origin)?
-                        .map(|repository| ObjectPath::Commit {
-                            repository,
-                            sha: sha.clone(),
-                        })
+            ObjectPath::Commit { repository, sha } => {
+                let Replicated::Here(named) = self.replicated(repository)? else {
+                    return Ok(None);
+                };
+                if !self.is_copied(&named.origin, sha).await? {
+                    return Ok(None);
                 }
-                Err(_) => None,
-            },
+                let sha = sha.clone();
+                self.replica(&named.origin)?
+                    .map(|repository| ObjectPath::Commit { repository, sha })
+            }
             ObjectPath::Blob {
                 repository,
                 path,
@@ -236,7 +253,8 @@ impl Resolver<'_> {
                 last_line,
                 ..
             } => self
-                .revision(repository, path)?
+                .revision(repository, path)
+                .await?
                 .map(|(repository, revision)| ObjectPath::Blob {
                     repository,
                     path: path.clone(),
@@ -247,7 +265,8 @@ impl Resolver<'_> {
             ObjectPath::Tree {
                 repository, path, ..
             } => self
-                .revision(repository, path)?
+                .revision(repository, path)
+                .await?
                 .map(|(repository, revision)| ObjectPath::Tree {
                     repository,
                     path: path.clone(),
@@ -260,84 +279,110 @@ impl Resolver<'_> {
         })
     }
 
+    /// The replica and the number of the copy of an issue a URL leads to, if it has one.
+    fn issue_page(
+        &mut self,
+        repository: &RepositoryPath,
+        number: u64,
+    ) -> Result<Option<(RepositoryPath, u64)>, Error> {
+        let NamedIssue::Copied { repository, number } = self.issue(repository, number)? else {
+            return Ok(None);
+        };
+        let replica = self.replica(&repository.origin)?;
+        Ok(replica.map(|replica| (replica, number)))
+    }
+
+    /// Whether `sha`, whole or abbreviated, is a commit Strait copies with its repository:
+    /// one the source's branches and tags hold, which the cache is fetched from. A pull
+    /// request's own commits aren't, and a replica has no page for them.
+    async fn is_copied(&self, repository: &Origin, sha: &str) -> Result<bool, Error> {
+        let cache = cache_of(self.cache_root, repository);
+        Ok(self.git.resolve_commit(&cache, sha).await?.is_some())
+    }
+
     /// The replica of the repository a text names, and what kind of revision `path` starts
-    /// with: a branch or a tag the source has, or else a commit. None where the repository
-    /// has no replica, or the source no such revision.
-    fn revision(
+    /// with: a branch or a tag the replica holds, or else a commit. None where the repository
+    /// has no replica, or the replica no such revision.
+    async fn revision(
         &mut self,
         repository: &RepositoryPath,
         path: &str,
     ) -> Result<Option<(RepositoryPath, RevisionKind)>, Error> {
-        let Ok(repository) = self.replicated(repository)? else {
+        let Replicated::Here(named) = self.replicated(repository)? else {
             return Ok(None);
         };
-        let mut found = None;
-        // A ref's name may hold a `/`, and no ref's name starts with another's and a `/`.
+        let origin = &named.origin;
+        let kind = match self.pushed(origin, path)? {
+            Some(kind) => kind,
+            None => {
+                let first = path.split('/').next().unwrap_or_default();
+                let is_sha = (7..=64).contains(&first.len())
+                    && first.bytes().all(|byte| byte.is_ascii_hexdigit());
+                if !is_sha || !self.is_copied(origin, first).await? {
+                    return Ok(None);
+                }
+                RevisionKind::Commit
+            }
+        };
+        Ok(self.replica(origin)?.map(|path| (path, kind)))
+    }
+
+    /// The kind of the branch or the tag `path` starts with, of those the replica of
+    /// `repository` holds. A ref's name may hold a `/`, and none starts with another's and
+    /// a `/`.
+    fn pushed(&self, repository: &Origin, path: &str) -> Result<Option<RevisionKind>, Error> {
         let ends = path.match_indices('/').map(|(at, _)| at);
         for end in ends.chain([path.len()]) {
-            let name = &path[..end];
             for (namespace, kind) in [
                 ("refs/heads", RevisionKind::Branch),
                 ("refs/tags", RevisionKind::Tag),
             ] {
-                let name = format!("{namespace}/{name}");
-                if found.is_none() && self.store.has_source_ref(&repository.origin, &name)? {
-                    found = Some(kind);
+                let name = format!("{namespace}/{}", &path[..end]);
+                if self.store.is_pushed(repository, self.id, &name)? {
+                    return Ok(Some(kind));
                 }
             }
-            if found.is_some() {
-                break;
-            }
         }
-        let first = path.split('/').next().unwrap_or_default();
-        let is_commit =
-            (7..=64).contains(&first.len()) && first.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let Some(kind) = found.or(is_commit.then_some(RevisionKind::Commit)) else {
-            return Ok(None);
-        };
-        Ok(self.replica(&repository.origin)?.map(|path| (path, kind)))
+        Ok(None)
     }
 
     /// Resolves an issue a text names by its number.
-    fn issue(&mut self, repository: &RepositoryPath, number: u64) -> Result<Issue, Error> {
+    fn issue(&mut self, repository: &RepositoryPath, number: u64) -> Result<NamedIssue, Error> {
         let Some(named) = self.named(repository)? else {
-            return Ok(Issue::Elsewhere(repository.clone()));
+            return Ok(NamedIssue::Elsewhere(repository.clone()));
         };
         let Some(origin) = self.store.issue_numbered(&named.origin, number)? else {
             self.used(Dependency::Number {
                 repository: named.origin,
                 number,
             })?;
-            return Ok(Issue::Elsewhere(named.path));
+            return Ok(NamedIssue::Elsewhere(named.path));
         };
         let deleted = self.used(Dependency::Copy {
             origin: origin.clone(),
         })? == Some(DELETED.to_string());
         let copy = self.store.copy(&origin, self.id)?;
         Ok(match copy.and_then(|copy| copy.key.number) {
-            Some(number) => Issue::Copied {
+            Some(number) => NamedIssue::Copied {
                 repository: named,
                 number,
             },
-            None if deleted => Issue::Deleted,
-            None => Issue::Elsewhere(named.path),
+            None if deleted => NamedIssue::Deleted,
+            None => NamedIssue::Elsewhere(named.path),
         })
     }
 
     /// The repository a text names, when it has a replica on the destination; where it is on
     /// the source otherwise.
-    fn replicated(
-        &mut self,
-        repository: &RepositoryPath,
-    ) -> Result<Result<Named, RepositoryPath>, Error> {
+    fn replicated(&mut self, repository: &RepositoryPath) -> Result<Replicated, Error> {
         let Some(named) = self.named(repository)? else {
-            return Ok(Err(repository.clone()));
+            return Ok(Replicated::Elsewhere(repository.clone()));
         };
         // The object's own is where the object goes.
         if named.own || self.replica(&named.origin)?.is_some() {
-            return Ok(Ok(named));
+            return Ok(Replicated::Here(named));
         }
-        Ok(Err(named.path))
+        Ok(Replicated::Elsewhere(named.path))
     }
 
     /// The repository a text names, if the state knows it.
@@ -393,6 +438,17 @@ impl Resolver<'_> {
         self.uses.dependencies.push((dependency, current.clone()));
         Ok(current)
     }
+}
+
+/// Whether a URL to `page` may name a heading of the file it shows, or of a folder's README.
+fn heading(page: &ObjectPath) -> bool {
+    matches!(
+        page,
+        ObjectPath::Blob {
+            first_line: None,
+            ..
+        } | ObjectPath::Tree { .. }
+    )
 }
 
 #[cfg(test)]

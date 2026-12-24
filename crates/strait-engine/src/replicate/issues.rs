@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Read, ReplicaIssue, ReplicaObject, Swept,
+    Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Read, ReplicaIssue, ReplicaObject,
+    RepositoryPath, Swept,
 };
 
 use super::capabilities::MILESTONE;
@@ -22,7 +23,7 @@ use super::labels::LabelsRead;
 use super::references::Resolver;
 use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
-use crate::render;
+use crate::render::{self, Resolved};
 use crate::store::{
     Gap, GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore, Uses,
 };
@@ -357,6 +358,10 @@ impl Run<'_> {
                     continue;
                 }
                 Fetched::Gone | Fetched::Unread => {
+                    if matches!(fetched, Fetched::Gone) {
+                        // A copy stays as it is until deletions are confirmed (#38).
+                        self.store.mark_gone(&queued.origin)?;
+                    }
                     progress.creating &= copy.is_some();
                     progress.complete = false;
                     continue;
@@ -366,9 +371,12 @@ impl Run<'_> {
             // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
             // from the issue after the write that found it dropped.
             let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
+            let path = path_of(&swept.repository);
+            let mut resolver = self.resolver(source, destination, (repository, &path));
+            let resolved = resolve_issue(&mut resolver, &issue, milestones).await?;
+            let uses = resolver.uses;
             let render = |run: &Run<'_>, command_ran| {
-                let place = (swept, milestones);
-                run.render_issue(source, destination, place, &issue, command_ran)
+                run.render_issue(source, destination, &path, (&issue, &resolved), command_ran)
             };
             let rendered = render(self, false)?;
             let wrote = self
@@ -387,7 +395,7 @@ impl Run<'_> {
                         source_fingerprint: &source_fingerprint,
                         degraded: rendered.degraded,
                         render_restore: Some(&|run| render(run, true)),
-                        uses: rendered.uses,
+                        uses,
                         stands_in: false,
                     },
                 )
@@ -534,31 +542,24 @@ impl Run<'_> {
         }
     }
 
-    /// An issue's copy as the destination gets it: one `parse` on the source, one `compose`
-    /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), its
-    /// lock (ENG-68), and its labels and milestone by the keys of their copies, where they
-    /// have one (FJ-23); its milestone on the fields line where `milestones` says the
-    /// replica keeps none (ENG-37). `command_ran` renders its restore, once the destination
-    /// ran a command in it (ENG-57). Each fallback `compose` used is a degraded field.
+    /// An issue's copy as the destination gets it, from what it refers to, resolved: one
+    /// `compose` on the destination, the title cut to the destination's limit (ENG-42, FJ-21),
+    /// and its lock (ENG-68). `command_ran` renders its restore, once the destination ran a
+    /// command in it (ENG-57). Each fallback `compose` used is a degraded field.
     fn render_issue(
         &self,
         source: &Connected,
         destination: &Destination,
-        (swept, milestones): (&Swept, bool),
-        issue: &Issue,
+        path: &RepositoryPath,
+        (issue, resolved): (&Issue, &ResolvedIssue),
         command_ran: bool,
     ) -> Result<Rendered<ReplicaIssue>, Error> {
-        let path = path_of(&swept.repository);
-        let mut resolver = self.resolver(source, destination, (&swept.repository.origin, &path));
-        let (labels, milestone) = native_collections(&mut resolver, issue)?;
-        let milestone = milestone.filter(|_| milestones);
         // A milestone held natively isn't rendered on the fields line too (ENG-48).
         let mut issue = issue.clone();
-        if milestone.is_some() {
+        if resolved.milestone.is_some() {
             issue.milestone = None;
         }
         let issue = &issue;
-        let resolved = resolver.texts(render::parse_texts(issue))?;
         let url = source
             .connector
             .url_of(&ObjectPath::Issue {
@@ -571,7 +572,7 @@ impl Run<'_> {
         let [title, body] = render::compose_issue(
             issue,
             &render::Source { forge, url: &url },
-            &resolved,
+            &resolved.texts,
             destination.title_limit,
             |texts| {
                 let composed = destination
@@ -603,8 +604,8 @@ impl Run<'_> {
         let (locked, lock_reason) = issue_lock(issue, destination.protections.lock_issues);
         Ok(Rendered {
             object: ReplicaIssue {
-                labels,
-                milestone,
+                labels: resolved.labels.clone(),
+                milestone: resolved.milestone.clone(),
                 title: title.text,
                 body: body.text,
                 state: issue.state,
@@ -614,18 +615,27 @@ impl Run<'_> {
                 created_at: Some(second(issue.created_at)),
             },
             degraded: fallbacks,
-            uses: resolver.uses,
         })
     }
 }
 
-/// The keys of the copies of an issue's labels on a destination, sorted, and of its
-/// milestone's: those with no copy yet are left out (FJ-23), and the issue is rendered again
-/// once they have one (ENG-54).
-fn native_collections(
+/// What an issue refers to, resolved for one destination.
+struct ResolvedIssue {
+    /// Its title's spans, then its body's.
+    texts: Vec<Resolved>,
+    /// The keys of its labels' copies, sorted, and of its milestone's: those with no copy yet
+    /// are left out (FJ-23), and the issue is rendered again once they have one (ENG-54).
+    labels: Vec<String>,
+    milestone: Option<String>,
+}
+
+/// Resolves what an issue refers to: one `parse` on the source (ENG-42), and its labels and
+/// milestone. No milestone where `milestones` says the replica keeps none (ENG-37).
+async fn resolve_issue(
     resolver: &mut Resolver<'_>,
     issue: &Issue,
-) -> Result<(Vec<String>, Option<String>), Error> {
+    milestones: bool,
+) -> Result<ResolvedIssue, Error> {
     let mut labels = Vec::new();
     for label in &issue.labels {
         if let Some(copy) = resolver.copy(label)? {
@@ -638,7 +648,11 @@ fn native_collections(
         Some(milestone) => resolver.copy(&milestone.origin)?.map(|copy| copy.key.key),
         None => None,
     };
-    Ok((labels, milestone))
+    Ok(ResolvedIssue {
+        texts: resolver.texts(render::parse_texts(issue)).await?,
+        labels,
+        milestone: milestone.filter(|_| milestones),
+    })
 }
 
 /// How a drain of a replica's issues goes.

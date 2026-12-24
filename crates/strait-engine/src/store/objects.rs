@@ -115,6 +115,9 @@ pub(crate) trait ObjectStore {
         destination: &DestinationId,
         rendering_version: u64,
     ) -> Result<Vec<Queued>>;
+    /// Records that the source reports an object not found, until it is read again: its
+    /// copies are no gradual work meanwhile, since a rendering reads the source.
+    fn mark_gone(&mut self, origin: &Origin) -> Result<()>;
     /// Whether a repository has gradual work on a destination: a copy, of any kind, that
     /// `queue` would answer as such.
     fn has_gradual(

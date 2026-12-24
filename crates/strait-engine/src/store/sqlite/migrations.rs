@@ -445,8 +445,11 @@ UPDATE authority SET narrowing_refused = 1 WHERE state = 'halted';
 
 /// What each copy's last rendering used, with what it came to then (ST-10, ENG-54): nothing
 /// yet of the copies an earlier release wrote, which this one renders again. A copy's go with
-/// it, whatever forgets it. And the repository each full name leads to, a former one included.
+/// it, whatever forgets it. Whether the source reported an object not found since it was last
+/// read: a copy of it can't be rendered again. And the repository each full name leads to, a
+/// former one included.
 pub(super) const V20: &str = "
+ALTER TABLE objects ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE copies ADD COLUMN source_name TEXT;
 CREATE TABLE render_dependencies (
     instance TEXT NOT NULL,

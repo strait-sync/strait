@@ -151,20 +151,21 @@ impl ReferenceStore for Sqlite {
     }
 
     fn issue_numbered(&self, repository: &Origin, number: u64) -> Result<Option<Origin>> {
-        let dependency = Dependency::Number {
-            repository: repository.clone(),
-            number,
-        };
-        // The issue at a number is the same on every destination.
-        let anywhere = DestinationId {
-            sync: String::new(),
-            destination: String::new(),
-        };
-        Ok(self.current(&dependency, &anywhere)?.map(|key| Origin {
-            instance: repository.instance.clone(),
-            kind: ObjectKind::Issue,
-            key,
-        }))
+        self.connection
+            .query_row(
+                "SELECT key FROM objects
+                  WHERE instance = ?1 AND repository = ?2 AND kind = 'issue' AND number = ?3
+                  LIMIT 1",
+                params![repository.instance, repository.key, stored(number)],
+                |row| {
+                    Ok(Origin {
+                        instance: repository.instance.clone(),
+                        kind: ObjectKind::Issue,
+                        key: row.get(0)?,
+                    })
+                },
+            )
+            .optional()
     }
 }
 

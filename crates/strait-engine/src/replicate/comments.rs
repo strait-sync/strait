@@ -11,14 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Compose, ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, Swept,
+    Compose, ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
 };
 
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
 use super::drain::Work;
 use super::issues::IssuesRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
-use crate::render;
+use crate::render::{self, Resolved};
 use crate::store::{ObjectRecord, ObjectStore, Queued, RejectionStore, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
@@ -146,6 +146,10 @@ impl Run<'_> {
                     continue;
                 }
                 Fetched::Gone | Fetched::Unread => {
+                    if matches!(fetched, Fetched::Gone) {
+                        // A copy stays as it is until deletions are confirmed (#39).
+                        self.store.mark_gone(&queued.origin)?;
+                    }
                     if copy.is_none() {
                         stopped.insert(issue_key);
                     }
@@ -154,9 +158,15 @@ impl Run<'_> {
                 }
             };
             let source_fingerprint = self.record_comment(&comment, number)?;
+            let path = path_of(&swept.repository);
+            let mut resolver = self.resolver(source, destination, (repository, &path));
+            let resolved = resolver
+                .texts(render::comment_parse_texts(&comment))
+                .await?;
+            let uses = resolver.uses;
             let render = |run: &Run<'_>, command_ran| {
-                let read = (&comment, number);
-                run.render_comment(source, destination, swept, read, command_ran)
+                let read = (&comment, number, &*resolved);
+                run.render_comment(source, destination, &path, read, command_ran)
             };
             let rendered = render(self, false)?;
             let wrote = self
@@ -175,7 +185,7 @@ impl Run<'_> {
                         source_fingerprint: &source_fingerprint,
                         degraded: rendered.degraded,
                         render_restore: Some(&|run| render(run, true)),
-                        uses: rendered.uses,
+                        uses,
                         stands_in: false,
                     },
                 )
@@ -253,21 +263,18 @@ impl Run<'_> {
         }
     }
 
-    /// A comment's copy as the destination gets it: one `parse` on the source, one
-    /// `compose` on the destination (ENG-42). `command_ran` renders its restore, once the
+    /// A comment's copy as the destination gets it, from its resolved text: one `compose` on
+    /// the destination (ENG-42). `command_ran` renders its restore, once the
     /// destination ran a command in it (ENG-57). Its rendering degrades the body for a
     /// `compose` fallback, `minimized` for a collapse that holds the text fenced (ENG-46).
     fn render_comment(
         &self,
         source: &Connected,
         destination: &Destination,
-        swept: &Swept,
-        (comment, number): (&Comment, u64),
+        path: &RepositoryPath,
+        (comment, number, resolved): (&Comment, u64, &[Resolved]),
         command_ran: bool,
     ) -> Result<Rendered<ReplicaComment>, Error> {
-        let path = path_of(&swept.repository);
-        let mut resolver = self.resolver(source, destination, (&swept.repository.origin, &path));
-        let resolved = resolver.texts(render::comment_parse_texts(comment))?;
         let url = source
             .connector
             .url_of(&ObjectPath::Comment {
@@ -279,7 +286,7 @@ impl Run<'_> {
         let manifest = source.connector.manifest();
         let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
         let (body, fenced) =
-            render::comment(comment, &render::Source { forge, url: &url }, &resolved);
+            render::comment(comment, &render::Source { forge, url: &url }, resolved);
         let composed = destination
             .connected
             .connector
@@ -310,7 +317,6 @@ impl Run<'_> {
                 created_at: Some(second(comment.created_at)),
             },
             degraded,
-            uses: resolver.uses,
         })
     }
 }

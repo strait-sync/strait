@@ -109,7 +109,7 @@ impl ObjectStore for Sqlite {
              ON CONFLICT (instance, kind, key) DO UPDATE SET
                  repository = excluded.repository, number = excluded.number,
                  fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at,
-                 parent = excluded.parent, created_at = excluded.created_at",
+                 parent = excluded.parent, created_at = excluded.created_at, gone = 0",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -223,6 +223,14 @@ impl ObjectStore for Sqlite {
                 },
             )?
             .collect()
+    }
+
+    fn mark_gone(&mut self, origin: &Origin) -> Result<()> {
+        self.connection.execute(
+            "UPDATE objects SET gone = 1 WHERE instance = ?1 AND kind = ?2 AND key = ?3",
+            params![origin.instance, origin.kind.as_str(), origin.key],
+        )?;
+        Ok(())
     }
 
     fn has_gradual(
@@ -418,19 +426,19 @@ impl ObjectStore for Sqlite {
 const BEHIND: &str = "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
                        OR c.written_fingerprint IS NULL OR c.rejection_stub)";
 
-/// Whether the copy `c` would render otherwise now: rendered by another version than `?5`,
-/// under another name of its repository, `?2` on `?1`, or from something that came to
+/// Whether the copy `c` of the object `o`, which the source still has, would render otherwise
+/// now: rendered by another version than `?5`, under another name of its repository, `?2` on `?1`, or from something that came to
 /// something else since (ENG-53, ENG-54).
 fn renders_otherwise() -> String {
     format!(
-        "(c.rendering_version IS NOT ?5
+        "(NOT o.gone AND (c.rendering_version IS NOT ?5
           OR (c.source_name IS NOT NULL
               AND c.source_name IS NOT (SELECT name FROM objects
                                         WHERE instance = ?1 AND kind = 'repository' AND key = ?2))
           OR EXISTS (SELECT 1 FROM render_dependencies d
                      WHERE d.instance = c.instance AND d.kind = c.kind AND d.key = c.key
                        AND d.sync = c.sync AND d.destination = c.destination
-                       AND d.seen IS NOT {CURRENT}))"
+                       AND d.seen IS NOT {CURRENT})))"
     )
 }
 

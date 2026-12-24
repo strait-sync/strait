@@ -10,7 +10,8 @@ use strait_sdk::protocol::{Compose, ComposeText, TextKind};
 use super::fixture::*;
 use super::*;
 
-const SHA: &str = "a5c3785ed8d6a35868bc169f07e40e889087fd2e";
+/// The commit both repositories hold.
+const SHA: &str = "8740309adacd88249d5c2b4a7f37f6857eefebb8";
 
 /// What the source and a destination whose namespace is `namespace` hold:
 ///
@@ -18,6 +19,7 @@ const SHA: &str = "a5c3785ed8d6a35868bc169f07e40e889087fd2e";
 ///   deleted before any copy; 8 was deleted since, and its stub is 18. Comment 1300001 on
 ///   issue 4 is copied as 77.
 /// - `acme/gadgets`, at `gizmos`: issue 15 is copied as 115.
+/// - Both hold the commit [`SHA`].
 /// - `acme/secrets`, with no replica: issue 2.
 fn state(namespace: &str) -> State {
     let mut state = State::empty();
@@ -39,13 +41,21 @@ fn state(namespace: &str) -> State {
     state.replica("77", namespace, "gizmos");
     state.issue("77", "915", 15);
     state.copy(&issue("915"), "2015", Some(115));
+    for key in ["4242", "77"] {
+        assert_eq!(state.commit(key), SHA);
+    }
     state.repository("88", "acme/secrets");
     state.issue("88", "922", 2);
     state
 }
 
 /// `text`, on an object of `acme/widgets`, as `destination` gets it.
-fn rendered(state: &State, destination: &dyn Connector, kind: TextKind, text: &str) -> String {
+async fn rendered(
+    state: &State,
+    destination: &dyn Connector,
+    kind: TextKind,
+    text: &str,
+) -> String {
     let path = RepositoryPath {
         owner: "acme".into(),
         name: "widgets".into(),
@@ -55,7 +65,9 @@ fn rendered(state: &State, destination: &dyn Connector, kind: TextKind, text: &s
         text: text.into(),
     };
     let github = github();
-    let (resolved, _) = state.resolve(&*github, destination, &path, vec![source]);
+    let (resolved, _) = state
+        .resolve(&*github, destination, &path, vec![source])
+        .await;
     let texts = vec![ComposeText {
         kind,
         text: text.into(),
@@ -71,19 +83,19 @@ fn rendered(state: &State, destination: &dyn Connector, kind: TextKind, text: &s
 }
 
 /// Checks each text, and what it is on Forgejo and on GitLab. Around it, the text stays.
-fn golden(kind: TextKind, cases: &[(&str, &str, &str)]) {
+async fn golden(kind: TextKind, cases: &[(&str, &str, &str)]) {
     let (forgejo, gitlab) = (forgejo(), gitlab());
     let (on_forgejo, on_gitlab) = (state("replicas"), state("acme/replicas"));
     for (text, there, on_lab) in cases {
         let around = |text: &str| format!("See {text} now");
         let source = around(text);
         assert_eq!(
-            rendered(&on_forgejo, &*forgejo, kind, &source),
+            rendered(&on_forgejo, &*forgejo, kind, &source).await,
             around(there),
             "{text} on Forgejo"
         );
         assert_eq!(
-            rendered(&on_gitlab, &*gitlab, kind, &source),
+            rendered(&on_gitlab, &*gitlab, kind, &source).await,
             around(on_lab),
             "{text} on GitLab"
         );
@@ -107,7 +119,8 @@ async fn a_copied_issue_is_a_native_reference() {
             // Deleted at the source since: its stub.
             ("#8", "#18", "#18"),
         ],
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -136,7 +149,7 @@ async fn an_issue_with_no_copy_is_a_link_to_the_source() {
         let (there, on_lab) = same(link);
         (text, there, on_lab)
     });
-    golden(TextKind::Body, &cases);
+    golden(TextKind::Body, &cases).await;
 }
 
 #[tokio::test]
@@ -144,7 +157,8 @@ async fn an_issue_deleted_before_any_copy_is_text_with_no_link() {
     golden(
         TextKind::Body,
         &[("#6", "`acme/widgets#6`", "`acme/widgets#6`")],
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -170,7 +184,8 @@ async fn a_commit_keeps_its_sha_and_takes_the_replica_s_path() {
             // The commit is in alice's fork, which has no replica.
             (&fork, &link("alice/widgets"), &link("alice/widgets")),
         ],
-    );
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -203,9 +218,9 @@ async fn a_url_to_what_the_replica_holds_leads_there() {
             "widgets/-/issues/14",
         ),
         (
-            "gadgets/commit/a5c3785",
-            "gizmos/commit/a5c3785",
-            "gizmos/-/commit/a5c3785",
+            "gadgets/commit/8740309",
+            "gizmos/commit/8740309",
+            "gizmos/-/commit/8740309",
         ),
         (
             "widgets/blob/main/src/a.rs#L3-L5",
@@ -228,9 +243,20 @@ async fn a_url_to_what_the_replica_holds_leads_there() {
             "widgets/-/tree/feature/x",
         ),
         (
-            "widgets/blob/a5c3785/a.rs",
-            "widgets/src/commit/a5c3785/a.rs",
-            "widgets/-/blob/a5c3785/a.rs",
+            "widgets/blob/8740309/a.rs",
+            "widgets/src/commit/8740309/a.rs",
+            "widgets/-/blob/8740309/a.rs",
+        ),
+        // A heading's anchor, which the replica's page has too.
+        (
+            "widgets/blob/main/README.md#installation",
+            "widgets/src/branch/main/README.md#installation",
+            "widgets/-/blob/main/README.md#installation",
+        ),
+        (
+            "widgets/tree/main/docs#usage",
+            "widgets/src/branch/main/docs#usage",
+            "widgets/-/tree/main/docs#usage",
         ),
     ];
     for (source, there, on_lab) in cases {
@@ -241,7 +267,8 @@ async fn a_url_to_what_the_replica_holds_leads_there() {
                 &format!("https://forgejo.example/replicas/{there}"),
                 &format!("https://gitlab.example/acme/replicas/{on_lab}"),
             )],
-        );
+        )
+        .await;
     }
 }
 
@@ -256,12 +283,17 @@ async fn every_other_url_stays_as_it_is() {
         "https://github.com/acme/widgets",
         // No branch, no tag and no commit of the repository.
         "https://github.com/acme/widgets/blob/gone/a.rs",
+        // A commit no branch or tag holds, such as a pull request's: the replica hasn't it.
+        "https://github.com/acme/widgets/commit/beefbee",
+        "https://github.com/acme/widgets/blob/beefbee/a.rs",
+        // A branch the source has, whose push the destination refused or that waits.
+        "https://github.com/acme/widgets/blob/unpushed/a.rs",
         "https://github.com/acme/secrets/issues/2",
-        "https://github.com/acme/secrets/commit/a5c3785",
+        "https://github.com/acme/secrets/commit/8740309",
         "https://github.com/octo/unknown/blob/main/a.rs",
         "https://example.com/acme/widgets/issues/4",
     ] {
-        golden(TextKind::Body, &[(url, url, url)]);
+        golden(TextKind::Body, &[(url, url, url)]).await;
     }
 }
 
@@ -272,7 +304,8 @@ async fn a_mention_is_a_link_to_the_source_and_never_a_ping() {
     golden(
         TextKind::Body,
         &[("@octocat", user, user), ("@acme/core", team, team)],
-    );
+    )
+    .await;
 }
 
 /// Markdown isn't read inside a block of raw HTML, where a link is an element.
@@ -282,7 +315,7 @@ async fn a_link_in_raw_html_is_an_element() {
     let text = "<p>#4 and #5 by @octocat</p>";
     for destination in [forgejo(), gitlab()] {
         assert_eq!(
-            rendered(&state, &*destination, TextKind::Body, text),
+            rendered(&state, &*destination, TextKind::Body, text).await,
             "<p>#14 and <a href=\"https://github.com/acme/widgets/issues/5\">acme/widgets#5</a> \
              by <a href=\"https://github.com/octocat\">@octocat</a></p>"
         );
@@ -305,7 +338,7 @@ async fn a_title_holds_native_references_and_no_link() {
             ("#5", "acme/widgets＃5", "`acme/widgets#5`"),
             ("#6", "acme/widgets＃6", "`acme/widgets#6`"),
             ("octo/unknown#3", "octo/unknown＃3", "`octo/unknown#3`"),
-            ("a5c3785", "a5c3785", "a5c3785"),
+            ("8740309", "8740309", "8740309"),
             ("@octocat", "＠octocat", "`@octocat`"),
             (
                 "https://github.com/acme/widgets/issues/4",
@@ -313,14 +346,15 @@ async fn a_title_holds_native_references_and_no_link() {
                 "https://gitlab.example/acme/replicas/widgets/-/issues/14",
             ),
         ],
-    );
+    )
+    .await;
 }
 
 /// ST-10: what a rendering read from the state, whatever it found there.
 #[tokio::test]
 async fn a_rendering_records_what_it_used() {
     let state = state("replicas");
-    let used = |text: &str| {
+    async fn used(state: &State, text: &str) -> Vec<(Dependency, Option<String>)> {
         let path = RepositoryPath {
             owner: "acme".into(),
             name: "widgets".into(),
@@ -329,11 +363,10 @@ async fn a_rendering_records_what_it_used() {
             kind: TextKind::Body,
             text: text.into(),
         }];
-        state
-            .resolve(&*github(), &*forgejo(), &path, texts)
-            .1
-            .dependencies
-    };
+        let (github, forgejo) = (github(), forgejo());
+        let (_, uses) = state.resolve(&*github, &*forgejo, &path, texts).await;
+        uses.dependencies
+    }
     let issue = |key| Dependency::Copy {
         origin: origin(ObjectKind::Issue, key),
     };
@@ -344,11 +377,17 @@ async fn a_rendering_records_what_it_used() {
     let path = |key| Dependency::Path {
         repository: origin(ObjectKind::Repository, key),
     };
-    assert_eq!(used("#4"), [(issue("904"), Some("14".into()))]);
-    assert_eq!(used("#5"), [(issue("905"), None)]);
-    assert_eq!(used("#6"), [(issue("906"), Some("deleted".into()))]);
     assert_eq!(
-        used("#99"),
+        used(&state, "#4").await,
+        [(issue("904"), Some("14".into()))]
+    );
+    assert_eq!(used(&state, "#5").await, [(issue("905"), None)]);
+    assert_eq!(
+        used(&state, "#6").await,
+        [(issue("906"), Some("deleted".into()))]
+    );
+    assert_eq!(
+        used(&state, "#99").await,
         [(
             Dependency::Number {
                 repository: origin(ObjectKind::Repository, "4242"),
@@ -358,24 +397,30 @@ async fn a_rendering_records_what_it_used() {
         )]
     );
     assert_eq!(
-        used("Acme/Gadgets#15"),
+        used(&state, "Acme/Gadgets#15").await,
         [
             (repository("acme/gadgets"), Some("77 acme/gadgets".into())),
             (issue("915"), Some("115".into())),
             (path("77"), Some("replicas/gizmos".into())),
         ]
     );
-    assert_eq!(used("octo/unknown#3"), [(repository("octo/unknown"), None)]);
+    assert_eq!(
+        used(&state, "octo/unknown#3").await,
+        [(repository("octo/unknown"), None)]
+    );
     // A URL holds the path of the text's own replica too.
     assert_eq!(
-        used("https://github.com/acme/widgets/issues/4"),
+        used(&state, "https://github.com/acme/widgets/issues/4").await,
         [
             (issue("904"), Some("14".into())),
             (path("4242"), Some("replicas/widgets".into())),
         ]
     );
     // Neither a mention nor a URL of nothing Strait copies depends on the state.
-    assert_eq!(used("@octocat https://example.com/x a5c3785"), []);
+    assert_eq!(
+        used(&state, "@octocat https://example.com/x 8740309").await,
+        []
+    );
 }
 
 /// A forge redirects a renamed repository's old name: what a text names by it is still there.
@@ -391,6 +436,9 @@ async fn a_repository_s_former_name_still_leads_to_it() {
             "[acme/vault#2](https://github.com/acme/vault/issues/2)",
         ),
     ] {
-        assert_eq!(rendered(&state, &*forgejo(), TextKind::Body, text), there);
+        assert_eq!(
+            rendered(&state, &*forgejo(), TextKind::Body, text).await,
+            there
+        );
     }
 }

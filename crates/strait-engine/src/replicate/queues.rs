@@ -564,7 +564,8 @@ impl<'a> Run<'a> {
         }
         for work in [Work::Changes, Work::Gradual] {
             for (share, ready) in shares.iter_mut().zip(&mut ready) {
-                if !*ready {
+                // Gradual work reads the source too: it spends nothing a change waits for.
+                if !*ready || (work == Work::Gradual && share.sweep.budget_waits) {
                     continue;
                 }
                 match self.drain_share(share, work).await {

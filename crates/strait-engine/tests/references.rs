@@ -234,3 +234,38 @@ async fn a_renamed_source_rewrites_the_headers_of_its_copies() {
     assert!(!body.contains("acme/widgets"), "{body}");
     settled(&world).await;
 }
+
+/// A copy whose object the source no longer has can't be rendered again: it stays as it is,
+/// and the source isn't asked for it every cycle.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_whose_source_is_gone_is_asked_for_once() {
+    let world = World::new().await;
+    open(&world, "Kept", "");
+    open(&world, "Gone", "");
+    let comment = world
+        .source
+        .comment("acme", "widgets", 1, "ada", "Gone too");
+    world.run_once().await;
+    world.source.delete_issue("acme", "widgets", 2);
+    world.source.delete_comment("acme", "widgets", comment);
+    sql(&world, "UPDATE copies SET rendering_version = 0");
+    let reads = |world: &World, seen: &mut usize| {
+        let requests = world.source.requests();
+        let gone = ["/issues/2".to_string(), format!("/comments/{comment}")];
+        let reads = requests[*seen..]
+            .iter()
+            .filter(|request| {
+                gone.iter()
+                    .any(|gone| request.path.ends_with(gone.as_str()))
+            })
+            .count();
+        *seen = requests.len();
+        reads
+    };
+    let mut seen = world.source.requests().len();
+    next(&world).await;
+    assert_eq!(reads(&world, &mut seen), 2);
+    next(&world).await;
+    assert_eq!(reads(&world, &mut seen), 0);
+    assert_eq!(world.destination.issues("replicas", "widgets").len(), 2);
+}

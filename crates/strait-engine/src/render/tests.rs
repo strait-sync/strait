@@ -3,6 +3,7 @@
 
 //! Golden renders (ENG-A12): GitHub's `parse`, the engine's layout, Forgejo's `compose`.
 
+use futures_util::FutureExt;
 use jiff::Timestamp;
 use strait_sdk::Connector;
 use strait_sdk::model::{
@@ -74,7 +75,10 @@ fn render(issue: &Issue, limit: Option<u64>) -> (String, String) {
 fn render_for(destination: &dyn Connector, issue: &Issue, limit: Option<u64>) -> (String, String) {
     let github = github();
     let texts = parse_texts(issue);
-    let (resolved, _) = State::empty().resolve(&*github, destination, &widgets(), texts);
+    let (resolved, _) = State::empty()
+        .resolve(&*github, destination, &widgets(), texts)
+        .now_or_never()
+        .expect("no commit to look for");
     let url = github
         .url_of(&ObjectPath::Issue {
             repository: widgets(),
@@ -314,7 +318,10 @@ fn plain_comment(body: Option<&str>) -> Comment {
 fn render_comment(comment: &Comment) -> (String, bool) {
     let (github, forgejo) = (github(), forgejo());
     let texts = comment_parse_texts(comment);
-    let (resolved, _) = State::empty().resolve(&*github, &*forgejo, &widgets(), texts);
+    let (resolved, _) = State::empty()
+        .resolve(&*github, &*forgejo, &widgets(), texts)
+        .now_or_never()
+        .expect("no commit to look for");
     let url = github
         .url_of(&ObjectPath::Comment {
             repository: widgets(),

@@ -195,7 +195,7 @@ Neither Forgejo nor GitLab can post as someone else, so every issue and comment 
 
 These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. What it refers to is [resolved for the replica](#references-mentions-and-links). On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command. So are a `#123` that GitHub doesn't link, as in `v2#123`, and the short forms GitLab has and GitHub doesn't: `!123`, `GL-12`, `~bug`, `%"v1"`, `&12`, `$12`, `[issue:12]`, `[[Page]]`, `group/project>` and the like, and `ABC-12` where the source's issues are the replica's issue tracker. Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
 
-**Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes.
+**Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes, or when Strait [writes the copy again](#references-mentions-and-links) for another reason.
 
 ### References, mentions and links
 
@@ -204,17 +204,18 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 | On GitHub | On the replica |
 |---|---|
 | `#123`, an issue the replica holds | `#130`, the number its copy has there |
-| `acme/gadgets#7`, an issue another replica on the same destination holds | the same, with that replica's path and its copy's number |
+| `acme/gadgets#7`, an issue another replica of the same sync holds on this destination | the same, with that replica's path and its copy's number |
 | `#124`, a pull request or any issue with no copy there | `acme/widgets#124`, a link to it on GitHub |
 | `#125`, an issue deleted on GitHub before the replica had a copy | the number of the stub that holds its place there, or `acme/widgets#125` with no link when there is none |
 | a commit | the same commit id; `acme/gadgets@1a2b3c4` takes the replica's path, or links to GitHub when there is none |
-| the URL of an issue, a comment, a commit, a file or a folder the destination holds | its URL there |
-| any other URL, a pull request's or a release's included | unchanged |
+| the URL of an issue or a comment copied to one of these replicas | the copy's URL |
+| the URL of a commit, a file or a folder on a branch or tag such a replica holds | its URL there |
+| any other URL, such as a pull request's, a release's or that of a commit only a pull request holds | unchanged |
 | `@octocat`, `@acme/team` | a link to the profile or the team on GitHub, which notifies nobody |
 
-A title takes no link: what would be one is written there as text that links nowhere.
+A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to: only a URL written as such is rewritten. A title takes no link: what would be one is written there as text that links nowhere.
 
-**Copies follow what they refer to.** When an issue gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues and comments that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue and comment from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles.
+**Copies follow what they refer to.** When an issue gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues and comments that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue and comment from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose issue or comment is gone from GitHub stays as it is.
 
 ## Edits on a replica
 

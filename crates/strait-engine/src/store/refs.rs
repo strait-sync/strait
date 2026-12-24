@@ -46,8 +46,6 @@ pub(crate) struct RefusedRef {
 pub(crate) trait RefStore {
     /// The source refs of a repository, `None` if they were never fetched.
     fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>>;
-    /// Whether a repository's source refs, as last fetched, hold the ref `name`.
-    fn has_source_ref(&self, repository: &Origin, name: &str) -> Result<bool>;
     /// Replaces a repository's source refs with what the cache holds after a fetch.
     fn set_source_refs(
         &mut self,
@@ -60,6 +58,13 @@ pub(crate) trait RefStore {
 
     /// The value of each ref Strait last pushed to a replica, which its lease names.
     fn pushed_refs(&self, repository: &Origin, destination: &DestinationId) -> Result<Refs>;
+    /// Whether Strait pushed the ref `name` to a replica, which holds it still.
+    fn is_pushed(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<bool>;
     /// The refs of a replica whose intended push was recorded and never settled (GIT-12).
     fn intents(
         &self,
