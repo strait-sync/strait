@@ -24,6 +24,7 @@ mod issues;
 mod labels;
 mod milestones;
 mod repositories;
+mod text;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -32,17 +33,15 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use strait_sdk::batch::Moves;
-use strait_sdk::dialect::inline_code;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, Action, BucketCost, CapabilityDeclaration, CapabilityLevel,
     CapabilityReason, CapabilityScopeKind, Compose, Composed, CredentialKind, Cursor, CursorNow,
-    DerivePath, DerivedPath, Detection, Estimate, Fallback, GitRemote, KindFields, Known, List,
-    Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
-    Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
-    ReadCopy, Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Span, Syntax, Target,
-    Technique, TextKind, Unreadable, WriteItem, Written,
+    DerivePath, DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed,
+    LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
+    Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
+    Readable, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -599,83 +598,12 @@ impl Connector for FakeForge {
         Ok(DerivedPath { name })
     }
 
-    /// The fake forge links an issue's `#N` and `owner/name#N`, wherever a text holds one, and
-    /// nothing else. Every text is closed.
     fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
-        let here = &arguments.repository;
-        Ok(arguments
-            .texts
-            .iter()
-            .map(|text| Parsed {
-                closed: true,
-                spans: references(&text.text, here),
-            })
-            .collect())
+        Ok(text::parse(&arguments))
     }
 
-    /// Each span takes its rendering as plain Markdown,
-    /// and the rest of the text is kept byte for byte, lines the forge may run as commands
-    /// included, until it ran one: each is inline code then (ENG-57), as an external
-    /// tracker's `ABC-N` is once the replica has one.
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
-        let command_ran = arguments.command_ran.unwrap_or(false);
-        let external_tracker = arguments.external_tracker.unwrap_or(false);
-        arguments
-            .texts
-            .into_iter()
-            .map(|text| {
-                let mut composed = String::with_capacity(text.text.len());
-                let mut at = 0;
-                for span in &text.spans {
-                    let (start, end) = (span.start as usize, span.end as usize);
-                    let Some(before) = text.text.get(at..start) else {
-                        return Err(Outcome::refused("spans in order, on character boundaries"));
-                    };
-                    composed.push_str(before);
-                    composed.push_str(&match &span.rendering {
-                        Rendering::Reference {
-                            repository: Some(repository),
-                            number,
-                        } => format!("{}/{}#{number}", repository.owner, repository.name),
-                        Rendering::Reference { number, .. } => format!("#{number}"),
-                        Rendering::Commit { sha, .. } => sha.clone(),
-                        Rendering::Link { text, url } => format!("[{text}]({url})"),
-                        Rendering::Text { text } => text.clone(),
-                        Rendering::Url { url } => url.clone(),
-                    });
-                    at = end;
-                }
-                composed.push_str(text.text.get(at..).unwrap_or_default());
-                let mut degraded = Vec::new();
-                let mut code = |syntax, text: &str| {
-                    degraded.push(Fallback {
-                        syntax,
-                        technique: Technique::InlineCode,
-                    });
-                    inline_code(text)
-                };
-                let commands = command_ran && text.kind == TextKind::Body;
-                let lines = composed.split('\n').map(|line| {
-                    if commands && line.starts_with('/') {
-                        return code(Syntax::QuickAction, line);
-                    }
-                    let words = line.split_inclusive(char::is_whitespace).map(|word| {
-                        let reference = word.trim_end();
-                        if !external_tracker || !is_tracked(reference) {
-                            return word.to_string();
-                        }
-                        let coded = code(Syntax::ExternalReference, reference);
-                        coded + &word[reference.len()..]
-                    });
-                    words.collect()
-                });
-                let composed = lines.collect::<Vec<String>>().join("\n");
-                Ok(Composed {
-                    text: composed,
-                    degraded,
-                })
-            })
-            .collect()
+        text::compose(arguments)
     }
 
     fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
@@ -719,43 +647,6 @@ impl Connector for FakeForge {
             | ObjectPath::Team { .. } => return Err(Outcome::refused("a page of its own")),
         })
     }
-}
-
-/// The issues a text of `here` names, `#N` or `owner/name#N`, each a word up to what isn't
-/// part of its number.
-fn references(text: &str, here: &RepositoryPath) -> Vec<Span> {
-    let in_path = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.');
-    text.match_indices('#')
-        .filter_map(|(sigil, _)| {
-            let after = &text[sigil + 1..];
-            let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            let number = after[..digits].parse().ok()?;
-            let path = &text[text[..sigil].trim_end_matches(in_path).len()..sigil];
-            let repository = match path.split_once('/') {
-                Some((owner, name)) if !name.contains('/') => RepositoryPath {
-                    owner: owner.to_string(),
-                    name: name.to_string(),
-                },
-                None if path.is_empty() => here.clone(),
-                _ => return None,
-            };
-            Some(Span {
-                start: (sigil - path.len()) as u64,
-                end: (sigil + 1 + digits) as u64,
-                target: Target::Number { repository, number },
-            })
-        })
-        .collect()
-}
-
-/// Whether `word` is an external tracker's `ABC-N`.
-fn is_tracked(word: &str) -> bool {
-    word.split_once('-').is_some_and(|(key, number)| {
-        !key.is_empty()
-            && !number.is_empty()
-            && key.bytes().all(|byte| byte.is_ascii_uppercase())
-            && number.bytes().all(|byte| byte.is_ascii_digit())
-    })
 }
 
 /// An answer's body, or the outcome its status stands for; any 2xx is success.
