@@ -19,7 +19,8 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 - Pull requests, releases and their assets, issue attachments, and wikis.
 - The Git LFS objects of a replica created by 0.0.3 or an earlier preview, which holds their pointer files ([Git LFS](replicas.md#git-lfs)).
-- Deletions: an issue, comment, label or milestone deleted on GitHub stays on the replica. A deleted or transferred repository's replica is [orphaned](replicas.md#when-the-source-repository-goes), and waits for your decision.
+- Deletions: an issue, comment, label or milestone deleted on GitHub stays on the replica. The issues related to a deleted issue keep saying so until Strait next asks GitHub for it.
+- A relation changed while no destination selected its repository, until one of the two issues changes again. A deleted or transferred repository's replica is [orphaned](replicas.md#when-the-source-repository-goes), and waits for your decision.
 
 ## What isn't chosen yet
 

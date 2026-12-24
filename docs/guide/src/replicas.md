@@ -6,6 +6,7 @@ A replica is a repository Strait created on a destination from a GitHub reposito
 - **Git LFS objects**, on Forgejo's LFS server, uploaded before the branches and tags that need them, within [the LFS allowance](#git-lfs).
 - **Issues and their comments.** Strait creates issues in the order of their GitHub numbers. Forgejo numbers them itself, so a number differs from GitHub's where a pull request took a number there.
 - **Labels and milestones**, set on each issue natively.
+- **Relations between issues**, sub-issues and blockers among them, as [text in each issue's header](#relations-between-issues).
 - **The repository's description, topics and default branch**, and whether it is archived, as [below](#following-the-source-repository).
 
 It doesn't hold pull requests, releases, attachments or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
@@ -191,11 +192,29 @@ Neither Forgejo nor GitLab can post as someone else, so every issue and comment 
 
 - the author's GitHub login, as text, never a link to a profile there, "on GitHub", a link to the original, and its date;
 - when set, who it is assigned to and who closed it;
-- a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy.
+- a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy;
+- its [relations to other issues](#relations-between-issues).
 
 These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. What it refers to is [resolved for the replica](#references-mentions-and-links). On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command. So are a `#123` that GitHub doesn't link, as in `v2#123`, and the short forms GitLab has and GitHub doesn't: `!123`, `GL-12`, `~bug`, `%"v1"`, `&12`, `$12`, `[issue:12]`, `[[Page]]`, `group/project>` and the like, and `ABC-12` where the source's issues are the replica's issue tracker. Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
 
 **Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes, or when Strait [writes the copy again](#references-mentions-and-links) for another reason.
+
+### Relations between issues
+
+A relation GitHub records between two issues is a line at the end of the header block, never a native link or dependency on the replica. Both issues show it, apart from a duplicate's original:
+
+| On GitHub | One issue shows | The other shows |
+|---|---|---|
+| a sub-issue and its parent | `Sub-issue of #7` | `Sub-issues: #9, #10` |
+| an issue that blocks another | `Blocks #12` | `Blocked by #4` |
+| a duplicate and its original | `Duplicate of #3` | nothing |
+| two related issues | `Relates to #5` | `Relates to #4` |
+
+An issue with a copy on the destination is named by the copy's number there, with the replica's path when it is in another repository. Any other is a link to it on GitHub, such as `acme/widgets#124`.
+
+- **A relation can name a private repository.** Strait names the issue at the other end wherever it is, as long as its token can read it, while GitHub hides it from people who can't open it. A public replica of an issue blocked by one in a private repository then says `Blocked by acme/secrets#5`: the repository's name and the issue's number, never its title. The link opens only for people with access.
+- **Only the blocked issue and the sub-issue say so.** Strait reads a blocker from the issue it blocks, and a parent from its sub-issues. When that issue is in a repository Strait doesn't read, the other one doesn't show the relation.
+- **A relation takes up to an hour to land.** GitHub doesn't mark an issue as changed when a relation is added or removed, so Strait asks for those apart, every [`relation_probe_interval`](configuration.md#top-level). It comes with the next cycle when the issue that says so changes for another reason.
 
 ### References, mentions and links
 
