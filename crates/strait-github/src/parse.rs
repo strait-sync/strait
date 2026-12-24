@@ -17,17 +17,20 @@ use strait_sdk::dialect::{self, Run};
 use strait_sdk::protocol::{Parsed, RepositoryPath, SourceText, Span, Target, TextKind};
 use url::Url;
 
+use crate::pages;
+
 /// What `parse` reports for one text of an object in `repository`.
-pub(crate) fn parse(text: &SourceText, repository: &RepositoryPath) -> Parsed {
+/// `web` is the forge's web root, whose URLs may be the page of an object.
+pub(crate) fn parse(text: &SourceText, repository: &RepositoryPath, web: &Url) -> Parsed {
     let scan = dialect::scan(&text.text, text.kind);
     let mut spans: Vec<Span> = scan
         .runs
         .iter()
-        .flat_map(|run| run_spans(run, repository))
+        .flat_map(|run| run_spans(run, repository, web))
         .collect();
     for autolink in &scan.autolinks {
         if let Ok(url) = Url::parse(&text.text[autolink.clone()]) {
-            spans.push(span(autolink.clone(), Target::Url { url: url.into() }));
+            spans.push(span(autolink.clone(), page(url, web)));
         }
     }
     spans.sort_by_key(|span| span.start);
@@ -48,7 +51,15 @@ fn span(range: Range<usize>, target: Target) -> Span {
     }
 }
 
-fn run_spans(run: &Run, repository: &RepositoryPath) -> Vec<Span> {
+/// A URL, with the object it is the page of.
+fn page(url: Url, web: &Url) -> Target {
+    Target::Url {
+        object: pages::object(&url, web),
+        url: url.into(),
+    }
+}
+
+fn run_spans(run: &Run, repository: &RepositoryPath, web: &Url) -> Vec<Span> {
     let text = run.text();
     let urls = urls(text);
     let mut spans = Vec::new();
@@ -58,10 +69,7 @@ fn run_spans(run: &Run, repository: &RepositoryPath) -> Vec<Span> {
         if let Some((range, url)) = urls_left.peek()
             && range.start == index
         {
-            spans.push(span(
-                run.source(range.clone()),
-                Target::Url { url: url.clone() },
-            ));
+            spans.push(span(run.source(range.clone()), page(url.clone(), web)));
             index = range.end;
             urls_left.next();
             continue;
@@ -276,7 +284,7 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
 /// The URLs GitHub's extended autolinks find in `text`: `http://`, `https://` and `www.`
 /// after the start, a space or `*`, `_`, `~`, `(`, with a domain holding a period, trailing
 /// punctuation and an unbalanced `)` left out. Each with its URL, a `www.` one on `http`.
-fn urls(text: &str) -> Vec<(Range<usize>, String)> {
+fn urls(text: &str) -> Vec<(Range<usize>, Url)> {
     let mut found = Vec::new();
     let mut index = 0;
     while index < text.len() {
@@ -297,7 +305,7 @@ fn urls(text: &str) -> Vec<(Range<usize>, String)> {
                 matched.to_string()
             };
             if let Ok(url) = Url::parse(&url) {
-                found.push((index..index + length, String::from(url)));
+                found.push((index..index + length, url));
                 index += length;
                 continue;
             }

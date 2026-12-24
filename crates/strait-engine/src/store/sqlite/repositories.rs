@@ -23,7 +23,8 @@ impl RepositoryStore for Sqlite {
         visibility: Visibility,
         detected_at: Timestamp,
     ) -> Result<()> {
-        self.connection.execute(
+        let transaction = self.connection.transaction()?;
+        transaction.execute(
             "INSERT INTO objects (instance, kind, key, detected_at, name, visibility)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (instance, kind, key) DO UPDATE SET
@@ -37,7 +38,13 @@ impl RepositoryStore for Sqlite {
                 visibility.to_string()
             ],
         )?;
-        Ok(())
+        transaction.execute(
+            "INSERT INTO repository_names (instance, name, repository) VALUES (?1, lower(?2), ?3)
+             ON CONFLICT (instance, name) DO UPDATE SET repository = excluded.repository
+              WHERE repository <> excluded.repository",
+            params![origin.instance, name, origin.key],
+        )?;
+        transaction.commit()
     }
 
     fn detected_at(&self, repository: &Origin) -> Result<Option<Timestamp>> {
@@ -636,6 +643,7 @@ mod tests {
                     source_fingerprint: "source",
                     rendering_version: 1,
                     rejection_stub: false,
+                    uses: &crate::store::Uses::default(),
                 },
             )
             .unwrap();

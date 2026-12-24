@@ -120,8 +120,17 @@ async fn a_dropped_milestone_downgrades_once_until_a_probe_finds_another_result(
         .destination
         .drop_issue_milestones("replicas", "widgets", true);
 
+    // The drop is found by the create, and the same cycle's gradual queue rewrites the issue.
     let report = world.run_once().await;
-    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(
+        (
+            report.issues_created,
+            report.issues_updated,
+            report.failures
+        ),
+        (1, 1, 0),
+        "{report:?}"
+    );
     let scope = format!("beta:repository:{}", replica_key(&world));
     let downgraded = row(
         &scope,
@@ -140,12 +149,12 @@ async fn a_dropped_milestone_downgrades_once_until_a_probe_finds_another_result(
     assert_eq!(entries(&world), std::slice::from_ref(&entry));
 
     // Rewritten with the documented rendering: the milestone on the fields line.
-    let report = next(&world).await;
-    assert_eq!(report.issues_updated, 1, "{report:?}");
     let copy = &world.destination.issues("replicas", "widgets")[0];
     assert_eq!(copy.milestone, None);
     let body = copy.body.clone().unwrap();
     assert!(body.contains("Milestone: v1.0"), "{body}");
+    let report = next(&world).await;
+    assert_eq!(report.issues_updated, 0, "{report:?}");
     assert_eq!(
         entries(&world),
         std::slice::from_ref(&entry),

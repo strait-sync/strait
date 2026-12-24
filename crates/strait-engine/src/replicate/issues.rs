@@ -12,18 +12,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Parse, Read, ReplicaIssue,
-    ReplicaObject, Swept,
+    Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Read, ReplicaIssue, ReplicaObject,
+    RepositoryPath, Swept,
 };
 
 use super::capabilities::MILESTONE;
-use super::copies::{CopyWrite, Fetched, Wrote};
+use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
+use super::drain::Work;
 use super::labels::LabelsRead;
+use super::references::Resolver;
 use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
-use crate::render;
+use crate::render::{self, Resolved};
 use crate::store::{
-    Gap, GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore,
+    Gap, GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore, Uses,
 };
 use crate::{ConnectorOperation, Error};
 
@@ -248,6 +250,7 @@ impl Run<'_> {
     /// Records an issue as read, if its source fingerprint changed (ENG-17, ST-6).
     fn record_issue(&mut self, issue: &Issue) -> Result<String, Error> {
         self.store.requeue_found(&issue.origin)?;
+        self.store.mark_found(&issue.origin)?;
         let fingerprint = source_fingerprint(issue);
         if self.store.fingerprint(&issue.origin)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(fingerprint);
@@ -287,6 +290,7 @@ impl Run<'_> {
         destination: &Destination,
         swept: &Swept,
         read: &IssuesRead,
+        work: Work,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self
@@ -296,7 +300,7 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let due = self.due(destination, repository, &replica, ObjectKind::Issue)?;
+        let due = self.due(destination, repository, &replica, (ObjectKind::Issue, work))?;
         let mask = issue_mask(&read.readable, destination.protections.lock_issues);
         let creating = !read.held.contains(&repository.key);
         let mut progress = Progress {
@@ -355,6 +359,10 @@ impl Run<'_> {
                     continue;
                 }
                 Fetched::Gone | Fetched::Unread => {
+                    if matches!(fetched, Fetched::Gone) {
+                        // A copy stays as it is until deletions are confirmed (#38).
+                        self.store.mark_gone(&queued.origin)?;
+                    }
                     progress.creating &= copy.is_some();
                     progress.complete = false;
                     continue;
@@ -364,11 +372,14 @@ impl Run<'_> {
             // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
             // from the issue after the write that found it dropped.
             let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
+            let path = path_of(&swept.repository);
+            let mut resolver = self.resolver(source, destination, (repository, &path));
+            let resolved = resolve_issue(&mut resolver, &issue, milestones).await?;
+            let uses = resolver.uses;
             let render = |run: &Run<'_>, command_ran| {
-                let place = (swept, milestones);
-                run.render_issue(source, destination, place, &issue, command_ran)
+                run.render_issue(source, destination, &path, (&issue, &resolved), command_ran)
             };
-            let (object, fallbacks) = render(self, false)?;
+            let rendered = render(self, false)?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -379,12 +390,13 @@ impl Run<'_> {
                         number: Some(issue.number),
                         copy,
                         parent: None,
-                        rendered: &object,
+                        rendered: &rendered.object,
                         object: ReplicaObject::Issue,
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
-                        degraded: fallbacks,
+                        degraded: rendered.degraded,
                         render_restore: Some(&|run| render(run, true)),
+                        uses,
                         stands_in: false,
                     },
                 )
@@ -458,6 +470,7 @@ impl Run<'_> {
                     source_fingerprint: &queued.fingerprint,
                     degraded: Vec::new(),
                     render_restore: None,
+                    uses: Uses::default(),
                     stands_in: stub == Stub::Rejected,
                 },
             )
@@ -530,37 +543,24 @@ impl Run<'_> {
         }
     }
 
-    /// An issue's copy as the destination gets it: one `parse` on the source, one `compose`
-    /// on the destination, the title cut to the destination's limit (ENG-42, FJ-21), its
-    /// lock (ENG-68), and its labels and milestone by the keys of their copies, where they
-    /// have one (FJ-23); its milestone on the fields line where `milestones` says the
-    /// replica keeps none (ENG-37). `command_ran` renders its restore, once the destination
-    /// ran a command in it (ENG-57). Returns it with the fallbacks `compose` used, each a
-    /// degraded field.
+    /// An issue's copy as the destination gets it, from what it refers to, resolved: one
+    /// `compose` on the destination, the title cut to the destination's limit (ENG-42, FJ-21),
+    /// and its lock (ENG-68). `command_ran` renders its restore, once the destination ran a
+    /// command in it (ENG-57). Each fallback `compose` used is a degraded field.
     fn render_issue(
         &self,
         source: &Connected,
         destination: &Destination,
-        (swept, milestones): (&Swept, bool),
-        issue: &Issue,
+        path: &RepositoryPath,
+        (issue, resolved): (&Issue, &ResolvedIssue),
         command_ran: bool,
-    ) -> Result<(ReplicaIssue, Vec<String>), Error> {
-        let path = path_of(&swept.repository);
-        let (labels, milestone) = self.native_collections(destination, issue)?;
-        let milestone = milestone.filter(|_| milestones);
+    ) -> Result<Rendered<ReplicaIssue>, Error> {
         // A milestone held natively isn't rendered on the fields line too (ENG-48).
         let mut issue = issue.clone();
-        if milestone.is_some() {
+        if resolved.milestone.is_some() {
             issue.milestone = None;
         }
         let issue = &issue;
-        let parsed = source
-            .connector
-            .parse(Parse {
-                repository: path.clone(),
-                texts: render::parse_texts(issue),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::Parse, outcome))?;
         let url = source
             .connector
             .url_of(&ObjectPath::Issue {
@@ -570,17 +570,11 @@ impl Run<'_> {
             .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
         let manifest = source.connector.manifest();
         let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
-        let url_of = |object: &ObjectPath| source.connector.url_of(object).ok();
         let [title, body] = render::compose_issue(
             issue,
-            &render::Source {
-                forge,
-                url: &url,
-                repository: &path,
-            },
-            &parsed,
+            &render::Source { forge, url: &url },
+            &resolved.texts,
             destination.title_limit,
-            &url_of,
             |texts| {
                 let composed = destination
                     .connected
@@ -609,10 +603,10 @@ impl Run<'_> {
             fallbacks.push("body".to_string());
         }
         let (locked, lock_reason) = issue_lock(issue, destination.protections.lock_issues);
-        Ok((
-            ReplicaIssue {
-                labels,
-                milestone,
+        Ok(Rendered {
+            object: ReplicaIssue {
+                labels: resolved.labels.clone(),
+                milestone: resolved.milestone.clone(),
                 title: title.text,
                 body: body.text,
                 state: issue.state,
@@ -621,34 +615,45 @@ impl Run<'_> {
                 number: Some(issue.number),
                 created_at: Some(second(issue.created_at)),
             },
-            fallbacks,
-        ))
+            degraded: fallbacks,
+        })
     }
+}
 
-    /// The keys of the copies of an issue's labels on a destination, sorted, and of its
-    /// milestone's: those with no copy yet are left out (FJ-23).
-    fn native_collections(
-        &self,
-        destination: &Destination,
-        issue: &Issue,
-    ) -> Result<(Vec<String>, Option<String>), Error> {
-        let mut labels = Vec::new();
-        for label in &issue.labels {
-            if let Some(copy) = self.store.copy(label, &destination.id)? {
-                labels.push(copy.key.key);
-            }
+/// What an issue refers to, resolved for one destination.
+struct ResolvedIssue {
+    /// Its title's spans, then its body's.
+    texts: Vec<Resolved>,
+    /// The keys of its labels' copies, sorted, and of its milestone's: those with no copy yet
+    /// are left out (FJ-23), and the issue is rendered again once they have one (ENG-54).
+    labels: Vec<String>,
+    milestone: Option<String>,
+}
+
+/// Resolves what an issue refers to: one `parse` on the source (ENG-42), and its labels and
+/// milestone. No milestone where `milestones` says the replica keeps none (ENG-37).
+async fn resolve_issue(
+    resolver: &mut Resolver<'_>,
+    issue: &Issue,
+    milestones: bool,
+) -> Result<ResolvedIssue, Error> {
+    let mut labels = Vec::new();
+    for label in &issue.labels {
+        if let Some(copy) = resolver.copy(label)? {
+            labels.push(copy.key.key);
         }
-        labels.sort();
-        labels.dedup();
-        let milestone = match &issue.milestone {
-            Some(milestone) => self
-                .store
-                .copy(&milestone.origin, &destination.id)?
-                .map(|copy| copy.key.key),
-            None => None,
-        };
-        Ok((labels, milestone))
     }
+    labels.sort();
+    labels.dedup();
+    let milestone = match &issue.milestone {
+        Some(milestone) => resolver.copy(&milestone.origin)?.map(|copy| copy.key.key),
+        None => None,
+    };
+    Ok(ResolvedIssue {
+        texts: resolver.texts(render::parse_texts(issue)).await?,
+        labels,
+        milestone: milestone.filter(|_| milestones),
+    })
 }
 
 /// How a drain of a replica's issues goes.

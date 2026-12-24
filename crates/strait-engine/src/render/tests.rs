@@ -3,42 +3,17 @@
 
 //! Golden renders (ENG-A12): GitHub's `parse`, the engine's layout, Forgejo's `compose`.
 
-use bytes::Bytes;
-use http::Request;
+use futures_util::FutureExt;
 use jiff::Timestamp;
+use strait_sdk::Connector;
 use strait_sdk::model::{
     Actor, ActorKind, CloseReason, Comment, Dialect, Issue, IssueState, LockReason, Markdown,
     MilestoneReference, ObjectKind, Origin, Reaction,
 };
-use strait_sdk::protocol::{Compose, Parse, RepositoryPath};
-use strait_sdk::transport::TransportError;
-use strait_sdk::{Connector, ConnectorContext};
-use tower::service_fn;
-use tower::util::BoxCloneSyncService;
+use strait_sdk::protocol::{Compose, ObjectPath, RepositoryPath};
 
 use super::*;
-
-fn offline() -> strait_sdk::transport::HttpService {
-    BoxCloneSyncService::new(service_fn(|_: Request<Bytes>| async {
-        Err::<http::Response<Bytes>, _>(TransportError::Unavailable)
-    }))
-}
-
-fn github() -> strait_github::GitHub {
-    strait_github::GitHub::new(ConnectorContext {
-        instance: "github".into(),
-        url: "https://github.com".parse().unwrap(),
-        transport: offline(),
-    })
-}
-
-fn forgejo() -> strait_forgejo::Forgejo {
-    strait_forgejo::Forgejo::new(ConnectorContext {
-        instance: "home".into(),
-        url: "https://forgejo.example".parse().unwrap(),
-        transport: offline(),
-    })
-}
+use crate::replicate::references::fixture::{State, forgejo, github, gitlab};
 
 fn person(login: &str, id: u64, kind: ActorKind) -> Actor {
     Actor {
@@ -92,27 +67,18 @@ fn plain(title: &str, body: Option<&str>) -> Issue {
     }
 }
 
-fn gitlab() -> strait_gitlab::GitLab {
-    strait_gitlab::GitLab::new(ConnectorContext {
-        instance: "lab".into(),
-        url: "https://gitlab.example".parse().unwrap(),
-        transport: offline(),
-    })
-}
-
 /// The title and body the Forgejo replica gets, as `run` makes them.
 fn render(issue: &Issue, limit: Option<u64>) -> (String, String) {
-    render_for(&forgejo(), issue, limit)
+    render_for(&*forgejo(), issue, limit)
 }
 
 fn render_for(destination: &dyn Connector, issue: &Issue, limit: Option<u64>) -> (String, String) {
     let github = github();
-    let parsed = github
-        .parse(Parse {
-            repository: widgets(),
-            texts: parse_texts(issue),
-        })
-        .unwrap();
+    let texts = parse_texts(issue);
+    let (resolved, _) = State::empty()
+        .resolve(&*github, destination, &widgets(), texts)
+        .now_or_never()
+        .expect("no commit to look for");
     let url = github
         .url_of(&ObjectPath::Issue {
             repository: widgets(),
@@ -122,10 +88,8 @@ fn render_for(destination: &dyn Connector, issue: &Issue, limit: Option<u64>) ->
     let source = Source {
         forge: "GitHub",
         url: &url,
-        repository: &widgets(),
     };
-    let url_of = |object: &ObjectPath| github.url_of(object).ok();
-    let [title, body] = compose_issue(issue, &source, &parsed, limit, &url_of, |texts| {
+    let [title, body] = compose_issue(issue, &source, &resolved, limit, |texts| {
         let composed = destination.compose(Compose {
             texts: vec![texts.title, texts.body],
             external_tracker: None,
@@ -218,7 +182,7 @@ async fn bytes_outside_spans_are_unchanged_and_spans_never_ping_or_reference() {
     assert_eq!(
         text,
         "Steps:\r\n\r\n1. See [acme/widgets#4](https://github.com/acme/widgets/issues/4)\r\n\
-         2. Ping `@octocat`\r\n\r\n```\n#5 @inside\n```\n\
+         2. Ping [@octocat](https://github.com/octocat)\r\n\r\n```\n#5 @inside\n```\n\
          https://example.com/x and 0123456789abcdef0123456789abcdef01234567\r\n"
     );
 }
@@ -270,21 +234,23 @@ async fn a_cut_title_never_lays_bare_what_was_neutralised() {
         (1, "…"),
     ];
     for (limit, expected) in cases {
-        let (title, body) = render_for(&gitlab(), &issue, Some(limit));
+        let (title, body) = render_for(&*gitlab(), &issue, Some(limit));
         assert_eq!(title, expected, "{limit}");
         assert!(title.chars().count() as u64 <= limit);
         assert!(body.contains("\nTitle: `Ask @octocat now`\n"), "{body}");
     }
 }
 
-/// In code, an entity or an escape would show as it is written.
+/// A link's text is the name itself, never an entity or an escape that stands for it.
 #[tokio::test]
 async fn a_mention_reads_as_github_shows_it_however_it_is_written() {
     let source = "&#64;octocat, \\@octo/core-team\n\n<p>&commat;octocat</p>";
-    let expected = "`@octocat`, `@octo/core-team`\n\n<p><code>@octocat</code></p>";
+    let expected = "[@octocat](https://github.com/octocat), \
+                    [@octo/core-team](https://github.com/orgs/octo/teams/core-team)\n\n\
+                    <p><a href=\"https://github.com/octocat\">@octocat</a></p>";
     let issue = plain("Entities", Some(source));
-    for destination in [&forgejo() as &dyn Connector, &gitlab()] {
-        let (_, body) = render_for(destination, &issue, None);
+    for destination in [forgejo(), gitlab()] {
+        let (_, body) = render_for(&*destination, &issue, None);
         assert!(body.ends_with(expected), "{body}");
     }
 }
@@ -350,13 +316,12 @@ fn plain_comment(body: Option<&str>) -> Comment {
 /// The body the Forgejo replica gets for a comment on issue #3, as `run` makes it, and
 /// whether its collapse holds the text fenced.
 fn render_comment(comment: &Comment) -> (String, bool) {
-    let github = github();
-    let parsed = github
-        .parse(Parse {
-            repository: widgets(),
-            texts: comment_parse_texts(comment),
-        })
-        .unwrap();
+    let (github, forgejo) = (github(), forgejo());
+    let texts = comment_parse_texts(comment);
+    let (resolved, _) = State::empty()
+        .resolve(&*github, &*forgejo, &widgets(), texts)
+        .now_or_never()
+        .expect("no commit to look for");
     let url = github
         .url_of(&ObjectPath::Comment {
             repository: widgets(),
@@ -367,11 +332,9 @@ fn render_comment(comment: &Comment) -> (String, bool) {
     let source = Source {
         forge: "GitHub",
         url: &url,
-        repository: &widgets(),
     };
-    let url_of = |object: &ObjectPath| github.url_of(object).ok();
-    let (body, fenced) = super::comment(comment, &source, &parsed, &url_of);
-    let composed = forgejo()
+    let (body, fenced) = super::comment(comment, &source, &resolved);
+    let composed = forgejo
         .compose(Compose {
             texts: vec![body],
             external_tracker: None,

@@ -58,6 +58,13 @@ pub(crate) trait RefStore {
 
     /// The value of each ref Strait last pushed to a replica, which its lease names.
     fn pushed_refs(&self, repository: &Origin, destination: &DestinationId) -> Result<Refs>;
+    /// Whether Strait pushed the ref `name` to a replica, which holds it still.
+    fn is_pushed(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<bool>;
     /// The refs of a replica whose intended push was recorded and never settled (GIT-12).
     fn intents(
         &self,

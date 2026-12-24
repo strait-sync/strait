@@ -1,0 +1,18 @@
+{
+  "type": "Target",
+  "about": "a URL with the issue it is the page of",
+  "value": {
+    "kind": "url",
+    "url": "https://github.com/acme/widgets/issues/3",
+    "object": {
+      "kind": "issue",
+      "repository": {
+        "owner": "acme",
+        "name": "widgets"
+      },
+      "number": 3
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

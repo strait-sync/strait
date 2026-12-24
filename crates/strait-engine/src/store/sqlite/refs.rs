@@ -124,6 +124,27 @@ impl RefStore for Sqlite {
             .collect()
     }
 
+    fn is_pushed(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+        name: &str,
+    ) -> Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM ref_pushes
+                             WHERE instance = ?1 AND repository = ?2 AND sync = ?3
+                               AND destination = ?4 AND name = ?5 AND pushed IS NOT NULL)",
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                name
+            ],
+            |row| row.get(0),
+        )
+    }
+
     fn intents(
         &self,
         repository: &Origin,

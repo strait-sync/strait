@@ -142,9 +142,11 @@ pub trait Connector: Send + Sync {
         Err(not_in_role("compose"))
     }
 
-    /// Source: the URL of an object on the source, for signposting, link forms and the
-    /// attribution line (GH-39, ENG-47). Destination: the page of a replica, a repository,
-    /// which `strait replica delete` shows before it deletes it (CLI-21).
+    /// Source: the URL of an object on the source, for signposting, link forms, mentions and
+    /// the attribution line (GH-39, ENG-43, ENG-47). Destination: the page of a replica,
+    /// which `strait replica delete` shows before it deletes it (CLI-21), and of what a
+    /// replica holds, which the URLs of its source are rewritten to (ENG-43); never an
+    /// account's or a team's, since a mention links no destination account.
     fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         let _ = object;
         Err(not_in_role("url_of"))

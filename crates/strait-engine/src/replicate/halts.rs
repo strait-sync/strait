@@ -125,7 +125,10 @@ impl Run<'_> {
         copy: &CopyKey,
     ) -> Result<(), Error> {
         let (rendered, mut degraded) = match write.render_restore {
-            Some(render) => render(self)?,
+            Some(render) => {
+                let rendered = render(self)?;
+                (rendered.object, rendered.degraded)
+            }
             None => (write.rendered.clone(), Vec::new()),
         };
         let mut mask = write.mask.to_vec();

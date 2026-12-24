@@ -145,6 +145,14 @@ impl Pending {
             .collect()
     }
 
+    /// Whether a source read waits for its budget, which gradual work would spend before it
+    /// (ENG-7): a pass that didn't fit keeps its estimate, and one that failed has none.
+    pub(super) fn budget_waits(&self) -> bool {
+        self.backlog
+            .keys()
+            .any(|work| self.estimates.contains_key(work))
+    }
+
     /// Whether any of a repository's source reads waits: its refs, or one kind of its
     /// objects. A catch-up is done once none does (ENG-59).
     pub(super) fn waits_for(&self, repository: &str) -> bool {

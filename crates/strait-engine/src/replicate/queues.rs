@@ -32,6 +32,7 @@ use strait_sdk::protocol::{NamespaceKind, Outcome};
 
 use super::backlog::Until;
 use super::connect::Reach;
+use super::drain::Work;
 use super::sweep::Sweep;
 use super::{Destination, Report, Run};
 use crate::config::Config;
@@ -261,6 +262,7 @@ impl<'a> Run<'a> {
             patience: until.map(Patience::until),
             lfs_turn: self.lfs_turn.clone(),
             batch: None,
+            taking_content: BTreeSet::new(),
             source_ids: self.source_ids.clone(),
             container_probes: Default::default(),
             state_file: self.state_file.clone(),
@@ -545,7 +547,8 @@ impl<'a> Run<'a> {
     }
 
     /// Drains one queue: what its narrowing phase left first, then each destination's
-    /// writes. A destination that fails is logged and counted, and the next goes on.
+    /// writes, then the gradual queues of those with no other write left (ENG-7). A
+    /// destination that fails is logged and counted, and the next goes on.
     async fn drain_shares(&mut self, shares: &mut [Share]) {
         let mut ready = vec![true; shares.len()];
         if shares.iter().any(|share| share.destination().unsettled) {
@@ -560,34 +563,49 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        for (share, ready) in shares.iter_mut().zip(ready) {
-            let (sweep, from) = (share.sweep.clone(), share.from.take());
-            let destination = &sweep.destinations[share.destination];
-            destination.connected.paced.lend(self.patience.clone());
-            if ready {
-                match self.drain_share(&sweep, destination, from.as_deref()).await {
-                    Ok(resume) => share.resume = resume,
-                    Err(error) => self.failed(&sweep.key, &error),
+        for work in [Work::Changes, Work::Gradual] {
+            for (share, ready) in shares.iter_mut().zip(&mut ready) {
+                // Gradual work reads the source too: it spends nothing a change waits for.
+                if !*ready || (work == Work::Gradual && share.sweep.budget_waits) {
+                    continue;
+                }
+                match self.drain_share(share, work).await {
+                    Ok(resume) => {
+                        // What the source changed comes first, next cycle too.
+                        *ready = resume.is_none();
+                        share.resume = resume;
+                    }
+                    Err(error) => {
+                        *ready = false;
+                        self.failed(&share.sweep.key, &error);
+                    }
                 }
             }
+        }
+        for share in &*shares {
             // Nothing more is kept for it of what the others read again (ENG-24).
-            sweep.reads.issues.leave(&destination.id.destination);
+            let destination = &share.destination().id.destination;
+            share.sweep.reads.issues.leave(destination);
         }
         if self.patience.as_ref().is_some_and(Patience::is_spent) {
             tracing::info!("the queue waits for its instance's budget, and goes on next cycle");
         }
     }
 
-    async fn drain_share(
-        &mut self,
-        sweep: &Sweep,
-        destination: &Destination,
-        from: Option<&str>,
-    ) -> Result<Option<String>, Error> {
+    async fn drain_share(&mut self, share: &Share, work: Work) -> Result<Option<String>, Error> {
+        let (sweep, destination, from) =
+            (&*share.sweep, share.destination(), share.from.as_deref());
+        destination.connected.paced.lend(self.patience.clone());
         // The queue's reads of the source wait no longer than its writes do.
         let source = self.connect(&self.config.syncs[&sweep.key].source.credential)?;
         source.paced.lend(self.patience.clone());
-        let resume = self.drain(&source, sweep, destination, from).await?;
+        let resume = match work {
+            Work::Changes => self.drain(&source, sweep, destination, from).await?,
+            Work::Gradual => {
+                self.drain_gradual(&source, sweep, destination, from)
+                    .await?
+            }
+        };
         self.record_pacing()?;
         Ok(resume)
     }

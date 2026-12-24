@@ -2,16 +2,46 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A sync's write queue to one destination, drained: each repository's replica brought up to
-//! date, in the order a new replica is provisioned in (GIT-28, ENG-22).
+//! date, in the order a new replica is provisioned in (GIT-28, ENG-22). Then its gradual
+//! queue: the copies that only render otherwise now, written again below every source change
+//! (ENG-7, ENG-53, ENG-54).
 
-use strait_sdk::model::ObjectKind;
+use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::Swept;
 
 use super::repositories::Standing;
 use super::sweep::Sweep;
 use super::{Connected, Destination, Run};
 use crate::Error;
-use crate::store::{Authority, RepositoryStore};
+use crate::render::RENDERING_VERSION;
+use crate::store::{Authority, DestinationId, ObjectStore, RepositoryStore};
+
+/// What a drain writes of the copies behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Work {
+    /// Those that don't hold what the source does.
+    Changes,
+    /// Those that hold it, and render otherwise now.
+    Gradual,
+}
+
+/// The repositories a destination selects, the only ones drained to it (ENG-58), starting
+/// with the repository `from`.
+fn selected<'s>(sweep: &'s Sweep, destination: &Destination, from: Option<&str>) -> Vec<&'s Swept> {
+    let mut selected: Vec<&Swept> = sweep
+        .detection
+        .repositories
+        .iter()
+        .filter(|swept| {
+            destination.standings.get(&swept.repository.origin.key) == Some(&Standing::Selected)
+        })
+        .collect();
+    let from = selected
+        .iter()
+        .position(|swept| Some(swept.repository.origin.key.as_str()) == from);
+    selected.rotate_left(from.unwrap_or(0));
+    selected
+}
 
 impl Run<'_> {
     /// Drains a sync's write queue to one destination, derived from the state (ENG-22), as
@@ -30,63 +60,12 @@ impl Run<'_> {
         destination: &Destination,
         from: Option<&str>,
     ) -> Result<Option<String>, Error> {
-        let swept_too = &sweep.detection.repositories;
-        // Only the repositories a destination selects are drained to it (ENG-58).
-        let repositories: Vec<&Swept> = swept_too
-            .iter()
-            .filter(|swept| {
-                destination.standings.get(&swept.repository.origin.key) == Some(&Standing::Selected)
-            })
-            .collect();
-        let from = repositories
-            .iter()
-            .position(|swept| Some(swept.repository.origin.key.as_str()) == from)
-            .unwrap_or(0);
-        for turn in 0..repositories.len() {
-            let swept = repositories[(from + turn) % repositories.len()];
+        for swept in selected(sweep, destination, from) {
             if self.stopping() {
                 return Ok(Some(swept.repository.origin.key.clone()));
             }
-            // A replica Strait lost is written to only once it is readable again, and
-            // a deleted one never by itself (ENG-32).
-            match self.writable(destination, &swept.repository.origin).await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    tracing::warn!(
-                        repository = %swept.repository.origin.key,
-                        destination = %destination.id.destination,
-                        "the replica's access wasn't checked: {error}"
-                    );
-                    self.failure();
-                    continue;
-                }
-            }
-            // A replica looser than its source gets nothing before its narrowing lands, which
-            // the next cycle writes again (ENG-61).
-            match self.narrowing_waits(destination, swept) {
-                Ok(false) => {}
-                Ok(true) => {
-                    tracing::warn!(
-                        repository = %swept.repository.origin.key,
-                        destination = %destination.id.destination,
-                        "nothing is written to the replica before its narrowing lands"
-                    );
-                    continue;
-                }
-                Err(error) => {
-                    self.failed(&destination.id.sync, &error);
-                    continue;
-                }
-            }
-            // What is written to the replica goes as one batch (ENG-25).
-            match self.open_batch(destination, swept).await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    self.drained("archive", destination, swept, Err(error));
-                    continue;
-                }
+            if !self.opened(destination, swept).await {
+                continue;
             }
             let drained = self.drain_replica(source, sweep, destination, swept).await;
             let finished = drained.as_ref().is_ok_and(|finished| *finished);
@@ -95,6 +74,89 @@ impl Run<'_> {
             drained?;
         }
         Ok(None)
+    }
+
+    /// Drains one destination's gradual queue, as far as this run's time goes, in the
+    /// repositories that have some of it: each as a batch of its own, once every source change
+    /// is written. Nothing waits for it, neither a replica's provisioning nor its archiving.
+    /// Returns the repository to start with next time, if some were left.
+    pub(super) async fn drain_gradual(
+        &mut self,
+        source: &Connected,
+        sweep: &Sweep,
+        destination: &Destination,
+        from: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        for swept in selected(sweep, destination, from) {
+            if self.stopping() {
+                return Ok(Some(swept.repository.origin.key.clone()));
+            }
+            let replica = (swept.repository.origin.key.clone(), destination.id.clone());
+            if !self.taking_content.contains(&replica)
+                || !self.has_gradual(&swept.repository.origin, &destination.id)?
+                || !self.opened(destination, swept).await
+            {
+                continue;
+            }
+            let drained = self
+                .drain_kinds(source, sweep, destination, swept, Work::Gradual)
+                .await;
+            let closed = self.close_batch(destination, swept, false).await;
+            self.drained("archive", destination, swept, closed.map(|()| true));
+            drained?;
+        }
+        Ok(None)
+    }
+
+    /// Whether a repository's replica takes writes and has copies that only render otherwise.
+    fn has_gradual(&self, repository: &Origin, destination: &DestinationId) -> Result<bool, Error> {
+        let replica = self.store.replica(repository, destination)?;
+        Ok(replica.is_some_and(|replica| replica.authority.writes())
+            && self
+                .store
+                .has_gradual(repository, destination, RENDERING_VERSION)?)
+    }
+
+    /// Opens a repository's batch on a destination, whose replica may be written to: whether
+    /// it is. Why not is logged, and counted where it is a failure.
+    async fn opened(&mut self, destination: &Destination, swept: &Swept) -> bool {
+        // A replica Strait lost is written to only once it is readable again, and
+        // a deleted one never by itself (ENG-32).
+        match self.writable(destination, &swept.repository.origin).await {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                tracing::warn!(
+                    repository = %swept.repository.origin.key,
+                    destination = %destination.id.destination,
+                    "the replica's access wasn't checked: {error}"
+                );
+                self.failure();
+                return false;
+            }
+        }
+        // A replica looser than its source gets nothing before its narrowing lands, which
+        // the next cycle writes again (ENG-61).
+        match self.narrowing_waits(destination, swept) {
+            Ok(false) => {}
+            Ok(true) => {
+                tracing::warn!(
+                    repository = %swept.repository.origin.key,
+                    destination = %destination.id.destination,
+                    "nothing is written to the replica before its narrowing lands"
+                );
+                return false;
+            }
+            Err(error) => {
+                self.failed(&destination.id.sync, &error);
+                return false;
+            }
+        }
+        // What is written to the replica goes as one batch (ENG-25).
+        match self.open_batch(destination, swept).await {
+            Ok(open) => open,
+            Err(error) => self.drained("archive", destination, swept, Err(error)),
+        }
     }
 
     /// Brings one repository's replica on one destination up to date, in the order a new
@@ -109,7 +171,6 @@ impl Run<'_> {
         destination: &Destination,
         swept: &Swept,
     ) -> Result<bool, Error> {
-        let reads = &sweep.reads;
         let repository = &swept.repository.origin.key;
         // Refs the sweep saw move are pushed once they are read again; and a derived path
         // never takes the name of a repository the sweep reported (ENG-66).
@@ -143,32 +204,12 @@ impl Run<'_> {
                 return Ok(false);
             }
         }
+        self.taking_content
+            .insert((repository.clone(), destination.id.clone()));
         let mut done = done;
-        // A kind the destination doesn't take is no part of its replica.
-        if self.takes(destination, ObjectKind::Label)? {
-            let drained = self
-                .drain_labels(source, destination, swept, &reads.labels)
-                .await;
-            done &= self.drained("labels", destination, swept, drained);
-        }
-        if self.takes(destination, ObjectKind::Milestone)? {
-            let drained = self
-                .drain_milestones(source, destination, swept, &reads.milestones)
-                .await;
-            done &= self.drained("milestones", destination, swept, drained);
-        }
-        if self.takes(destination, ObjectKind::Issue)? {
-            let drained = self
-                .drain_issues(source, destination, swept, &reads.issues)
-                .await;
-            done &= self.drained("issues", destination, swept, drained);
-        }
-        if self.takes(destination, ObjectKind::Comment)? {
-            let drained = self
-                .drain_comments(source, destination, swept, &reads.issues)
-                .await;
-            done &= self.drained("comments", destination, swept, drained);
-        }
+        done &= self
+            .drain_kinds(source, sweep, destination, swept, Work::Changes)
+            .await?;
         // A replica is widened last, once everything else landed, its source's reads
         // included; its provisioning ends with that widening (GIT-28). Past the cycle's end
         // a later sweep may know the source as private: the next drain widens it (ENG-61).
@@ -184,6 +225,46 @@ impl Run<'_> {
             self.provisioned(destination, swept)?;
         }
         Ok(done && !sweep.reads_waiting.contains(repository))
+    }
+
+    /// Drains one repository's labels and milestones, which its issues carry, then its issues,
+    /// then their comments. Whether nothing is left pending of what `work` says.
+    async fn drain_kinds(
+        &mut self,
+        source: &Connected,
+        sweep: &Sweep,
+        destination: &Destination,
+        swept: &Swept,
+        work: Work,
+    ) -> Result<bool, Error> {
+        let reads = &sweep.reads;
+        let mut done = true;
+        // A kind the destination doesn't take is no part of its replica.
+        if self.takes(destination, ObjectKind::Label)? {
+            let drained = self
+                .drain_labels(source, destination, swept, &reads.labels, work)
+                .await;
+            done &= self.drained("labels", destination, swept, drained);
+        }
+        if self.takes(destination, ObjectKind::Milestone)? {
+            let drained = self
+                .drain_milestones(source, destination, swept, &reads.milestones, work)
+                .await;
+            done &= self.drained("milestones", destination, swept, drained);
+        }
+        if self.takes(destination, ObjectKind::Issue)? {
+            let drained = self
+                .drain_issues(source, destination, swept, &reads.issues, work)
+                .await;
+            done &= self.drained("issues", destination, swept, drained);
+        }
+        if self.takes(destination, ObjectKind::Comment)? {
+            let drained = self
+                .drain_comments(source, destination, swept, &reads.issues, work)
+                .await;
+            done &= self.drained("comments", destination, swept, drained);
+        }
+        Ok(done)
     }
 
     /// Whether one kind's drain brought a replica up to date; a failure is logged and

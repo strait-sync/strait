@@ -20,6 +20,7 @@ mod issues;
 mod labels;
 mod milestones;
 mod outcome;
+mod pages;
 mod parse;
 mod probe;
 mod reactions;
@@ -174,31 +175,12 @@ impl Connector for GitHub {
         Ok(arguments
             .texts
             .iter()
-            .map(|text| parse::parse(text, &arguments.repository))
+            .map(|text| parse::parse(text, &arguments.repository, &self.endpoints.web))
             .collect())
     }
 
     fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
-        Ok(match object {
-            ObjectPath::Repository { owner, name } => {
-                self.endpoints.repository_page(&RepositoryPath {
-                    owner: owner.clone(),
-                    name: name.clone(),
-                })
-            }
-            ObjectPath::Issue { repository, number } => {
-                self.endpoints.issue_page(repository, *number)
-            }
-            ObjectPath::Comment {
-                repository,
-                number,
-                key,
-            } => {
-                let mut page = self.endpoints.issue_page(repository, *number);
-                page.set_fragment(Some(&format!("issuecomment-{key}")));
-                page
-            }
-        })
+        Ok(pages::url_of(&self.endpoints, object))
     }
 }
 

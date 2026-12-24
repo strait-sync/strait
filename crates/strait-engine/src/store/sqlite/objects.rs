@@ -9,6 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Cursor, KnownCount};
 
+use super::references::{self, CURRENT};
 use super::{Sqlite, count, stored, time};
 use crate::store::{
     CopyRecord, DestinationId, ObjectRecord, ObjectStore, Queued, RecordedCopy, Result,
@@ -165,34 +166,33 @@ impl ObjectStore for Sqlite {
         destination: &DestinationId,
         rendering_version: u64,
     ) -> Result<Vec<Queued>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
                     c.written_fingerprint, o.parent, c.field_mask, c.rejection_stub,
-                    o.kind = 'issue' AND g.issue IS NOT NULL
+                    o.kind = 'issue' AND g.issue IS NOT NULL, NOT {BEHIND}
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
-              AND c.sync = ?4 AND c.destination = ?5
+              AND c.sync = ?3 AND c.destination = ?4
              LEFT JOIN issue_gaps g
-               ON g.instance = o.instance AND g.sync = ?4 AND g.destination = ?5
+               ON g.instance = o.instance AND g.sync = ?3 AND g.destination = ?4
               AND g.issue = CASE o.kind WHEN 'issue' THEN o.key
                                         WHEN 'comment' THEN o.parent END
-             WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?3
+             WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?6
                AND o.fingerprint IS NOT NULL AND (o.number IS NOT NULL OR o.kind = 'label')
-               AND (c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
-                    OR c.rendering_version IS NOT ?6 OR c.written_fingerprint IS NULL
-                    OR c.rejection_stub)
+               AND ({BEHIND} OR {renders_otherwise})
                AND g.deleted IS NOT 1
              ORDER BY o.number, o.created_at, o.rowid",
-        )?;
+            renders_otherwise = renders_otherwise()
+        ))?;
         statement
             .query_map(
                 params![
                     repository.instance,
                     repository.key,
-                    kind.as_str(),
                     destination.sync,
                     destination.destination,
-                    stored(rendering_version)
+                    stored(rendering_version),
+                    kind.as_str()
                 ],
                 |row| {
                     let copy_key: Option<String> = row.get(3)?;
@@ -218,10 +218,54 @@ impl ObjectStore for Sqlite {
                             None => None,
                         },
                         gap: row.get(9)?,
+                        gradual: row.get(10)?,
                     })
                 },
             )?
             .collect()
+    }
+
+    fn mark_gone(&mut self, origin: &Origin) -> Result<()> {
+        self.connection.execute(
+            "UPDATE objects SET gone = 1 WHERE instance = ?1 AND kind = ?2 AND key = ?3",
+            params![origin.instance, origin.kind.as_str(), origin.key],
+        )?;
+        Ok(())
+    }
+
+    fn mark_found(&mut self, origin: &Origin) -> Result<()> {
+        self.connection.execute(
+            "UPDATE objects SET gone = 0 WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND gone",
+            params![origin.instance, origin.kind.as_str(), origin.key],
+        )?;
+        Ok(())
+    }
+
+    fn has_gradual(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+        rendering_version: u64,
+    ) -> Result<bool> {
+        self.connection.query_row(
+            &format!(
+                "SELECT EXISTS (
+                     SELECT 1 FROM objects o JOIN copies c
+                       ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
+                      AND c.sync = ?3 AND c.destination = ?4
+                     WHERE o.instance = ?1 AND o.repository = ?2 AND o.fingerprint IS NOT NULL
+                       AND NOT {BEHIND} AND {renders_otherwise})",
+                renders_otherwise = renders_otherwise()
+            ),
+            params![
+                repository.instance,
+                repository.key,
+                destination.sync,
+                destination.destination,
+                stored(rendering_version)
+            ],
+            |row| row.get(0),
+        )
     }
 
     fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>> {
@@ -316,9 +360,9 @@ impl ObjectStore for Sqlite {
             "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance, copy_key,
                                  copy_owner, copy_name, status, copy_number,
                                  written_fingerprint, field_mask, source_fingerprint,
-                                 rendering_version, rejection_stub)
+                                 rendering_version, rejection_stub, source_name)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'written', ?10, ?11, ?12, ?13, ?14,
-                     ?15)
+                     ?15, ?16)
              ON CONFLICT (instance, kind, key, sync, destination) DO UPDATE SET
                  copy_instance = excluded.copy_instance, copy_key = excluded.copy_key,
                  copy_owner = excluded.copy_owner, copy_name = excluded.copy_name,
@@ -327,7 +371,8 @@ impl ObjectStore for Sqlite {
                  field_mask = excluded.field_mask,
                  source_fingerprint = excluded.source_fingerprint,
                  rendering_version = excluded.rendering_version,
-                 rejection_stub = excluded.rejection_stub",
+                 rejection_stub = excluded.rejection_stub,
+                 source_name = excluded.source_name",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -343,9 +388,11 @@ impl ObjectStore for Sqlite {
                 &record.field_mask,
                 record.source_fingerprint,
                 stored(record.rendering_version),
-                record.rejection_stub
+                record.rejection_stub,
+                record.uses.source_name
             ],
         )?;
+        references::replace(&transaction, origin, destination, record.uses)?;
         if origin.kind == ObjectKind::Issue {
             transaction.execute(
                 "DELETE FROM issue_gaps
@@ -382,6 +429,27 @@ impl ObjectStore for Sqlite {
     }
 }
 
+/// Whether the copy `c` of the object `o` is missing, or doesn't hold what the source does:
+/// written from another source fingerprint, unfinished, or a stub in its place.
+const BEHIND: &str = "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
+                       OR c.written_fingerprint IS NULL OR c.rejection_stub)";
+
+/// Whether the copy `c` of the object `o`, which the source still has, would render otherwise
+/// now: rendered by another version than `?5`, under another name of its repository, `?2` on `?1`, or from something that came to
+/// something else since (ENG-53, ENG-54).
+fn renders_otherwise() -> String {
+    format!(
+        "(NOT o.gone AND (c.rendering_version IS NOT ?5
+          OR (c.source_name IS NOT NULL
+              AND c.source_name IS NOT (SELECT name FROM objects
+                                        WHERE instance = ?1 AND kind = 'repository' AND key = ?2))
+          OR EXISTS (SELECT 1 FROM render_dependencies d
+                     WHERE d.instance = c.instance AND d.kind = c.kind AND d.key = c.key
+                       AND d.sync = c.sync AND d.destination = c.destination
+                       AND d.seen IS NOT {CURRENT})))"
+    )
+}
+
 /// A field mask as the state stores it, comma-separated.
 fn mask(stored: Option<String>) -> Vec<String> {
     stored
@@ -402,6 +470,7 @@ mod tests {
     use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
     use super::*;
+    use crate::store::Uses;
     use crate::store::sqlite::fixtures::*;
 
     #[test]
@@ -510,6 +579,7 @@ mod tests {
                     source_fingerprint: "f3",
                     rendering_version: 1,
                     rejection_stub: false,
+                    uses: &Uses::default(),
                 },
             )
             .unwrap();
@@ -545,6 +615,7 @@ mod tests {
                     source_fingerprint: "f3",
                     rendering_version: 1,
                     rejection_stub: false,
+                    uses: &Uses::default(),
                 },
             )
             .unwrap();
@@ -642,6 +713,7 @@ mod tests {
                     source_fingerprint: "f3",
                     rendering_version: 1,
                     rejection_stub: false,
+                    uses: &Uses::default(),
                 },
             )
             .unwrap();
@@ -705,6 +777,7 @@ mod tests {
                         source_fingerprint: "c",
                         rendering_version: 1,
                         rejection_stub: false,
+                        uses: &Uses::default(),
                     },
                 )
                 .unwrap();

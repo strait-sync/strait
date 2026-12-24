@@ -11,7 +11,8 @@
 //! which brings one repository's replica on one destination up to date: `repositories`
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
 //! `milestones`, `issues` and `comments`, whose read is their issues' and whose copies are
-//! written through `copies`, which sets a refused one aside through `rejections`. What a
+//! written through `copies`, which sets a refused one aside through `rejections`. What their
+//! texts name is resolved through `references`. What a
 //! drain writes to one replica goes as a batch, `batch`.
 
 mod backlog;
@@ -29,6 +30,7 @@ mod milestones;
 mod namespaces;
 mod pass;
 mod queues;
+pub(crate) mod references;
 mod rejections;
 mod report;
 pub(crate) mod repositories;
@@ -41,7 +43,8 @@ pub(crate) use queues::Queues;
 pub use report::Report;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use jiff::Timestamp;
@@ -116,6 +119,10 @@ pub(crate) struct Run<'a> {
     lfs_turn: Rc<tokio::sync::Mutex<()>>,
     /// The batch of the replica a drain is writing to (ENG-25).
     batch: Option<batch::Batch>,
+    /// The replicas this queue brought up to date as far as their issues, each by its
+    /// repository's key: only they take gradual work, so that none goes before a repository's
+    /// own steps (GIT-28).
+    taking_content: BTreeSet<(String, DestinationId)>,
     /// The id each sync's source namespace had at this cycle's probe, which its LFS
     /// allowance is counted by (ADR 0017, GIT-22).
     pub(crate) source_ids: BTreeMap<String, u64>,
@@ -187,6 +194,7 @@ impl<'a> Run<'a> {
             patience: None,
             lfs_turn: Rc::default(),
             batch: None,
+            taking_content: BTreeSet::new(),
             source_ids: BTreeMap::new(),
             container_probes: BTreeMap::new(),
             state_file: data.state_file(),
@@ -245,9 +253,7 @@ impl Run<'_> {
     }
 
     pub(crate) fn cache(&self, repository: &Origin) -> PathBuf {
-        self.cache_root
-            .join(&repository.instance)
-            .join(format!("{}.git", repository.key))
+        cache_of(&self.cache_root, repository)
     }
 
     /// One `degraded` entry for an object whose own values the destination couldn't hold
@@ -296,7 +302,7 @@ impl Run<'_> {
 /// A copy's field mask (ENG-26): each field the engine writes whose source field the source
 /// connector declares readable, so that a field it can't read is never cleared on a
 /// destination.
-fn mask(fields: &[(&str, &str)], readable: &std::collections::BTreeSet<String>) -> Vec<String> {
+fn mask(fields: &[(&str, &str)], readable: &BTreeSet<String>) -> Vec<String> {
     fields
         .iter()
         .filter(|(_, source)| readable.contains(*source))
@@ -359,6 +365,12 @@ fn settle<T>(
 
 fn outcome_error(operation: ConnectorOperation, outcome: Outcome) -> Error {
     Error::Connector(ConnectorError { operation, outcome })
+}
+
+/// Where the Git cache under `root` keeps a repository.
+pub(crate) fn cache_of(root: &Path, repository: &Origin) -> PathBuf {
+    root.join(&repository.instance)
+        .join(format!("{}.git", repository.key))
 }
 
 #[cfg(test)]

@@ -46,7 +46,7 @@ Strait chooses a path once, when it provisions the replica, and again only when 
 
 **A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working until another repository is created at the old path or renamed to it, which ends the redirect. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, or Forgejo refuses it, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
 
-Issues and comments copied before a rename still link to the old GitHub URL in their header, until they next change. GitHub redirects it meanwhile ([the limits](limits.md#what-isnt-copied-yet)).
+Issues and comments copied before a rename are then written again with the new GitHub URL in their header, and so is every reference to them from another replica, [once nothing else waits](#references-mentions-and-links). GitHub redirects the old URL meanwhile.
 
 ## Repositories Forgejo can't host
 
@@ -152,7 +152,7 @@ A replica on GitLab is a project in the destination group. It holds the source's
 
 - **Labels and milestones belong to the project,** never to its group. Strait takes no label or milestone of the group's for its copy, nor of a group above it.
 - **A label with `::` in its name isn't scoped.** On its paid plans, GitLab lets an issue hold only one label of a scope, and `priority::high` would be one of the scope `priority`. On every plan, Strait writes a zero-width space between the two colons, so the label looks the same and an issue keeps all of its labels. Filtering by `priority::high` on the replica therefore finds nothing: pick the label from GitLab's list instead. The sync log holds a `degraded` entry for each such label.
-- **A label's name or a milestone's title already taken is refused.** GitLab refuses a project a new label or a milestone named as one its group has, or a group above it. Strait's copy is [rejected](#what-forgejo-refuses), and the issues that use it go without the label, or name the milestone in their header. Rename or delete the group's, then run `strait retry`: the project gets its own, and each of those issues takes it the next time it changes on GitHub.
+- **A label's name or a milestone's title already taken is refused.** GitLab refuses a project a new label or a milestone named as one its group has, or a group above it. Strait's copy is [rejected](#what-forgejo-refuses), and the issues that use it go without the label, or name the milestone in their header. Rename or delete the group's, then run `strait retry`: the next sync gives the project its own, and those issues take it [once every change on GitHub is written](#references-mentions-and-links), in a later cycle if there is no time left.
 - **A milestone's number and dates aren't kept.** GitLab numbers and dates a milestone itself, and shows no closing date. Its title, description, due date and whether it is closed are as on GitHub.
 - **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. A person who is Maintainer of the group can turn CI/CD back on, and the replica then runs the source's pipelines on Strait's next push: keep Maintainer and Owner to Strait's account, and give people Reporter at most. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
 - **The default branch is protected,** as GitLab protects one, so that nobody below Maintainer pushes to it. Strait opens that protection to force pushes, so that a branch rewritten on GitHub is rewritten on the replica, and moves it when the default branch changes. With [`protections.branch_protection`](configuration.md#destinations) off, Strait doesn't touch GitLab's own protection, which refuses a force push: a default branch rewritten on GitHub then stays behind, counted in `refs_refused`.
@@ -193,16 +193,36 @@ Neither Forgejo nor GitLab can post as someone else, so every issue and comment 
 - when set, who it is assigned to and who closed it;
 - a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy.
 
-These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. Mentions and references are written so that they don't notify anyone or link to the wrong object on the replica: an `#123` links to the issue on GitHub. On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command. So are mentions, a `#123` that GitHub doesn't link either, as in `v2#123`, and the short forms GitLab has and GitHub doesn't: `!123`, `GL-12`, `~bug`, `%"v1"`, `&12`, `$12`, `[issue:12]`, `[[Page]]`, `group/project>` and the like, and `ABC-12` where the source's issues are the replica's issue tracker. Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
+These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. What it refers to is [resolved for the replica](#references-mentions-and-links). On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command. So are a `#123` that GitHub doesn't link, as in `v2#123`, and the short forms GitLab has and GitHub doesn't: `!123`, `GL-12`, `~bug`, `%"v1"`, `&12`, `$12`, `[issue:12]`, `[[Page]]`, `group/project>` and the like, and `ABC-12` where the source's issues are the replica's issue tracker. Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
 
-**Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes.
+**Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes, or when Strait [writes the copy again](#references-mentions-and-links) for another reason.
+
+### References, mentions and links
+
+Numbers differ between GitHub and a replica, so Strait writes what a text refers to for the replica it goes to. Nothing in a code block or in inline code is touched.
+
+| On GitHub | On the replica |
+|---|---|
+| `#123`, an issue the replica holds | `#130`, the number its copy has there |
+| `acme/gadgets#7`, an issue another replica of the same sync holds on this destination | the same, with that replica's path and its copy's number |
+| `#124`, a pull request or any issue with no copy there | `acme/widgets#124`, a link to it on GitHub |
+| `#125`, an issue deleted on GitHub before the replica had a copy | the number of the stub that holds its place there, or `acme/widgets#125` with no link when there is none |
+| a commit | the same commit id; `acme/gadgets@1a2b3c4` takes the replica's path, or links to GitHub when there is none |
+| the URL of an issue or a comment copied to one of these replicas | the copy's URL |
+| the URL of a commit, a file or a folder on a branch or tag such a replica holds | its URL there |
+| any other URL, such as a pull request's, a release's or that of a commit only a pull request holds | unchanged |
+| `@octocat`, `@acme/team` | a link to the profile or the team on GitHub, which notifies nobody |
+
+A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to: only a URL written as such is rewritten. A title takes no link: what would be one is written there as text that links nowhere.
+
+**Copies follow what they refer to.** When an issue gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues and comments that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue and comment from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose issue or comment is gone from GitHub stays as it is.
 
 ## Edits on a replica
 
-A replica is a copy, not a place to work. In the preview, Strait doesn't scan replicas for edits: it finds one when it next writes what was edited, which is when that thing changes on GitHub.
+A replica is a copy, not a place to work. In the preview, Strait doesn't scan replicas for edits: it finds one when it next writes what was edited, which is when that thing changes on GitHub or [renders otherwise](#references-mentions-and-links).
 
 - **A branch or tag moved on a replica** is put back to the source's the next time that branch or tag changes on GitHub. Strait keeps the commit it overwrote reachable for 90 days under `refs/strait/overwritten/` (see [`keep_overwritten_tips`](configuration.md#destinations)). Until then, the replica's branch or tag differs from GitHub's.
-- **An issue or comment edited by hand on a replica** is put back the next time its source changes.
+- **An issue or comment edited by hand on a replica** is put back the next time Strait writes it.
 
 A branch or tag that exists only on the replica, and an issue or comment that someone else wrote there without Strait's marker, are theirs: Strait leaves them alone. Don't copy Strait's header or its marker lines into an object of your own: a marker tells Strait the object is its copy.
 

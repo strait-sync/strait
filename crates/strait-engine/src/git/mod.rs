@@ -303,6 +303,27 @@ impl Git {
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
     }
 
+    /// Whether one of `tips` reaches the commit `id` in a local repository. A tip the
+    /// repository doesn't hold reaches nothing.
+    pub(crate) async fn is_reached(
+        &self,
+        repository: &Path,
+        id: &str,
+        tips: &[&str],
+    ) -> Result<bool, Error> {
+        let what = "look for a commit";
+        let mut command = self.command(None);
+        command.arg("-C").arg(repository).args([
+            "rev-list",
+            "--max-count=1",
+            "--ignore-missing",
+            "--stdin",
+        ]);
+        let output = fed(command, revisions(&[id], tips), what).await?;
+        // What no tip reaches is listed.
+        Ok(output.trim().is_empty())
+    }
+
     /// Whether a local repository holds the object `id`.
     pub(crate) async fn has_object(&self, repository: &Path, id: &str) -> Result<bool, Error> {
         let mut command = self.command(None);
@@ -328,48 +349,20 @@ impl Git {
         excluded: &[&str],
     ) -> Result<u64, Error> {
         let mut command = self.command(None);
-        command
-            .arg("-C")
-            .arg(repository)
-            .args([
-                "rev-list",
-                "--objects",
-                "--disk-usage",
-                "--missing=allow-any",
-                "--ignore-missing",
-                "--stdin",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(Error::io("running git to measure a repository"))?;
-        let input = revisions(tips, excluded);
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        let writer = tokio::spawn(async move {
-            use tokio::io::AsyncWriteExt;
-            let _ = stdin.write_all(input.as_bytes()).await;
-        });
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(Error::io("running git to measure a repository"))?;
-        let _ = writer.await;
-        if !output.status.success() {
-            return Err(Error::Git(GitError::Failed {
-                what: "measure a repository",
-                complaint: complaint(&output.stderr),
-            }));
-        }
-        String::from_utf8_lossy(&output.stdout)
+        command.arg("-C").arg(repository).args([
+            "rev-list",
+            "--objects",
+            "--disk-usage",
+            "--missing=allow-any",
+            "--ignore-missing",
+            "--stdin",
+        ]);
+        let what = "measure a repository";
+        let output = fed(command, revisions(tips, excluded), what).await?;
+        output
             .trim()
             .parse()
-            .map_err(|_| {
-                Error::Git(GitError::UnexpectedAnswer {
-                    what: "measure a repository",
-                })
-            })
+            .map_err(|_| Error::Git(GitError::UnexpectedAnswer { what }))
     }
 
     /// The refs under `prefix` in a local repository.
@@ -573,6 +566,31 @@ impl Git {
         chunks::mark_size_refusal(&mut reported, &output.stderr);
         Ok(reported)
     }
+}
+
+/// What a Git command that reads `input` answers.
+async fn fed(mut command: Command, input: String, what: &'static str) -> Result<String, Error> {
+    let running = "running git over a list of revisions";
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Error::io(running))?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let writer = tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let _ = stdin.write_all(input.as_bytes()).await;
+    });
+    let output = child.wait_with_output().await.map_err(Error::io(running))?;
+    let _ = writer.await;
+    if !output.status.success() {
+        return Err(Error::Git(GitError::Failed {
+            what,
+            complaint: complaint(&output.stderr),
+        }));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// `rev-list --stdin` input: each tip, then each excluded value negated.

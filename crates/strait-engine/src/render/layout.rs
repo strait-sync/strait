@@ -12,7 +12,9 @@
 //! collapse as a fenced code block (ENG-46).
 
 use strait_sdk::model::Reaction;
-use strait_sdk::protocol::{ByteRange, ComposeText, Parsed, Rendering, ResolvedSpan, TextKind};
+use strait_sdk::protocol::{ByteRange, ComposeText, Rendering, ResolvedSpan, TextKind};
+
+use super::Resolved;
 
 const HEADER_OPENING: &str = "<!-- strait:attribution -->";
 const MINIMIZED_OPENING: &str = "<!-- strait:minimized -->";
@@ -45,8 +47,8 @@ pub(super) fn text_span(text: impl Into<String>) -> Part {
 pub(super) struct After<'a> {
     /// The source text; empty when the object has none.
     pub(super) text: &'a str,
-    /// What `parse` found in it, its spans resolved by `resolve` of [`Layout::finish`].
-    pub(super) parsed: Option<&'a Parsed>,
+    /// What `parse` found in it, resolved, its spans at their offsets in it.
+    pub(super) resolved: Option<&'a Resolved>,
     /// A minimized comment's reason, in the model's words (ADR 0014).
     pub(super) minimized: Option<&'a str>,
     pub(super) reactions: &'a [Reaction],
@@ -136,19 +138,14 @@ impl Layout {
         }
     }
 
-    /// Closes the header block, lays out what follows it, and returns the body. `resolve`
-    /// resolves the spans `parse` found in the source text, at their offsets in it.
-    pub(super) fn finish(
-        mut self,
-        after: After<'_>,
-        resolve: impl Fn(&str, &Parsed) -> Vec<ResolvedSpan>,
-    ) -> LaidOut {
+    /// Closes the header block, lays out what follows it, and returns the body.
+    pub(super) fn finish(mut self, after: After<'_>) -> LaidOut {
         // A text with nothing in it is closed; so is one `parse` wasn't asked about.
-        let closed = after.text.is_empty() || after.parsed.is_none_or(|parsed| parsed.closed);
+        let closed = after.text.is_empty() || after.resolved.is_none_or(|found| found.closed);
         let resolved = || {
             after
-                .parsed
-                .map_or_else(Vec::new, |p| resolve(after.text, p))
+                .resolved
+                .map_or_else(Vec::new, |found| found.spans.clone())
         };
         if !closed {
             self.line(reactions(after.reactions));

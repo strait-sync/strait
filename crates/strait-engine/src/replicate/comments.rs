@@ -11,13 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Compose, ObjectPath, Outcome, Parse, Read, ReplicaComment, ReplicaObject, Swept,
+    Compose, ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
 };
 
-use super::copies::{CopyWrite, Fetched, Wrote};
+use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
+use super::drain::Work;
 use super::issues::IssuesRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
-use crate::render;
+use crate::render::{self, Resolved};
 use crate::store::{ObjectRecord, ObjectStore, Queued, RejectionStore, RepositoryStore};
 use crate::{ConnectorOperation, Error};
 
@@ -32,6 +33,7 @@ impl Run<'_> {
         comment: &Comment,
         number: u64,
     ) -> Result<String, Error> {
+        self.store.mark_found(&comment.origin)?;
         let fingerprint = source_fingerprint(comment);
         if self.store.fingerprint(&comment.origin)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(fingerprint);
@@ -69,6 +71,7 @@ impl Run<'_> {
         destination: &Destination,
         swept: &Swept,
         read: &IssuesRead,
+        work: Work,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self
@@ -78,7 +81,12 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let due = self.due(destination, repository, &replica, ObjectKind::Comment)?;
+        let due = self.due(
+            destination,
+            repository,
+            &replica,
+            (ObjectKind::Comment, work),
+        )?;
         let mask = comment_mask(&read.comment_readable);
         let creating = !read.held.contains(&repository.key);
         let mut complete = creating;
@@ -139,6 +147,10 @@ impl Run<'_> {
                     continue;
                 }
                 Fetched::Gone | Fetched::Unread => {
+                    if matches!(fetched, Fetched::Gone) {
+                        // A copy stays as it is until deletions are confirmed (#39).
+                        self.store.mark_gone(&queued.origin)?;
+                    }
                     if copy.is_none() {
                         stopped.insert(issue_key);
                     }
@@ -147,11 +159,17 @@ impl Run<'_> {
                 }
             };
             let source_fingerprint = self.record_comment(&comment, number)?;
+            let path = path_of(&swept.repository);
+            let mut resolver = self.resolver(source, destination, (repository, &path));
+            let resolved = resolver
+                .texts(render::comment_parse_texts(&comment))
+                .await?;
+            let uses = resolver.uses;
             let render = |run: &Run<'_>, command_ran| {
-                let read = (&comment, number);
-                run.render_comment(source, destination, swept, read, command_ran)
+                let read = (&comment, number, &*resolved);
+                run.render_comment(source, destination, &path, read, command_ran)
             };
-            let (object, degraded) = render(self, false)?;
+            let rendered = render(self, false)?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -162,12 +180,13 @@ impl Run<'_> {
                         number: None,
                         copy,
                         parent: Some(&issue_copy.key),
-                        rendered: &object,
+                        rendered: &rendered.object,
                         object: ReplicaObject::Comment,
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
-                        degraded,
+                        degraded: rendered.degraded,
                         render_restore: Some(&|run| render(run, true)),
+                        uses,
                         stands_in: false,
                     },
                 )
@@ -245,27 +264,18 @@ impl Run<'_> {
         }
     }
 
-    /// A comment's copy as the destination gets it: one `parse` on the source, one
-    /// `compose` on the destination (ENG-42). `command_ran` renders its restore, once the
-    /// destination ran a command in it (ENG-57). Returns it with the fields its rendering
-    /// degraded: the body for a `compose` fallback, `minimized` for a collapse that holds
-    /// the text fenced (ENG-46).
+    /// A comment's copy as the destination gets it, from its resolved text: one `compose` on
+    /// the destination (ENG-42). `command_ran` renders its restore, once the
+    /// destination ran a command in it (ENG-57). Its rendering degrades the body for a
+    /// `compose` fallback, `minimized` for a collapse that holds the text fenced (ENG-46).
     fn render_comment(
         &self,
         source: &Connected,
         destination: &Destination,
-        swept: &Swept,
-        (comment, number): (&Comment, u64),
+        path: &RepositoryPath,
+        (comment, number, resolved): (&Comment, u64, &[Resolved]),
         command_ran: bool,
-    ) -> Result<(ReplicaComment, Vec<String>), Error> {
-        let path = path_of(&swept.repository);
-        let parsed = source
-            .connector
-            .parse(Parse {
-                repository: path.clone(),
-                texts: render::comment_parse_texts(comment),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::Parse, outcome))?;
+    ) -> Result<Rendered<ReplicaComment>, Error> {
         let url = source
             .connector
             .url_of(&ObjectPath::Comment {
@@ -276,17 +286,8 @@ impl Run<'_> {
             .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
         let manifest = source.connector.manifest();
         let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
-        let url_of = |object: &ObjectPath| source.connector.url_of(object).ok();
-        let (body, fenced) = render::comment(
-            comment,
-            &render::Source {
-                forge,
-                url: &url,
-                repository: &path,
-            },
-            &parsed,
-            &url_of,
-        );
+        let (body, fenced) =
+            render::comment(comment, &render::Source { forge, url: &url }, resolved);
         let composed = destination
             .connected
             .connector
@@ -311,13 +312,13 @@ impl Run<'_> {
         if fenced {
             degraded.push("minimized".to_string());
         }
-        Ok((
-            ReplicaComment {
+        Ok(Rendered {
+            object: ReplicaComment {
                 body: body.text,
                 created_at: Some(second(comment.created_at)),
             },
             degraded,
-        ))
+        })
     }
 }
 

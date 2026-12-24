@@ -16,9 +16,10 @@ use strait_sdk::model::{Label, ObjectKind, Snapshot};
 use strait_sdk::protocol::{List, Outcome, ReplicaLabel, ReplicaObject, Swept};
 
 use super::copies::{CopyWrite, Fetched, Wrote};
+use super::drain::Work;
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of};
-use crate::store::{ObjectRecord, ObjectStore, RepositoryStore};
+use crate::store::{ObjectRecord, ObjectStore, RepositoryStore, Uses};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica label, each with the source field it is written from.
@@ -150,6 +151,7 @@ impl Run<'_> {
         destination: &Destination,
         swept: &Swept,
         read: &LabelsRead,
+        work: Work,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self
@@ -159,7 +161,7 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let due = self.due(destination, repository, &replica, ObjectKind::Label)?;
+        let due = self.due(destination, repository, &replica, (ObjectKind::Label, work))?;
         let mask = mask(&LABEL_FIELDS, &read.readable);
         let (mut complete, mut relisted) = (true, false);
         for queued in due.queued {
@@ -212,6 +214,7 @@ impl Run<'_> {
                         source_fingerprint: &source_fingerprint,
                         degraded: Vec::new(),
                         render_restore: None,
+                        uses: Uses::default(),
                         stands_in: false,
                     },
                 )

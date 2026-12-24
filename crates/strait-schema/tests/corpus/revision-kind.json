@@ -1,0 +1,7 @@
+{
+  "type": "RevisionKind",
+  "about": "a revision named by a tag",
+  "value": "tag",
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -98,7 +98,7 @@ impl<'a> Run<'a> {
             match queues.beside(reading).await {
                 Ok(costs) => {
                     add(spent.entry(budget.0).or_default(), &costs);
-                    read.push(Rc::new(sweep));
+                    read.push(sweep);
                 }
                 Err(error) => self.failed(&sweep.key, &error),
             }
@@ -107,6 +107,17 @@ impl<'a> Run<'a> {
         for (instance, costs) in &spent {
             self.ledger.record_cycle(instance, costs);
         }
+
+        // Nor does gradual work spend what another sync's changes wait for.
+        let starved: BTreeSet<_> = read
+            .iter()
+            .filter(|sweep| sweep.budget_waits)
+            .map(|sweep| self.budget_of(&sweep.source))
+            .collect();
+        for sweep in &mut read {
+            sweep.budget_waits = starved.contains(&self.budget_of(&sweep.source));
+        }
+        let read: Vec<Rc<_>> = read.into_iter().map(Rc::new).collect();
 
         let from = |id: &DestinationId| {
             let pending = pending.get(&id.sync)?;

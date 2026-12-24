@@ -13,7 +13,7 @@ If you don't want such a token on a server, sync into a **Forgejo organization y
 Two more things change in a personal namespace:
 
 - **Every copy is posted as you.** Each issue and comment Strait copies, other people's included, is created by your account, credited to its GitHub author by its header. By default every replica is private, so that activity shows only to you and to people you give access. If you set a [`ceiling`](../replicas.md#visibility) that lets replicas be public, turn on *Hide activity from profile page* in your Forgejo settings, under *Profile*, to keep it out of your public activity. Strait never changes account settings itself.
-- **Replicas aren't yours to edit either.** You own them, so Forgejo lets you push, comment on locked issues or turn Actions back on, and nothing stops you. But Strait treats your edits like anyone's: it puts the source's version back the next time that branch, tag, issue or comment changes on GitHub. Work on GitHub, the source.
+- **Replicas aren't yours to edit either.** You own them, so Forgejo lets you push, comment on locked issues or turn Actions back on, and nothing stops you. But Strait treats your edits like anyone's: it puts the source's version back the next time that branch or tag changes on GitHub, or Strait [next writes](../replicas.md#edits-on-a-replica) that issue or comment. Work on GitHub, the source.
 
 ## 1. Create the two tokens
 

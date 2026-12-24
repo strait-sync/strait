@@ -1,0 +1,11 @@
+{
+  "type": "ObjectPath",
+  "about": "a team of an organization",
+  "value": {
+    "kind": "team",
+    "organization": "acme",
+    "team": "core"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

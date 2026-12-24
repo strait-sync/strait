@@ -24,6 +24,7 @@ mod issues;
 mod labels;
 mod milestones;
 mod repositories;
+mod text;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -32,17 +33,15 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use strait_sdk::batch::Moves;
-use strait_sdk::dialect::inline_code;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, Action, BucketCost, CapabilityDeclaration, CapabilityLevel,
     CapabilityReason, CapabilityScopeKind, Compose, Composed, CredentialKind, Cursor, CursorNow,
-    DerivePath, DerivedPath, Detection, Estimate, Fallback, GitRemote, KindFields, Known, List,
-    Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
-    Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
-    ReadCopy, Readable, Rendering, ReplicaObject, RepositoryPath, Role, Side, Syntax, Technique,
-    TextKind, Unreadable, WriteItem, Written,
+    DerivePath, DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed,
+    LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
+    Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
+    Readable, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -599,77 +598,12 @@ impl Connector for FakeForge {
         Ok(DerivedPath { name })
     }
 
-    /// The fake forge autolinks nothing: every text is closed and has no span.
     fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
-        Ok(arguments
-            .texts
-            .iter()
-            .map(|_| Parsed {
-                closed: true,
-                spans: Vec::new(),
-            })
-            .collect())
+        Ok(text::parse(&arguments))
     }
 
-    /// The fake forge links nothing either: each span takes its rendering as plain Markdown,
-    /// and the rest of the text is kept byte for byte, lines the forge may run as commands
-    /// included, until it ran one: each is inline code then (ENG-57), as an external
-    /// tracker's `ABC-N` is once the replica has one.
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
-        let command_ran = arguments.command_ran.unwrap_or(false);
-        let external_tracker = arguments.external_tracker.unwrap_or(false);
-        arguments
-            .texts
-            .into_iter()
-            .map(|text| {
-                let mut composed = String::with_capacity(text.text.len());
-                let mut at = 0;
-                for span in &text.spans {
-                    let (start, end) = (span.start as usize, span.end as usize);
-                    let Some(before) = text.text.get(at..start) else {
-                        return Err(Outcome::refused("spans in order, on character boundaries"));
-                    };
-                    composed.push_str(before);
-                    composed.push_str(&match &span.rendering {
-                        Rendering::Reference { number, .. } => format!("#{number}"),
-                        Rendering::Commit { sha, .. } => sha.clone(),
-                        Rendering::Link { text, url } => format!("[{text}]({url})"),
-                        Rendering::Text { text } => text.clone(),
-                        Rendering::Url { url } => url.clone(),
-                    });
-                    at = end;
-                }
-                composed.push_str(text.text.get(at..).unwrap_or_default());
-                let mut degraded = Vec::new();
-                let mut code = |syntax, text: &str| {
-                    degraded.push(Fallback {
-                        syntax,
-                        technique: Technique::InlineCode,
-                    });
-                    inline_code(text)
-                };
-                let commands = command_ran && text.kind == TextKind::Body;
-                let lines = composed.split('\n').map(|line| {
-                    if commands && line.starts_with('/') {
-                        return code(Syntax::QuickAction, line);
-                    }
-                    let words = line.split_inclusive(char::is_whitespace).map(|word| {
-                        let reference = word.trim_end();
-                        if !external_tracker || !is_tracked(reference) {
-                            return word.to_string();
-                        }
-                        let coded = code(Syntax::ExternalReference, reference);
-                        coded + &word[reference.len()..]
-                    });
-                    words.collect()
-                });
-                let composed = lines.collect::<Vec<String>>().join("\n");
-                Ok(Composed {
-                    text: composed,
-                    degraded,
-                })
-            })
-            .collect()
+        text::compose(arguments)
     }
 
     fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
@@ -703,18 +637,16 @@ impl Connector for FakeForge {
                 page.set_fragment(Some(&format!("comment-{key}")));
                 page
             }
+            ObjectPath::Account { login } => {
+                url_with_segments(&self.url, ["users", login.as_str()])
+            }
+            // The fake forge has no page for what Git holds, and no team.
+            ObjectPath::Commit { .. }
+            | ObjectPath::Blob { .. }
+            | ObjectPath::Tree { .. }
+            | ObjectPath::Team { .. } => return Err(Outcome::refused("a page of its own")),
         })
     }
-}
-
-/// Whether `word` is an external tracker's `ABC-N`.
-fn is_tracked(word: &str) -> bool {
-    word.split_once('-').is_some_and(|(key, number)| {
-        !key.is_empty()
-            && !number.is_empty()
-            && key.bytes().all(|byte| byte.is_ascii_uppercase())
-            && number.bytes().all(|byte| byte.is_ascii_digit())
-    })
 }
 
 /// An answer's body, or the outcome its status stands for; any 2xx is success.
