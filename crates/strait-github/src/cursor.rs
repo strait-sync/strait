@@ -13,7 +13,8 @@ use strait_sdk::protocol::{
 };
 
 use crate::collections::Collections;
-use crate::sweep::{Newest, PageSize, Swept as SweptNamespace};
+use crate::page::PageSize;
+use crate::sweep::{Newest, PAGE_SIZE, Swept as SweptNamespace};
 
 const VERSION: u32 = 1;
 
@@ -144,7 +145,10 @@ impl GitHubCursor {
 
     /// The page size the next sweep starts at (GH-11).
     pub(crate) fn page(&self) -> PageSize {
-        self.page.map(PageSize::new).unwrap_or_default()
+        match self.page {
+            Some(size) => PageSize::resumed(size, PAGE_SIZE),
+            None => PageSize::full(PAGE_SIZE),
+        }
     }
 
     fn encode(&self) -> Cursor {

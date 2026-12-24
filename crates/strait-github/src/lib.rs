@@ -20,6 +20,7 @@ mod issues;
 mod labels;
 mod milestones;
 mod outcome;
+mod page;
 mod pages;
 mod parse;
 mod probe;
