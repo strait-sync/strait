@@ -250,7 +250,12 @@ impl OrphanStore for Sqlite {
                    AND id NOT IN (SELECT actor FROM object_actors WHERE instance = ?1)",
                 params![repository.instance],
             )?;
-            for table in ["source_repositories", "source_refs", "unread"] {
+            for table in [
+                "source_repositories",
+                "source_refs",
+                "unread",
+                "repository_names",
+            ] {
                 transaction.execute(
                     &format!("DELETE FROM {table} WHERE instance = ?1 AND repository = ?2"),
                     of_repository,

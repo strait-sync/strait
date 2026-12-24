@@ -18,9 +18,10 @@ use strait_sdk::model::{Milestone, ObjectKind, Snapshot};
 use strait_sdk::protocol::{List, Outcome, ReplicaMilestone, ReplicaObject, Swept};
 
 use super::copies::{CopyWrite, Fetched, Wrote};
+use super::drain::Work;
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
-use crate::store::{ObjectRecord, ObjectStore, RepositoryStore};
+use crate::store::{ObjectRecord, ObjectStore, RepositoryStore, Uses};
 use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error};
 
@@ -150,6 +151,7 @@ impl Run<'_> {
         destination: &Destination,
         swept: &Swept,
         read: &MilestonesRead,
+        work: Work,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self
@@ -159,7 +161,12 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let due = self.due(destination, repository, &replica, ObjectKind::Milestone)?;
+        let due = self.due(
+            destination,
+            repository,
+            &replica,
+            (ObjectKind::Milestone, work),
+        )?;
         let mask = mask(&MILESTONE_FIELDS, &read.readable);
         let (mut complete, mut relisted) = (true, false);
         for queued in due.queued {
@@ -213,6 +220,7 @@ impl Run<'_> {
                         source_fingerprint: &source_fingerprint,
                         degraded: Vec::new(),
                         render_restore: None,
+                        uses: Uses::default(),
                         stands_in: false,
                     },
                 )

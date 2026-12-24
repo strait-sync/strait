@@ -152,6 +152,7 @@ mod tests {
             source_fingerprint: "f",
             rendering_version: 1,
             rejection_stub: false,
+            uses: &crate::store::Uses::default(),
         };
         store
             .record_copy(&issue(key), &destination(), &record)

@@ -5,8 +5,8 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 19] = [
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+pub(super) const MIGRATIONS: [&str; 20] = [
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
 ];
 
 pub(super) const V1: &str = "
@@ -441,6 +441,41 @@ CREATE TABLE issue_gaps (
 pub(super) const V19: &str = "
 ALTER TABLE authority ADD COLUMN narrowing_refused INTEGER NOT NULL DEFAULT 0;
 UPDATE authority SET narrowing_refused = 1 WHERE state = 'halted';
+";
+
+/// What each copy's last rendering used, with what it came to then (ST-10, ENG-54): nothing
+/// yet of the copies an earlier release wrote, which this one renders again. A copy's go with
+/// it, whatever forgets it. And the repository each full name leads to, a former one included.
+pub(super) const V20: &str = "
+ALTER TABLE copies ADD COLUMN source_name TEXT;
+CREATE TABLE render_dependencies (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    target TEXT NOT NULL,
+    target_instance TEXT NOT NULL,
+    target_key TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    seen TEXT,
+    PRIMARY KEY (instance, kind, key, sync, destination, target, target_instance, target_key,
+                 number)
+) WITHOUT ROWID;
+CREATE TRIGGER forgotten_copy AFTER DELETE ON copies BEGIN
+    DELETE FROM render_dependencies
+     WHERE instance = old.instance AND kind = old.kind AND key = old.key
+       AND sync = old.sync AND destination = old.destination;
+END;
+CREATE TABLE repository_names (
+    instance TEXT NOT NULL,
+    name TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    PRIMARY KEY (instance, name)
+);
+INSERT OR REPLACE INTO repository_names (instance, name, repository)
+SELECT instance, lower(name), key FROM objects
+ WHERE kind = 'repository' AND name IS NOT NULL ORDER BY rowid;
 ";
 
 #[cfg(test)]

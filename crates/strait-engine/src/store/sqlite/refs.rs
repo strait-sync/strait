@@ -54,6 +54,15 @@ impl RefStore for Sqlite {
     }
 
     /// A tip keeps the time it was first seen while it stays the same (ST-15).
+    fn has_source_ref(&self, repository: &Origin, name: &str) -> Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM source_refs
+                             WHERE instance = ?1 AND repository = ?2 AND name = ?3)",
+            params![repository.instance, repository.key, name],
+            |row| row.get(0),
+        )
+    }
+
     fn set_source_refs(
         &mut self,
         repository: &Origin,

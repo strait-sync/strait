@@ -17,7 +17,7 @@ use super::rejections::{Sorted, Subject};
 use super::{Destination, Run, write_one};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
-use crate::store::{CopyRecord, ObjectStore, RecordedCopy, Replica};
+use crate::store::{CopyRecord, ObjectStore, RecordedCopy, Replica, Uses};
 
 /// One copy to bring up to date.
 pub(super) struct CopyWrite<'a, T> {
@@ -44,13 +44,25 @@ pub(super) struct CopyWrite<'a, T> {
     /// (ENG-57); absent for a kind whose text no destination takes for one, and for a stub,
     /// whose text is Strait's: those are restored as they were rendered.
     pub(super) render_restore: Option<&'a RenderRestore<'a, T>>,
+    /// What the rendering used, recorded with the copy (ST-10): nothing for a stub, or for a
+    /// kind whose copy holds nothing of another object.
+    pub(super) uses: Uses,
     /// Whether it is the stub standing in for an issue the destination refused: the issue
     /// stays rejected, and queued, until it is written itself (ENG-81).
     pub(super) stands_in: bool,
 }
 
-/// Renders an object so that no line of its text is a command, with the fields that degraded.
-pub(super) type RenderRestore<'a, T> = dyn Fn(&Run<'_>) -> Result<(T, Vec<String>), Error> + 'a;
+/// An object as rendered for a destination.
+pub(super) struct Rendered<T> {
+    pub(super) object: T,
+    /// The fields the rendering degraded.
+    pub(super) degraded: Vec<String>,
+    /// What it used of other objects.
+    pub(super) uses: Uses,
+}
+
+/// Renders an object so that no line of its text is a command.
+pub(super) type RenderRestore<'a, T> = dyn Fn(&Run<'_>) -> Result<Rendered<T>, Error> + 'a;
 
 /// What a source `read` of one queued object answered.
 #[derive(Debug, Clone, PartialEq)]
@@ -385,5 +397,6 @@ pub(super) fn record<'a, T>(
         source_fingerprint: write.source_fingerprint,
         rendering_version: RENDERING_VERSION,
         rejection_stub: write.stands_in,
+        uses: &write.uses,
     }
 }

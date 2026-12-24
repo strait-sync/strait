@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use strait_sdk::model::{Actor, ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Cursor, KnownCount, ReplicaKey};
 
-use super::{DestinationId, Result};
+use super::{DestinationId, Result, Uses};
 
 /// What the state records of a source object besides its origin: its repository, its
 /// number, the object it lives on, its source fingerprint and the Actors it credits, never
@@ -31,8 +31,8 @@ pub(crate) struct ObjectRecord<'a> {
 }
 
 /// An object whose copy on a destination is missing or behind: its source fingerprint
-/// differs from the one the copy was written from, or the copy was rendered by another
-/// rendering version (ENG-22).
+/// differs from the one the copy was written from, or the copy would render otherwise now
+/// (ENG-22).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Queued {
     pub(crate) origin: Origin,
@@ -44,6 +44,10 @@ pub(crate) struct Queued {
     pub(crate) copy: Option<RecordedCopy>,
     /// For an issue with no copy there, whether it left its number free (see `GapStore`).
     pub(crate) gap: bool,
+    /// Whether the copy there holds what the source does, and only renders otherwise now: by
+    /// another rendering version, or because something its rendering used changed. The
+    /// gradual queue takes it, below every source change (ENG-7, ENG-53, ENG-54).
+    pub(crate) gradual: bool,
 }
 
 /// An object's copy on one destination, as the state records it (ST-6).
@@ -74,6 +78,8 @@ pub(crate) struct CopyRecord<'a> {
     /// Whether it is the stub standing in for an issue the destination refused, which stays
     /// queued until the issue itself is written (ENG-81).
     pub(crate) rejection_stub: bool,
+    /// What its rendering used, which replaces what the last one did (ST-10).
+    pub(crate) uses: &'a Uses,
 }
 
 pub(crate) trait ObjectStore {
@@ -109,6 +115,14 @@ pub(crate) trait ObjectStore {
         destination: &DestinationId,
         rendering_version: u64,
     ) -> Result<Vec<Queued>>;
+    /// Whether a repository has gradual work on a destination: a copy, of any kind, that
+    /// `queue` would answer as such.
+    fn has_gradual(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+        rendering_version: u64,
+    ) -> Result<bool>;
     /// An object's copy on a destination, if the state records one.
     fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>>;
     /// The highest number an issue copy the state records holds in a repository's replica

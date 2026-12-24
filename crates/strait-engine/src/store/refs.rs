@@ -46,6 +46,8 @@ pub(crate) struct RefusedRef {
 pub(crate) trait RefStore {
     /// The source refs of a repository, `None` if they were never fetched.
     fn source_refs(&self, repository: &Origin) -> Result<Option<SourceRefs>>;
+    /// Whether a repository's source refs, as last fetched, hold the ref `name`.
+    fn has_source_ref(&self, repository: &Origin, name: &str) -> Result<bool>;
     /// Replaces a repository's source refs with what the cache holds after a fetch.
     fn set_source_refs(
         &mut self,

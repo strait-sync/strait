@@ -15,6 +15,7 @@ use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::Outcome;
 
 use super::capabilities::Why;
+use super::drain::Work;
 use super::drift::Access;
 use super::{Destination, Run};
 use crate::Error;
@@ -108,7 +109,8 @@ pub(super) enum Sorted {
 
 impl Run<'_> {
     /// The objects of `kind` in `repository` whose copies on `destination` are to be written
-    /// now, in their queue's order. A rejected copy is left out while everything its refusal
+    /// now, in their queue's order: those the source changed, or those that only render
+    /// otherwise, as `work` says. A rejected copy is left out while everything its refusal
     /// depended on stays as it was (ENG-28). A rejection whose copy is no longer behind,
     /// such as an edit the source took back, is cleared: nothing is refused any more.
     ///
@@ -121,7 +123,7 @@ impl Run<'_> {
         destination: &Destination,
         repository: &Origin,
         replica: &Replica,
-        kind: ObjectKind,
+        (kind, work): (ObjectKind, Work),
     ) -> Result<Due, Error> {
         let numbers =
             kind == ObjectKind::Issue && self.numbers_issues(destination, &replica.key.key)?;
@@ -140,6 +142,9 @@ impl Run<'_> {
         };
         for queued in queue {
             let rejection = rejected.remove(&queued.origin.key);
+            if queued.gradual != (work == Work::Gradual) {
+                continue;
+            }
             if queued.gap && queued.copy.is_none() && !numbers {
                 if rejection.is_none() {
                     self.reject_gap(destination, repository, replica, &queued)?;
