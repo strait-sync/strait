@@ -8,11 +8,15 @@
 #[allow(dead_code)]
 mod support;
 
+use std::sync::Mutex;
+
 use http::Method;
 use jiff::SignedDuration;
 use strait_engine::Report;
+use strait_engine::retry::Within;
 use strait_engine::sync_log::{Entry, Kind};
 use strait_fake_forge::api::{Issue, Label, Milestone};
+use strait_fake_forge::{Answer, Forge};
 use strait_sdk::model::IssueState;
 use support::World;
 
@@ -278,6 +282,194 @@ async fn a_label_that_cant_be_deleted_is_set_aside() {
     let report = after(&world, HOUR).await;
     assert_eq!(report.labels_removed, 1, "{report:?}");
     assert!(world.statuses("label").is_empty());
+}
+
+/// Has the destination answer `answer` to the next `times` requests that `of` picks.
+fn answer(world: &World, times: usize, answer: Answer, of: fn(&Method, &str) -> bool) {
+    let left = Mutex::new(times);
+    let destination: Forge = world.destination.clone();
+    world.destination.on_api_request(move |method, path| {
+        let mut left = left.lock().unwrap();
+        if of(method, path) && *left > 0 {
+            *left -= 1;
+            destination.answer_api([answer]);
+        }
+    });
+}
+
+const LISTING: fn(&Method, &str) -> bool = |_, path| path.contains("/carriers");
+const DELETE: fn(&Method, &str) -> bool = |method, _| *method == Method::DELETE;
+
+/// ENG-74, where no two may have one name, as on GitLab: a label or a milestone deleted at the
+/// source and made again under its name waits for the first one's copy to go when that takes
+/// another cycle, and gets its own then, which the issues that carry it take.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_made_again_waits_for_the_deletion_of_the_first() {
+    for failing in [LISTING, DELETE] {
+        let (world, bug, v1) = used().await;
+        world.destination.refuse_taken_names();
+        let source = &world.source;
+        source.delete_label("acme", "widgets", bug);
+        source.delete_milestone("acme", "widgets", v1);
+        let bug = source.create_label("acme", "widgets", "bug", "#00ff00");
+        let v1 = source.create_milestone("acme", "widgets", "v1");
+        source.edit_issue("acme", "widgets", 1, |issue| {
+            issue.labels = vec![bug];
+            issue.milestone = Some(v1);
+        });
+        answer(&world, 1, Answer::Unavailable(503), failing);
+        world.clock.advance(HOUR);
+        let report = world.run_once().await;
+        assert_eq!(report.rejected, 0, "{report:?}");
+        for _ in 0..2 {
+            after(&world, HOUR).await;
+        }
+        let (labels, milestones) = (labels(&world), milestones(&world));
+        assert_eq!((labels.len(), milestones.len()), (1, 1), "{labels:?}");
+        assert_eq!(labels[0].color, "#00ff00");
+        let one = issue(&world, 1);
+        assert_eq!(one.labels, [labels[0].id]);
+        assert_eq!(one.milestone, Some(milestones[0].id));
+    }
+}
+
+/// ENG-74, ENG-28: one refused because the first one's copy, which the destination won't delete,
+/// has its name is tried again once that is gone, and its refusal told once.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_whose_name_a_refused_deletion_holds_is_tried_again_once_it_is_free() {
+    let (world, bug, _) = used().await;
+    let destination = &world.destination;
+    destination.refuse_taken_names();
+    destination.refuse_writes(422, |method, _, _| *method == Method::DELETE);
+    let source = &world.source;
+    source.delete_label("acme", "widgets", bug);
+    source.create_label("acme", "widgets", "bug", "#00ff00");
+    let report = after(&world, HOUR).await;
+    assert_eq!(report.rejected, 2, "{report:?}");
+    after(&world, DAY).await;
+    assert_eq!(entries(&world, Kind::Rejected).len(), 2);
+
+    destination.accept_writes();
+    let first = format!("alpha:label:{bug}");
+    let within = Within {
+        repository: None,
+        destination: None,
+        object: Some(&first),
+    };
+    world.retry_within(within).await.unwrap();
+    let report = after(&world, HOUR).await;
+    assert_eq!(
+        (report.labels_removed, report.labels_created),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(labels(&world)[0].color, "#00ff00");
+}
+
+/// ENG-28, ENG-74: a daily look the destination refuses is no more asked for until something
+/// changes, and leaves nothing behind once one is answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_look_at_a_kept_label_is_set_aside() {
+    let (world, bug, _) = used().await;
+    let copy = labels(&world)[0].id;
+    let theirs = native(&world, |issue| issue.labels = vec![copy]);
+    world.source.delete_label("acme", "widgets", bug);
+    after(&world, HOUR).await;
+
+    answer(&world, 1, Answer::Refused(422), LISTING);
+    let report = after(&world, DAY).await;
+    assert_eq!(report.rejected, 1, "{report:?}");
+    let mut seen = world.destination.requests().len();
+    after(&world, HOUR).await;
+    after(&world, DAY).await;
+    assert_eq!(asked(&world, &mut seen, LISTING), 0);
+
+    let destination = &world.destination;
+    destination.edit_issue("replicas", "widgets", theirs, |issue| issue.labels.clear());
+    world.retry(Some("acme/widgets"), None).await.unwrap();
+    let report = after(&world, HOUR).await;
+    assert_eq!(report.labels_removed, 1, "{report:?}");
+}
+
+/// ENG-14, ENG-74: so is one that makes the destination fail, but for a day: answered then, the
+/// label is Strait's as before, no longer rejected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_at_a_kept_label_that_fails_is_tried_again_a_day_later() {
+    let (world, bug, _) = used().await;
+    let copy = labels(&world)[0].id;
+    let theirs = native(&world, |issue| issue.labels = vec![copy]);
+    world.source.delete_label("acme", "widgets", bug);
+    after(&world, HOUR).await;
+
+    answer(&world, 3, Answer::Unavailable(503), LISTING);
+    world.clock.advance(DAY);
+    let mut rejected = 0;
+    for _ in 0..4 {
+        rejected += world.run_once().await.rejected;
+        world.clock.advance(HOUR);
+    }
+    assert_eq!(rejected, 1);
+    let mut seen = world.destination.requests().len();
+    after(&world, DAY).await;
+    assert_eq!(asked(&world, &mut seen, LISTING), 1);
+    assert_eq!(entries(&world, Kind::Cleared).len(), 1);
+    assert_eq!(issue(&world, theirs).labels, [copy]);
+}
+
+/// ENG-73: a label made after a sync listed its repository's, which another sync of the same
+/// source records first, isn't one the source deleted: both replicas get it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_label_made_since_a_sync_s_listing_is_not_taken_for_a_deleted_one() {
+    let world = World::with(
+        r#"[syncs.second]
+        source = { credential = "ada", org = "acme" }
+
+        [syncs.second.destinations.home]
+        credential = "bot"
+        org = "others""#,
+    )
+    .await;
+    world.destination.organization("others");
+    world.destination.set_owner("others", "strait-bot", true);
+    let source = &world.source;
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let made = names.map(|name| source.create_label("acme", "widgets", name, "#d73a4a"));
+    after(&world, HOUR).await;
+
+    // The first sync's replica has them all to make again, so that the other is done first.
+    for label in labels(&world) {
+        let destination = &world.destination;
+        destination.delete_label("replicas", "widgets", label.id);
+    }
+    for label in made {
+        source.edit_label("acme", "widgets", label, |label| {
+            label.color = "#00ff00".into()
+        });
+    }
+    let listings = Mutex::new(0);
+    let forge: Forge = source.clone();
+    source.on_api_request(move |method, path| {
+        let mut listings = listings.lock().unwrap();
+        if *method == Method::GET && path.ends_with("/widgets/labels") {
+            *listings += 1;
+            if *listings == 2 {
+                forge.create_label("acme", "widgets", "new", "#0000ff");
+            }
+        }
+    });
+    for _ in 0..2 {
+        after(&world, HOUR).await;
+        let statuses = world.statuses("label");
+        assert!(
+            statuses.iter().all(|status| status == "written"),
+            "{statuses:?}"
+        );
+    }
+    for owner in ["replicas", "others"] {
+        let labels = world.destination.labels(owner, "widgets");
+        let made = labels.iter().filter(|label| label.name == "new").count();
+        assert_eq!((labels.len(), made), (7, 1), "{owner}");
+    }
 }
 
 /// ENG-75: one a person deleted on the replica meanwhile is there no more, which is all that was

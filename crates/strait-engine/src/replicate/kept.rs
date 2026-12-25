@@ -16,7 +16,7 @@ use strait_sdk::protocol::{
 };
 
 use super::copies::{CopyWrite, Wrote};
-use super::removals::{KEPT, Removal, Withdrawal};
+use super::removals::{KEPT, Removal, WITHDRAWN, Withdrawal};
 use super::{Destination, Run};
 use crate::Error;
 use crate::render::deleted_description;
@@ -55,7 +55,8 @@ impl Run<'_> {
     /// Brings the copies of a repository's labels, or of its milestones, that the source no
     /// longer has to where they are to be: deleted, or kept for the native objects that carry
     /// them. Returns whether nothing is left to do for them until the next daily look, and none
-    /// once the replica takes no more writes.
+    /// once the replica takes no more writes. As long as something is, one may have the name of an
+    /// object still to be created, which waits for it.
     pub(super) async fn settle_withdrawn(
         &mut self,
         destination: &Destination,
@@ -127,7 +128,7 @@ impl Run<'_> {
     ) -> Result<Withdrawal, Error> {
         let (destination, origin) = (at.destination, &withdrawn.origin);
         let removing = (origin, at.repository, at.replica);
-        if withdrawn.kept.is_none() && self.removal_set_aside(destination, removing)? {
+        if self.removal_set_aside(destination, removing)? {
             return Ok(Withdrawal::Stays);
         }
         let forge = self.answers(&destination.connected);
@@ -154,10 +155,19 @@ impl Run<'_> {
                 natives.push(named(&carrier));
             }
         }
+        if natives.is_empty() || withdrawn.kept.is_none() {
+            self.retry_creates(destination, at.repository, origin.kind)?;
+        }
         if natives.is_empty() {
             self.store.pend_deletion(origin, &destination.id)?;
             let removal = at.removal(withdrawn);
             return self.remove_withdrawn(destination, removal).await;
+        }
+        // An earlier look, or its deletion, was refused.
+        let refused = self.store.rejection(origin, &destination.id)?;
+        if refused.is_some_and(|refused| refused.keys.source_fingerprint == WITHDRAWN) {
+            let key = withdrawn.copy.key.clone();
+            self.clear_rejection(&destination.id, origin, Some(key))?;
         }
         if withdrawn.kept.is_some() {
             let now = self.clock.now();

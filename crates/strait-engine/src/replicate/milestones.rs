@@ -21,7 +21,7 @@ use super::copies::{CopyWrite, Fetched, Wrote};
 use super::drain::Work;
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
-use crate::store::{DeletionStore, ObjectRecord, ObjectStore, RepositoryStore, Uses};
+use crate::store::{ObjectRecord, ObjectStore, RepositoryStore, Uses};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica milestone, each with the source field it is written from.
@@ -168,14 +168,15 @@ impl Run<'_> {
             return Ok(false);
         };
         let kind = ObjectKind::Milestone;
-        let mut complete = true;
+        let mut settled = true;
         if work == Work::Changes {
-            let settled = self.settle_withdrawn(destination, repository, &replica, kind);
-            match settled.await? {
-                Some(settled) => complete &= settled,
+            let withdrawn = self.settle_withdrawn(destination, repository, &replica, kind);
+            match withdrawn.await? {
+                Some(all) => settled = all,
                 None => return Ok(false),
             }
         }
+        let mut complete = settled;
         let due = self.due(destination, repository, &replica, (kind, work))?;
         let mask = mask(&MILESTONE_FIELDS, &read.readable);
         let mut relisted = false;
@@ -198,9 +199,7 @@ impl Run<'_> {
             let milestone = match read.milestones.find(&repository.key, &queued.origin.key) {
                 Fetched::Found(milestone) => milestone,
                 Fetched::Gone => {
-                    // Another queue's listing found it gone since: its copy goes next cycle.
-                    self.store.withdraw(&queued.origin)?;
-                    complete &= queued.copy.is_none();
+                    complete &= self.gone_with_no_copy(&queued)?;
                     continue;
                 }
                 Fetched::Unread => {
@@ -215,6 +214,11 @@ impl Run<'_> {
                     self.take_over(destination, repository, &milestone.origin, &milestone.title)?
                 }
             };
+            // A copy still to go may have its name, which a forge may refuse to give twice.
+            if copy.is_none() && !settled {
+                complete = false;
+                continue;
+            }
             let object = ReplicaMilestone {
                 title: milestone.title.clone(),
                 description: milestone.description.clone().unwrap_or_default(),

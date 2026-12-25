@@ -21,7 +21,7 @@ use super::drift::Access;
 use super::rejections::{Class, Sorted, Subject, class};
 use super::{Destination, Run, write_one};
 use crate::Error;
-use crate::store::{DeletionStore, ObjectStore, Rejection, RejectionStore, Replica};
+use crate::store::{DeletionStore, ObjectStore, Queued, Rejection, RejectionStore, Replica};
 
 /// A copy to remove, inside a replica.
 pub(super) struct Removal<'a> {
@@ -112,6 +112,15 @@ impl Run<'_> {
             );
         }
         Ok(())
+    }
+
+    /// Whether nothing is left to do for a queued object that this pass's listing of its
+    /// repository lacks: another queue's listing withdrew it since it was queued, and it has no
+    /// copy, which would go next cycle. One that isn't withdrawn was recorded since the listing,
+    /// by another sync of the same source, and waits for the next one.
+    pub(super) fn gone_with_no_copy(&self, queued: &Queued) -> Result<bool, Error> {
+        let withdrawn = self.store.fingerprint(&queued.origin)?.is_none();
+        Ok(withdrawn && queued.copy.is_none())
     }
 
     /// Removes one copy from its replica, and forgets it once it is gone. What a refusal comes to

@@ -230,6 +230,26 @@ impl Run<'_> {
         Ok(false)
     }
 
+    /// Has the refused creates of a repository's objects of `kind` tried again: what held the name
+    /// of one is about to go, or is kept for the next of that name to take over (ENG-74). Each
+    /// keeps its record, so that a refusal for another reason isn't told twice.
+    pub(super) fn retry_creates(
+        &mut self,
+        destination: &Destination,
+        repository: &Origin,
+        kind: ObjectKind,
+    ) -> Result<(), Error> {
+        let rejections = self.store.rejections(repository, kind, &destination.id)?;
+        for mut rejection in rejections.into_values() {
+            let written = self.store.copy(&rejection.origin, &destination.id)?;
+            if written.is_none() && !rejection.is_poison() {
+                rejection.keys.source_fingerprint.clear();
+                self.store.reject(repository, &destination.id, &rejection)?;
+            }
+        }
+        Ok(())
+    }
+
     /// What a refusal of a copy in `replica` depends on, as it is now (ST-8). An issue's
     /// relations count with its source fingerprint, which they are no part of: they are the
     /// source's too, and its body shows them (ENG-52).

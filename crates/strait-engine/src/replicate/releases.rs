@@ -30,8 +30,7 @@ use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
 use crate::render::{self, ReleaseFields, Resolved};
 use crate::store::{
-    Cause, DeletionStore, Leaving, ObjectRecord, ObjectStore, Queued, ReleaseStore, Replica,
-    RepositoryStore,
+    Cause, Leaving, ObjectRecord, ObjectStore, Queued, ReleaseStore, Replica, RepositoryStore,
 };
 use crate::{ConnectorOperation, Error};
 use tags::Tag;
@@ -514,9 +513,7 @@ impl Run<'_> {
             }
             Fetched::Found(release) => release,
             Fetched::Gone => {
-                // Another queue's listing found it gone since: its copy goes next cycle.
-                self.store.withdraw(&queued.origin)?;
-                return Ok(Some(queued.copy.is_none()));
+                return Ok(Some(self.gone_with_no_copy(queued)?));
             }
             Fetched::Unread => return Ok(Some(false)),
         };

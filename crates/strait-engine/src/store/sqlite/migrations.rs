@@ -649,7 +649,8 @@ SELECT t.instance, t.successor, t.repository, coalesce(r.name, t.name), t.number
 /// withdrawn object are `pending-delete` as long as their rows stand, and nothing says what they
 /// hold: should it come back, each is read before it is written. `kept_as` is the hash of the name
 /// of a label or a milestone kept for native objects, and `checked_at` when they were last listed.
-/// An earlier release left as they were the copies of the comments it read as gone.
+/// An earlier version left as they were the copies of what it found gone, a comment's whatever its
+/// repository answered: each is behind now, so that the source is asked again.
 pub(super) const V25: &str = "
 ALTER TABLE copies ADD COLUMN kept_as TEXT;
 ALTER TABLE copies ADD COLUMN checked_at TEXT;
@@ -670,8 +671,12 @@ UPDATE copies SET status = 'pending-delete', written_fingerprint = NULL
  WHERE EXISTS (SELECT 1 FROM objects o
                 WHERE o.instance = copies.instance AND o.kind = copies.kind
                   AND o.key = copies.key AND o.withdrawn);
-UPDATE objects SET withdrawn = 1, fingerprint = NULL WHERE kind = 'comment' AND gone;
-UPDATE objects SET gone = 0 WHERE kind <> 'comment';
+UPDATE copies SET written_fingerprint = NULL
+ WHERE kind IN ('comment', 'label', 'milestone', 'release')
+   AND EXISTS (SELECT 1 FROM objects o
+                WHERE o.instance = copies.instance AND o.kind = copies.kind
+                  AND o.key = copies.key AND o.gone);
+UPDATE objects SET gone = 0;
 ";
 
 #[cfg(test)]
@@ -857,11 +862,11 @@ mod tests {
         );
     }
 
-    /// ENG-73, ENG-75: the copy of a comment an earlier release read as gone, which it left as it
-    /// was, goes now, and so does that of a release it withdrew. `gone` on any other kind only
-    /// said that a pass had found it nowhere, which the next listing tells again.
+    /// ENG-73, ENG-75: what an earlier version found gone, whose copy it left as it was, may still
+    /// be there, since it took any `404` for a comment's: it is behind, for the source to be asked
+    /// again. The copy of a release it withdrew goes.
     #[test]
-    fn the_copy_of_a_comment_an_earlier_release_read_as_gone_is_pending_deletion() {
+    fn what_an_earlier_version_found_gone_is_asked_for_again() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite");
         {
@@ -887,33 +892,41 @@ mod tests {
                 .unwrap();
         }
         let store = Sqlite::open(&path).unwrap();
-        let copies: Vec<(String, String, bool, bool)> = store
+        let copies: Vec<(String, String, bool, bool, bool)> = store
             .connection
             .prepare(
-                "SELECT o.key, c.status, o.withdrawn, o.gone FROM objects o JOIN copies c
+                "SELECT o.key, c.status, o.withdrawn, o.gone, c.written_fingerprint IS NULL
+                 FROM objects o JOIN copies c
                    ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
                  ORDER BY o.key",
             )
             .unwrap()
             .query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         let expected = [
-            ("1", "pending-delete", true, true),
-            ("2", "written", false, false),
-            ("3", "written", false, false),
-            ("4", "pending-delete", true, false),
+            ("1", "written", false, false, true),
+            ("2", "written", false, false, false),
+            ("3", "written", false, false, true),
+            ("4", "pending-delete", true, false, true),
         ];
         assert_eq!(
             copies,
-            expected.map(|(key, status, withdrawn, gone)| (
+            expected.map(|(key, status, withdrawn, gone, behind)| (
                 key.into(),
                 status.into(),
                 withdrawn,
-                gone
+                gone,
+                behind
             ))
         );
     }

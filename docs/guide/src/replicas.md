@@ -127,7 +127,7 @@ An image or a file dropped into an issue or a comment on GitHub is an *attachmen
 - **An attachment the destination can't take, or Strait can't download, keeps its link to GitHub,** and the issue or comment is copied all the same. Such are a file over the size Forgejo takes, one of a type it refuses, any file where the instance has attachments turned off, and one GitHub's storage no longer serves. Each is a `degraded` entry in the sync log and one more in the `attachments_degraded` count, and Strait tries it again when it would [a rejected object](#what-forgejo-refuses). One it couldn't download is also tried again when the text that holds it changes, or when another text holds it.
 - **A private repository's files aren't copied, only its images and videos.** GitHub gives a token no access to an attachment of a private repository, and lets Strait download only what it shows in the text itself. Any other file, such as a PDF, a log or a ZIP archive, and an image that a text links to without showing it, keeps its link to GitHub, as above. A public repository's files are copied like its images.
 - **One that only a release's text holds isn't copied,** and keeps its link to GitHub.
-- **One taken out of a text goes from the replica** once no issue or comment there holds it any more ([When something else is deleted](#when-something-else-is-deleted)). One you delete by hand on a replica isn't uploaded again.
+- **One taken out of a text goes from the replica** once no text there links to it any more ([When something else is deleted](#when-something-else-is-deleted)). One you delete by hand on a replica isn't uploaded again.
 
 Strait downloads an attachment as it does an [asset](#releases), into a temporary file beside its Git cache, once per destination, and on Forgejo once for each issue or comment that holds it. GitHub's storage gets no token.
 
@@ -293,7 +293,7 @@ What is deleted on GitHub goes from each replica on the next cycle that reads th
 
 - **A comment's copy is deleted,** with the attachments no other text there holds. The comments other people wrote on the replica stay.
 - **A release's copy is deleted,** with its assets. Its tag stays as long as GitHub has it.
-- **An attachment's copy is deleted** once no issue or comment on the replica holds it. That comes after every issue and comment is written, in a later cycle if there is no time left. Before GitLab 17.2, its file [stays](#on-gitlab).
+- **An attachment's copy is deleted** once no text on the replica links to it. That comes after every issue and comment is written, in a later cycle if there is no time left. Before GitLab 17.2, its file [stays](#on-gitlab).
 - **A label or a milestone is deleted,** unless an issue or a pull or merge request that Strait didn't write uses it, open or closed. Strait then keeps it for them. It takes it off its own copies, and gives it the description `This label was deleted at the source.`, or `This milestone was deleted at the source.` The sync log holds a `native object found` entry that names what uses it. Strait looks again every day and deletes it once nothing does. If GitHub has a label or a milestone of that name again, it takes over the kept one.
 
 Someone who puts a label on an issue of their own on the replica just as Strait deletes it loses it there.
