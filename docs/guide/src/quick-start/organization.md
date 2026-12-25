@@ -84,6 +84,7 @@ On Forgejo, `acme-replicas` now holds one private repository per repository of `
 
 - the same branches and tags;
 - the issues, created in the order of their GitHub numbers, each locked, with its comments; each issue and comment starts with a header naming its GitHub author and linking to the original. Forgejo numbers issues itself, so a number differs from GitHub's where a pull request took a number there;
+- the images and files attached to those issues and comments;
 - the labels and milestones;
 - the published releases, each with its assets;
 - the repository's website field pointing at the GitHub repository, and its Actions, packages, wiki and pull requests turned off.
