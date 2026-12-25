@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::Rendering;
 
-use super::{Named, NamedIssue, Resolver};
+use super::{NamedIssue, Resolver};
 use crate::Error;
 use crate::render::{Shown, ShownRelation};
 use crate::store::{Dependency, Place, RelationStore};
@@ -50,19 +50,20 @@ impl Resolver<'_> {
         Ok(items)
     }
 
-    fn target(&mut self, place: Place, issue: &Origin) -> Result<Rendering, Error> {
-        let path = place.path.clone();
-        let named = Named {
-            own: place.repository == *self.repository,
-            origin: place.repository,
-            path: place.path,
-        };
-        let named = self.issue_of(named, issue)?;
+    /// An issue by its origin, at `place` on the source: a native reference to its copy on the
+    /// destination, or the link form.
+    pub(in crate::replicate) fn target(
+        &mut self,
+        place: Place,
+        issue: &Origin,
+    ) -> Result<Rendering, Error> {
+        let (path, number) = (place.path.clone(), place.number);
+        let named = self.issue_of((self.at(place), number), issue)?;
         if !matches!(named, NamedIssue::Copied { .. }) {
             self.used(Dependency::Place {
                 issue: issue.clone(),
             })?;
         }
-        self.reference(named, (&path, place.number))
+        self.reference(named, (&path, number))
     }
 }

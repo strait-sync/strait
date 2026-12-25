@@ -54,10 +54,13 @@ struct Marks {
     issues: Option<Timestamp>,
     /// The issues' `totalCount` as the last recorded sweep read it. The engine records a
     /// cursor only once every repository it flagged was read whole, so a count this cursor
-    /// holds is one a complete read already explained: a deletion flags its repository once,
-    /// never every cycle, until deletions are reconciled (GH-13, GH-41).
+    /// holds is one a complete read already explained, the issues it no longer lists confirmed
+    /// one by one: a count that stays different, as when an issue can't be confirmed, flags
+    /// its repository once, never every cycle (GH-13, GH-41). A cursor from before missing
+    /// issues were confirmed kept it under another name: a repository that holds fewer issues
+    /// than the engine knows is flagged then.
     #[serde(default)]
-    issue_count: Option<u64>,
+    issues_counted: Option<u64>,
     /// The newest milestone's `updatedAt` and the milestones' `totalCount` as the last
     /// recorded sweep read them (GH-14).
     #[serde(default)]
@@ -248,9 +251,15 @@ impl GitHubCursor {
                         kind,
                     }));
                 }
+                // With its issues turned off, GitHub counts none of those it still holds.
+                let issue_count = swept
+                    .repository
+                    .features
+                    .issues
+                    .then_some(swept.issues.count);
                 let refs_moved = previous.is_none_or(|marks| marks.pushed_at != swept.pushed_at);
                 let mark = previous.and_then(|marks| marks.issues);
-                let explained = previous.and_then(|marks| marks.issue_count);
+                let explained = previous.and_then(|marks| marks.issues_counted);
                 let passed = swept.issues.stamp.is_some_and(|newest| {
                     Some(newest) > mark || self.window_start.is_some_and(|start| newest >= start)
                 });
@@ -315,7 +324,7 @@ impl GitHubCursor {
                     Marks {
                         pushed_at: swept.pushed_at,
                         issues: swept.issues.stamp.max(mark),
-                        issue_count: Some(swept.issues.count),
+                        issues_counted: Some(swept.issues.count),
                         milestones: swept.milestones.stamp,
                         milestone_count: Some(swept.milestones.count),
                         labels: swept.labels.stamp,
@@ -349,6 +358,7 @@ impl GitHubCursor {
                     pushed_at: swept.pushed_at,
                     size: swept.size,
                     refs_moved,
+                    issue_count,
                 }
             })
             .collect();

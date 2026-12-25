@@ -18,6 +18,7 @@ use strait_sdk::request::url_with_segments;
 use url::Url;
 
 use crate::issues::{failed_escapes, unfinished, updated};
+use crate::releases::deleted;
 use crate::{FakeForge, api};
 
 impl FakeForge {
@@ -131,6 +132,22 @@ impl FakeForge {
         }
         let reread = self.reread_comment(replica.clone(), &copy.key, &comment, mask);
         updated(reread.await, replica, copy, ran)
+    }
+
+    /// Deletes a comment by its copy's key; one already gone is `not_found`.
+    pub(crate) async fn delete_comment(
+        &self,
+        replica: ReplicaKey,
+        copy: Option<CopyKey>,
+    ) -> Result<Written, Outcome> {
+        let Some(copy) = copy else {
+            return Err(Outcome::ProtocolError {
+                detail: "a comment deletion names no copy".into(),
+            });
+        };
+        let url = self.comment_url(&replica.path, &copy.key);
+        self.send(Method::DELETE, url, None::<&()>).await?;
+        Ok(deleted(replica))
     }
 
     /// A written comment's result, from a re-read: its key, the fingerprint of the fields

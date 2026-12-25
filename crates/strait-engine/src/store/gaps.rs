@@ -16,8 +16,8 @@ use super::{DestinationId, Result};
 pub(crate) enum Gap {
     /// The destination refused it: it stays queued there.
     Refused,
-    /// It was deleted at the source before any copy: it leaves that destination's queue, its
-    /// comments with it, until a read finds it again.
+    /// It was deleted or transferred at the source before any copy: it leaves that
+    /// destination's queue, its comments with it, until a read finds it again.
     Deleted,
 }
 

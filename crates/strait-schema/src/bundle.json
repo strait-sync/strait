@@ -1100,6 +1100,49 @@
       ],
       "type": "string"
     },
+    "Keys": {
+      "additionalProperties": false,
+      "description": "The arguments of `keys`: a repository's objects of one kind, all of them, listed by key and never with their content (PROTO-26, ADR 0011).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        },
+        "path": {
+          "$ref": "#/$defs/RepositoryPath",
+          "description": "The repository's path on the source, as the last sweep read it."
+        },
+        "repository": {
+          "$ref": "#/$defs/Origin",
+          "description": "The repository's origin."
+        }
+      },
+      "required": [
+        "kind",
+        "repository",
+        "path"
+      ],
+      "type": "object"
+    },
+    "KeysFound": {
+      "additionalProperties": false,
+      "description": "What `keys` listed, whole: a listing cut off is `incomplete`, never a shorter one, since the engine takes an object it leaves out for missing (ENG-20, GH-36).",
+      "properties": {
+        "keys": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ObjectKey"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "KindFields": {
       "additionalProperties": false,
       "description": "Some fields of one object kind, by their names in the model.",
@@ -1539,6 +1582,20 @@
       ],
       "type": "string"
     },
+    "ObjectKey": {
+      "additionalProperties": false,
+      "description": "One object as `keys` lists it.",
+      "properties": {
+        "key": {
+          "description": "Its native key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
     "ObjectKind": {
       "description": "The kinds of objects Strait syncs.",
       "enum": [
@@ -1843,10 +1900,14 @@
           "properties": {
             "kind": {
               "const": "moved"
+            },
+            "successor": {
+              "$ref": "#/$defs/Successor"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "successor"
           ],
           "type": "object"
         },
@@ -2153,6 +2214,40 @@
             "object_kind",
             "repository",
             "known"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A `keys` of one repository's objects of one kind, with the `read` that confirms each one it no longer lists (ENG-20).",
+          "properties": {
+            "kind": {
+              "const": "keys"
+            },
+            "known": {
+              "description": "How many objects of the kind the engine holds in the repository.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "missing": {
+              "description": "How many of those the engine expects to be gone, by the source's count.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_kind": {
+              "$ref": "#/$defs/ObjectKind"
+            },
+            "repository": {
+              "$ref": "#/$defs/Origin",
+              "description": "The repository's origin."
+            }
+          },
+          "required": [
+            "kind",
+            "object_kind",
+            "repository",
+            "known",
+            "missing"
           ],
           "type": "object"
         }
@@ -2503,7 +2598,7 @@
     },
     "Read": {
       "additionalProperties": false,
-      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63).",
+      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63). An issue transferred to another repository is `moved`, with its successor; one the source no longer has is `deleted`, or `not_found` where the source can't say more while its repository can be read, and `no_access` when the repository can't either (GH-22, ENG-20).",
       "properties": {
         "number": {
           "description": "For an issue, its number; for a comment, its issue's.",
@@ -3602,10 +3697,44 @@
       ],
       "type": "object"
     },
+    "Successor": {
+      "additionalProperties": false,
+      "description": "Where an issue transferred to another repository is now, a new object on the same instance (GH-22, ADR 0009).",
+      "properties": {
+        "key": {
+          "description": "Its native key.",
+          "type": "string"
+        },
+        "number": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "$ref": "#/$defs/RepositoryPath",
+          "description": "Its repository's path on the source."
+        },
+        "repository": {
+          "description": "The native key of its repository.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "repository",
+        "path",
+        "number"
+      ],
+      "type": "object"
+    },
     "Swept": {
       "additionalProperties": false,
       "description": "One repository as the sweep saw it, with the facts outside the model the engine needs (GH-12).",
       "properties": {
+        "issue_count": {
+          "description": "How many issues the repository holds, pull requests left out. The engine compares it with how many it knows once it read those that changed: fewer here means that issues were deleted or transferred (GH-13, ENG-20, ADR 0008). Absent when the source counts none.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "pushed_at": {
           "$ref": "#/$defs/Timestamp"
         },

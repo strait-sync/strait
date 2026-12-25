@@ -15,7 +15,7 @@ impl Outcome {
         match self {
             Outcome::NotFound => "not_found",
             Outcome::NoAccess => "no_access",
-            Outcome::Moved => "moved",
+            Outcome::Moved { .. } => "moved",
             Outcome::Deleted => "deleted",
             Outcome::Incomplete { .. } => "incomplete",
             Outcome::Validation { .. } => "validation",
@@ -36,7 +36,7 @@ impl fmt::Display for Outcome {
         match self {
             Outcome::NotFound => f.write_str("not found"),
             Outcome::NoAccess => f.write_str("no access"),
-            Outcome::Moved => f.write_str("moved"),
+            Outcome::Moved { .. } => f.write_str("moved"),
             Outcome::Deleted => f.write_str("deleted"),
             Outcome::Incomplete { reason, fields } if fields.is_empty() => {
                 write!(f, "incomplete: {reason}")
@@ -93,13 +93,24 @@ impl std::error::Error for Unreadable {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{RepositoryPath, Successor};
 
     #[test]
     fn an_outcomes_name_is_its_schema_value() {
         for outcome in [
             Outcome::NotFound,
             Outcome::NoAccess,
-            Outcome::Moved,
+            Outcome::Moved {
+                successor: Box::new(Successor {
+                    key: "900010".into(),
+                    repository: "4243".into(),
+                    path: RepositoryPath {
+                        owner: "acme".into(),
+                        name: "gadgets".into(),
+                    },
+                    number: 7,
+                }),
+            },
             Outcome::Deleted,
             Outcome::Incomplete {
                 fields: Vec::new(),

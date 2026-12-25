@@ -15,8 +15,8 @@ use strait_sdk::protocol::{BlobUpload, Outcome, ReplicaObject, Written};
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::releases::{answer, key, named};
-use crate::write::index;
+use crate::releases::key;
+use crate::write::{answer, index, named};
 use crate::{missing, uploads};
 
 /// Uploads one attachment into its issue's or its comment's copy.

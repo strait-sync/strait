@@ -47,6 +47,10 @@ impl Forge {
                 get(issues::list_issues).post(issues::create_issue),
             )
             .route(
+                "/api/repositories/{owner}/{name}/issue-ids",
+                get(issues::list_issue_ids),
+            )
+            .route(
                 "/api/repositories/{owner}/{name}/issues/{number}",
                 get(issues::get_issue).patch(issues::edit_issue),
             )
@@ -60,7 +64,9 @@ impl Forge {
             )
             .route(
                 "/api/repositories/{owner}/{name}/comments/{id}",
-                get(comments::get_comment).patch(comments::edit_comment),
+                get(comments::get_comment)
+                    .patch(comments::edit_comment)
+                    .delete(comments::delete_comment),
             )
             .route(
                 "/api/repositories/{owner}/{name}/relations",

@@ -101,6 +101,11 @@ pub struct Mock {
     /// Each repository's issues, by `owner/name`, as the forge's REST API serves them:
     /// GitHub's with its pull requests among them, which the sweep's count leaves out.
     pub issues: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    /// Forgejo: each comment, with its repository's `owner/name` and its issue's number.
+    pub comments: Mutex<Vec<(String, String, serde_json::Value)>>,
+    /// GitHub: the place of each issue transferred, as `owner/name/issues/number`, by its old
+    /// one.
+    pub transferred: Mutex<BTreeMap<String, String>>,
     /// GitHub: the server's time, as its `Date` header gives it on every answer, which a
     /// cursor keeps in place of the local clock (GH-41).
     pub date: Mutex<String>,
@@ -160,6 +165,8 @@ impl Mock {
             gone_by_the_sweep: Mutex::default(),
             html_once: Default::default(),
             issues: Mutex::default(),
+            comments: Mutex::default(),
+            transferred: Mutex::default(),
             date: Mutex::new("Wed, 02 Dec 2026 13:00:00 GMT".into()),
             labels: Mutex::default(),
             milestones: Mutex::default(),
@@ -291,6 +298,9 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
                 github_relations(&mock, &body["variables"]["ids"]),
             );
         }
+        if query.starts_with("query IssueKeys") {
+            return json(StatusCode::OK, github_keys(&mock, &body["variables"]));
+        }
         let login = body["variables"]["login"].as_str().unwrap();
         let answer = if query.starts_with("query Probe") {
             github_probe(&mock, &viewer, &account, login)
@@ -302,16 +312,26 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
     if let Some(rest) = recorded.path.strip_prefix("/api/v3/") {
         let answered = recorded.headers.get("accept");
         let full = answered.is_some_and(|kind| kind == "application/vnd.github.full+json");
+        let old = rest.strip_prefix("repos/").unwrap_or_default();
+        if let Some(place) = mock.transferred.lock().unwrap().get(old) {
+            let host = recorded.headers["host"].to_str().unwrap();
+            let mut response = status(StatusCode::MOVED_PERMANENTLY);
+            let location = format!("http://{host}/api/v3/repos/{place}");
+            response
+                .headers_mut()
+                .insert("location", location.parse().unwrap());
+            return response;
+        }
         return github_rest(&mock, &recorded.method, rest, full);
     }
     git_http_backend(&mock.root, &recorded).await
 }
 
 /// A repository's issues, every state, updated at or after `since`, oldest update first,
-/// on one page; one issue by its number, with `closed_by`, and with the `body_html` a test
-/// leaves in it where `full` asks for it; its comments, which a test leaves in its
-/// `listed_comments`; an owner; and the rate limit, which `cursor_now` asks for the server's
-/// time.
+/// on one page; a repository; one issue by its number, with `closed_by`, and with the
+/// `body_html` a test leaves in it where `full` asks for it; its comments, which a test leaves
+/// in its `listed_comments`; an owner; and the rate limit, which `cursor_now` asks for the
+/// server's time.
 fn github_rest(mock: &Mock, method: &Method, rest: &str, full: bool) -> Response {
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let segments: Vec<&str> = path.split('/').collect();
@@ -347,6 +367,20 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str, full: bool) -> Response
                 issue.as_object_mut().unwrap().remove("body_html");
             }
             json(StatusCode::OK, serde_json::Value::Array(listed))
+        }
+        (&Method::GET, ["repos", owner, name]) => {
+            let repositories = mock.repositories.lock().unwrap();
+            let mut nodes = repositories.values().flatten();
+            let node = nodes.find(|node| node["owner"]["login"] == *owner && node["name"] == *name);
+            node.map_or(status(StatusCode::NOT_FOUND), |node| {
+                let repository = serde_json::json!({
+                    "id": node["databaseId"],
+                    "name": name,
+                    "owner": { "login": owner },
+                    "has_issues": node["hasIssuesEnabled"],
+                });
+                json(StatusCode::OK, repository)
+            })
         }
         // The relation probe: a repository whose issues had no event.
         (&Method::GET, ["repos", _, _, "issues", "events"]) => {
@@ -396,6 +430,30 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str, full: bool) -> Response
             }),
         _ => status(StatusCode::NOT_FOUND),
     }
+}
+
+/// `repository(owner:, name:)` with the ids of its issues, on one page.
+fn github_keys(mock: &Mock, variables: &serde_json::Value) -> serde_json::Value {
+    let (owner, name) = (&variables["owner"], &variables["name"]);
+    let repositories = mock.repositories.lock().unwrap();
+    let mut nodes = repositories.values().flatten();
+    let node = nodes.find(|node| node["owner"]["login"] == *owner && node["name"] == *name);
+    let full_name = format!("{}/{}", owner.as_str().unwrap(), name.as_str().unwrap());
+    let issues = mock.issues.lock().unwrap();
+    let listed: Vec<_> = issues
+        .get(&full_name)
+        .into_iter()
+        .flatten()
+        .filter(|issue| issue.get("pull_request").is_none())
+        .map(|issue| serde_json::json!({ "fullDatabaseId": issue["id"].to_string() }))
+        .collect();
+    serde_json::json!({ "data": { "repository": {
+        "databaseId": node.unwrap()["databaseId"],
+        "issues": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": listed,
+        },
+    } } })
 }
 
 /// An issue's node id: its id's own.
@@ -748,6 +806,22 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             .map_or(status(StatusCode::NOT_FOUND), |issue| {
                 json(StatusCode::OK, issue.clone())
             }),
+        (_, ["api", "v1", "repos", owner, name, "issues", "comments", id]) => {
+            forgejo_comment(&mock, &recorded.method, &format!("{owner}/{name}"), id)
+        }
+        (
+            &Method::POST,
+            [
+                "api",
+                "v1",
+                "repos",
+                owner,
+                name,
+                "issues",
+                number,
+                "comments",
+            ],
+        ) => forgejo_create_comment(&mock, &format!("{owner}/{name}"), number, &recorded.body),
         (&Method::POST, ["api", "v1", "repos", _, _, "issues", _, "assets"]) => {
             releases::forgejo_attachment(&mock.files, &recorded)
         }
@@ -869,11 +943,13 @@ const NOW: &str = "2026-12-13T10:00:00Z";
 fn forgejo_create_issue(mock: &Mock, repository: &str, body: &[u8]) -> Response {
     let option: serde_json::Value = serde_json::from_slice(body).unwrap();
     let mut issues = mock.issues.lock().unwrap();
+    // An issue's id is the instance's, and its number its repository's.
+    let held: usize = issues.values().map(Vec::len).sum();
     let issues = issues.entry(repository.to_string()).or_default();
     let number = issues.len() as u64 + 1;
     let closed = option["closed"].as_bool().unwrap_or(false);
     let mut issue = serde_json::json!({
-        "id": 500 + number,
+        "id": 501 + held,
         "number": number,
         "title": option["title"],
         "body": option["body"],
@@ -889,6 +965,37 @@ fn forgejo_create_issue(mock: &Mock, repository: &str, body: &[u8]) -> Response 
     // Forgejo's create response can't be trusted for dates.
     answered["created_at"] = "1970-01-01T00:00:00Z".into();
     json(StatusCode::CREATED, answered)
+}
+
+/// Creates a comment on an issue, under the instance's next id.
+fn forgejo_create_comment(mock: &Mock, repository: &str, issue: &str, body: &[u8]) -> Response {
+    let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let mut comments = mock.comments.lock().unwrap();
+    let last = comments.last().map(|(_, _, last)| &last["id"]);
+    let comment = serde_json::json!({
+        "id": last.map_or(1_301, |last| last.as_u64().unwrap() + 1),
+        "body": option["body"],
+        "created_at": NOW,
+        "updated_at": NOW,
+    });
+    comments.push((repository.into(), issue.into(), comment.clone()));
+    json(StatusCode::CREATED, comment)
+}
+
+/// Reads or deletes a repository's comment by its id.
+fn forgejo_comment(mock: &Mock, method: &Method, repository: &str, id: &str) -> Response {
+    let mut comments = mock.comments.lock().unwrap();
+    let held = comments
+        .iter()
+        .position(|(of, _, comment)| of == repository && comment["id"].as_u64() == id.parse().ok());
+    match (method, held) {
+        (&Method::GET, Some(held)) => json(StatusCode::OK, comments[held].2.clone()),
+        (&Method::DELETE, Some(held)) => {
+            comments.remove(held);
+            status(StatusCode::NO_CONTENT)
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
 }
 
 /// Sets the fields an edit option sets: forgejo-api writes `null` for the others.

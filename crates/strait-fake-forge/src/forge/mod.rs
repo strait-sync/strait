@@ -163,6 +163,9 @@ struct ForgeState {
     /// page, and issues served without their author.
     cut_off_listings: BTreeMap<u64, usize>,
     unreadable_issues: std::collections::BTreeSet<(u64, u64)>,
+    /// The old places of issues transferred to another repository, by repository id and number,
+    /// and the id of the issue each answers a redirect to.
+    issue_redirects: BTreeMap<(u64, u64), u64>,
     limits: api::Limits,
     fields: api::Fields,
     /// What the next pushes to a repository meet, in order.
@@ -252,6 +255,7 @@ impl Forge {
                     next_numbers: BTreeMap::new(),
                     cut_off_listings: BTreeMap::new(),
                     unreadable_issues: Default::default(),
+                    issue_redirects: BTreeMap::new(),
                     limits: api::Limits::default(),
                     fields: api::Fields::default(),
                     push_faults: BTreeMap::new(),

@@ -1,8 +1,17 @@
 {
   "type": "Outcome",
-  "about": "the moved outcome",
+  "about": "an issue transferred to another repository, with its successor",
   "value": {
-    "kind": "moved"
+    "kind": "moved",
+    "successor": {
+      "key": "900010",
+      "repository": "4243",
+      "path": {
+        "owner": "acme",
+        "name": "gadgets"
+      },
+      "number": 7
+    }
   },
   "validator": "accept",
   "serde": "accept"

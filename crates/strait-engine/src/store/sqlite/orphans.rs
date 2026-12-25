@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use strait_sdk::model::{ObjectKind, Origin};
 
+use super::objects::forget_uncredited;
 use super::repositories::parse_visibility;
 use super::{Sqlite, parse_time, relations, time};
 use crate::store::{
@@ -258,17 +259,19 @@ impl OrphanStore for Sqlite {
                 of_repository,
             )?;
             transaction.execute(
+                "DELETE FROM tombstones
+                 WHERE instance = ?1
+                   AND (kind, key) IN (SELECT kind, key FROM objects
+                                        WHERE instance = ?1 AND repository = ?2)",
+                of_repository,
+            )?;
+            transaction.execute(
                 "DELETE FROM objects
                  WHERE instance = ?1
                    AND (repository = ?2 OR (kind = 'repository' AND key = ?2))",
                 of_repository,
             )?;
-            transaction.execute(
-                "DELETE FROM actors
-                 WHERE instance = ?1
-                   AND id NOT IN (SELECT actor FROM object_actors WHERE instance = ?1)",
-                params![repository.instance],
-            )?;
+            forget_uncredited(&transaction, &repository.instance)?;
             for table in [
                 "source_repositories",
                 "source_refs",

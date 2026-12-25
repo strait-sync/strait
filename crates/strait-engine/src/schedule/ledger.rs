@@ -30,6 +30,8 @@ pub(crate) enum PassKind {
     Sweep,
     /// A `list` of one kind.
     List(ObjectKind),
+    /// The `keys` of one kind, and the reads that confirm what they lack.
+    Keys(ObjectKind),
     /// An `ls-remote` of a repository's source, and a fetch when its refs differ.
     Refs,
 }
@@ -39,6 +41,7 @@ impl PassKind {
         match self {
             PassKind::Sweep => "sweep".into(),
             PassKind::List(kind) => format!("list {}", kind.as_str()),
+            PassKind::Keys(kind) => format!("keys {}", kind.as_str()),
             PassKind::Refs => "refs".into(),
         }
     }
@@ -48,7 +51,7 @@ impl PassKind {
 /// actually cost, per bucket (ENG-6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassCost {
-    /// `sweep`, `list issue`, `refs` and so on.
+    /// `sweep`, `list issue`, `keys issue`, `refs` and so on.
     pub kind: String,
     /// The namespace or repository it ran over, by its login or key.
     pub scope: String,

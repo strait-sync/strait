@@ -60,7 +60,7 @@ grep -rn -i -E "\b(the|our) docs\b|docs' setup|stated in the docs" docs/adr docs
 
 - [x] State attribution's limits: quotes and mentions by others, Git commits, edit history on replicas. [ADR 0005](https://github.com/strait-sync/strait/blob/main/docs/adr/0005-attribution-as-text.md) → [What a replica holds](replicas.md#what-attribution-cant-cover), for Forgejo and GitLab.
 - [x] Tell the organization to clear edit history by hand where its forge allows it. [ADR 0005](https://github.com/strait-sync/strait/blob/main/docs/adr/0005-attribution-as-text.md) → [What a replica holds](replicas.md#what-attribution-cant-cover)
-- [ ] The same advice for a deleted issue's stub. [ADR 0013](https://github.com/strait-sync/strait/blob/main/docs/adr/0013-source-deletions.md). Waits for deletions, [#38](https://github.com/strait-sync/strait/issues/38).
+- [x] The same advice for a deleted issue's stub. [ADR 0013](https://github.com/strait-sync/strait/blob/main/docs/adr/0013-source-deletions.md) → [What a replica holds](replicas.md#when-an-issue-is-deleted-or-transferred)
 - [ ] Give the organization running Strait a template notice to publish. [ADR 0005](https://github.com/strait-sync/strait/blob/main/docs/adr/0005-attribution-as-text.md). Open: not written yet.
 - [x] Point to each forge's procedure for removing sensitive data after a purge. [ADR 0009](https://github.com/strait-sync/strait/blob/main/docs/adr/0009-organization-lifecycle.md) → [Running Strait](running.md#removing-a-commit-from-the-replicas), for Forgejo.
 

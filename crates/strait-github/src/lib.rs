@@ -20,8 +20,10 @@ mod estimate;
 mod events;
 mod graphql;
 mod issues;
+mod keys;
 mod labels;
 mod milestones;
+mod missing;
 mod outcome;
 mod page;
 mod pages;
@@ -38,8 +40,8 @@ use async_trait::async_trait;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
     BlobRequest, BlobSource, CredentialKind, Cursor, CursorNow, Detection, Estimate, GitRemote,
-    Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass,
-    Presentation, Probe, Read, ReadObject, RepositoryPath, Role, Side,
+    Keys, KeysFound, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed,
+    Pass, Presentation, Probe, Read, ReadObject, RepositoryPath, Role, Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -175,6 +177,10 @@ impl Connector for GitHub {
                 .map(ReadObject::from),
             _ => issues::read(client, endpoints, instance, arguments).await,
         }
+    }
+
+    async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
+        keys::list(&self.client, &self.endpoints, arguments).await
     }
 
     async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {

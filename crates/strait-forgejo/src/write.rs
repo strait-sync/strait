@@ -114,6 +114,9 @@ pub(crate) async fn item(
             let mask = FieldMask::new(&item.mask);
             comments::update(transport, endpoints, replica, item.copy, comment, mask).await
         }
+        (Action::Delete, ReplicaObject::Comment(_), Some(replica)) => {
+            comments::delete(transport, endpoints, replica, item.copy).await
+        }
         (Action::Create, ReplicaObject::Label(label), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
             labels::create(transport, endpoints, replica, label, mask).await
@@ -387,4 +390,26 @@ pub(crate) fn json_request(
 ) -> Request<Bytes> {
     let body = serde_json::to_vec(body).expect("forgejo-api options always serialize");
     endpoints.request(route, Some(body))
+}
+
+/// The Forgejo id of a comment's, a release's or an asset's copy.
+pub(crate) fn named(copy: Option<&CopyKey>) -> Result<u64, Outcome> {
+    copy.and_then(|copy| copy.key.parse().ok())
+        .ok_or_else(|| Outcome::ProtocolError {
+            detail: "a write names no copy id".into(),
+        })
+}
+
+/// What a delete answers: what a write says beside its copy.
+pub(crate) fn answer(replica: ReplicaKey) -> Written {
+    Written {
+        dropped: Vec::new(),
+        unfinished: None,
+        key: replica,
+        degraded: Vec::new(),
+        copy: None,
+        url: None,
+        fingerprint: None,
+        failed_escapes: Vec::new(),
+    }
 }

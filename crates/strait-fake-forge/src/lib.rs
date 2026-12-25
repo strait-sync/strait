@@ -43,10 +43,11 @@ use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, Action, AttachmentLimits, BlobRequest, BlobSource, BlobUpload,
     BucketCost, CapabilityLevel, CapabilityReason, Compose, Composed, Cursor, CursorNow,
-    DerivePath, DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed,
-    LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
-    Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
-    ReadObject, Readable, ReplicaObject, RepositoryPath, Side, Unreadable, WriteItem, Written,
+    DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound, KindFields, Known,
+    List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
+    Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
+    ReadCopy, ReadObject, Readable, ReplicaObject, RepositoryPath, Side, Unreadable, WriteItem,
+    Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -209,6 +210,9 @@ impl FakeForge {
             (Action::Update, ReplicaObject::Comment(comment), Some(replica)) => {
                 self.update_comment(replica, item.copy, comment, FieldMask::new(&item.mask))
                     .await
+            }
+            (Action::Delete, ReplicaObject::Comment(_), Some(replica)) => {
+                self.delete_comment(replica, item.copy).await
             }
             (Action::Create, ReplicaObject::Label(label), Some(replica)) => {
                 self.create_label(replica, label, FieldMask::new(&item.mask))
@@ -486,6 +490,8 @@ impl Connector for FakeForge {
     async fn estimate(&self, pass: Pass) -> Result<Estimate, Outcome> {
         let requests = match pass {
             Pass::Sweep { .. } => 1,
+            // The listing, then each issue missing from it, read at its old place.
+            Pass::Keys { missing, .. } => 1 + missing,
             Pass::List {
                 object_kind: ObjectKind::Issue,
                 known,
@@ -520,8 +526,9 @@ impl Connector for FakeForge {
     }
 
     /// One issue with its relations, by its number, or one comment, by its id on its issue;
-    /// another issue at that number, or a comment on another issue, is `not_found`. A
-    /// repository the sweep no longer finds, wherever it is now.
+    /// another issue at that number, or a comment on another issue, is `not_found`, and an
+    /// issue transferred to another repository is `moved`, naming its successor. A repository the
+    /// sweep no longer finds, wherever it is now.
     async fn read(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         match arguments.origin.kind {
             ObjectKind::Repository => self
@@ -531,6 +538,11 @@ impl Connector for FakeForge {
             ObjectKind::Comment => self.read_comment(arguments).await.map(ReadObject::from),
             _ => self.read_issue(arguments).await,
         }
+    }
+
+    /// The keys of a repository's issues, in one request.
+    async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
+        self.issue_keys(arguments).await
     }
 
     /// A window starting at the forge's time, for a read about to start.

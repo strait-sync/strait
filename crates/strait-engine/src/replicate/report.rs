@@ -48,11 +48,11 @@ pub struct Report {
     /// Issues read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub issues_read: usize,
-    /// Issue copies created and updated on destinations.
+    /// Issue copies created and updated on destinations, a copy that became a stub included.
     pub issues_created: usize,
     pub issues_updated: usize,
     /// Stubs created in place of issues with no copy, so that numbers keep the source's:
-    /// issues the source reports not found, and issues the destination refused (ENG-92,
+    /// issues the source no longer has, and issues the destination refused (ENG-92,
     /// ENG-81).
     pub stubs_created: usize,
     /// Copies a destination refused, set aside until something changes, each logged in the
@@ -61,9 +61,11 @@ pub struct Report {
     /// Comments read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub comments_read: usize,
-    /// Comment copies created and updated on destinations.
+    /// Comment copies created, updated and removed on destinations: removed with the issue they
+    /// are on, once that is deleted or transferred at the source (ENG-69, ENG-71).
     pub comments_created: usize,
     pub comments_updated: usize,
+    pub comments_removed: usize,
     /// Labels and milestones read from a source whose source fingerprint changed, new ones
     /// included (ENG-17).
     pub labels_read: usize,
@@ -152,12 +154,13 @@ impl Report {
         } += 1;
     }
 
-    /// Counts a release's or an asset's copy removed from a destination.
+    /// Counts a copy of an object of `kind` removed from a destination.
     pub(super) fn count_removed(&mut self, kind: ObjectKind) {
-        *if kind == ObjectKind::Release {
-            &mut self.releases_removed
-        } else {
-            &mut self.assets_removed
+        *match kind {
+            ObjectKind::Comment => &mut self.comments_removed,
+            ObjectKind::Release => &mut self.releases_removed,
+            ObjectKind::Asset => &mut self.assets_removed,
+            _ => return,
         } += 1;
     }
 
@@ -187,6 +190,7 @@ impl Report {
             comments_read,
             comments_created,
             comments_updated,
+            comments_removed,
             labels_read,
             milestones_read,
             labels_created,
@@ -244,6 +248,7 @@ impl Report {
         self.comments_read += comments_read;
         self.comments_created += comments_created;
         self.comments_updated += comments_updated;
+        self.comments_removed += comments_removed;
         self.labels_read += labels_read;
         self.milestones_read += milestones_read;
         self.labels_created += labels_created;

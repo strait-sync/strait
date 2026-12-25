@@ -25,14 +25,11 @@ use super::references::Resolver;
 use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, Resolved, ShownRelation};
-use crate::store::{
-    Gap, GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, RelationStore, Replica,
-    RepositoryStore, Uses,
-};
+use crate::store::{GapStore, ObjectRecord, ObjectStore, RepositoryStore, TombstoneStore};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
-const ISSUE_FIELDS: [(&str, &str); 6] = [
+pub(super) const ISSUE_FIELDS: [(&str, &str); 6] = [
     ("title", "title"),
     ("body", "body"),
     ("state", "state"),
@@ -51,6 +48,9 @@ pub(super) struct IssuesRead {
     pub(super) held: BTreeSet<String>,
     readable: BTreeSet<String>,
     pub(super) comment_readable: BTreeSet<String>,
+    /// How many issues of each repository the source listed and couldn't read whole, of those
+    /// the state doesn't hold.
+    pub(super) unread: BTreeMap<String, u64>,
     /// What the destinations' queues read again, each object once for all of them (ENG-24).
     reread: Rereads<Issue>,
     pub(super) comments_reread: Rereads<Comment>,
@@ -64,6 +64,7 @@ impl IssuesRead {
             issues: BTreeMap::new(),
             comments: BTreeMap::new(),
             held: BTreeSet::new(),
+            unread: BTreeMap::new(),
             readable,
             comment_readable,
             reread: Rereads::new(|issue| issue.body.as_ref().map_or(0, |body| body.text.len())),
@@ -86,13 +87,15 @@ impl IssuesRead {
     }
 }
 
-/// What a stub in an issue's place stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stub {
-    /// The source reports the issue not found.
-    Deleted,
-    /// The destination refused the issue.
-    Rejected,
+/// What a listing of a repository's changed issues read.
+struct Listed {
+    /// The issues and their comments, by key.
+    issues: BTreeMap<String, Issue>,
+    comments: BTreeMap<String, Comment>,
+    /// How many issues the source couldn't read whole, of those the state doesn't hold.
+    unread: u64,
+    /// Whether every object was read whole.
+    complete: bool,
 }
 
 impl Run<'_> {
@@ -108,13 +111,14 @@ impl Run<'_> {
     ) -> bool {
         let repository = &swept.repository.origin.key;
         match self.list_issues((sync, source), swept, labels).await {
-            Ok((issues, comments, complete)) => {
-                if !complete {
+            Ok(listed) => {
+                if !listed.complete {
                     read.held.insert(repository.clone());
                 }
-                read.issues.extend(issues);
-                read.comments.extend(comments);
-                complete
+                read.unread.insert(repository.clone(), listed.unread);
+                read.issues.extend(listed.issues);
+                read.comments.extend(listed.comments);
+                listed.complete
             }
             Err(error) => {
                 tracing::warn!(
@@ -130,10 +134,9 @@ impl Run<'_> {
 
     /// Reads a repository's issues changed since its cursor, with their comments, and records
     /// each one whose source fingerprint changed; an unchanged one writes nothing (ENG-17).
-    /// Returns them by key, and whether the listing was complete: the repository's cursor
-    /// advances only then, once every object it covers is recorded, and an object the source
-    /// couldn't read whole keeps its copy and the cursor where they were (GH-36, ENG-18,
-    /// ENG-19).
+    /// Returns what it read, and whether that is complete: the repository's cursor advances only
+    /// then, once every object it covers is recorded, and an object the source couldn't read
+    /// whole keeps its copy and the cursor where they were (GH-36, ENG-18, ENG-19).
     ///
     /// A first read, with no cursor yet, is the provisioning read: a cursor at the present
     /// is taken before it, and kept in place of the listing's, so that what changes while
@@ -143,7 +146,7 @@ impl Run<'_> {
         (sync, source): (&str, &Connected),
         swept: &Swept,
         labels: &LabelsRead,
-    ) -> Result<(BTreeMap<String, Issue>, BTreeMap<String, Comment>, bool), Error> {
+    ) -> Result<Listed, Error> {
         let repository = &swept.repository.origin;
         let cursor = self
             .store
@@ -220,6 +223,17 @@ impl Run<'_> {
                 incomplete.reason
             );
         }
+        let mut unread: BTreeSet<_> = listed
+            .incomplete
+            .iter()
+            .filter(|incomplete| incomplete.origin.kind == ObjectKind::Issue)
+            .map(|incomplete| incomplete.origin.key.clone())
+            .collect();
+        if !unread.is_empty() {
+            for (issue, _) in self.store.live_issues(repository)? {
+                unread.remove(&issue.key);
+            }
+        }
         let complete = listed.incomplete.is_empty() && !unplaced;
         if complete {
             self.store.set_cursor(
@@ -229,7 +243,12 @@ impl Run<'_> {
                 taken.as_ref().unwrap_or(&listed.cursor),
             )?;
         }
-        Ok((issues, comments, complete))
+        Ok(Listed {
+            issues,
+            comments,
+            unread: unread.len() as u64,
+            complete,
+        })
     }
 
     /// A cursor of a repository's issues at the present, by the source's clock (GH-27); none
@@ -255,7 +274,7 @@ impl Run<'_> {
     }
 
     /// Records an issue as read, if its source fingerprint changed (ENG-17, ST-6).
-    fn record_issue(&mut self, issue: &Issue) -> Result<String, Error> {
+    pub(super) fn record_issue(&mut self, issue: &Issue) -> Result<String, Error> {
         self.store.requeue_found(&issue.origin)?;
         self.store.mark_found(&issue.origin)?;
         let fingerprint = source_fingerprint(issue);
@@ -327,59 +346,44 @@ impl Run<'_> {
             }
             if due.stubs.contains(&queued.origin.key) {
                 let place = (repository, &replica, copy);
-                let stub = (&queued, Stub::Rejected);
-                let stub = self.write_stub(destination, place, stub, &mut progress);
+                let stub = self.write_rejected(destination, place, &queued, &mut progress);
                 if !stub.await? {
                     return Ok(false);
                 }
                 continue;
             }
-            let fetched = match read.issues.get(&queued.origin.key) {
-                Some(issue) => Fetched::Found(issue.clone()),
-                None => {
-                    let reading = self.read_issue((&destination.id.sync, source), swept, &queued);
-                    read.reread
-                        .take(&destination.id.destination, &queued.origin.key, reading)
-                        .await?
-                }
-            };
-            let issue = match fetched {
-                Fetched::Found(issue) => issue,
-                Fetched::Gone
-                    if copy.is_none() && self.numbers_issues(destination, &replica.key.key)? =>
-                {
-                    // Gone before any copy: its number stays free, and nothing waits there
-                    // for it (ENG-92).
-                    self.store.drop_relations(&queued.origin)?;
-                    self.store
-                        .leave_gap(&queued.origin, &destination.id, Gap::Deleted)?;
-                    self.clear_rejection(&destination.id, &queued.origin, None)?;
-                    continue;
-                }
-                Fetched::Gone if copy.is_none() => {
-                    // Gone before any copy: a stub takes its number, and the creates after
-                    // it go on (ENG-92).
-                    self.store.drop_relations(&queued.origin)?;
-                    let place = (repository, &replica, None);
-                    let stub = (&queued, Stub::Deleted);
-                    let stub = self.write_stub(destination, place, stub, &mut progress);
-                    if !stub.await? {
-                        return Ok(false);
+            let mut gone = self.store.tombstone(&queued.origin)?;
+            let mut found = None;
+            if gone.is_none() {
+                let fetched = match read.issues.get(&queued.origin.key) {
+                    Some(issue) => Fetched::Found(issue.clone()),
+                    None => {
+                        let issue = (&queued.origin, queued.number);
+                        let reading = self.read_issue((&destination.id.sync, source), swept, issue);
+                        read.reread
+                            .take(&destination.id.destination, &queued.origin.key, reading)
+                            .await?
                     }
-                    continue;
+                };
+                match fetched {
+                    Fetched::Found(issue) => found = Some(issue),
+                    Fetched::Gone => gone = self.store.tombstone(&queued.origin)?,
+                    Fetched::Unread => {}
                 }
-                Fetched::Gone | Fetched::Unread => {
-                    if matches!(fetched, Fetched::Gone) {
-                        // A copy stays as it is until deletions are confirmed (#38); the
-                        // issues at the other end stop showing their relation to it
-                        // (ENG-21).
-                        self.store.mark_gone(&queued.origin)?;
-                        self.store.drop_relations(&queued.origin)?;
-                    }
-                    progress.creating &= copy.is_some();
-                    progress.complete = false;
-                    continue;
+            }
+            if let Some(tombstone) = &gone {
+                let place = (repository, &replica, copy);
+                let (sides, gone) = ((source, destination), (&queued, tombstone));
+                let stub = self.write_gone(sides, swept, place, gone, &mut progress);
+                if !stub.await? {
+                    return Ok(false);
                 }
+                continue;
+            }
+            let Some(issue) = found else {
+                progress.creating &= copy.is_some();
+                progress.complete = false;
+                continue;
             };
             let source_fingerprint = self.record_issue(&issue)?;
             // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
@@ -447,8 +451,7 @@ impl Run<'_> {
                 // A stub takes its number, and the creates after it go on (ENG-81).
                 Wrote::Rejected { missing: true } => {
                     let place = (repository, &replica, None);
-                    let stub = (&queued, Stub::Rejected);
-                    let stub = self.write_stub(destination, place, stub, &mut progress);
+                    let stub = self.write_rejected(destination, place, &queued, &mut progress);
                     if !stub.await? {
                         return Ok(false);
                     }
@@ -467,90 +470,23 @@ impl Run<'_> {
         Ok(progress.complete)
     }
 
-    /// Writes a stub in place of an issue with no copy on a destination, so that its numbers
-    /// keep the source's where the destination numbers issues in creation order, as Forgejo
-    /// does (FJ-20). One stands for an issue the source reports not found before any copy of
-    /// it was written (ENG-92), another for one the destination refused (ENG-81). `copy` is
-    /// the stub itself where an earlier write created it and was cut short: it is finished.
-    /// The creates after it go on when the destination refuses the stub too, and later numbers
-    /// shift. Returns whether the replica still takes writes.
-    async fn write_stub(
-        &mut self,
-        destination: &Destination,
-        (repository, replica, copy): (&Origin, &Replica, Option<&RecordedCopy>),
-        (queued, stub): (&Queued, Stub),
-        progress: &mut Progress,
-    ) -> Result<bool, Error> {
-        let object = match stub {
-            Stub::Deleted => render::deleted_issue_stub(&queued.origin),
-            Stub::Rejected => render::rejected_issue_stub(&queued.origin),
-        };
-        let mask = ISSUE_FIELDS.map(|(field, _)| field.to_string());
-        let wrote = self
-            .write_copy(
-                destination,
-                CopyWrite {
-                    origin: &queued.origin,
-                    repository,
-                    replica,
-                    number: queued.number,
-                    copy,
-                    parent: None,
-                    rendered: &object,
-                    object: ReplicaObject::Issue,
-                    mask: &mask,
-                    source_fingerprint: &queued.fingerprint,
-                    degraded: Vec::new(),
-                    render_restore: None,
-                    uses: Uses::default(),
-                    stands_in: stub == Stub::Rejected,
-                    file: None,
-                },
-            )
-            .await?;
-        match wrote {
-            Wrote::Unchanged => {}
-            Wrote::Written { created } => self.report.stubs_created += usize::from(created),
-            Wrote::Unfinished { created, rejected } => {
-                self.report.stubs_created += usize::from(created);
-                progress.complete &= rejected;
-            }
-            Wrote::Rejected { .. } => {
-                if stub == Stub::Deleted {
-                    self.no_stub(destination, repository, &queued.origin)?;
-                }
-            }
-            // One created already keeps its number.
-            Wrote::Failed => {
-                progress.creating &= copy.is_some();
-                progress.complete = false;
-            }
-            Wrote::Halted { created } => {
-                self.report.stubs_created += usize::from(created);
-                return Ok(false);
-            }
-            Wrote::ReplicaLost => return Ok(false),
-        }
-        Ok(true)
-    }
-
-    /// Reads one queued issue that this pass's listing didn't cover, with its relations, which
-    /// are recorded (GH-19). One the source can't read whole, or reports not found while a copy
-    /// of it exists, keeps its copy where it was: deletions and transfers are confirmed apart
-    /// (#38).
-    async fn read_issue(
+    /// Reads one issue by its recorded number, with its relations, which are recorded (GH-19):
+    /// a queued one this pass's listing didn't cover, or one the source no longer lists. What
+    /// became of one the source no longer has is recorded (ENG-20); one it can't read whole
+    /// keeps its copy where it was.
+    pub(super) async fn read_issue(
         &mut self,
         (sync, source): (&str, &Connected),
         swept: &Swept,
-        queued: &Queued,
+        (issue, number): (&Origin, Option<u64>),
     ) -> Result<Fetched<Issue>, Error> {
         let read = source
             .connector
             .read(Read {
-                origin: queued.origin.clone(),
+                origin: issue.clone(),
                 repository: Some(swept.repository.origin.clone()),
                 path: path_of(&swept.repository),
-                number: queued.number,
+                number,
                 parent: None,
             })
             .await;
@@ -570,13 +506,13 @@ impl Run<'_> {
                     detail: "an issue's read answered another kind".into(),
                 },
             )),
-            Err(Outcome::NotFound) => {
-                tracing::warn!(issue = %queued.origin.key, "the source reports the issue not found");
+            Err(gone @ (Outcome::NotFound | Outcome::Deleted | Outcome::Moved { .. })) => {
+                self.record_gone(issue, gone)?;
                 Ok(Fetched::Gone)
             }
             Err(outcome @ Outcome::Incomplete { .. }) => {
                 tracing::warn!(
-                    issue = %queued.origin.key,
+                    issue = %issue.key,
                     "the issue wasn't read, and its copy stays where it was: {outcome}"
                 );
                 Ok(Fetched::Unread)
@@ -684,12 +620,12 @@ async fn resolve_issue(
 }
 
 /// How a drain of a replica's issues goes.
-struct Progress {
+pub(super) struct Progress {
     /// Whether an issue with no copy yet is created: one that can't be stops those after it,
     /// so that copies keep the source's order (FJ-20).
-    creating: bool,
+    pub(super) creating: bool,
     /// Whether every issue's copy is up to date so far, or set aside.
-    complete: bool,
+    pub(super) complete: bool,
 }
 
 /// An issue's source fingerprint: its canonical snapshot with times truncated to seconds

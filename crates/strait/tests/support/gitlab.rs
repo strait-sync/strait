@@ -43,6 +43,8 @@ struct Shared {
     projects: Mutex<Vec<Value>>,
     /// Each issue with its project's id, in the order they were created.
     issues: Mutex<Vec<(u64, Value)>>,
+    /// Each note, with its project's id and its issue's `iid`, by which alone GitLab finds it.
+    notes: Mutex<Vec<(u64, String, Value)>>,
     /// Each label, and each milestone, with its project's id.
     labels: Mutex<Vec<(u64, Value)>>,
     milestones: Mutex<Vec<(u64, Value)>>,
@@ -73,6 +75,7 @@ impl GitLab {
             requests: Mutex::default(),
             projects: Mutex::default(),
             issues: Mutex::default(),
+            notes: Mutex::default(),
             labels: Mutex::default(),
             milestones: Mutex::default(),
             releases: Mutex::default(),
@@ -180,6 +183,17 @@ impl GitLab {
             .collect();
         issues.sort_by_key(|issue| issue["iid"].as_u64());
         issues
+    }
+
+    /// The text of each note of a project's issue, in the order they were created.
+    pub fn notes(&self, name: &str, issue: u64) -> Vec<String> {
+        let project = self.project(name)["id"].as_u64().unwrap();
+        let notes = self.shared.notes.lock().unwrap();
+        let held = notes
+            .iter()
+            .filter(|(of, on, _)| *of == project && *on == issue.to_string());
+        held.map(|(_, _, note)| note["body"].as_str().unwrap().into())
+            .collect()
     }
 
     /// The labels of a project, and its milestones, in the order they were created.
@@ -453,6 +467,40 @@ fn on_issues(
                 StatusCode::ACCEPTED,
                 json!({ "commands_changes": changes, "summary": ["Closed this issue."] }),
             )
+        }
+        (_, [iid, "notes", rest @ ..]) => on_notes(shared, (project, iid), method, rest, body),
+        _ => status(StatusCode::NOT_FOUND),
+    }
+}
+
+/// The notes of one issue: created with the next id, read and deleted by it.
+fn on_notes(
+    shared: &Shared,
+    (project, issue): (u64, &str),
+    method: &Method,
+    rest: &[&str],
+    body: &Value,
+) -> Response {
+    let mut notes = shared.notes.lock().unwrap();
+    let held = notes.iter().position(|(of, on, note)| {
+        *of == project && *on == issue && rest.first().is_some_and(|id| is(note, id))
+    });
+    match (method, held) {
+        (&Method::POST, None) if rest.is_empty() => {
+            let last = notes.last().map(|(_, _, last)| &last["id"]);
+            let note = json!({
+                "id": last.map_or(7_001, |last| last.as_u64().unwrap() + 1),
+                "body": body["body"],
+                "created_at": body["created_at"],
+                "commands_changes": {},
+            });
+            notes.push((project, issue.into(), note.clone()));
+            answer(StatusCode::CREATED, note)
+        }
+        (&Method::GET, Some(held)) => answer(StatusCode::OK, notes[held].2.clone()),
+        (&Method::DELETE, Some(held)) => {
+            notes.remove(held);
+            status(StatusCode::NO_CONTENT)
         }
         _ => status(StatusCode::NOT_FOUND),
     }

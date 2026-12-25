@@ -515,6 +515,11 @@
         "refs_moved": {
           "description": "Whether the repository's refs may have moved since the cursor: a moved `pushedAt`, or a repository the cursor doesn't know (GH-17, GIT-6).",
           "type": "boolean"
+        },
+        "issue_count": {
+          "description": "How many issues the repository holds, pull requests left out. The engine compares it with how many it knows once it read those that changed: fewer here means that issues were deleted or transferred (GH-13, ENG-20, ADR 0008). Absent when the source counts none.",
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -687,6 +692,30 @@
               "type": "boolean"
             }
           }
+        },
+        {
+          "description": "A `keys` of one repository's objects of one kind, with the `read` that confirms each one it no longer lists (ENG-20).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "object_kind", "repository", "known", "missing"],
+          "properties": {
+            "kind": { "const": "keys" },
+            "object_kind": { "$ref": "model.json#/$defs/ObjectKind" },
+            "repository": {
+              "description": "The repository's origin.",
+              "$ref": "model.json#/$defs/Origin"
+            },
+            "known": {
+              "description": "How many objects of the kind the engine holds in the repository.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "missing": {
+              "description": "How many of those the engine expects to be gone, by the source's count.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       ]
     },
@@ -740,6 +769,48 @@
           ]
         },
         "cursor": { "$ref": "protocol.json#/$defs/Cursor" }
+      }
+    },
+    "Keys": {
+      "description": "The arguments of `keys`: a repository's objects of one kind, all of them, listed by key and never with their content (PROTO-26, ADR 0011).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "repository", "path"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "repository": {
+          "description": "The repository's origin.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "path": {
+          "description": "The repository's path on the source, as the last sweep read it.",
+          "$ref": "protocol.json#/$defs/RepositoryPath"
+        }
+      }
+    },
+    "KeysFound": {
+      "description": "What `keys` listed, whole: a listing cut off is `incomplete`, never a shorter one, since the engine takes an object it leaves out for missing (ENG-20, GH-36).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/ObjectKey" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "ObjectKey": {
+      "description": "One object as `keys` lists it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key"],
+      "properties": {
+        "key": {
+          "description": "Its native key.",
+          "type": "string"
+        }
       }
     },
     "ReadObject": {
@@ -811,7 +882,7 @@
       }
     },
     "Read": {
-      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63).",
+      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63). An issue transferred to another repository is `moved`, with its successor; one the source no longer has is `deleted`, or `not_found` where the source can't say more while its repository can be read, and `no_access` when the repository can't either (GH-22, ENG-20).",
       "type": "object",
       "additionalProperties": false,
       "required": ["origin", "path"],
@@ -1556,8 +1627,11 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind"],
-          "properties": { "kind": { "const": "moved" } }
+          "required": ["kind", "successor"],
+          "properties": {
+            "kind": { "const": "moved" },
+            "successor": { "$ref": "protocol.json#/$defs/Successor" }
+          }
         },
         {
           "type": "object",
@@ -1664,6 +1738,27 @@
           "properties": { "kind": { "const": "unavailable" } }
         }
       ]
+    },
+    "Successor": {
+      "description": "Where an issue transferred to another repository is now, a new object on the same instance (GH-22, ADR 0009).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "repository", "path", "number"],
+      "properties": {
+        "key": {
+          "description": "Its native key.",
+          "type": "string"
+        },
+        "repository": {
+          "description": "The native key of its repository.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its repository's path on the source.",
+          "$ref": "protocol.json#/$defs/RepositoryPath"
+        },
+        "number": { "type": "integer", "minimum": 0 }
+      }
     },
     "Unreadable": {
       "description": "What a connector couldn't read in a forge's response, typed so that it can't carry the forge's text (PROTO-36, ADR 0016).",

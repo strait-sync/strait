@@ -1,0 +1,9 @@
+{
+  "type": "ObjectKey",
+  "about": "an issue, by its key alone",
+  "value": {
+    "key": "900001"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

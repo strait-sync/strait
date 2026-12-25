@@ -897,6 +897,8 @@ mod attachments;
 mod collections;
 mod events;
 mod issues;
+mod keys;
+mod missing;
 mod pages;
 mod relations;
 mod releases;

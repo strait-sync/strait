@@ -74,7 +74,8 @@ pub(super) type RenderRestore<'a, T> = dyn Fn(&Run<'_>) -> Result<Rendered<T>, E
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Fetched<T> {
     Found(T),
-    /// The source reports it not found: deleted, or moved, which #38 tells apart.
+    /// The source no longer has it: deleted, or moved, which its tombstone tells apart for an
+    /// issue.
     Gone,
     /// The source couldn't read it whole: it is read again next pass.
     Unread,

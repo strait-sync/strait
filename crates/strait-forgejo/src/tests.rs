@@ -610,6 +610,7 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::CreateComment(repository, 4),
         Route::Comment(repository, 1300),
         Route::EditComment(repository, 1300),
+        Route::DeleteComment(repository, 1300),
         Route::ReplaceIssueLabels(repository, 4),
         Route::CreateIssueAttachment(repository, 4),
         Route::CreateCommentAttachment(repository, 1300),
@@ -684,7 +685,6 @@ fn a_request_off_the_route_list_matches_nothing() {
         ("POST", "/orgs/replicas/repos/extra"),
         ("DELETE", "/repos/replicas/widgets/issues/4"),
         ("GET", "/repos/replicas/widgets/issues/4/comments"),
-        ("DELETE", "/repos/replicas/widgets/issues/comments/1300"),
         ("GET", "/repos/replicas/widgets/issues"),
     ] {
         assert_eq!(route_of(method, path), None, "{method} {path}");

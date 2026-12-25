@@ -261,7 +261,8 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 | `#123`, an issue the replica holds | `#130`, the number its copy has there |
 | `acme/gadgets#7`, an issue another replica of the same sync holds on this destination | the same, with that replica's path and its copy's number |
 | `#124`, a pull request or any issue with no copy there | `acme/widgets#124`, a link to it on GitHub |
-| `#125`, an issue deleted on GitHub before the replica had a copy | the number of the stub that holds its place there, or `acme/widgets#125` with no link when there is none |
+| `#125`, an issue [deleted on GitHub](#when-an-issue-is-deleted-or-transferred) | the number of the stub in its place, or `acme/widgets#125` with no link when there is none |
+| `#126`, an issue transferred to another repository | that issue where it is now: its copy there, or a link to it on GitHub |
 | a commit | the same commit id; `acme/gadgets@1a2b3c4` takes the replica's path, or links to GitHub when there is none |
 | the URL of an issue or a comment copied to one of these replicas | the copy's URL |
 | the URL of a commit, a file or a folder on a branch or tag such a replica holds | its URL there |
@@ -272,7 +273,18 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 
 A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to but an attachment: any other URL is rewritten only where it is written as such. A title takes no link: what would be one is written there as text that links nowhere.
 
-**Copies follow what they refer to.** When an issue, a release or an attachment gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose issue, comment or release is gone from GitHub stays as it is.
+**Copies follow what they refer to.** When an issue, a release or an attachment gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose comment or release is gone from GitHub stays as it is.
+
+## When an issue is deleted or transferred
+
+Each cycle, Strait compares how many issues GitHub counts in a repository with how many it knows there. When some are missing, it asks GitHub what became of each, and turns its copy into a **stub**: the copy keeps its number, is titled "Deleted at the source", closed and locked, and loses its text, its header, its labels and its milestone. Strait's copies of its comments are deleted. A comment someone else wrote on the replica stays.
+
+- **A deleted issue's stub** says `This issue was deleted at the source.` The issues related to it stop showing it. An issue converted to a discussion counts as deleted, since Strait doesn't copy discussions. So does one transferred to a repository Strait's token can't read: GitHub answers the same for both.
+- **A transferred issue's stub** says where it went, such as `This issue was moved to acme-replicas/gadgets#12.` The issue is copied to that repository's replica as a new one, with its comments. When the repository has no replica on the destination, the stub links to the issue on GitHub instead, and shows the repository's name even where that is private, as [a relation does](#relations-between-issues). Texts and relations that named the issue name it where it is now.
+- **An issue gone before it had a copy** gets a stub as well, so that the issues after it keep their numbers. On GitLab with Owner, its number stays free instead.
+- **A repository that doesn't answer isn't a deletion.** When Strait's token can't read the repository any more, or its issues are turned off on GitHub, the copies stay as they are.
+
+**A stub erases less than it seems.** The forge keeps the copy's old title and text in its history, where people who can read the issue can find them, and the files attached to the issue and its comments stay in its storage. When they must go, [clear the history by hand](#what-attribution-cant-cover) where the forge allows it.
 
 ## Edits on a replica
 

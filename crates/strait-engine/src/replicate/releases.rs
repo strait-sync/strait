@@ -425,14 +425,7 @@ impl Run<'_> {
                     return Ok(None);
                 }
                 Removed::Refused(outcome) => {
-                    tracing::warn!(
-                        object = %origin.key,
-                        kind = %origin.kind,
-                        destination = %destination.id.destination,
-                        "the destination refused to remove the copy, which is tried again next \
-                         cycle: {outcome}"
-                    );
-                    self.failure();
+                    self.refused_removal(destination, origin, &outcome);
                     staying.insert(release.clone());
                 }
             }

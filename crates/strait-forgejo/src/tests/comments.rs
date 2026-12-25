@@ -199,3 +199,34 @@ async fn a_comment_create_without_its_body_in_the_mask_is_refused_before_any_cal
     );
     assert!(replay.requests.lock().unwrap().is_empty());
 }
+
+/// ENG-71, ENG-69: the comments on a stub's issue go, each by its id, and one gone already is
+/// `not_found`.
+#[tokio::test]
+async fn a_comment_is_deleted_by_its_id() {
+    let delete = || WriteItem {
+        action: Action::Delete,
+        replica: Some(replica()),
+        copy: Some(CopyKey {
+            key: "1300".into(),
+            number: None,
+        }),
+        parent: None,
+        object: ReplicaObject::Comment(comment()),
+        mask: Vec::new(),
+    };
+    let replay = Replay::new([
+        respond(StatusCode::NO_CONTENT, serde_json::Value::Null),
+        respond(StatusCode::NOT_FOUND, serde_json::json!({})),
+    ]);
+    let written = forgejo(&replay).write(vec![delete()]).await.remove(0);
+    assert_eq!(written.unwrap().copy, None);
+    let request = replay.request(0);
+    assert_eq!(request.method(), "DELETE");
+    assert_eq!(
+        request.uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/issues/comments/1300"
+    );
+    let again = forgejo(&replay).write(vec![delete()]).await.remove(0);
+    assert_eq!(again, Err(Outcome::NotFound));
+}

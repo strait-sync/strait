@@ -302,6 +302,7 @@ impl FakeForge {
                 }
                 next.record_standing(repository.id, standing);
                 let pushed_at = repository.pushed_at;
+                let issue_count = repository.issue_count;
                 let refs_moved = previous.moved(repository.id, pushed_at);
                 let key = repository.id.to_string();
                 let count: u64 = known
@@ -356,6 +357,7 @@ impl FakeForge {
                     pushed_at,
                     size,
                     refs_moved,
+                    issue_count: Some(issue_count),
                 }
             })
             .collect();

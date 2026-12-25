@@ -109,6 +109,7 @@ pub struct ConnectorError {
 pub enum ConnectorOperation {
     Detect,
     List,
+    Keys,
     Read,
     CursorNow,
     Write,
@@ -124,6 +125,7 @@ impl fmt::Display for ConnectorOperation {
         f.write_str(match self {
             ConnectorOperation::Detect => "detect",
             ConnectorOperation::List => "list",
+            ConnectorOperation::Keys => "keys",
             ConnectorOperation::Read => "read",
             ConnectorOperation::CursorNow => "cursor_now",
             ConnectorOperation::Write => "write",

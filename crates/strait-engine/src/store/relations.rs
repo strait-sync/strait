@@ -27,14 +27,12 @@ pub(crate) trait RelationStore {
     /// that may see more or less, is that sync's.
     fn record_relations(&mut self, sync: &str, read: &IssueRelations) -> Result<()>;
 
-    /// Drops every relation a deleted issue is an end of, for every sync (ENG-21).
-    fn drop_relations(&mut self, issue: &Origin) -> Result<()>;
-
     /// The relations an issue shows on the destinations of `sync`, by kind, then by their ends'
     /// keys: each one that sync read and it is an end of, but that another issue is a duplicate
     /// of it (ENG-49).
     fn relations_shown(&self, sync: &str, issue: &Origin) -> Result<Vec<Relation>>;
 
-    /// Where an issue is, if the state holds it or a relation it records names it.
+    /// Where an issue is, if the state holds it, or a relation it records or the tombstone of an
+    /// issue transferred there names it.
     fn place(&self, issue: &Origin) -> Result<Option<Place>>;
 }

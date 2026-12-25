@@ -12,10 +12,12 @@ use strait_sdk::model::{
     ObjectKind, Origin, Snapshot,
 };
 use strait_sdk::protocol::{
-    CopyKey, Cursor, CursorNow, IncompleteObject, LOCK_SIGNPOST, List, Listed, Outcome, Read,
-    ReadObject, ReplicaIssue, ReplicaKey, RepositoryPath, Written,
+    CopyKey, Cursor, CursorNow, IncompleteObject, Keys, KeysFound, LOCK_SIGNPOST, List, Listed,
+    ObjectKey, Outcome, Read, ReadObject, ReplicaIssue, ReplicaKey, RepositoryPath, Successor,
+    Written,
 };
 use strait_sdk::request::url_with_segments;
+use strait_sdk::transport::Redirected;
 use url::Url;
 
 use crate::{FakeForge, answered, api, cursor};
@@ -281,16 +283,48 @@ impl FakeForge {
         Ok(listed)
     }
 
-    /// One issue with its relations, by its number; another issue at that number is `not_found`.
+    /// The keys of a repository's issues, which the engine compares with those it knows.
+    pub(crate) async fn issue_keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
+        if arguments.kind != ObjectKind::Issue {
+            return Err(Outcome::refused(format!("the keys of {}", arguments.kind)));
+        }
+        let RepositoryPath { owner, name } = &arguments.path;
+        let ids: Vec<u64> = self
+            .get(self.api(["repositories", owner, name, "issue-ids"]))
+            .await?;
+        let keys = ids.into_iter().map(|id| ObjectKey {
+            key: id.to_string(),
+        });
+        Ok(KeysFound {
+            keys: keys.collect(),
+        })
+    }
+
+    /// One issue with its relations, by its number; another issue at that number is
+    /// `not_found`. The forge redirects the place of an issue transferred to another repository
+    /// to its successor, and answers `401`, never `404`, for a repository the token lost: a
+    /// `404` is `not_found` as it stands, with nothing to check first.
     pub(crate) async fn read_issue(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         let (Some(repository), Some(number)) = (&arguments.repository, arguments.number) else {
             return Err(Outcome::refused("a read by key"));
         };
-        let mut issue: api::Issue = self
-            .get(self.issues_url(&arguments.path, Some(number)))
-            .await?;
+        let url = self.issues_url(&arguments.path, Some(number));
+        let mut response = self.exchange(Method::GET, url.clone(), None::<&()>).await?;
+        // The engine's transport follows a redirect, and says where it led; a test's
+        // in-process one leaves it to the connector.
+        let mut led_to = response.extensions().get::<Redirected>().cloned();
+        if let Some(there) = redirect(&url, &response) {
+            response = self
+                .exchange(Method::GET, there.clone(), None::<&()>)
+                .await?;
+            led_to = Some(Redirected(there));
+        }
+        let mut issue: api::Issue = answered(&response)?;
         if issue.id.to_string() != arguments.origin.key {
-            return Err(Outcome::NotFound);
+            return Err(match led_to {
+                Some(Redirected(there)) => self.moved(&issue, &there).await,
+                None => Outcome::NotFound,
+            });
         }
         let relations = self.issue_relations(issue.id, std::mem::take(&mut issue.relations));
         match self.issue(repository, issue) {
@@ -302,6 +336,31 @@ impl FakeForge {
                 reason: incomplete.reason,
                 fields: incomplete.fields,
             }),
+        }
+    }
+
+    /// `moved`, naming as the successor the issue a redirect led to, at `url`:
+    /// `/api/repositories/{owner}/{name}/issues/{number}`.
+    async fn moved(&self, issue: &api::Issue, url: &Url) -> Outcome {
+        let mut segments = url.path_segments().into_iter().flatten().skip(2);
+        let (Some(owner), Some(name)) = (segments.next(), segments.next()) else {
+            return Outcome::NotFound;
+        };
+        let there: Result<api::Repository, _> =
+            self.get(self.api(["repositories", owner, name])).await;
+        match there {
+            Ok(there) => Outcome::Moved {
+                successor: Box::new(Successor {
+                    key: issue.id.to_string(),
+                    repository: there.id.to_string(),
+                    path: RepositoryPath {
+                        owner: there.owner,
+                        name: there.name,
+                    },
+                    number: issue.number,
+                }),
+            },
+            Err(outcome) => outcome,
         }
     }
 
@@ -551,4 +610,12 @@ fn lock_words(reason: Option<LockReason>) -> &'static str {
         .iter()
         .find(|(known, _)| Some(*known) == reason)
         .map_or(LOCK_SIGNPOST, |(_, words)| words)
+}
+
+/// Where a redirect the transport didn't follow leads, from `url`.
+pub(crate) fn redirect(url: &Url, response: &http::Response<bytes::Bytes>) -> Option<Url> {
+    let location = response.headers().get(http::header::LOCATION)?;
+    url.join(location.to_str().ok()?)
+        .ok()
+        .filter(|_| response.status().is_redirection())
 }

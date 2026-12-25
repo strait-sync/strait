@@ -1,0 +1,18 @@
+{
+  "type": "Keys",
+  "about": "the arguments of a listing of a repository's issue keys",
+  "value": {
+    "kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

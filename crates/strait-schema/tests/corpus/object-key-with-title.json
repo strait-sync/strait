@@ -1,0 +1,10 @@
+{
+  "type": "ObjectKey",
+  "about": "a key listed with content, which `keys` never carries",
+  "value": {
+    "key": "900001",
+    "title": "A title"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

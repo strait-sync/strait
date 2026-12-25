@@ -24,8 +24,8 @@ use super::{Connected, Destination, Run, cache_of, outcome_error};
 use crate::git::Git;
 use crate::render::Resolved;
 use crate::store::{
-    DELETED, Dependency, DestinationId, ObjectStore, RecordedCopy, RefStore, ReferenceStore,
-    RepositoryStore, Sqlite, Uses, WAITING,
+    DELETED, Dependency, DestinationId, MOVED, ObjectStore, Place, RecordedCopy, RefStore,
+    ReferenceStore, RepositoryStore, Sqlite, Tombstone, TombstoneStore, Uses, WAITING,
 };
 use crate::{ConnectorOperation, Error};
 
@@ -64,9 +64,12 @@ enum NamedIssue {
     Copied { repository: Named, number: u64 },
     /// The source deleted it, and nothing on the destination holds its place.
     Deleted,
-    /// It isn't on the destination, or the state has no record of it: where its repository
-    /// is on the source.
-    Elsewhere(RepositoryPath),
+    /// It isn't on the destination, or the state has no record of it: where it is on the
+    /// source.
+    Elsewhere {
+        repository: RepositoryPath,
+        number: u64,
+    },
 }
 
 /// What a repository a text names comes to on the destination.
@@ -423,29 +426,69 @@ impl Resolver<'_> {
     /// Resolves an issue a text names by its number.
     fn issue(&mut self, repository: &RepositoryPath, number: u64) -> Result<NamedIssue, Error> {
         let Some(named) = self.named(repository)? else {
-            return Ok(NamedIssue::Elsewhere(repository.clone()));
+            return Ok(NamedIssue::Elsewhere {
+                repository: repository.clone(),
+                number,
+            });
         };
         let Some(origin) = self.store.issue_numbered(&named.origin, number)? else {
             self.used(Dependency::Number {
                 repository: named.origin,
                 number,
             })?;
-            return Ok(NamedIssue::Elsewhere(named.path));
+            return Ok(NamedIssue::Elsewhere {
+                repository: named.path,
+                number,
+            });
         };
-        self.issue_of(named, &origin)
+        self.issue_of((named, number), &origin)
     }
 
-    /// What an issue of a repository the state knows comes to on the destination.
-    fn issue_of(&mut self, repository: Named, issue: &Origin) -> Result<NamedIssue, Error> {
-        let deleted = self.used(Dependency::Copy {
-            origin: issue.clone(),
-        })? == Some(DELETED.to_string());
-        let copy = self.store.copy(issue, self.id)?;
-        Ok(match copy.and_then(|copy| copy.key.number) {
-            Some(number) => NamedIssue::Copied { repository, number },
-            None if deleted => NamedIssue::Deleted,
-            None => NamedIssue::Elsewhere(repository.path),
+    /// What an issue of a repository the state knows, and its number there, comes to on the
+    /// destination: a transferred one is its successor (ENG-42).
+    fn issue_of(
+        &mut self,
+        (mut repository, mut number): (Named, u64),
+        issue: &Origin,
+    ) -> Result<NamedIssue, Error> {
+        let mut issue = issue.clone();
+        let mut followed = BTreeSet::new();
+        let current = loop {
+            let origin = issue.clone();
+            let current = self.used(Dependency::Copy { origin })?;
+            // A successor may have been transferred since, and never comes back to itself.
+            if current.as_deref() != Some(MOVED) || !followed.insert(issue.key.clone()) {
+                break current;
+            }
+            let Some(Tombstone::Moved(successor, place)) = self.store.tombstone(&issue)? else {
+                break current;
+            };
+            (number, issue) = (place.number, successor);
+            repository = self.at(place);
+        };
+        if current.as_deref() == Some(DELETED) {
+            return Ok(NamedIssue::Deleted);
+        }
+        let copy = self.store.copy(&issue, self.id)?;
+        if let Some(number) = copy.and_then(|copy| copy.key.number) {
+            return Ok(NamedIssue::Copied { repository, number });
+        }
+        if !followed.is_empty() {
+            self.used(Dependency::Place { issue })?;
+        }
+        Ok(NamedIssue::Elsewhere {
+            repository: repository.path,
+            number,
         })
+    }
+
+    /// The repository an issue's place is in.
+    fn at(&self, place: Place) -> Named {
+        Named {
+            own: place.repository == *self.repository,
+            origin: place.repository,
+            path: place.path,
+        }
     }
 
     /// What `named`, the issue `number` of `repository` on the source, is in a copy: a native
@@ -463,7 +506,7 @@ impl Resolver<'_> {
             NamedIssue::Deleted => Rendering::Text {
                 text: format!("{}/{}#{number}", repository.owner, repository.name),
             },
-            NamedIssue::Elsewhere(repository) => {
+            NamedIssue::Elsewhere { repository, number } => {
                 let text = format!("{}/{}#{number}", repository.owner, repository.name);
                 self.link(text, &ObjectPath::Issue { repository, number })
             }

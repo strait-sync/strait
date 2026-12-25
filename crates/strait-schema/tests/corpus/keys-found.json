@@ -1,0 +1,16 @@
+{
+  "type": "KeysFound",
+  "about": "the keys of two issues",
+  "value": {
+    "keys": [
+      {
+        "key": "900001"
+      },
+      {
+        "key": "900002"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

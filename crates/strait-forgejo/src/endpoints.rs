@@ -54,6 +54,7 @@ const UNLOCK_ISSUE: Template = template("DELETE", "/repos/{owner}/{repo}/issues/
 const CREATE_COMMENT: Template = template("POST", "/repos/{owner}/{repo}/issues/{index}/comments");
 const COMMENT: Template = template("GET", "/repos/{owner}/{repo}/issues/comments/{id}");
 const EDIT_COMMENT: Template = template("PATCH", "/repos/{owner}/{repo}/issues/comments/{id}");
+const DELETE_COMMENT: Template = template("DELETE", "/repos/{owner}/{repo}/issues/comments/{id}");
 const REPLACE_ISSUE_LABELS: Template =
     template("PUT", "/repos/{owner}/{repo}/issues/{index}/labels");
 const CREATE_ISSUE_ATTACHMENT: Template =
@@ -87,7 +88,7 @@ const DELETE_ASSET: Template = template(
 );
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 40] = [
+pub const ROUTES: [Template; 41] = [
     CURRENT_USER,
     REPOSITORY_SETTINGS,
     ATTACHMENT_SETTINGS,
@@ -110,6 +111,7 @@ pub const ROUTES: [Template; 40] = [
     CREATE_COMMENT,
     COMMENT,
     EDIT_COMMENT,
+    DELETE_COMMENT,
     REPLACE_ISSUE_LABELS,
     CREATE_ISSUE_ATTACHMENT,
     CREATE_COMMENT_ATTACHMENT,
@@ -203,6 +205,8 @@ pub(crate) enum Route<'a> {
     Comment(&'a RepositoryPath, u64),
     /// `PATCH /repos/{owner}/{repo}/issues/comments/{id}`.
     EditComment(&'a RepositoryPath, u64),
+    /// `DELETE /repos/{owner}/{repo}/issues/comments/{id}`.
+    DeleteComment(&'a RepositoryPath, u64),
     /// `PUT /repos/{owner}/{repo}/issues/{index}/labels`: an issue's labels, all of them,
     /// by id (FJ-23).
     ReplaceIssueLabels(&'a RepositoryPath, u64),
@@ -279,6 +283,7 @@ impl Route<'_> {
             Route::CreateComment(..) => CREATE_COMMENT,
             Route::Comment(..) => COMMENT,
             Route::EditComment(..) => EDIT_COMMENT,
+            Route::DeleteComment(..) => DELETE_COMMENT,
             Route::ReplaceIssueLabels(..) => REPLACE_ISSUE_LABELS,
             Route::CreateIssueAttachment(..) => CREATE_ISSUE_ATTACHMENT,
             Route::CreateCommentAttachment(..) => CREATE_COMMENT_ATTACHMENT,
@@ -351,7 +356,9 @@ impl Route<'_> {
                 segments.extend(["issues".to_string(), index.to_string(), "comments".into()]);
                 segments
             }
-            Route::Comment(path, id) | Route::EditComment(path, id) => {
+            Route::Comment(path, id)
+            | Route::EditComment(path, id)
+            | Route::DeleteComment(path, id) => {
                 let mut segments = repository(path);
                 segments.extend(["issues".to_string(), "comments".into(), id.to_string()]);
                 segments

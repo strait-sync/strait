@@ -35,7 +35,7 @@ use crate::endpoints::Endpoints;
 use crate::labels::RestLabel;
 use crate::reactions::RestReactions;
 use crate::relations::{self, Reading};
-use crate::rest;
+use crate::{missing, outcome, rest};
 
 /// Issues per page, GitHub's most.
 const PER_PAGE: &str = "100";
@@ -238,9 +238,9 @@ pub(crate) async fn cursor_now(
     .encode())
 }
 
-/// One issue and its relations, by the number the sync state recorded for it. Another issue at
-/// that number, or a pull request, is `not_found`: deletions and transfers are confirmed apart
-/// (GH-22).
+/// One issue and its relations, by the number the sync state recorded for it, or what became
+/// of it (GH-22): `moved` with its successor, `deleted`, or `not_found` once its repository
+/// was read. Another issue at that number, or a pull request, isn't this one.
 pub(crate) async fn read(
     client: &Client,
     endpoints: &Endpoints,
@@ -261,9 +261,35 @@ pub(crate) async fn read(
         &issues_url(endpoints, &arguments.path),
         [&*number.to_string()],
     );
-    let item: RestIssue = rest::decode(&rest::get(client, url.as_str()).await?.body)?;
+    let (mut status, mut headers, mut answer) = rest::send(client, url.as_str()).await?;
+    let led_to = answer.led_to.take();
+    if led_to.as_ref().is_some_and(missing::is_discussion) {
+        return Err(Outcome::Deleted);
+    }
+    // A redirect the transport left to the connector.
+    if status.is_redirection()
+        && let Some(there) = &led_to
+    {
+        (status, headers, answer) = rest::send(client, there.as_str()).await?;
+    }
+    if !status.is_success() {
+        return Err(
+            match outcome::from_response(status, &headers, &answer.body) {
+                Outcome::NotFound => {
+                    missing::gone(client, endpoints, repository, &arguments.path).await
+                }
+                outcome => outcome,
+            },
+        );
+    }
+    let item: RestIssue = rest::decode(&answer.body)?;
     if item.pull_request.is_some() || item.id.to_string() != arguments.origin.key {
-        return Err(Outcome::NotFound);
+        return Err(match &item.repository_url {
+            Some(there) if led_to.is_some() && item.pull_request.is_none() => {
+                missing::moved(client, (item.id, item.number), there).await
+            }
+            _ => missing::gone(client, endpoints, repository, &arguments.path).await,
+        });
     }
     let closed_by = if item.state == "closed" {
         item.closed_by.clone().flatten()
@@ -369,6 +395,9 @@ struct RestIssue {
     /// leaves the issue incomplete (GH-36).
     #[serde(default)]
     node_id: Option<String>,
+    /// The API URL of its repository, which names a transferred issue's (GH-22).
+    #[serde(default)]
+    repository_url: Option<String>,
     number: u64,
     title: String,
     body: Option<String>,

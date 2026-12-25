@@ -99,13 +99,15 @@ pub(crate) trait ObjectStore {
         cursor: &Cursor,
     ) -> Result<()>;
 
-    /// How many objects of each kind the state holds per repository of a source instance:
+    /// How many objects of each kind the state holds as its source's per repository of a source
+    /// instance, no tombstone among them:
     /// what `detect` compares the source's counts with (ENG-16).
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>>;
     /// An object's recorded source fingerprint.
     fn fingerprint(&self, origin: &Origin) -> Result<Option<String>>;
     /// Records an object as read: its row, its Actors and the index from each Actor to it,
-    /// in one transaction. An Actor no object credits any more leaves the state.
+    /// in one transaction. An Actor no object credits any more leaves the state. An object read
+    /// is no tombstone any more.
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
     /// The objects of `kind` in a repository whose copy on a destination is missing,
     /// behind, unfinished or a rejection stub, by number, then by when the source created

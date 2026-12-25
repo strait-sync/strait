@@ -23,7 +23,7 @@ One row per origin (ADR 0004):
 - **Source fingerprint:** a hash of the canonical snapshot as Strait last read it, times truncated to seconds. An unchanged fingerprint means there is nothing to write. _Amended by [ADR 0016](0016-observability.md): recorded with its detection time, from which lag is measured; each Git ref likewise records its source tip and when it was seen._
 - **Source number** (issues, milestones), indexed by (repository, number) so references resolve to origins.
 - **The Actor ids it holds:** `author`, `assignees`, `closed_by`, indexed, so a redaction or a rename finds every object that credits an Actor without scanning the source or reading bodies (ADR 0005).
-- **Tombstone status:** deleted, or moved with its successor's origin (ADR 0004). A tombstone keeps only its origin, its source number and its successor, and drops its Actor ids. It is kept indefinitely, so references to a deleted or moved issue still resolve.
+- **Tombstone status:** deleted, or moved with its successor's origin (ADR 0004). A tombstone keeps only its origin, its source number and its successor, and drops its Actor ids. It is kept indefinitely, so references to a deleted or moved issue still resolve. _Amended after [the milestone spec](../spec/README.md): it keeps where its successor was found too, its repository's origin and full name and its number: a stub or a reference links there when the state holds nothing else of the successor ([ADR 0007](0007-rendering-text-on-replicas.md))._
 
 ### Copies
 
