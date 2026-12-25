@@ -47,6 +47,9 @@ impl Keys {
     }
 }
 
+/// [`Outcome::Incomplete`]'s name.
+const INCOMPLETE: &str = "incomplete";
+
 /// One rejected copy, by its source object, on one destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rejection {
@@ -68,6 +71,12 @@ impl Rejection {
     /// else would find that fixed, so its age retries it too (ENG-14).
     pub(crate) fn is_poison(&self) -> bool {
         self.outcome == Outcome::Unavailable.name()
+    }
+
+    /// Whether the source gave what it holds of the object in part only: for an attachment,
+    /// not its bytes, which it may give through another body that embeds it (GH-37).
+    pub(crate) fn is_incomplete(&self) -> bool {
+        self.outcome == INCOMPLETE
     }
 }
 

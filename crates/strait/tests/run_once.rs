@@ -1886,7 +1886,9 @@ async fn attachments_reach_forgejo_and_gitlab() {
     assert_success(&output);
     assert_no_token_logged(&output);
     assert_requests_clean(&world);
-    assert!(!logs(&output).contains("SENTINEL"), "{}", logs(&output));
+    for private in ["SENTINEL", "report.pdf"] {
+        assert!(!logs(&output).contains(private), "{}", logs(&output));
+    }
     let asked = storage.requests.lock().unwrap().clone();
     assert_eq!(asked.len(), 4, "each once for each destination");
     for request in &asked {

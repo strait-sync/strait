@@ -7,15 +7,16 @@ use rusqlite::params;
 use strait_sdk::model::Origin;
 
 use super::{Sqlite, stored};
-use crate::store::{AttachmentCopy, AttachmentStore, DestinationId, Result};
+use crate::store::{AttachmentCopy, AttachmentStore, DestinationId, Result, WAITING};
 
-/// Whether the text of the copy `copies` keeps the source's link to an attachment: one that has
-/// no copy there, or had none yet when it was rendered.
+/// Whether the text of the copy `copies` keeps the source's link to an attachment that is copied
+/// for it, an issue's or a comment's: one that has no copy there, or had none yet when it was
+/// rendered.
 pub(super) const KEEPS_A_LINK: &str = "EXISTS (
     SELECT 1 FROM render_dependencies d
      WHERE d.instance = copies.instance AND d.kind = copies.kind AND d.key = copies.key
        AND d.sync = copies.sync AND d.destination = copies.destination
-       AND d.target = 'attachment' AND d.seen IS NULL)";
+       AND d.kind IN ('issue', 'comment') AND d.target = 'attachment' AND d.seen IS NULL)";
 
 impl AttachmentStore for Sqlite {
     fn record_attachment(
@@ -55,12 +56,14 @@ impl AttachmentStore for Sqlite {
                 AND (instance, kind, key) IN (
                     SELECT instance, kind, key FROM render_dependencies
                      WHERE target = 'attachment' AND target_instance = ?1 AND target_key = ?2
-                       AND sync = ?3 AND destination = ?4 AND seen IS NULL)",
+                       AND sync = ?3 AND destination = ?4 AND kind IN ('issue', 'comment')
+                       AND (seen IS NULL OR seen = ?5))",
             params![
                 attachment.instance,
                 attachment.key,
                 destination.sync,
-                destination.destination
+                destination.destination,
+                WAITING
             ],
         )
     }
@@ -266,5 +269,29 @@ mod tests {
         };
         let requeued = store.requeue_embedding(&other, &destination());
         assert_eq!(requeued.unwrap(), 0);
+    }
+
+    /// ENG-78: a text that waits for the attachment's copy is concerned with it, and a
+    /// release's, which none is copied for, isn't.
+    #[test]
+    fn a_text_that_waits_for_a_copy_counts_and_a_release_s_doesn_t() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        embedding(&mut store);
+        for (kind, seen, concerned) in [
+            ("issue", Some(WAITING), 2),
+            ("comment", None, 2),
+            ("release", None, 1),
+        ] {
+            let of = |table: &str, set: &str| {
+                format!("UPDATE {table} SET kind = ?1{set} WHERE key = '900002'")
+            };
+            let connection = &store.connection;
+            let uses = of("render_dependencies", ", seen = ?2");
+            connection.execute(&uses, params![kind, seen]).unwrap();
+            connection.execute(&of("copies", ""), [kind]).unwrap();
+            let requeued = store.requeue_embedding(&shot(), &destination());
+            assert_eq!(requeued.unwrap(), concerned, "{kind}");
+        }
     }
 }

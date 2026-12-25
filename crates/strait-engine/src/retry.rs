@@ -19,15 +19,14 @@
 
 use std::collections::BTreeSet;
 
-use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::model::Origin;
 
 use crate::config::Config;
 use crate::pacing::Pacing;
 use crate::replica::destination_id;
 use crate::replicate::Run;
 use crate::store::{
-    AttachmentStore, CapabilityStore, DestinationId, ObjectStore, RefStore, RejectionStore,
-    RepositoryStore, Scope,
+    CapabilityStore, DestinationId, ObjectStore, RefStore, RejectionStore, RepositoryStore, Scope,
 };
 use crate::{DataDir, Error, Registry, address};
 
@@ -163,10 +162,6 @@ fn clear_rejections(
         }
         let copy = run.store.copy(&origin, destination)?;
         run.clear_rejection(destination, &origin, copy.map(|copy| copy.key.key))?;
-        if origin.kind == ObjectKind::Attachment {
-            // It has no copy that waits: the texts that embed it are rendered again.
-            run.store.requeue_embedding(&origin, destination)?;
-        }
         retried.cleared.push(Cleared {
             origin,
             sync: destination.sync.clone(),

@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::Outcome;
 
+use super::attachments::logged;
 use super::capabilities::Why;
 use super::drain::Work;
 use super::drift::Access;
@@ -21,8 +22,8 @@ use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
 use crate::store::{
-    CapabilityStore, DestinationId, Gap, GapStore, Keys, ObjectStore, Queued, RecordedCopy,
-    Rejection, RejectionStore, RelationStore, Replica,
+    AttachmentStore, CapabilityStore, DestinationId, Gap, GapStore, Keys, ObjectStore, Queued,
+    RecordedCopy, Rejection, RejectionStore, RelationStore, Replica,
 };
 use crate::sync_log::{CopyOf, Entry, Kind};
 
@@ -318,8 +319,9 @@ impl Run<'_> {
             }
         }
         tracing::warn!(
-            object = %write.origin.key,
+            object = logged(write.origin),
             kind = %write.origin.kind,
+            repository = %write.repository.key,
             destination = %destination.id.destination,
             "the copy wasn't written, and is tried again next cycle: {outcome}"
         );
@@ -389,8 +391,9 @@ impl Run<'_> {
         again: bool,
     ) -> Result<(), Error> {
         tracing::warn!(
-            object = %write.origin.key,
+            object = logged(write.origin),
             kind = %write.origin.kind,
+            repository = %write.repository.key,
             destination = %destination.id.destination,
             field = field.as_deref(),
             "degraded: the file isn't copied, until something changes or `strait retry`: \
@@ -537,6 +540,7 @@ impl Run<'_> {
     }
 
     /// Deletes a copy's rejection record, if it has one, its `cleared` entry first (ENG-78).
+    /// An attachment has no copy that waits: the texts that embed it are rendered again.
     pub(crate) fn clear_rejection(
         &mut self,
         destination: &DestinationId,
@@ -555,6 +559,9 @@ impl Run<'_> {
         };
         self.log.append(&entry).map_err(Error::Log)?;
         self.store.clear_rejection(origin, destination)?;
+        if origin.kind == ObjectKind::Attachment {
+            self.store.requeue_embedding(origin, destination)?;
+        }
         Ok(())
     }
 }

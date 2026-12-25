@@ -140,7 +140,7 @@ impl Run<'_> {
             digest: asset.digest.as_deref(),
             limit: destination.asset_limit,
         };
-        let bytes = link.is_none().then_some(&file);
+        let file = link.is_none().then_some(&file);
         if link.is_some() {
             mask.push(URL.to_string());
         }
@@ -165,10 +165,10 @@ impl Run<'_> {
             render_restore: None,
             uses: Uses::default(),
             stands_in: false,
-            bytes,
+            file,
         };
         let too_big = |limit| asset.size.is_some_and(|size| size > limit);
-        if bytes.is_some() && copy.is_none() && destination.asset_limit.is_some_and(too_big) {
+        if file.is_some() && copy.is_none() && destination.asset_limit.is_some_and(too_big) {
             // Never downloaded for nothing.
             let outcome = Outcome::Validation {
                 field: Some("size".into()),

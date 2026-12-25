@@ -32,8 +32,9 @@ pub(crate) trait AttachmentStore {
         copy: &AttachmentCopy<'_>,
     ) -> Result<()>;
 
-    /// Queues again the copies on a destination whose text keeps the source's link to an
-    /// attachment, to be rendered anew: how many there are.
+    /// Queues again the copies of issues and comments on a destination whose text keeps the
+    /// source's link to an attachment, waiting for its copy or not, to be rendered anew: how
+    /// many there are. No attachment is copied for a release's text.
     fn requeue_embedding(
         &mut self,
         attachment: &Origin,

@@ -7,6 +7,7 @@
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{BlobSource, EmbeddedIn, Outcome, RepositoryPath};
 
+use super::attachments::logged;
 use super::rejections::{Class, Sorted, Subject, class};
 use super::{Connected, Destination, Run};
 use crate::Error;
@@ -53,8 +54,9 @@ impl Run<'_> {
             Err(failed) => failed,
         };
         tracing::warn!(
-            object = %file.origin.key,
+            object = logged(file.origin),
             kind = %file.origin.kind,
+            embedded_in = file.embedded_in.map(|object| object.origin.key.as_str()),
             destination = %destination.id.destination,
             "the file's bytes weren't downloaded: {failed}"
         );
@@ -123,7 +125,7 @@ impl Run<'_> {
             },
             refused => {
                 tracing::warn!(
-                    object = %file.origin.key,
+                    object = logged(file.origin),
                     kind = %file.origin.kind,
                     "the download isn't what the source says it holds: {refused}"
                 );

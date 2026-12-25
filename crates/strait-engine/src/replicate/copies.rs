@@ -57,7 +57,7 @@ pub(super) struct CopyWrite<'a, T> {
     pub(super) stands_in: bool,
     /// For an asset the destination holds the bytes of, where they come from: a create uploads
     /// them (PROTO-24).
-    pub(super) bytes: Option<&'a SourceFile<'a>>,
+    pub(super) file: Option<&'a SourceFile<'a>>,
 }
 
 /// An object as rendered for a destination.
@@ -262,7 +262,7 @@ impl Run<'_> {
             ..write.subject()
         };
         // Its bytes, for an asset: they are uploaded with it.
-        let bytes = match write.bytes.filter(|_| created) {
+        let bytes = match write.file.filter(|_| created) {
             Some(bytes) => match self.download(destination, &subject, bytes).await? {
                 Ok(held) => Some(held.blob),
                 Err(sorted) => {

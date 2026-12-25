@@ -15,13 +15,15 @@
 
 use std::collections::BTreeSet;
 
+use strait_sdk::fingerprint;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
-    AttachmentHolder, BlobUpload, CopyKey, EmbeddedIn, Outcome, Parsed, ReplicaAttachment,
-    ReplicaObject, RepositoryPath, Target, Written,
+    AttachmentHolder, BlobUpload, EmbeddedIn, Outcome, Parsed, ReplicaAttachment, ReplicaObject,
+    RepositoryPath, SourceText, Target, TextKind, Written,
 };
 
 use super::downloads::SourceFile;
+use super::references::{Resolver, parse};
 use super::rejections::{Sorted, Subject};
 use super::{Connected, Destination, Run};
 use crate::Error;
@@ -33,10 +35,6 @@ use crate::store::{
 /// The capability of writing attachments, which a GitLab without lasting URLs lacks (GL-32,
 /// SCOPE-11).
 const CAPABILITY: &str = "attachment";
-
-/// What an attachment's refusal depends on at the source: nothing, since a file never changes
-/// under its key.
-const SOURCE_FINGERPRINT: &str = "";
 
 /// An object about to be written whose body may embed attachments.
 #[derive(Clone, Copy)]
@@ -52,13 +50,14 @@ pub(super) struct Embedding<'a> {
     pub(super) copy: Option<&'a RecordedCopy>,
 }
 
-/// What became of the attachments an object embeds.
-pub(super) struct Attached {
+/// An object's texts, once what became of the attachments they embed is known.
+pub(super) struct Attached<'a> {
     /// The object's copy, as its write takes it: with nothing to compare it with where an
     /// upload found it gone, so that it is read, and created again.
     pub(super) copy: Option<RecordedCopy>,
-    /// The keys of those that are still to be uploaded.
-    pub(super) waiting: BTreeSet<String>,
+    pub(super) parsed: Vec<Parsed>,
+    /// Resolves what the texts name, the attachments still to be uploaded among it.
+    pub(super) resolver: Resolver<'a>,
 }
 
 /// What became of one attachment.
@@ -74,18 +73,31 @@ enum Attachment {
     ReplicaLost,
 }
 
+/// What a process log names an object by: its key, but not that of an attachment known by its
+/// path, which ends in the file's name (ADR 0016). The sync log has it.
+pub(super) fn logged(origin: &Origin) -> &str {
+    match origin.kind {
+        ObjectKind::Attachment if origin.key.contains('/') => "(a path)",
+        _ => &origin.key,
+    }
+}
+
 impl Run<'_> {
-    /// Copies each attachment the `parsed` texts of an object embed, those that have no copy
+    /// Parses the texts of an object, and copies each attachment they embed that has no copy
     /// there yet; none once nothing more is written to the replica.
-    pub(super) async fn attach(
-        &mut self,
-        embedding: Embedding<'_>,
-        parsed: &[Parsed],
-    ) -> Result<Option<Attached>, Error> {
-        let mut attached = Attached {
-            copy: embedding.copy.cloned(),
-            waiting: BTreeSet::new(),
-        };
+    pub(super) async fn attach<'a>(
+        &'a mut self,
+        embedding: Embedding<'a>,
+        texts: Vec<SourceText>,
+    ) -> Result<Option<Attached<'a>>, Error> {
+        let mut copy = embedding.copy.cloned();
+        let mut waiting = BTreeSet::new();
+        let bodies: Vec<_> = texts
+            .iter()
+            .filter(|text| text.kind == TextKind::Body)
+            .collect();
+        let body = fingerprint::of(&(&embedding.object.origin, bodies));
+        let parsed = parse(&*embedding.source.connector, embedding.path, texts)?;
         let spans = parsed.iter().flat_map(|text| &text.spans);
         let embedded: BTreeSet<&String> = spans
             .filter_map(|span| match &span.target {
@@ -94,24 +106,42 @@ impl Run<'_> {
             })
             .collect();
         for key in embedded {
-            match self.attach_one(embedding, key).await? {
+            match self.attach_one(embedding, &body, key).await? {
                 Attachment::Copied | Attachment::Lost => continue,
                 Attachment::Waits => {}
                 Attachment::HolderGone => {
-                    if let Some(copy) = &mut attached.copy {
+                    if let Some(copy) = &mut copy {
                         copy.written_fingerprint = None;
                     }
                 }
                 Attachment::ReplicaLost => return Ok(None),
             }
-            attached.waiting.insert(key.clone());
+            waiting.insert(key.clone());
         }
-        Ok(Some(attached))
+        let Embedding {
+            source,
+            destination,
+            repository,
+            path,
+            object,
+            ..
+        } = embedding;
+        let mut resolver = self.resolver(source, destination, &object.origin, (repository, path));
+        resolver.waiting = waiting;
+        Ok(Some(Attached {
+            copy,
+            parsed,
+            resolver,
+        }))
     }
 
+    /// Copies one attachment, `body` the fingerprint of the body that embeds it: a file never
+    /// changes under its key, but whether the source says where it is depends on the body it is
+    /// asked through (GH-37).
     async fn attach_one(
         &mut self,
         embedding: Embedding<'_>,
+        body: &str,
         key: &str,
     ) -> Result<Attachment, Error> {
         let Embedding {
@@ -147,16 +177,14 @@ impl Run<'_> {
             return Ok(Attachment::Lost);
         }
         let rejection = self.store.rejection(&origin, &destination.id)?;
-        if let Some(rejection) = &rejection
-            && !self.retried(
-                destination,
-                repository,
-                replica,
-                rejection,
-                SOURCE_FINGERPRINT,
-            )?
-        {
-            return Ok(Attachment::Lost);
+        if let Some(rejection) = &rejection {
+            let source = match rejection.is_incomplete() {
+                true => body,
+                false => &rejection.keys.source_fingerprint,
+            };
+            if !self.retried(destination, repository, replica, rejection, source)? {
+                return Ok(Attachment::Lost);
+            }
         }
         let (holder, parent) = match (holder, copy) {
             (AttachmentHolder::Repository, _) => (repository, None),
@@ -175,7 +203,7 @@ impl Run<'_> {
             replica,
             copy: None,
             mask: &mask,
-            source_fingerprint: SOURCE_FINGERPRINT,
+            source_fingerprint: body,
             capability: CAPABILITY,
             stands_in: false,
         };
@@ -227,7 +255,12 @@ impl Run<'_> {
                 url: Some(url),
                 ..
             }) => {
-                self.attached(&subject, destination, (holder, &copy, &url))?;
+                let copy = AttachmentCopy {
+                    holder,
+                    copy: &copy,
+                    url: &url,
+                };
+                self.attached(&subject, destination, &copy)?;
                 return Ok(Attachment::Copied);
             }
             Ok(_) => Outcome::ProtocolError {
@@ -258,25 +291,17 @@ impl Run<'_> {
         &mut self,
         write: &Subject<'_>,
         destination: &Destination,
-        (holder, copy, url): (&Origin, &CopyKey, &str),
+        copy: &AttachmentCopy<'_>,
     ) -> Result<(), Error> {
-        let copy = AttachmentCopy { holder, copy, url };
         self.store
-            .record_attachment(write.origin, &destination.id, &copy)?;
+            .record_attachment(write.origin, &destination.id, copy)?;
         self.store
             .forget_unavailable(write.origin, &destination.id)?;
-        if self
-            .store
-            .rejection(write.origin, &destination.id)?
-            .is_some()
-        {
-            self.store
-                .requeue_embedding(write.origin, &destination.id)?;
-            // Its key there may open the file to whoever has it: no entry names it.
-            self.clear_rejection(&destination.id, write.origin, None)?;
-        }
+        // Its key there may open the file to whoever has it: no entry names it.
+        self.clear_rejection(&destination.id, write.origin, None)?;
         tracing::debug!(
-            attachment = %write.origin.key,
+            attachment = logged(write.origin),
+            repository = %write.repository.key,
             destination = %destination.id.destination,
             "copied the attachment"
         );
@@ -286,7 +311,8 @@ impl Run<'_> {
 
     /// Queues again the copies whose text embeds an attachment set aside in `repository`, once
     /// something its refusal depended on changed (ENG-78): they aren't behind by themselves. A
-    /// rejection that no text is concerned with any more is cleared.
+    /// rejection that no issue nor comment is concerned with any more is cleared. While the
+    /// destination can't write any, that alone is waited for.
     pub(super) fn requeue_attachments(
         &mut self,
         destination: &Destination,
@@ -300,9 +326,13 @@ impl Run<'_> {
         let Some(replica) = self.store.replica(repository, &destination.id)? else {
             return Ok(());
         };
+        let holds = &destination.connected.connector.manifest().attachments;
+        if holds.is_none() || self.lowered(destination, Some(&replica.key.key), CAPABILITY)? {
+            return Ok(());
+        }
         for rejection in rejections.into_values() {
-            let fingerprint = SOURCE_FINGERPRINT;
-            if self.retried(destination, repository, &replica, &rejection, fingerprint)? {
+            let source = &rejection.keys.source_fingerprint;
+            if self.retried(destination, repository, &replica, &rejection, source)? {
                 let origin = &rejection.origin;
                 if self.store.requeue_embedding(origin, &destination.id)? == 0 {
                     self.clear_rejection(&destination.id, origin, None)?;

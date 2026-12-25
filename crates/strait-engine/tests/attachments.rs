@@ -81,6 +81,28 @@ async fn next(world: &World) -> Report {
     world.run_once().await
 }
 
+/// An attachment of the first issue's, set aside for its uploads failing three times, which
+/// they do no more.
+async fn set_aside(world: &World) -> String {
+    let shot = world.source.attach("shot.png", SHOT);
+    open_issue(world, &format!("![]({shot})"));
+    world
+        .destination
+        .refuse_writes(500, |_, path, _| path.ends_with("/attachments"));
+    for _ in 0..3 {
+        next(world).await;
+    }
+    assert_eq!(entries(world, Kind::Degraded, "bytes"), 1);
+    world.destination.accept_writes();
+    shot
+}
+
+/// How many requests the source got since `seen`.
+fn asked(world: &World, seen: &mut usize) -> usize {
+    let requests = world.source.requests().len();
+    requests - std::mem::replace(seen, requests)
+}
+
 /// What a pass did of attachments: copied, and lost.
 fn attachments(report: &Report) -> (usize, usize) {
     (report.attachments_copied, report.attachments_degraded)
@@ -377,6 +399,125 @@ async fn an_attachment_whose_upload_keeps_failing_is_tried_again_daily() {
     let report = world.run_once().await;
     assert_eq!((report.failures, attachments(&report)), (0, (1, 0)));
     assert!(!bodies(&world)[0].contains(&shot));
+}
+
+/// GH-37, ENG-78: where the bytes are is asked through the body that embeds the attachment, so
+/// one that isn't found through a body is asked for through the next, and freed for both.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attachment_not_found_through_one_body_is_asked_for_through_another() {
+    let world = World::new().await;
+    let shot = world.source.attach("shot.png", SHOT);
+    world.source.lose_attachment(&shot);
+    let first = open_issue(&world, &format!("The [shot]({shot})"));
+    world.run_once().await;
+    next(&world).await;
+    assert_eq!(downloads(&world), 1);
+
+    // The same body once edited, which still doesn't say where they are: told already.
+    world.source.edit_issue("acme", "widgets", first, |issue| {
+        issue.body = Some(format!("The [same shot]({shot})"));
+    });
+    let report = next(&world).await;
+    assert_eq!((report.failures, attachments(&report)), (0, (0, 0)));
+    assert_eq!(downloads(&world), 2);
+    // An edit that leaves the body as it is says nothing new.
+    world.source.edit_issue("acme", "widgets", first, |issue| {
+        issue.title = "Widgets still break".into();
+    });
+    next(&world).await;
+    assert_eq!(downloads(&world), 2);
+
+    world.source.restore_attachment(&shot, SHOT);
+    open_issue(&world, &format!("Look: ![a shot]({shot})"));
+    next(&world).await;
+    next(&world).await;
+    let bodies = bodies(&world);
+    assert_eq!(held(&world).len(), 2, "{bodies:?}");
+    assert!(
+        bodies.iter().all(|body| !body.contains(&shot)),
+        "{bodies:?}"
+    );
+    assert_eq!(entries(&world, Kind::Degraded, "bytes"), 1);
+    assert_eq!(entries(&world, Kind::Cleared, "bytes"), 1);
+}
+
+/// ENG-78: a retry that is only held back frees nothing: the attachment stays set aside, told
+/// once, until it is copied.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attachment_whose_retry_is_held_back_stays_set_aside() {
+    let world = World::new().await;
+    let shot = set_aside(&world).await;
+    open_issue(&world, "Nothing here");
+    world.source.throttle_storage(true);
+    world.clock.advance(SignedDuration::from_hours(25));
+    for _ in 0..3 {
+        let report = next(&world).await;
+        assert_eq!((report.failures, attachments(&report)), (1, (0, 0)));
+        assert_eq!(entries(&world, Kind::Cleared, "bytes"), 0);
+    }
+    world.source.throttle_storage(false);
+    let report = next(&world).await;
+    assert_eq!((report.failures, attachments(&report)), (0, (1, 0)));
+    assert!(!bodies(&world)[0].contains(&shot));
+    assert_eq!(entries(&world, Kind::Degraded, "bytes"), 1);
+    assert_eq!(entries(&world, Kind::Cleared, "bytes"), 1);
+}
+
+/// ENG-78: an attachment set aside that no issue nor comment embeds any more is let go once,
+/// though a release's text, which none is copied for, still names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attachment_only_a_release_names_is_let_go() {
+    let world = World::new().await;
+    let shot = set_aside(&world).await;
+    world.source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.body = Some("Never mind.".into());
+    });
+    let release = world.source.create_release("acme", "widgets", "ada", "v1");
+    world
+        .source
+        .edit_release("acme", "widgets", release, |release| {
+            release.body = Some(format!("As shown: ![]({shot})"));
+        });
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.releases_created), (0, 1));
+    let mut seen = 0;
+    asked(&world, &mut seen);
+    next(&world).await;
+    let idle = asked(&world, &mut seen);
+
+    world.clock.advance(SignedDuration::from_hours(25));
+    next(&world).await;
+    assert_eq!(entries(&world, Kind::Cleared, "bytes"), 1);
+    asked(&world, &mut seen);
+    for _ in 0..2 {
+        next(&world).await;
+        assert_eq!(asked(&world, &mut seen), idle);
+    }
+}
+
+/// ENG-78, SCOPE-11: an attachment set aside on a destination that then can't write any waits
+/// for that alone: nothing is read again for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attachment_set_aside_waits_for_the_capability() {
+    let mut world = World::new().await;
+    world.connectors = numbering_registry;
+    let shot = set_aside(&world).await;
+    let mut seen = 0;
+    asked(&world, &mut seen);
+    next(&world).await;
+    let idle = asked(&world, &mut seen);
+
+    world.destination.set_attachments_unwritable(true);
+    world.destination.set_version(Some("0.9.0"));
+    world.clock.advance(SignedDuration::from_hours(25));
+    next(&world).await;
+    asked(&world, &mut seen);
+    for _ in 0..2 {
+        next(&world).await;
+        assert_eq!(asked(&world, &mut seen), idle);
+    }
+    assert!(bodies(&world)[0].contains(&shot));
+    assert_eq!(entries(&world, Kind::Cleared, "bytes"), 0);
 }
 
 /// ENG-29, ENG-32: an issue deleted on the destination took its attachments along: they are
