@@ -3,7 +3,7 @@
 
 //! The project upload endpoints the `gitlab` crate lists as "Todo" (GL-1). An upload is the
 //! one request that draws on the `uploads` bucket (GL-5), and its bytes are the engine's
-//! (PROTO-24). #37 writes a body's attachments through them too.
+//! (PROTO-24). A release's assets go through them, and so do the attachments of bodies.
 
 use bytes::Bytes;
 use gitlab::api::endpoint_prelude::*;
@@ -41,7 +41,17 @@ pub(crate) struct Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Upload {
     pub(crate) id: Option<u64>,
-    pub(crate) url: Option<String>,
+    url: Option<String>,
+}
+
+impl Upload {
+    /// Its URL by the project's id. The path-based form, which an older GitLab answers alone,
+    /// is never taken for it: a rename breaks that one.
+    pub(crate) fn url(&self) -> Result<String, Outcome> {
+        self.url.clone().ok_or_else(|| Outcome::ProtocolError {
+            detail: "a GitLab upload answered no path by its project's id".into(),
+        })
+    }
 }
 
 /// A project's upload, as its listing holds one.
