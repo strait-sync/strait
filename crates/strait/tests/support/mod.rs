@@ -101,6 +101,8 @@ pub struct Mock {
     /// Each repository's issues, by `owner/name`, as the forge's REST API serves them:
     /// GitHub's with its pull requests among them, which the sweep's count leaves out.
     pub issues: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    /// Forgejo: each comment, with its repository's `owner/name` and its issue's number.
+    pub comments: Mutex<Vec<(String, String, serde_json::Value)>>,
     /// GitHub: the place of each issue transferred, as `owner/name/issues/number`, by its old
     /// one.
     pub transferred: Mutex<BTreeMap<String, String>>,
@@ -163,6 +165,7 @@ impl Mock {
             gone_by_the_sweep: Mutex::default(),
             html_once: Default::default(),
             issues: Mutex::default(),
+            comments: Mutex::default(),
             transferred: Mutex::default(),
             date: Mutex::new("Wed, 02 Dec 2026 13:00:00 GMT".into()),
             labels: Mutex::default(),
@@ -803,6 +806,22 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             .map_or(status(StatusCode::NOT_FOUND), |issue| {
                 json(StatusCode::OK, issue.clone())
             }),
+        (_, ["api", "v1", "repos", owner, name, "issues", "comments", id]) => {
+            forgejo_comment(&mock, &recorded.method, &format!("{owner}/{name}"), id)
+        }
+        (
+            &Method::POST,
+            [
+                "api",
+                "v1",
+                "repos",
+                owner,
+                name,
+                "issues",
+                number,
+                "comments",
+            ],
+        ) => forgejo_create_comment(&mock, &format!("{owner}/{name}"), number, &recorded.body),
         (&Method::POST, ["api", "v1", "repos", _, _, "issues", _, "assets"]) => {
             releases::forgejo_attachment(&mock.files, &recorded)
         }
@@ -946,6 +965,37 @@ fn forgejo_create_issue(mock: &Mock, repository: &str, body: &[u8]) -> Response 
     // Forgejo's create response can't be trusted for dates.
     answered["created_at"] = "1970-01-01T00:00:00Z".into();
     json(StatusCode::CREATED, answered)
+}
+
+/// Creates a comment on an issue, under the instance's next id.
+fn forgejo_create_comment(mock: &Mock, repository: &str, issue: &str, body: &[u8]) -> Response {
+    let option: serde_json::Value = serde_json::from_slice(body).unwrap();
+    let mut comments = mock.comments.lock().unwrap();
+    let last = comments.last().map(|(_, _, last)| &last["id"]);
+    let comment = serde_json::json!({
+        "id": last.map_or(1_301, |last| last.as_u64().unwrap() + 1),
+        "body": option["body"],
+        "created_at": NOW,
+        "updated_at": NOW,
+    });
+    comments.push((repository.into(), issue.into(), comment.clone()));
+    json(StatusCode::CREATED, comment)
+}
+
+/// Reads or deletes a repository's comment by its id.
+fn forgejo_comment(mock: &Mock, method: &Method, repository: &str, id: &str) -> Response {
+    let mut comments = mock.comments.lock().unwrap();
+    let held = comments
+        .iter()
+        .position(|(of, _, comment)| of == repository && comment["id"].as_u64() == id.parse().ok());
+    match (method, held) {
+        (&Method::GET, Some(held)) => json(StatusCode::OK, comments[held].2.clone()),
+        (&Method::DELETE, Some(held)) => {
+            comments.remove(held);
+            status(StatusCode::NO_CONTENT)
+        }
+        _ => status(StatusCode::NOT_FOUND),
+    }
 }
 
 /// Sets the fields an edit option sets: forgejo-api writes `null` for the others.

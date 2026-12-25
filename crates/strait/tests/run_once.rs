@@ -335,6 +335,16 @@ impl World {
         issue["number"] = successor.into();
         issue["updated_at"] = at.into();
         issue["repository_url"] = format!("{}api/v3/repos/acme/{to}", self.github_url).into();
+        // Its comments are new ones there too.
+        for comment in issue["listed_comments"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            comment["id"] = (1_310_000 + successor).into();
+            let url = format!("https://api.github.com/repos/acme/{to}/issues/{successor}");
+            comment["issue_url"] = url.into();
+        }
         issues.entry(format!("acme/{to}")).or_default().push(issue);
         self.github.transferred.lock().unwrap().insert(
             format!("acme/widgets/issues/{number}"),
@@ -2253,7 +2263,8 @@ async fn relations_reach_a_forgejo_and_a_gitlab_destination_as_text() {
 
 /// An issue transferred on GitHub to another repository of the organization: on both destinations
 /// its successor is copied there, and its old copy is a closed, locked stub that points at the
-/// successor's (ticket #38: ENG-69, GH-22, FJ-25, GL-24).
+/// successor's, without the comments that went with it (ticket #38: ENG-69, GH-22, FJ-25,
+/// GL-24, GL-27).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transferred_issue_leaves_a_stub_that_points_at_its_successor_s_copy() {
     let lab = GitLab::serve().await;
@@ -2261,7 +2272,17 @@ async fn a_transferred_issue_leaves_a_stub_that_points_at_its_successor_s_copy()
     world.add_repository(4244, "gadgets");
     world.open_issue(1, "Kept", "See #2.", "2026-12-02T09:00:00Z");
     world.open_issue(2, "Transferred", "SENTINEL-BODY", "2026-12-02T09:00:00Z");
+    world.comment(2, "SENTINEL-COMMENT", "2026-12-02T09:30:00Z");
     assert_success(&world.run_once().await);
+    let on_forgejo = |repository: &str, number: u64| {
+        let comments = world.forgejo.comments.lock().unwrap();
+        let held = comments.iter().filter(|(of, on, _)| {
+            *of == format!("replicas/{repository}") && *on == number.to_string()
+        });
+        held.count()
+    };
+    assert_eq!(on_forgejo("widgets", 2), 1);
+    assert_eq!(lab.notes("widgets", 2).len(), 1);
 
     world.transfer_issue(2, "gadgets", 1, "2026-12-03T09:00:00Z");
     *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
@@ -2269,6 +2290,9 @@ async fn a_transferred_issue_leaves_a_stub_that_points_at_its_successor_s_copy()
     for _ in 0..2 {
         assert_success(&world.run_once().await);
     }
+    assert_eq!([on_forgejo("widgets", 2), on_forgejo("gadgets", 1)], [0, 1]);
+    assert_eq!(lab.notes("widgets", 2), Vec::<String>::new());
+    assert_eq!(lab.notes("gadgets", 1).len(), 1);
 
     let on_forgejo = |repository: &str, number: u64| {
         let issues = world.forgejo.issues.lock().unwrap();

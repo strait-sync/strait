@@ -158,7 +158,8 @@ pub(super) fn forget_repository(
 /// Gives the relations an issue is an end of, whichever sync read them, to its successor, which
 /// is at `place`: those that the issue at the other end is read with, since it isn't read again
 /// for this. The issue's own go, as its successor is read with its own: only one that either end
-/// is read with passes too, unless the state holds the successor already.
+/// is read with passes too, unless the state holds the successor and the sync that read the
+/// relation reads its repository, where it replicates it.
 pub(super) fn pass_relations(
     transaction: &Transaction<'_>,
     issue: &Origin,
@@ -171,9 +172,15 @@ pub(super) fn pass_relations(
                AND (from_key = ?2 AND kind = 'blocks'
                     OR to_key = ?2 AND kind IN ('parent', 'duplicate_of')
                     OR (from_key = ?2 OR to_key = ?2) AND kind = 'relates_to'
-                       AND NOT EXISTS (SELECT 1 FROM objects held
+                       AND NOT EXISTS (SELECT 1 FROM objects held JOIN authority a
+                                           ON a.instance = held.instance
+                                          AND a.repository = held.repository
                                         WHERE held.instance = ?1 AND held.kind = 'issue'
-                                          AND held.key = ?3))",
+                                          AND held.key = ?3 AND a.sync = relations.sync
+                                          AND NOT EXISTS (SELECT 1 FROM unread u
+                                                           WHERE u.sync = a.sync
+                                                             AND u.instance = a.instance
+                                                             AND u.repository = a.repository)))",
         )?
         .query_map(params![issue.instance, issue.key, successor.key], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))

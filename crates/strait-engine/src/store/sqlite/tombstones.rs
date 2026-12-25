@@ -136,7 +136,7 @@ impl TombstoneStore for Sqlite {
     ) -> Result<Vec<(Origin, CopyKey)>> {
         self.connection
             .prepare_cached(
-                "SELECT o.key, c.copy_key FROM objects o JOIN copies c
+                "SELECT o.key, c.copy_key, c.copy_number FROM objects o JOIN copies c
                    ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
                  WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'comment'
                    AND o.withdrawn AND c.sync = ?3 AND c.destination = ?4
@@ -157,7 +157,7 @@ impl TombstoneStore for Sqlite {
                     };
                     let copy = CopyKey {
                         key: row.get(1)?,
-                        number: None,
+                        number: row.get::<_, Option<i64>>(2)?.map(count),
                     };
                     Ok((origin, copy))
                 },
@@ -239,6 +239,21 @@ mod tests {
         Tombstone::Moved(issue("9"), place)
     }
 
+    /// Gives `main` its replica of widgets.
+    fn replicated(store: &mut Sqlite) {
+        let key = ReplicaKey {
+            key: "17".into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "widgets".into(),
+            },
+        };
+        let (of, on, public) = (repository(), destination(), Visibility::Public);
+        store
+            .record_replica(&of, &on, "home", &key, "widgets", public, false, AT)
+            .unwrap();
+    }
+
     /// Records a copy written from the source fingerprint `from`.
     fn copied(store: &mut Sqlite, of: &Origin, from: &str) {
         let replica = ReplicaKey {
@@ -253,7 +268,7 @@ mod tests {
             replica: &replica,
             copy: &CopyKey {
                 key: format!("copy-{}", of.key),
-                number: (of.kind == ObjectKind::Issue).then_some(1),
+                number: Some(1),
             },
             written_fingerprint: Some("w"),
             field_mask: "body".into(),
@@ -307,8 +322,8 @@ mod tests {
         assert_eq!(queue(&store, ObjectKind::Issue), []);
         let leaving = |store: &Sqlite| {
             let copies = store.withdrawn_comments(&repository(), &destination());
-            let keys = copies.unwrap().into_iter().map(|(_, copy)| copy.key);
-            keys.collect::<Vec<_>>()
+            let copies = copies.unwrap().into_iter().map(|(_, copy)| copy);
+            copies.collect::<Vec<_>>()
         };
         assert!(leaving(&store).is_empty());
 
@@ -321,7 +336,12 @@ mod tests {
         copied(&mut store, &issue("1"), &queued[0].fingerprint);
         assert_eq!(queue(&store, ObjectKind::Issue), []);
 
-        assert_eq!(leaving(&store), ["copy-11"]);
+        // With its issue's number, which GitLab finds it by (GL-27).
+        let copy = CopyKey {
+            key: "copy-11".into(),
+            number: Some(1),
+        };
+        assert_eq!(leaving(&store), [copy]);
         assert_eq!(queue(&store, ObjectKind::Comment), []);
         store.forget_copy(&comment(), &destination()).unwrap();
         assert!(leaving(&store).is_empty());
@@ -363,7 +383,7 @@ mod tests {
     }
 
     /// ENG-21: those another issue is read with name the successor, and one that either is read
-    /// with does until the state holds the successor.
+    /// with does until the sync that read it reads the successor, whatever another sync read.
     #[test]
     fn a_deleted_issues_relations_go_and_the_others_name_a_transferred_ones_successor() {
         let relation = |kind, from: &str, to: &str| Relation::between(kind, issue(from), issue(to));
@@ -383,6 +403,8 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut store = widgets(&dir);
+            // `main` has a replica of its repository, and `other` reads none of it.
+            replicated(&mut store);
             if successor_held {
                 record(&mut store, "9", 9, "f", &[]);
             }
@@ -409,13 +431,18 @@ mod tests {
                     relations: held,
                     ends: Vec::new(),
                 };
-                store.record_relations("main", &read).unwrap();
+                for sync in ["main", "other"] {
+                    store.record_relations(sync, &read).unwrap();
+                }
             }
             store.record_tombstone(&issue("1"), &tombstone, AT).unwrap();
             let shown = |of| store.relations_shown("main", &issue(of)).unwrap();
             assert_eq!(shown("1"), []);
             assert_eq!(shown("9"), left);
             assert_eq!(shown("3").len(), left.len().saturating_sub(named.len()));
+            let others = store.relations_shown("other", &issue("3")).unwrap();
+            let kept = (tombstone != Tombstone::Deleted).then_some(either.clone());
+            assert_eq!(others, Vec::from_iter(kept));
         }
     }
 }
