@@ -7,6 +7,7 @@
 
 use bytes::Bytes;
 use gitlab::api::endpoint_prelude::*;
+use gitlab::api::users::CurrentUser;
 use http::{Request, StatusCode, header};
 use serde::Deserialize;
 use strait_sdk::blob::BlobBody;
@@ -15,6 +16,12 @@ use strait_sdk::protocol::{Blob, Outcome, Unreadable};
 use crate::UPLOADS;
 use crate::assets::file_name;
 use crate::client::{Client, REST, decode};
+use crate::repositories::built;
+
+/// The refusal of a method no route of a path has.
+const NO_SUCH_METHOD: Outcome = Outcome::UnreadableResponse {
+    unreadable: Unreadable::Status { status: 405 },
+};
 
 /// How many of the newest uploads are looked through for the one just made.
 const NEWEST: u64 = 20;
@@ -43,11 +50,22 @@ pub(crate) struct ListedUpload {
     pub(crate) id: u64,
     pub(crate) size: u64,
     pub(crate) filename: String,
+    pub(crate) uploaded_by: Option<Uploader>,
+}
+
+/// The account that made an upload.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct Uploader {
+    pub(crate) id: u64,
 }
 
 /// `POST /projects/:id/uploads`: uploads one file, on the `uploads` bucket. One over the
 /// instance's limit, which its administrator sets and no endpoint tells, is a `validation` of
 /// its size (GL-10).
+///
+/// An upload whose id GitLab holds and couldn't say for now is an error, with its bytes there:
+/// a link to them could be deleted without them. They are uploaded again with the asset, and
+/// the first ones stay, under a secret nobody was given.
 pub(crate) async fn upload(
     client: &Client,
     project: u64,
@@ -84,12 +102,9 @@ pub(crate) async fn upload(
     let url = path
         .split_once(by_id.as_str())
         .map(|(_, file)| format!("{}{file}", under(client, project)));
-    let id = match answer.id {
-        Some(id) => Some(id),
-        None => match &url {
-            Some(url) => listed(client, project, &file_name(url), size).await,
-            None => None,
-        },
+    let id = match (answer.id, &url) {
+        (None, Some(url)) => listed(client, project, &file_name(url), size).await?,
+        (id, _) => id,
     };
     Ok(Upload { id, url })
 }
@@ -102,17 +117,44 @@ pub(crate) fn under(client: &Client, project: u64) -> String {
 }
 
 /// The id of the `file` just uploaded, from the listing: GitLab 17.2 deletes an upload by its
-/// id, and doesn't answer it. An older one lists none, and nothing deletes its bytes.
-async fn listed(client: &Client, project: u64, file: &str, size: u64) -> Option<u64> {
+/// id, and doesn't answer it. It is the newest of that file the token's own account made: a
+/// person may have uploaded one of the same name and size since. None where nothing deletes
+/// its bytes: an older GitLab lists no uploads, and one an account may not list, it may not
+/// delete either.
+async fn listed(
+    client: &Client,
+    project: u64,
+    file: &str,
+    size: u64,
+) -> Result<Option<u64>, Outcome> {
     let list = ListUploads {
         project,
         page: 1,
         per_page: NEWEST,
     };
-    let newest: Vec<ListedUpload> = client.get(&list).await.ok()?;
-    let mut newest = newest.iter();
-    let upload = newest.find(|upload| upload.filename == file && upload.size == size)?;
-    Some(upload.id)
+    let mut newest: Vec<ListedUpload> = match client.get(&list).await {
+        Ok(newest) => newest,
+        Err(refusal) => {
+            return match refusal.outcome {
+                Outcome::NotFound | Outcome::Refused { .. } | NO_SUCH_METHOD => Ok(None),
+                outcome => Err(outcome),
+            };
+        }
+    };
+    newest.retain(|upload| upload.filename == file && upload.size == size);
+    if newest.is_empty() {
+        return Ok(None);
+    }
+    let account = Some(account(client).await?);
+    let own = newest
+        .iter()
+        .find(|upload| upload.uploaded_by.as_ref() == account.as_ref());
+    Ok(own.map(|upload| upload.id))
+}
+
+/// The account the token is.
+async fn account(client: &Client) -> Result<Uploader, Outcome> {
+    Ok(client.get(&built(CurrentUser::builder().build())?).await?)
 }
 
 /// `DELETE /projects/:id/uploads/:upload_id`, done where there is no such upload, for which

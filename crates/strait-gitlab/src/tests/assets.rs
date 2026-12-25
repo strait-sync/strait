@@ -15,6 +15,7 @@ use super::*;
 const NAMES: [&str; 2] = ["name", "label"];
 const UPLOAD: &str = "POST /projects/17/uploads";
 const LIST: &str = "GET /projects/17/uploads?page=1&per_page=20";
+const USER: &str = "GET /user";
 const LINK: &str = "POST /projects/17/releases/v1.0/assets/links";
 const GET: &str = "GET /projects/17/releases/v1.0/assets/links/3";
 const PUT: &str = "PUT /projects/17/releases/v1.0/assets/links/3";
@@ -231,35 +232,78 @@ async fn an_upload_over_the_instances_limit_is_refused_for_its_size() {
     assert_eq!(upload(&replay, asset("app.zip", None)).await, Err(size));
 }
 
+/// What GitLab 17.2 answers an upload: its id only the listing has.
+fn without_id() -> Response<Bytes> {
+    let answer = json!({ "full_path": "/-/project/17/uploads/0123/app.zip" });
+    respond(201, answer)
+}
+
 /// GL-33: GitLab 17.2 deletes an upload by an id it doesn't answer yet, which its listing
-/// holds. 17.1 has neither, and the bytes stay on it.
+/// holds: the newest of the file that Strait's own account made. Someone else's of the same
+/// name and size is never taken for it, nor deleted in its place. 17.1 has no listing, nor
+/// has an account that may not read it a way to delete: the bytes stay there.
 #[tokio::test]
 async fn an_upload_answered_with_no_id_is_found_in_the_listing() {
-    let without_id = || {
-        let answer = json!({ "full_path": "/-/project/17/uploads/0123/app.zip" });
-        respond(201, answer)
-    };
     let url = at("app.zip");
     let answer = |status| link(status, "app.zip", &url, Some("/app.zip"));
-    let held = |id: u64, size: u64, filename: &str| {
+    let held = |id: u64, size: u64, filename: &str, by: Value| {
         json!({
             "id": id,
             "size": size,
             "filename": filename,
             "created_at": "2026-01-02T03:04:05.678Z",
+            "uploaded_by": by,
         })
     };
-    let listing = json!([
-        held(7, 31, "other.zip"),
-        held(6, 30, "app.zip"),
-        held(5, 31, "app.zip")
-    ]);
-    for (listed, number) in [(respond(200, listing), Some(5)), (not_found(), None)] {
-        let replay = Replay::new([without_id(), listed, answer(201), answer(200)]);
+    let strait = || json!({ "id": 7, "name": "strait", "username": "strait" });
+    let ada = || json!({ "id": 8, "name": "Ada", "username": "ada" });
+    let user = || respond(200, json!({ "id": 7, "username": "strait" }));
+    let others = [
+        held(9, 31, "app.zip", ada()),
+        held(8, 31, "app.zip", Value::Null),
+        held(7, 31, "other.zip", strait()),
+        held(6, 30, "app.zip", strait()),
+    ];
+    let mut listing = others.to_vec();
+    listing.push(held(5, 31, "app.zip", strait()));
+    listing.push(held(4, 31, "app.zip", strait()));
+    for (listing, number) in [(listing, Some(5)), (others.to_vec(), None)] {
+        let listed = respond(200, Value::Array(listing));
+        let replay = Replay::new([without_id(), listed, user(), answer(201), answer(200)]);
         let written = upload(&replay, asset("app.zip", None)).await.unwrap();
-        assert_eq!(replay.sent(), [UPLOAD, LIST, LINK, GET]);
+        assert_eq!(replay.sent(), [UPLOAD, LIST, USER, LINK, GET]);
         assert_eq!(written.copy, Some(copy(number)));
     }
+    for status in [403, 404, 405] {
+        let listed = respond(status, json!({ "message": "no" }));
+        let replay = Replay::new([without_id(), listed, answer(201), answer(200)]);
+        let written = upload(&replay, asset("app.zip", None)).await.unwrap();
+        assert_eq!(replay.sent(), [UPLOAD, LIST, LINK, GET], "{status}");
+        assert_eq!(written.copy, Some(copy(None)), "{status}");
+    }
+}
+
+/// GL-33, ENG-76: a listing that fails for now says nothing of what GitLab can delete. No link
+/// is made to bytes Strait couldn't delete again: the asset is tried again whole.
+#[tokio::test]
+async fn an_upload_whose_id_isnt_known_yet_is_never_linked() {
+    let throttled = || respond(429, json!({ "message": "Retry later" }));
+    let held = json!([{
+        "id": 5,
+        "size": 31,
+        "filename": "app.zip",
+        "uploaded_by": { "id": 7 },
+    }]);
+    let limited = Outcome::RateLimited { retry_after: None };
+    let replay = Replay::new([without_id(), throttled()]);
+    let written = upload(&replay, asset("app.zip", None)).await;
+    assert_eq!(written, Err(limited.clone()));
+    assert_eq!(replay.sent(), [UPLOAD, LIST]);
+
+    let replay = Replay::new([without_id(), respond(200, held), throttled()]);
+    let written = upload(&replay, asset("app.zip", None)).await;
+    assert_eq!(written, Err(limited));
+    assert_eq!(replay.sent(), [UPLOAD, LIST, USER]);
 }
 
 /// GL-30: under a relative root, which GitLab's own path holds, the URL has it once.

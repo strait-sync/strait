@@ -369,6 +369,7 @@ fn the_structs_read_fields_gitlab_describes() {
         ("id", "integer"),
         ("size", "integer"),
         ("filename", "string"),
+        ("uploaded_by", "APIEntitiesUserSafe"),
     ];
     reads(&extract, "GET /projects/{id}/uploads", &listed);
 }
