@@ -1424,7 +1424,7 @@
           "$ref": "protocol.json#/$defs/CopyKey"
         },
         "parent": {
-          "description": "For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always.",
+          "description": "For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always, but for the delete of an asset whose release's copy is gone: only what the forge keeps apart of it, an upload, is left to remove, and a forge that keeps nothing answers success.",
           "$ref": "protocol.json#/$defs/CopyKey"
         },
         "object": { "$ref": "protocol.json#/$defs/ReplicaObject" },

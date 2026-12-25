@@ -3076,7 +3076,7 @@ pub mod types {
         )]
         pub mask: ::std::vec::Vec<::std::string::String>,
         pub object: ReplicaObject,
-        ///For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always.
+        ///For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always, but for the delete of an asset whose release's copy is gone: only what the forge keeps apart of it, an upload, is left to remove, and a forge that keeps nothing answers success.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub parent: ::std::option::Option<CopyKey>,
         ///The replica the item writes to; absent only for a repository create.

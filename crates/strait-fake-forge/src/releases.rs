@@ -276,6 +276,10 @@ impl FakeForge {
         parent: Option<CopyKey>,
         copy: Option<CopyKey>,
     ) -> Result<Written, Outcome> {
+        // It went with its release, and this forge keeps nothing of it apart.
+        if parent.is_none() {
+            return Ok(deleted(replica));
+        }
         let (release, asset) = (named(parent.as_ref())?, named(copy.as_ref())?);
         let url = self.asset_url(&replica.path, release, asset);
         self.send(Method::DELETE, url, None::<&()>).await?;
