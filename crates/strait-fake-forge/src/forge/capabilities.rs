@@ -30,7 +30,7 @@ pub(super) struct Capabilities {
     /// Repositories that keep no milestone on an issue, as with Forgejo's milestones off.
     dropped_milestones: BTreeSet<(String, String)>,
     /// The token scope the token lacks: `write:repository` refuses every change to a
-    /// repository itself, any other every write to an issue, a comment, a label or a
+    /// repository itself and to its releases, any other every write to an issue, a comment, a label or a
     /// milestone.
     missing_scope: Option<String>,
     /// Whether a line starting with `/` is a command the forge runs and strips.
@@ -116,8 +116,8 @@ impl Forge {
     }
 
     /// Makes the token lack `scope`, one of [`api::TOKEN_SCOPES`], or lack none. Without
-    /// `write:repository`, every change to a repository itself, its settings included, is
-    /// refused with `403` and an [`api::Refusal`] naming it; without any other scope, every
+    /// `write:repository`, every change to a repository itself, its settings and its releases
+    /// included, is refused with `403` and an [`api::Refusal`] naming it; without any other scope, every
     /// write to an issue, a comment, a label or a milestone is.
     pub fn set_missing_scope(&self, scope: Option<&str>) {
         self.state().capabilities.missing_scope = scope.map(str::to_string);
@@ -136,7 +136,7 @@ impl Forge {
         let issues = inside && matches!(segment, "issues" | "comments" | "labels" | "milestones");
         if let Some(scope) = &state.capabilities.missing_scope
             && (if scope == "write:repository" {
-                !inside
+                !inside || segment == "releases"
             } else {
                 issues
             })

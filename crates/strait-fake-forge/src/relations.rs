@@ -111,7 +111,7 @@ impl FakeForge {
         read
     }
 
-    fn origin(&self, kind: ObjectKind, id: u64) -> Origin {
+    pub(crate) fn origin(&self, kind: ObjectKind, id: u64) -> Origin {
         Origin {
             instance: self.instance.clone(),
             kind,

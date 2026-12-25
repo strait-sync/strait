@@ -113,13 +113,10 @@ async fn the_probe_declares_label_and_milestone_fields_and_closed_at_degraded() 
     assert_eq!(fields(ObjectKind::Label), ["name", "color", "description"]);
     assert!(fields(ObjectKind::Milestone).contains(&"due".to_string()));
     assert!(fields(ObjectKind::Issue).contains(&"labels".to_string()));
-    assert_eq!(
-        probe.degraded,
-        [KindFields {
-            kind: ObjectKind::Milestone,
-            fields: vec!["closed_at".into()],
-        }]
-    );
+    assert!(probe.degraded.contains(&KindFields {
+        kind: ObjectKind::Milestone,
+        fields: vec!["closed_at".into()],
+    }));
 }
 
 #[tokio::test]

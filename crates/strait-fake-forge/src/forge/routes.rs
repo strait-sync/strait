@@ -5,17 +5,17 @@
 //! answered as a test scripts it, or served. The routes of an object kind are in its module;
 //! those of the forge itself, its account, limits, fields and namespaces, are here.
 
-use axum::extract::{Path as Segments, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as Segments, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 
 use super::{
     Answer, Forge, Recorded, capabilities, comments, git, issues, labels, milestones, relations,
-    repositories,
+    releases, repositories,
 };
 use crate::api;
 
@@ -86,6 +86,30 @@ impl Forge {
                 "/api/repositories/{owner}/{name}/milestones/{id}",
                 get(milestones::get_milestone).patch(milestones::edit_milestone),
             )
+            .route(
+                "/api/repositories/{owner}/{name}/releases",
+                get(releases::list_releases).post(releases::create_release),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/releases/{id}",
+                get(releases::get_release)
+                    .patch(releases::edit_release)
+                    .delete(releases::delete_release),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/releases/{id}/assets",
+                post(releases::create_asset).layer(DefaultBodyLimit::disable()),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/releases/{id}/assets/{asset}",
+                get(releases::get_asset)
+                    .patch(releases::edit_asset)
+                    .delete(releases::delete_asset),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/assets/{asset}",
+                get(releases::download_asset),
+            )
             .fallback(git::git)
             .layer(middleware::from_fn_with_state(self.clone(), record))
             .with_state(self.clone())
@@ -105,7 +129,7 @@ pub(super) fn token(headers: &HeaderMap) -> Option<String> {
     Some(decoded.split_once(':')?.1.to_string())
 }
 
-async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Response {
+pub(super) async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Response {
     if request.uri().path().starts_with("/api/") {
         // Out of the state's lock: the hook may change the forge.
         let hook = forge.state().on_api_request.clone();

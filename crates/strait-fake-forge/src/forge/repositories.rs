@@ -85,7 +85,7 @@ impl Forge {
     }
 
     /// Runs `git` on `owner/name`'s bare repository.
-    fn git(
+    pub(super) fn git(
         &self,
         owner: &str,
         name: &str,
@@ -331,6 +331,8 @@ impl Forge {
             labels_updated_at: None,
             milestone_count: 0,
             milestones_updated_at: None,
+            release_count: 0,
+            releases_updated_at: None,
             relation_change: 0,
         };
         state.redirects.remove(&key);
@@ -346,7 +348,11 @@ impl ForgeState {
         let issues = self.issues.get(&repository.id);
         let labels = self.labels.get(&repository.id);
         let milestones = self.milestones.get(&repository.id);
+        let releases = self.releases.get(&repository.id);
         api::Repository {
+            release_count: releases.map_or(0, |releases| releases.len() as u64),
+            releases_updated_at: releases
+                .and_then(|releases| releases.values().map(|release| release.updated_at).max()),
             label_count: labels.map_or(0, |labels| labels.len() as u64),
             labels_updated_at: labels
                 .and_then(|labels| labels.values().map(|label| label.updated_at).max()),

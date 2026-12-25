@@ -10,8 +10,8 @@
 //! with the engine, so the forge's dates and the engine's intervals are on one clock.
 //!
 //! Each object kind has its own module, with what a test does to it and its API routes:
-//! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`] and [`milestones`]; [`git`]
-//! serves Git's smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`]
+//! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`], [`milestones`] and
+//! [`releases`], with the storage their assets are downloaded from; [`git`] serves Git's smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`]
 //! holds the writes a test has it refuse.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +22,7 @@ use axum::body::Body;
 use axum::http::Method;
 use bytes::Bytes;
 use jiff::Timestamp;
+use strait_sdk::blob::BlobBody;
 use strait_sdk::model::RelationKind;
 use strait_sdk::protocol::NamespaceKind;
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
@@ -40,6 +41,7 @@ mod lfs;
 mod milestones;
 mod refusals;
 mod relations;
+mod releases;
 mod repositories;
 mod routes;
 
@@ -47,6 +49,8 @@ use routes::{authenticated, token, under_repository};
 
 /// The forge's URL when it is reached in process: nothing ever resolves it.
 const IN_PROCESS: &str = "http://fake-forge.invalid/";
+/// The URL of its storage then, another origin (see [`releases`]).
+const IN_PROCESS_STORAGE: &str = "http://storage.fake-forge.invalid/";
 
 /// Where the forge reads the time: a test passes one that reads the engine's clock.
 type Clock = Box<dyn Fn() -> Timestamp + Send + Sync>;
@@ -106,6 +110,7 @@ pub struct Forge {
 struct Shared {
     root: PathBuf,
     url: Url,
+    storage: Url,
     clock: Clock,
     state: Mutex<ForgeState>,
 }
@@ -130,6 +135,15 @@ struct ForgeState {
     /// Each repository's labels and milestones, by repository id and their own.
     labels: BTreeMap<u64, BTreeMap<u64, api::Label>>,
     milestones: BTreeMap<u64, BTreeMap<u64, api::Milestone>>,
+    /// Each repository's releases with their assets, by repository id and their own; the one a
+    /// test made the latest; the bytes of each asset ever uploaded, by its id; and the endings
+    /// of the file names whose type is refused.
+    releases: BTreeMap<u64, BTreeMap<u64, api::Release>>,
+    latest_releases: BTreeMap<u64, u64>,
+    asset_contents: BTreeMap<u64, Bytes>,
+    refused_asset_types: releases::RefusedTypes,
+    /// The bytes a test holds for an upload in process, by their handle's id.
+    held_blobs: BTreeMap<String, Bytes>,
     /// The relations between issues, by kind and the ids of the issue each goes from and to.
     relations: BTreeSet<(RelationKind, u64, u64)>,
     /// The relation changes recorded on each repository, by its id, oldest first.
@@ -179,6 +193,7 @@ impl Forge {
         Forge::at(
             root.into(),
             Url::parse(IN_PROCESS).unwrap(),
+            Url::parse(IN_PROCESS_STORAGE).unwrap(),
             Box::new(clock),
         )
     }
@@ -189,25 +204,22 @@ impl Forge {
         root: impl Into<PathBuf>,
         clock: impl Fn() -> Timestamp + Send + Sync + 'static,
     ) -> Forge {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback port is free");
-        let address = listener.local_addr().unwrap();
-        let forge = Forge::at(
-            root.into(),
-            Url::parse(&format!("http://{address}/")).unwrap(),
-            Box::new(clock),
-        );
+        let (listener, url) = listener().await;
+        let (storage_listener, storage) = self::listener().await;
+        let forge = Forge::at(root.into(), url, storage, Box::new(clock));
         let router = forge.router();
         tokio::spawn(async move { axum::serve(listener, router).await });
+        let router = forge.storage();
+        tokio::spawn(async move { axum::serve(storage_listener, router).await });
         forge
     }
 
-    fn at(root: PathBuf, url: Url, clock: Clock) -> Forge {
+    fn at(root: PathBuf, url: Url, storage: Url, clock: Clock) -> Forge {
         Forge {
             shared: Arc::new(Shared {
                 root,
                 url,
+                storage,
                 clock,
                 state: Mutex::new(ForgeState {
                     next_id: 1,
@@ -220,6 +232,11 @@ impl Forge {
                     comments: BTreeMap::new(),
                     labels: BTreeMap::new(),
                     milestones: BTreeMap::new(),
+                    releases: BTreeMap::new(),
+                    latest_releases: BTreeMap::new(),
+                    asset_contents: BTreeMap::new(),
+                    refused_asset_types: Default::default(),
+                    held_blobs: BTreeMap::new(),
                     relations: BTreeSet::new(),
                     relation_changes: BTreeMap::new(),
                     issue_page_size: 100,
@@ -252,12 +269,14 @@ impl Forge {
 
     /// A stand-in for the engine's transport that reaches this forge in process: it refuses
     /// a request naming no bucket of the example connector's manifest, presents `token` as
-    /// a bearer, and answers a `5xx` as `unavailable`, as the engine does.
+    /// a bearer to the forge and never to its storage, sends the bytes [`Forge::hold_blob`]
+    /// holds where a request's body names them, and answers a `5xx` as `unavailable`, as the
+    /// engine does.
     pub fn transport(&self, token: &str) -> HttpService {
-        let router = self.router();
+        let forge = self.clone();
         let authorization = format!("Bearer {token}");
         BoxCloneSyncService::new(tower::service_fn(move |request: http::Request<Bytes>| {
-            let router = router.clone();
+            let forge = forge.clone();
             let authorization = authorization.clone();
             async move {
                 let bucket = request
@@ -275,11 +294,28 @@ impl Forge {
                         bucket.0
                     )));
                 }
-                let (mut parts, body) = request.into_parts();
-                parts.headers.insert(
-                    http::header::AUTHORIZATION,
-                    authorization.parse().expect("a token is a header value"),
-                );
+                let (mut parts, mut body) = request.into_parts();
+                let to = Url::parse(&parts.uri.to_string());
+                let to_storage = to.is_ok_and(|to| to.origin() == forge.shared.storage.origin());
+                let router = if to_storage {
+                    forge.storage()
+                } else {
+                    parts.headers.insert(
+                        http::header::AUTHORIZATION,
+                        authorization.parse().expect("a token is a header value"),
+                    );
+                    forge.router()
+                };
+                if let Some(upload) = parts.extensions.get::<BlobBody>() {
+                    let held = forge.state().held_blobs.get(&upload.blob.id).cloned();
+                    let held = held.ok_or_else(|| {
+                        TransportError::Invalid("the request names no blob the test holds".into())
+                    })?;
+                    body = [&upload.before, &held, &upload.after]
+                        .map(|part| &part[..])
+                        .concat()
+                        .into();
+                }
                 let response = router
                     .oneshot(http::Request::from_parts(parts, Body::from(body)))
                     .await
@@ -480,6 +516,16 @@ impl Forge {
             login: login.clone(),
         })
     }
+}
+
+/// A free port of the loopback interface, and its base URL.
+async fn listener() -> (tokio::net::TcpListener, Url) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback port is free");
+    let address = listener.local_addr().unwrap();
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    (listener, url)
 }
 
 impl ForgeState {

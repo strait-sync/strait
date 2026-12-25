@@ -1049,7 +1049,7 @@ async fn a_lock_call_that_fails_leaves_the_created_issue_unfinished() {
 }
 
 #[tokio::test]
-async fn the_probe_declares_the_issue_and_comment_fields_the_forge_serves() {
+async fn the_probe_declares_the_fields_the_forge_serves_of_each_kind() {
     let world = World::new();
     let connector = world.connector(ADA_TOKEN);
     let readable = || async {
@@ -1067,7 +1067,9 @@ async fn the_probe_declares_the_issue_and_comment_fields_the_forge_serves() {
             ObjectKind::Issue,
             ObjectKind::Comment,
             ObjectKind::Label,
-            ObjectKind::Milestone
+            ObjectKind::Milestone,
+            ObjectKind::Release,
+            ObjectKind::Asset
         ]
     );
     assert!(fields[0].fields.iter().any(|field| field == "locked"));
