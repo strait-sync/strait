@@ -17,7 +17,7 @@ use strait_sdk::protocol::{
 
 use super::copies::{CopyWrite, Fetched, Wrote};
 use super::rejections::{Sorted, Subject};
-use super::releases::{ReleaseDrain, release_origin, tag_name};
+use super::releases::{ReleaseDrain, release_origin, tags};
 use super::removals::{Removal, Removed};
 use super::{Connected, Destination, Run, mask, outcome_error, second};
 use crate::pacing::blobs::HeldBlob;
@@ -53,7 +53,7 @@ impl Run<'_> {
                 repository: &release.repository,
                 number: None,
                 parent: Some(&release.origin),
-                tag: None,
+                tag: Some(&release.tag),
                 created_at: None,
                 fingerprint: &source_fingerprint(asset),
                 actors: Vec::new(),
@@ -242,7 +242,7 @@ impl Run<'_> {
             .connector
             .url_of(&ObjectPath::Asset {
                 repository: into.path.clone(),
-                tag: tag_name(&release.tag).to_string(),
+                tag: tags::name_of(&release.tag).to_string(),
                 name: asset.name.clone(),
             })
             .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;

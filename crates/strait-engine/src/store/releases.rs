@@ -5,6 +5,8 @@
 //! object (SCOPE-18, ENG-76). Their rows and their copies are [`super::ObjectStore`]'s, as every
 //! kind's.
 
+use std::collections::BTreeMap;
+
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::CopyKey;
 
@@ -18,6 +20,8 @@ pub(crate) struct Leaving {
     pub(crate) copy: CopyKey,
     /// For an asset, the key of its release, and the release's copy, unless that is gone.
     pub(crate) release: Option<(String, Option<CopyKey>)>,
+    /// The tag its release has at the source, by its full ref name, as last recorded.
+    pub(crate) tag: Option<String>,
     /// Whether its release isn't to be seen any more, turned back into a draft: a copy that
     /// can't be removed halts its repository (ENG-82).
     pub(crate) hidden: bool,
@@ -31,6 +35,16 @@ pub(crate) trait ReleaseStore {
     /// Has the copies of each asset recorded of `release` that isn't one of `listed` removed:
     /// the release no longer has it.
     fn withdraw_assets(&mut self, release: &Origin, listed: &[&Origin]) -> Result<()>;
+    /// Takes a repository's releases that aren't among `listed`, all those its source has, off
+    /// every destination's queue, with their assets (see `ObjectStore::forget`).
+    fn forget_unlisted_releases(&mut self, repository: &Origin, listed: &[Origin]) -> Result<()>;
+    /// The key of the release whose copy is on each tag of a replica, by the tag's full ref
+    /// name.
+    fn tags_held(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<BTreeMap<String, String>>;
     /// The copies of releases and assets to remove from a repository's replica, releases
     /// first: of those withdrawn, of a release that took another tag, which no write gives its
     /// copy, and of the assets of a release whose copy goes, or is gone.

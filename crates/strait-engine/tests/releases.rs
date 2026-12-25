@@ -300,15 +300,7 @@ async fn a_draft_that_cant_be_removed_halts_its_repository() {
 async fn a_release_waits_for_the_tag_the_lfs_allowance_holds_back() {
     let mut world = World::with(PUBLIC).await;
     world.config.syncs.get_mut("main").unwrap().lfs_allowance = 0;
-    let model = world.source.lfs_object("acme", "widgets", b"weights");
-    std::fs::write(world.dir.join("work/model.bin"), &model).unwrap();
-    world.push(&format!(
-        "git checkout -q --detach main
-         git add model.bin && git commit -qm model && git tag v3
-         git push -q {widgets} v3
-         git checkout -q main",
-        widgets = world.source.path("acme", "widgets").display()
-    ));
+    tag_an_lfs_commit(&world, "v3");
     world.source.create_release("acme", "widgets", "ada", "v1");
     world.clock.advance(SignedDuration::from_mins(1));
     world.source.create_release("acme", "widgets", "ada", "v3");
@@ -324,6 +316,162 @@ async fn a_release_waits_for_the_tag_the_lfs_allowance_holds_back() {
     let report = world.run_once().await;
     assert_eq!((report.lfs_waiting, report.widened), (0, 1), "{report:?}");
     assert_eq!(tags(&world), ["v1", "v3"]);
+}
+
+/// Commits a file only LFS holds and puts the tag `tag` on it, wherever that was.
+fn tag_an_lfs_commit(world: &World, tag: &str) {
+    let model = world.source.lfs_object("acme", "widgets", b"weights");
+    std::fs::write(world.dir.join("work/model.bin"), &model).unwrap();
+    world.push(&format!(
+        "git checkout -q --detach main
+         git add model.bin && git commit -qm model && git tag -f {tag}
+         git push -q -f {widgets} {tag}
+         git checkout -q main",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+}
+
+/// GIT-14: a release that moves with its tag to a commit whose LFS objects wait stays whole as
+/// it was, its assets included, until the tag lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_assets_of_a_release_wait_for_its_tag_with_it() {
+    let mut world = World::new().await;
+    world.config.syncs.get_mut("main").unwrap().lfs_allowance = 0;
+    let id = release_v1(&world);
+    world.run_once().await;
+    let before = copies(&world);
+
+    tag_an_lfs_commit(&world, "v1");
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.source.edit_release("acme", "widgets", id, |release| {
+        release.body = Some("The second widgets.".into());
+        release.assets.clear();
+    });
+    world
+        .source
+        .add_asset("acme", "widgets", id, "widgets-2.bin", b"second");
+    let report = next(&world).await;
+    assert_eq!(report.lfs_waiting, 1, "{report:?}");
+    assert_eq!(written(&report), NOTHING, "{report:?}");
+    assert_eq!(copies(&world), before);
+
+    world.config.syncs.get_mut("main").unwrap().lfs_allowance = 1 << 20;
+    world.clock.advance(SignedDuration::from_hours(24 * 31));
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(written(&report), [(0, 1, 0), (1, 0, 1)], "{report:?}");
+    let copy = copies(&world).remove(0);
+    assert!(copy.body.unwrap().contains("The second widgets."));
+    let names: Vec<_> = copy.assets.iter().map(|asset| &asset.name[..]).collect();
+    assert_eq!(names, ["widgets-2.bin"]);
+}
+
+/// GIT-28, GIT-14: a release the source deletes while its tag waits is owed no more: it holds
+/// back neither the end of provisioning nor the widening.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_deleted_while_its_tag_waits_holds_nothing_back() {
+    let mut world = World::with(PUBLIC).await;
+    world.config.syncs.get_mut("main").unwrap().lfs_allowance = 0;
+    tag_an_lfs_commit(&world, "v3");
+    let id = world.source.create_release("acme", "widgets", "ada", "v3");
+    world
+        .source
+        .add_asset("acme", "widgets", id, "widgets.bin", BINARY);
+    let report = world.run_once().await;
+    assert_eq!((report.lfs_waiting, report.widened), (1, 0), "{report:?}");
+
+    world.source.delete_release("acme", "widgets", id);
+    world.push(&format!(
+        "git push -q {widgets} :refs/tags/v3",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.widened), (0, 1), "{report:?}");
+    assert_eq!(copies(&world), []);
+}
+
+/// ADR 0015: a release made anew on the tag of one the source deleted is blocked by the copy
+/// that holds the tag, not rejected: it is created once that copy is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_waits_for_the_copy_that_holds_its_tag() {
+    let world = World::with(PUBLIC).await;
+    let first = release_v1(&world);
+    world.run_once().await;
+    let held = copies(&world);
+
+    world.source.delete_release("acme", "widgets", first);
+    world.clock.advance(SignedDuration::from_mins(1));
+    release_v1(&world);
+    for _ in 0..2 {
+        let report = next(&world).await;
+        assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+        assert_eq!(written(&report), NOTHING, "{report:?}");
+        assert_eq!(copies(&world), held);
+    }
+
+    world
+        .destination
+        .delete_release("replicas", "widgets", held[0].id);
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+    let copies = copies(&world);
+    assert_eq!(copies.len(), 1, "{report:?}");
+    assert_ne!(copies[0].id, held[0].id);
+    assert_eq!(copies[0].assets.len(), 1);
+}
+
+/// Two releases that trade their tags each wait for no copy of the other: both old copies go,
+/// then both are created anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn releases_that_trade_their_tags_are_both_created_anew() {
+    let world = World::new().await;
+    let first = release_v1(&world);
+    world.clock.advance(SignedDuration::from_mins(1));
+    let second = world.source.create_release("acme", "widgets", "ada", "v2");
+    let name = |id: u64, name: &str, tag: &str| {
+        world.source.edit_release("acme", "widgets", id, |release| {
+            release.name = Some(name.into());
+            release.tag = tag.into();
+        });
+    };
+    name(first, "one", "v1");
+    name(second, "two", "v2");
+    let on = |world: &World| -> Vec<(String, String)> {
+        let copies = copies(world).into_iter();
+        let mut on: Vec<_> = copies.map(|copy| (copy.tag, copy.name.unwrap())).collect();
+        on.sort();
+        on
+    };
+    let pair = |tag: &str, name: &str| (tag.to_string(), name.to_string());
+    world.run_once().await;
+    assert_eq!(on(&world), [pair("v1", "one"), pair("v2", "two")]);
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    name(first, "one", "v2");
+    name(second, "two", "v1");
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+    assert_eq!(on(&world), [pair("v1", "two"), pair("v2", "one")]);
+}
+
+/// GIT-14, FJ-26: a release is never created on a tag someone deleted on the replica, which a
+/// forge would make at its default branch: the tag is pushed again first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tag_deleted_on_the_replica_is_pushed_again_before_its_release() {
+    let world = World::new().await;
+    world.run_once().await;
+    let tag = refs(&world.replica())["refs/tags/v1"].clone();
+    sh(&world.replica(), "git tag -d v1");
+    release_v1(&world);
+    let writes = note_writes(&world);
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+    assert_eq!(written(&report), NOTHING, "{report:?}");
+    assert_eq!(taken(&writes), []);
+
+    let report = next(&world).await;
+    assert_eq!(written(&report), [(1, 0, 0), (1, 0, 0)], "{report:?}");
+    assert_eq!(refs(&world.replica())["refs/tags/v1"], tag);
 }
 
 /// GIT-14, GIT-33: a release whose tag a hook refused waits for it, and holds nothing back.

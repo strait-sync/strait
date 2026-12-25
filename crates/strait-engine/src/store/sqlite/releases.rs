@@ -3,6 +3,8 @@
 
 //! Releases and their assets, in the `objects` and `copies` tables (SCOPE-18, ENG-76).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rusqlite::params;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::CopyKey;
@@ -48,11 +50,62 @@ impl ReleaseStore for Sqlite {
         transaction.commit()
     }
 
+    fn forget_unlisted_releases(&mut self, repository: &Origin, listed: &[Origin]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        let recorded: Vec<String> = transaction
+            .prepare(
+                "SELECT key FROM objects
+                 WHERE instance = ?1 AND repository = ?2 AND kind = 'release'
+                   AND fingerprint IS NOT NULL",
+            )?
+            .query_map(params![repository.instance, repository.key], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<_>>()?;
+        let listed: BTreeSet<&str> = listed.iter().map(|release| release.key.as_str()).collect();
+        for key in recorded {
+            if !listed.contains(key.as_str()) {
+                transaction.execute(
+                    "UPDATE objects SET fingerprint = NULL
+                     WHERE instance = ?1 AND (kind = 'release' AND key = ?2
+                                              OR kind = 'asset' AND parent = ?2)",
+                    params![repository.instance, key],
+                )?;
+            }
+        }
+        transaction.commit()
+    }
+
+    fn tags_held(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<BTreeMap<String, String>> {
+        self.connection
+            .prepare(
+                "SELECT c.tag, c.key FROM copies c JOIN objects o
+                   ON o.instance = c.instance AND o.kind = c.kind AND o.key = c.key
+                 WHERE c.instance = ?1 AND c.kind = 'release' AND c.sync = ?3
+                   AND c.destination = ?4 AND o.repository = ?2 AND c.tag IS NOT NULL",
+            )?
+            .query_map(
+                params![
+                    repository.instance,
+                    repository.key,
+                    destination.sync,
+                    destination.destination
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect()
+    }
+
     fn leaving(&self, repository: &Origin, destination: &DestinationId) -> Result<Vec<Leaving>> {
         let mut statement = self.connection.prepare(
             "SELECT o.kind, o.key, c.copy_key, c.copy_number, o.parent, rc.copy_key,
                     rc.copy_number, CASE o.kind WHEN 'release' THEN o.withdrawn
-                                                ELSE coalesce(r.withdrawn, 0) END
+                                                ELSE coalesce(r.withdrawn, 0) END,
+                    coalesce(r.tag, o.tag)
              FROM objects o JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?3 AND c.destination = ?4
@@ -104,6 +157,7 @@ impl ReleaseStore for Sqlite {
                         },
                         release: parent.map(|release| (release, released)),
                         hidden: row.get(7)?,
+                        tag: row.get(8)?,
                     })
                 },
             )?
@@ -228,6 +282,11 @@ mod tests {
             .collect()
     }
 
+    fn held(store: &Sqlite) -> Vec<(String, String)> {
+        let held = store.tags_held(&repository(), &destination()).unwrap();
+        held.into_iter().collect()
+    }
+
     fn queued(store: &Sqlite, kind: ObjectKind) -> Vec<String> {
         let queue = store.queue(&repository(), kind, &destination(), 1).unwrap();
         queue.into_iter().map(|queued| queued.origin.key).collect()
@@ -326,6 +385,40 @@ mod tests {
         };
         assert_eq!(on("refs/tags/v2").as_deref(), Some("101"));
         assert_eq!(on(V1), None);
+    }
+
+    #[test]
+    fn a_release_no_longer_listed_leaves_the_queue_and_keeps_its_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        released(&mut store);
+        for (key, of) in [("2", "20"), ("3", "30")] {
+            read(&mut store, &release(key), None, Some("refs/tags/v2"));
+            read(&mut store, &asset(of), Some(&release(key)), None);
+        }
+        assert_eq!(queued(&store, ObjectKind::Release), ["2", "3"]);
+        let listed = [release("3")];
+        store
+            .forget_unlisted_releases(&repository(), &listed)
+            .unwrap();
+        assert_eq!(queued(&store, ObjectKind::Release), ["3"]);
+        assert_eq!(queued(&store, ObjectKind::Asset), ["30"]);
+        assert_eq!(leaving(&store), []);
+        assert_eq!(held(&store), [(V1.into(), "1".into())]);
+    }
+
+    /// The tag a copy is on is the one it was created with, wherever its release is now.
+    #[test]
+    fn a_copy_holds_the_tag_it_was_created_on_until_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        assert_eq!(held(&store), []);
+        released(&mut store);
+        read(&mut store, &release("1"), None, Some("refs/tags/v2"));
+        read(&mut store, &release("2"), None, Some(V1));
+        assert_eq!(held(&store), [(V1.into(), "1".into())]);
+        store.forget_copy(&release("1"), &destination()).unwrap();
+        assert_eq!(held(&store), []);
     }
 
     #[test]

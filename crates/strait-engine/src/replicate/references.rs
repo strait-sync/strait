@@ -17,7 +17,7 @@ use strait_sdk::protocol::{
 };
 use url::Url;
 
-use super::releases::full_tag_name;
+use super::releases::tags;
 use super::{Connected, Destination, Run, cache_of, outcome_error};
 use crate::git::Git;
 use crate::render::Resolved;
@@ -303,7 +303,7 @@ impl Resolver<'_> {
         };
         let copied = self.used(Dependency::Release {
             repository: named.origin.clone(),
-            tag: full_tag_name(tag),
+            tag: tags::full_name(tag),
         })?;
         match copied {
             Some(_) => self.replica(&named.origin),

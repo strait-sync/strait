@@ -12,6 +12,8 @@
 //! that waits for its LFS objects, waits with it. Deletions are #39's: a release the source no
 //! longer lists leaves the queue and keeps its copy.
 
+pub(super) mod tags;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use strait_sdk::fingerprint;
@@ -26,11 +28,9 @@ use super::removals::{Removal, Removed};
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
 use crate::render::{self, ReleaseFields, Resolved};
-use crate::store::{
-    DestinationId, ObjectRecord, ObjectStore, Queued, RefStore, Refs, RefusedRef, ReleaseStore,
-    Replica, RepositoryStore,
-};
+use crate::store::{ObjectRecord, ObjectStore, Queued, ReleaseStore, Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
+use tags::Tag;
 
 /// The fields of a replica release, each with the source field it is written from. Its tag is
 /// set at its create, and no write changes it.
@@ -40,19 +40,6 @@ const RELEASE_FIELDS: [(&str, &str); 4] = [
     ("prerelease", "prerelease"),
     ("published_at", "published_at"),
 ];
-
-/// What a full ref name of a tag starts with.
-const TAGS: &str = "refs/tags/";
-
-/// A tag's name alone, as a forge's release names it.
-pub(super) fn tag_name(tag: &str) -> &str {
-    tag.strip_prefix(TAGS).unwrap_or(tag)
-}
-
-/// The full ref name of the tag `name`.
-pub(super) fn full_tag_name(name: &str) -> String {
-    format!("{TAGS}{name}")
-}
 
 /// The releases a pass read from its source, by key, and the repositories whose releases it
 /// listed; with the release and the asset fields the source's probe declared readable.
@@ -68,38 +55,6 @@ impl ReleasesRead {
             releases: Listings::new(),
             readable,
             asset_readable,
-        }
-    }
-}
-
-/// Where a release's tag is on a replica (GIT-14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tag {
-    /// The replica holds it, as the source does.
-    Pushed,
-    /// It is still to be read or pushed, or waits for its LFS objects.
-    Waits,
-    /// A hook of the destination refused it: whatever waits behind it is no pending work
-    /// (ADR 0015).
-    Refused,
-}
-
-/// A repository's tags on its source and on one replica.
-struct Tags {
-    source: Refs,
-    pushed: Refs,
-    refused: BTreeMap<String, RefusedRef>,
-}
-
-impl Tags {
-    fn standing(&self, tag: Option<&str>) -> Tag {
-        let Some(tag) = tag else { return Tag::Waits };
-        if self.refused.contains_key(tag) {
-            return Tag::Refused;
-        }
-        match (self.source.get(tag), self.pushed.get(tag)) {
-            (Some(source), Some(pushed)) if source == pushed => Tag::Pushed,
-            _ => Tag::Waits,
         }
     }
 }
@@ -159,10 +114,12 @@ impl Run<'_> {
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
         read.releases.set_listed(&repository.key);
+        let mut present = Vec::new();
         for snapshot in listed.snapshots {
             match snapshot {
                 Snapshot::Release(release) if release.repository == *repository => {
                     self.record_release(&release, read)?;
+                    present.push(release.origin.clone());
                     read.releases.insert(release.origin.key.clone(), release);
                 }
                 _ => {
@@ -176,6 +133,8 @@ impl Run<'_> {
             }
         }
         for incomplete in &listed.incomplete {
+            // There, though unread: it stays queued as it was.
+            present.push(incomplete.origin.clone());
             tracing::warn!(
                 release = %incomplete.origin.key,
                 fields = %incomplete.fields.join(", "),
@@ -183,6 +142,10 @@ impl Run<'_> {
                 incomplete.reason
             );
         }
+        // The others are gone from the source, or drafts it doesn't show: off the queue, and any
+        // copy stays until deletions are confirmed (#39). One whose tag waited would wait for
+        // ever.
+        self.store.forget_unlisted_releases(repository, &present)?;
         Ok(listed.incomplete.is_empty())
     }
 
@@ -255,11 +218,14 @@ impl Run<'_> {
             replica: &replica,
             read,
         };
+        if work == Work::Changes && !self.look_for_holders(into).await? {
+            return Ok(false);
+        }
         let mut listed = true;
         if !read.releases.listed(&repository.key) {
             let none = BTreeSet::new();
             let due = !self.releases_due(into, &none, work)?.0.is_empty()
-                || !self.assets_due(into, &none, work)?.is_empty();
+                || !self.assets_due(into, &none, work)?.0.is_empty();
             if due {
                 // Not read this pass: its repository's releases are listed, once for every
                 // destination (ENG-24), and what they hold now says what goes.
@@ -277,8 +243,9 @@ impl Run<'_> {
             },
             Work::Gradual => BTreeSet::new(),
         };
-        let (releases, tagged) = self.releases_due(into, &staying, work)?;
-        let mut complete = listed && tagged && staying.is_empty();
+        let (mut releases, tagged) = self.releases_due(into, &staying, work)?;
+        let held = self.set_lost_tags_apart(into, &mut releases).await?;
+        let mut complete = listed && tagged && held && staying.is_empty();
         let wrote = !releases.is_empty();
         for queued in releases {
             // Stopping: what is left stays queued in the state.
@@ -291,7 +258,9 @@ impl Run<'_> {
             }
         }
         // Once the releases are written: one created again has all its assets due.
-        for queued in self.assets_due(into, &staying, work)? {
+        let (assets, tagged) = self.assets_due(into, &staying, work)?;
+        complete &= tagged;
+        for queued in assets {
             if self.stopping() {
                 return Ok(false);
             }
@@ -321,38 +290,41 @@ impl Run<'_> {
         if queued.is_empty() {
             return Ok((queued, complete));
         }
-        let tags = self.tags(repository, &destination.id)?;
+        let tags = self.tags(repository, destination)?;
         let due = queued
             .into_iter()
             .filter(|queued| !staying.contains(&queued.origin.key))
-            .filter(|queued| match tags.standing(queued.tag.as_deref()) {
-                Tag::Pushed => true,
-                Tag::Waits => {
-                    complete = false;
-                    false
-                }
-                Tag::Refused => false,
+            .filter(|queued| {
+                let standing = tags.standing(queued.tag.as_deref(), &queued.origin.key);
+                complete &= standing != Tag::Waits;
+                standing == Tag::Pushed
             })
             .collect();
         Ok((due, complete))
     }
 
-    /// The assets whose copies are to be written now, in the copies of their releases. One
-    /// whose release has none waits behind it, and is no pending work of its own.
+    /// The assets whose copies are to be written now, in the copies of their releases, their
+    /// releases' tags on the replica, and whether none waits for that tag. One whose release
+    /// has no copy waits behind it, and is no pending work of its own.
     fn assets_due(
         &mut self,
         into: ReleaseDrain<'_>,
         staying: &BTreeSet<String>,
         work: Work,
-    ) -> Result<Vec<Queued>, Error> {
+    ) -> Result<(Vec<Queued>, bool), Error> {
         let destination = into.destination;
         let of = (ObjectKind::Asset, work);
         let queued = self
             .due(destination, into.repository, into.replica, of)?
             .queued;
+        let mut due = Vec::new();
+        let mut complete = true;
+        if queued.is_empty() {
+            return Ok((due, complete));
+        }
+        let tags = self.tags(into.repository, destination)?;
         // Whether each release has a copy, looked up once.
         let mut copied: BTreeMap<String, bool> = BTreeMap::new();
-        let mut due = Vec::new();
         for queued in queued {
             let Some(release) = &queued.parent else {
                 continue;
@@ -365,34 +337,41 @@ impl Run<'_> {
                 let copy = self.store.copy(&origin, &destination.id)?;
                 copied.insert(release.clone(), copy.is_some());
             }
-            if copied[release] {
+            if !copied[release] {
+                continue;
+            }
+            let standing = tags.standing(queued.tag.as_deref(), release);
+            complete &= standing != Tag::Waits;
+            if standing == Tag::Pushed {
                 due.push(queued);
             }
         }
-        Ok(due)
-    }
-
-    fn tags(&self, repository: &Origin, destination: &DestinationId) -> Result<Tags, Error> {
-        let source = self.store.source_refs(repository)?;
-        Ok(Tags {
-            source: source.map(|source| source.refs).unwrap_or_default(),
-            pushed: self.store.pushed_refs(repository, destination)?,
-            refused: self.store.refused_refs(repository, destination)?,
-        })
+        Ok((due, complete))
     }
 
     /// Removes the copies that go from a replica: a release's, then those of its assets, with
-    /// whatever of them the forge keeps apart (ADR 0013). Its tag stays. A removal waits for
-    /// no tag. Returns the releases any of whose copies couldn't be removed yet, or none once
-    /// nothing more is written to the replica: one that would leave a draft to be seen halts
-    /// its repository (ENG-82).
+    /// whatever of them the forge keeps apart (ADR 0013). Its tag stays. A release turned back
+    /// into a draft goes at once; what another one no longer has goes with the rest of its
+    /// changes, once its tag is there (GIT-14). Returns the releases any of whose copies
+    /// couldn't be removed yet, or none once nothing more is written to the replica: one that
+    /// would leave a draft to be seen halts its repository (ENG-82).
     async fn remove_leaving(
         &mut self,
         into: ReleaseDrain<'_>,
     ) -> Result<Option<BTreeSet<String>>, Error> {
         let destination = into.destination;
         let (mut gone, mut staying) = (BTreeSet::new(), BTreeSet::new());
-        for leaving in self.store.leaving(into.repository, &destination.id)? {
+        let copies = self.store.leaving(into.repository, &destination.id)?;
+        if copies.is_empty() {
+            return Ok(Some(staying));
+        }
+        let leaving = copies
+            .iter()
+            .filter(|leaving| leaving.origin.kind == ObjectKind::Release)
+            .map(|leaving| leaving.origin.key.as_str())
+            .collect();
+        let tags = self.tags(into.repository, destination)?.freed_by(&leaving);
+        for leaving in copies {
             let origin = &leaving.origin;
             let (release, parent) = match &leaving.release {
                 Some((release, copy)) => (release, copy.as_ref()),
@@ -400,6 +379,11 @@ impl Run<'_> {
             };
             // Its assets stay as long as its own copy does.
             if staying.contains(release) {
+                continue;
+            }
+            let shown = origin.kind == ObjectKind::Release || parent.is_some();
+            let standing = tags.standing(leaving.tag.as_deref(), release);
+            if shown && !leaving.hidden && standing != Tag::Pushed {
                 continue;
             }
             if self.stopping() {
@@ -559,7 +543,7 @@ impl Run<'_> {
         command_ran: bool,
     ) -> Result<Rendered<ReplicaRelease>, Error> {
         let (source, destination) = (into.source, into.destination);
-        let tag = tag_name(&release.tag);
+        let tag = tags::name_of(&release.tag);
         let url = source
             .connector
             .url_of(&ObjectPath::Release {
@@ -674,40 +658,4 @@ fn source_fingerprint(release: &Release) -> String {
         asset.created_at = second(asset.created_at);
     }
     fingerprint::of(&Snapshot::Release(release))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_release_waits_for_its_tag_at_the_value_the_source_has() {
-        let refs = |refs: &[(&str, &str)]| -> Refs {
-            let refs = refs.iter();
-            refs.map(|(name, value)| (format!("{TAGS}{name}"), value.to_string()))
-                .collect()
-        };
-        let refused = RefusedRef {
-            source: Some("c".into()),
-            config: None,
-            first: jiff::Timestamp::UNIX_EPOCH,
-            last: jiff::Timestamp::UNIX_EPOCH,
-        };
-        let tags = Tags {
-            source: refs(&[("v1", "a"), ("v2", "b"), ("v3", "c"), ("v4", "d")]),
-            pushed: refs(&[("v1", "a"), ("v2", "old"), ("v5", "e")]),
-            refused: BTreeMap::from([(format!("{TAGS}v3"), refused)]),
-        };
-        for (tag, expected) in [
-            ("v1", Tag::Pushed),
-            ("v2", Tag::Waits),
-            ("v3", Tag::Refused),
-            ("v4", Tag::Waits),
-            // The source has it no more, as far as its refs were read.
-            ("v5", Tag::Waits),
-        ] {
-            let name = format!("{TAGS}{tag}");
-            assert_eq!(tags.standing(Some(&name)), expected, "{tag}");
-        }
-    }
 }

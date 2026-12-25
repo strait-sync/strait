@@ -22,7 +22,7 @@ pub(crate) struct ObjectRecord<'a> {
     pub(crate) number: Option<u64>,
     /// For a comment, the issue it is on; for an asset, its release.
     pub(crate) parent: Option<&'a Origin>,
-    /// For a release, its tag, by its full ref name.
+    /// For a release, its tag, by its full ref name; for an asset, its release's.
     pub(crate) tag: Option<&'a str>,
     /// For a comment, when the source created it: an issue's comments queue in that order. For
     /// a release, when it was published.
@@ -44,7 +44,7 @@ pub(crate) struct Queued {
     /// For a comment, the key of the issue it is on, on the same instance; for an asset, that
     /// of its release.
     pub(crate) parent: Option<String>,
-    /// For a release, its tag, by its full ref name.
+    /// For a release, its tag, by its full ref name; for an asset, its release's.
     pub(crate) tag: Option<String>,
     pub(crate) fingerprint: String,
     pub(crate) copy: Option<RecordedCopy>,
