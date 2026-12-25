@@ -111,6 +111,22 @@ async fn a_redirect_to_an_issue_is_a_transfer_naming_its_successor() {
     assert_eq!(asked[1], THERE);
 }
 
+/// A repository may be named as the site names its discussions' pages.
+#[tokio::test]
+async fn a_transfer_to_a_repository_named_discussions_is_no_deletion() {
+    let named = |body: &str| body.replace("gadgets", "discussions");
+    let there = named(THERE);
+    let answers = [followed(ok(&named(SUCCESSOR)), &there), ok(&named(GADGETS))];
+    let (read, _) = read_with(answers).await;
+    let Err(Outcome::Moved { successor }) = read else {
+        panic!("{read:?}")
+    };
+    assert_eq!(
+        (&*successor.path.name, successor.number),
+        ("discussions", 7)
+    );
+}
+
 #[tokio::test]
 async fn a_redirect_to_a_discussion_is_a_deletion() {
     let page = |status| answer(status, "<!DOCTYPE html>");

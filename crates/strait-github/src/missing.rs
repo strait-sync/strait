@@ -19,10 +19,12 @@ use crate::client::Client;
 use crate::endpoints::Endpoints;
 use crate::rest;
 
-/// Whether a redirect leads to a discussion's page, on the site or on the API.
+/// Whether a redirect leads to a discussion's page, on the site or on the API: it ends with
+/// `discussions/{number}`, where a repository may have that name too.
 pub(crate) fn is_discussion(url: &Url) -> bool {
-    url.path_segments()
-        .is_some_and(|mut segments| segments.any(|segment| segment == "discussions"))
+    let mut segments = url.path_segments().into_iter().flatten().rev();
+    let number = segments.next().and_then(|last| last.parse::<u64>().ok());
+    number.is_some() && segments.next() == Some("discussions")
 }
 
 /// `moved`, naming as the successor the issue the old URL redirected to: `id`, the `number`
