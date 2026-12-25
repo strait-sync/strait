@@ -330,8 +330,8 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
 /// A repository's issues, every state, updated at or after `since`, oldest update first,
 /// on one page; a repository; one issue by its number, with `closed_by`, and with the
 /// `body_html` a test leaves in it where `full` asks for it; its comments, which a test leaves
-/// in its `listed_comments`; an owner; and the rate limit, which `cursor_now` asks for the
-/// server's time.
+/// in its `listed_comments`, and one of them by its id; an owner; and the rate limit, which
+/// `cursor_now` asks for the server's time.
 fn github_rest(mock: &Mock, method: &Method, rest: &str, full: bool) -> Response {
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let segments: Vec<&str> = path.split('/').collect();
@@ -406,6 +406,16 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str, full: bool) -> Response
             let listed = listed.map_or(&[][..], Vec::as_slice);
             releases::github(listed, method, rest, &mock.storage.0)
         }
+        (&Method::GET, ["repos", owner, name, "issues", "comments", id]) => issues
+            .get(&format!("{owner}/{name}"))
+            .into_iter()
+            .flatten()
+            .filter_map(|issue| issue["listed_comments"].as_array())
+            .flatten()
+            .find(|comment| identified(comment, id))
+            .map_or(status(StatusCode::NOT_FOUND), |comment| {
+                json(StatusCode::OK, comment.clone())
+            }),
         (&Method::GET, ["repos", owner, name, "issues", number]) => issues
             .get(&format!("{owner}/{name}"))
             .into_iter()
@@ -792,6 +802,9 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             mock.event(&format!("api topics {owner}/{name}"));
             status(StatusCode::NO_CONTENT)
         }
+        (&Method::GET, ["api", "v1", "repos", owner, name, "issues"]) => {
+            forgejo_issues(&mock, &format!("{owner}/{name}"), &recorded.path)
+        }
         (&Method::POST, ["api", "v1", "repos", owner, name, "issues"]) => {
             forgejo_create_issue(&mock, &format!("{owner}/{name}"), &recorded.body)
         }
@@ -807,7 +820,7 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
                 json(StatusCode::OK, issue.clone())
             }),
         (_, ["api", "v1", "repos", owner, name, "issues", "comments", id]) => {
-            forgejo_comment(&mock, &recorded.method, &format!("{owner}/{name}"), id)
+            forgejo_comment(&mock, &recorded, &format!("{owner}/{name}"), id)
         }
         (
             &Method::POST,
@@ -822,9 +835,40 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
                 "comments",
             ],
         ) => forgejo_create_comment(&mock, &format!("{owner}/{name}"), number, &recorded.body),
-        (&Method::POST, ["api", "v1", "repos", _, _, "issues", _, "assets"]) => {
-            releases::forgejo_attachment(&mock.files, &recorded)
-        }
+        (
+            &Method::POST,
+            ["api", "v1", "repos", _, _, "issues", _, "assets"]
+            | [
+                "api",
+                "v1",
+                "repos",
+                _,
+                _,
+                "issues",
+                "comments",
+                _,
+                "assets",
+            ],
+        ) => releases::forgejo_attachment(&mock.files, &recorded),
+        (
+            &Method::DELETE,
+            ["api", "v1", "repos", _, _, "issues", _, "assets", id]
+            | [
+                "api",
+                "v1",
+                "repos",
+                _,
+                _,
+                "issues",
+                "comments",
+                _,
+                "assets",
+                id,
+            ],
+        ) => match mock.files.take(id.parse().unwrap()) {
+            true => status(StatusCode::NO_CONTENT),
+            false => status(StatusCode::NOT_FOUND),
+        },
         (&Method::PATCH, ["api", "v1", "repos", owner, name, "issues", number]) => {
             forgejo_edit_issue(&mock, &format!("{owner}/{name}"), number, &recorded.body)
         }
@@ -967,6 +1011,50 @@ fn forgejo_create_issue(mock: &Mock, repository: &str, body: &[u8]) -> Response 
     json(StatusCode::CREATED, answered)
 }
 
+/// A repository's issues, every state, that carry one of the labels or milestones the query
+/// names, a milestone by its title or its id, on one page.
+fn forgejo_issues(mock: &Mock, repository: &str, path: &str) -> Response {
+    let query = path.split_once('?').map_or("", |(_, query)| query);
+    let query: BTreeMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    assert_eq!(query["state"], "all", "{path}");
+    let named = |collection: &Mutex<BTreeMap<String, Vec<serde_json::Value>>>, field, by: &str| {
+        let names: Vec<&str> = query.get(by).map(|names| names.split(',').collect())?;
+        let items = collection.lock().unwrap();
+        let held = items.get(repository).into_iter().flatten();
+        let held = held.filter(|item: &&serde_json::Value| {
+            let id = item["id"].to_string();
+            names.contains(&item[field].as_str().unwrap())
+                || (by == "milestones" && names.contains(&id.as_str()))
+        });
+        Some(held.map(|item| item["id"].clone()).collect::<Vec<_>>())
+    };
+    let labels = named(&mock.labels, "name", "labels");
+    let milestones = named(&mock.milestones, "title", "milestones");
+    let issues = mock.issues.lock().unwrap();
+    let mut listed: Vec<_> = issues
+        .get(repository)
+        .into_iter()
+        .flatten()
+        .filter(|issue| {
+            let carried = issue["labels"].as_array().into_iter().flatten();
+            let mut carried = carried.map(|label| &label["id"]);
+            labels
+                .as_ref()
+                .is_none_or(|asked| carried.any(|id| asked.contains(id)))
+                && milestones
+                    .as_ref()
+                    .is_none_or(|asked| asked.contains(&issue["milestone"]["id"]))
+        })
+        .cloned()
+        .collect();
+    if query["page"] != "1" {
+        listed.clear();
+    }
+    json(StatusCode::OK, serde_json::Value::Array(listed))
+}
+
 /// Creates a comment on an issue, under the instance's next id.
 fn forgejo_create_comment(mock: &Mock, repository: &str, issue: &str, body: &[u8]) -> Response {
     let option: serde_json::Value = serde_json::from_slice(body).unwrap();
@@ -982,14 +1070,19 @@ fn forgejo_create_comment(mock: &Mock, repository: &str, issue: &str, body: &[u8
     json(StatusCode::CREATED, comment)
 }
 
-/// Reads or deletes a repository's comment by its id.
-fn forgejo_comment(mock: &Mock, method: &Method, repository: &str, id: &str) -> Response {
+/// Reads, edits or deletes a repository's comment by its id.
+fn forgejo_comment(mock: &Mock, request: &Recorded, repository: &str, id: &str) -> Response {
     let mut comments = mock.comments.lock().unwrap();
     let held = comments
         .iter()
         .position(|(of, _, comment)| of == repository && comment["id"].as_u64() == id.parse().ok());
-    match (method, held) {
+    match (&request.method, held) {
         (&Method::GET, Some(held)) => json(StatusCode::OK, comments[held].2.clone()),
+        (&Method::PATCH, Some(held)) => {
+            let option: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            comments[held].2["body"] = option["body"].clone();
+            json(StatusCode::OK, comments[held].2.clone())
+        }
         (&Method::DELETE, Some(held)) => {
             comments.remove(held);
             status(StatusCode::NO_CONTENT)
@@ -1084,7 +1177,23 @@ fn forgejo_collection(
         }
         item
     };
+    let held = |id: &str| items.iter().position(|item| identified(item, id));
     match (method, id) {
+        (&Method::DELETE, Some(id)) => {
+            let Some(held) = held(id) else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            let id = items.remove(held)["id"].clone();
+            // Every issue loses it.
+            for issue in mock.issues.lock().unwrap().values_mut().flatten() {
+                if kind == "milestones" && issue["milestone"]["id"] == id {
+                    issue["milestone"] = serde_json::Value::Null;
+                } else if let Some(labels) = issue["labels"].as_array_mut() {
+                    labels.retain(|label| kind == "milestones" || label["id"] != id);
+                }
+            }
+            status(StatusCode::NO_CONTENT)
+        }
         (&Method::POST, None) => {
             let option: serde_json::Value = serde_json::from_slice(body).unwrap();
             let mut item = option.clone();
@@ -1156,6 +1265,11 @@ fn forgejo_lock_issue(
         reason.as_deref().unwrap_or("-")
     ));
     status(StatusCode::NO_CONTENT)
+}
+
+/// Whether `object` is the one whose id is `id`, as a path segment gives it.
+fn identified(object: &serde_json::Value, id: &str) -> bool {
+    id.parse::<u64>().is_ok_and(|id| object["id"] == id)
 }
 
 /// Whether `issue` is the one numbered `number`, as a path segment gives it.

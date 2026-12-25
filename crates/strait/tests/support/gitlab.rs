@@ -239,6 +239,16 @@ impl GitLab {
         );
     }
 
+    /// Has an issue of a project carry the project's label `label`, as a person there would.
+    pub fn carry_label(&self, name: &str, iid: u64, label: &str) {
+        let project = self.project(name)["id"].as_u64().unwrap();
+        let mut issues = self.shared.issues.lock().unwrap();
+        let mut issues = issues.iter_mut();
+        let found = issues.find(|(of, issue)| *of == project && issue["iid"] == iid);
+        let option = json!({ "labels": label });
+        set_collections(&self.shared, project, &mut found.unwrap().1, &option);
+    }
+
     /// The branches of a project protected, each with whether it takes force pushes.
     pub fn protected(&self, name: &str) -> Vec<(String, bool)> {
         let mut protected: Vec<_> = std::fs::read_dir(self.repository(name).join("protected"))
@@ -331,6 +341,13 @@ async fn handler(State(shared): State<Arc<Shared>>, request: Request) -> Respons
             if let ["issues", rest @ ..] = rest {
                 let query = parts.uri.query().unwrap_or_default();
                 return on_issues(&shared, id, (&recorded.method, rest, query), &body, level);
+            }
+            // Refused as long as they are off, which Strait has them (GL-14).
+            if rest == ["merge_requests"] {
+                return match project["merge_requests_access_level"].as_str() {
+                    Some("disabled") => status(StatusCode::FORBIDDEN),
+                    _ => answer(StatusCode::OK, json!([])),
+                };
             }
             if let ["labels", rest @ ..] = rest {
                 return on_labels(&shared, id, &recorded.method, rest, &body);
@@ -429,9 +446,24 @@ fn on_issues(
         (&Method::GET, []) => {
             let query: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
             assert!(query.contains(&("with_labels_details".into(), "true".into())));
+            // By their number, or by a label's name or a milestone's title, on one page.
+            let given = |name: &str| {
+                let mut query = query.iter();
+                query
+                    .find(|(given, _)| given == name)
+                    .map(|(_, value)| value)
+            };
             let asked = |issue: &Value| {
-                let iid = issue["iid"].to_string();
-                query.contains(&("iids[]".into(), iid.into()))
+                if given("iids[]").is_some() {
+                    let iid = issue["iid"].to_string();
+                    return query.contains(&("iids[]".into(), iid.into()));
+                }
+                assert_eq!(given("state").unwrap(), "all");
+                let mut labels = issue["labels"].as_array().unwrap().iter();
+                given("page").unwrap() == "1"
+                    && given("labels")
+                        .is_none_or(|asked| labels.any(|held| held["name"] == **asked))
+                    && given("milestone").is_none_or(|asked| issue["milestone"]["title"] == **asked)
             };
             let issues = shared.issues.lock().unwrap();
             let found = issues.iter().filter(|(of, _)| *of == project);
@@ -473,7 +505,7 @@ fn on_issues(
     }
 }
 
-/// The notes of one issue: created with the next id, read and deleted by it.
+/// The notes of one issue: created with the next id, read, edited and deleted by it.
 fn on_notes(
     shared: &Shared,
     (project, issue): (u64, &str),
@@ -498,6 +530,10 @@ fn on_notes(
             answer(StatusCode::CREATED, note)
         }
         (&Method::GET, Some(held)) => answer(StatusCode::OK, notes[held].2.clone()),
+        (&Method::PUT, Some(held)) => {
+            notes[held].2["body"] = body["body"].clone();
+            answer(StatusCode::OK, notes[held].2.clone())
+        }
         (&Method::DELETE, Some(held)) => {
             notes.remove(held);
             status(StatusCode::NO_CONTENT)
@@ -570,6 +606,18 @@ fn on_labels(
             labels.push((project, label.clone()));
             answer(StatusCode::CREATED, label)
         }
+        (&Method::DELETE, [id]) => {
+            let before = labels.len();
+            labels.retain(|(of, label)| *of != project || !is(label, id));
+            if labels.len() == before {
+                return status(StatusCode::NOT_FOUND);
+            }
+            for (_, issue) in shared.issues.lock().unwrap().iter_mut() {
+                let carried = issue["labels"].as_array_mut().unwrap();
+                carried.retain(|label| !is(label, id));
+            }
+            status(StatusCode::NO_CONTENT)
+        }
         (_, [id]) => {
             let held = |(of, label): &&mut (u64, Value)| *of == project && is(label, id);
             let Some((_, label)) = labels.iter_mut().find(held) else {
@@ -625,6 +673,19 @@ fn on_milestones(
             });
             milestones.push((project, milestone.clone()));
             answer(StatusCode::CREATED, milestone)
+        }
+        (&Method::DELETE, [id]) => {
+            let before = milestones.len();
+            milestones.retain(|(of, milestone)| *of != project || !is(milestone, id));
+            if milestones.len() == before {
+                return status(StatusCode::NOT_FOUND);
+            }
+            for (_, issue) in shared.issues.lock().unwrap().iter_mut() {
+                if is(&issue["milestone"], id) {
+                    issue["milestone"] = Value::Null;
+                }
+            }
+            status(StatusCode::NO_CONTENT)
         }
         (_, [id]) => {
             let held = |(of, milestone): &&mut (u64, Value)| *of == project && is(milestone, id);
