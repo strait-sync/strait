@@ -1,0 +1,13 @@
+{
+  "type": "ReplicaObject",
+  "about": "an attachment",
+  "value": {
+    "tag": "attachment",
+    "data": {
+      "name": "screenshot.png",
+      "held_by": "comment"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

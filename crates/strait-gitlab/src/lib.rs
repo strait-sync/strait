@@ -83,6 +83,7 @@ pub fn manifest() -> Manifest {
             .map(|bucket| bucket.0.to_string())
             .to_vec(),
         capabilities: capabilities(),
+        attachments: None,
     }
 }
 

@@ -59,6 +59,8 @@ impl FakeForge {
             url: url.to_string(),
             headers: Vec::new(),
             bucket: API.0.to_string(),
+            anonymous: None,
+            name: None,
         })
     }
 
@@ -69,7 +71,10 @@ impl FakeForge {
             return Err(Outcome::refused("an upload of an asset's bytes"));
         };
         let mask = FieldMask::new(&arguments.mask);
-        let url = self.new_asset_url(&arguments.replica, &arguments.parent, &asset, mask)?;
+        let Some(parent) = &arguments.parent else {
+            return Err(Outcome::refused("an asset's upload with no release"));
+        };
+        let url = self.new_asset_url(&arguments.replica, parent, &asset, mask)?;
         let mut request = Request::builder()
             .method(Method::POST)
             .uri(url.as_str())

@@ -71,6 +71,7 @@ pub fn manifest() -> Manifest {
             .collect(),
         // A source: it writes nothing, so no capability of its varies by scope.
         capabilities: Vec::new(),
+        attachments: None,
     }
 }
 

@@ -1,0 +1,19 @@
+{
+  "type": "BlobUpload",
+  "about": "bytes of nothing",
+  "value": {
+    "replica": {
+      "key": "4242",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "blob": {
+      "id": "5f0c",
+      "size": 1048576
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

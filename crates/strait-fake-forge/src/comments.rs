@@ -159,6 +159,7 @@ impl FakeForge {
                 key: id.to_string(),
                 number: None,
             }),
+            url: None,
             fingerprint: Some(mask.fingerprint(&written)),
             failed_escapes,
         })

@@ -1,0 +1,21 @@
+{
+  "type": "Written",
+  "about": "an attachment uploaded, and the URL a body links it by",
+  "value": {
+    "key": {
+      "key": "4242",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "88"
+    },
+    "url": "https://forge.example/attachments/1f0c8a1e-6f0b-4c53-9d7e-1a2b3c4d5e6f",
+    "fingerprint": "ab12",
+    "degraded": []
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

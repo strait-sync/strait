@@ -1,0 +1,10 @@
+{
+  "type": "ReplicaAttachment",
+  "about": "an attachment a comment holds",
+  "value": {
+    "name": "screenshot.png",
+    "held_by": "comment"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

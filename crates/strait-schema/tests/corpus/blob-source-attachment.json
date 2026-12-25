@@ -1,0 +1,25 @@
+{
+  "type": "BlobSource",
+  "about": "an attachment to download, and the comment whose body embeds it",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "attachment",
+      "key": "1f0c8a1e-6f0b-4c53-9d7e-1a2b3c4d5e6f"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "embedded_in": {
+      "origin": {
+        "instance": "github",
+        "kind": "comment",
+        "key": "7001"
+      },
+      "number": 3
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

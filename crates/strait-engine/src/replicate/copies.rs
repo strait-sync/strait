@@ -468,7 +468,7 @@ async fn upload(
         .connector
         .blob_upload(BlobUpload {
             replica,
-            parent,
+            parent: Some(parent),
             object: item.object,
             mask: item.mask,
             blob: held.blob.clone(),

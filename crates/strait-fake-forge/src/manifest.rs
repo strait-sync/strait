@@ -37,6 +37,7 @@ pub fn manifest() -> Manifest {
             scope,
         })
         .collect(),
+        attachments: None,
     }
 }
 

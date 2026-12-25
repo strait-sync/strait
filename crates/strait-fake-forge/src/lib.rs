@@ -188,6 +188,7 @@ impl FakeForge {
                     key: replica,
                     degraded,
                     copy: None,
+                    url: None,
                     fingerprint: None,
                     failed_escapes: Vec::new(),
                 })

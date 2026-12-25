@@ -1,0 +1,9 @@
+{
+  "type": "ReplicaAttachment",
+  "about": "a file with no name",
+  "value": {
+    "held_by": "issue"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,7 @@
+{
+  "type": "ObjectKind",
+  "about": "a file a body embeds",
+  "value": "attachment",
+  "validator": "accept",
+  "serde": "accept"
+}

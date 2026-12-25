@@ -252,6 +252,8 @@ mod tests {
                 value: "application/octet-stream".into(),
             }],
             bucket: "api".into(),
+            anonymous: None,
+            name: None,
         };
         let mut kept = tempfile::tempfile().unwrap();
         let mut file = tokio::fs::File::from_std(kept.try_clone().unwrap());

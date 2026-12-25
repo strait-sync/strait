@@ -79,6 +79,7 @@ mod tests {
             key: key("sprockets"),
             degraded: Vec::new(),
             copy: None,
+            url: None,
             fingerprint: None,
             failed_escapes: Vec::new(),
         }));

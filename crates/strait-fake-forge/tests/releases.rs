@@ -140,7 +140,7 @@ impl World {
     fn upload(&self, parent: &CopyKey, asset: ReplicaAsset, content: &[u8]) -> BlobUpload {
         BlobUpload {
             replica: self.replica(),
-            parent: parent.clone(),
+            parent: Some(parent.clone()),
             object: ReplicaObject::Asset(asset),
             mask: mask(&["name"]),
             blob: self.forge.hold_blob(content),
@@ -287,6 +287,7 @@ async fn an_asset_is_downloaded_from_another_origin_which_refuses_the_forges_cre
             key: asset.to_string(),
         },
         path: path(),
+        embedded_in: None,
     };
     let download = connector.blob_source(source).await.unwrap();
     assert_eq!(download.bucket, API.0);

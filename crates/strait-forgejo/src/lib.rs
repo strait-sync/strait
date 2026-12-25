@@ -62,6 +62,7 @@ pub fn manifest() -> Manifest {
         }],
         buckets: vec![API.0.to_string(), GIT.0.to_string()],
         capabilities: capabilities(),
+        attachments: None,
     }
 }
 

@@ -1,0 +1,7 @@
+{
+  "type": "AttachmentHolder",
+  "about": "each object's copy holds the attachments its body embeds",
+  "value": "object",
+  "validator": "accept",
+  "serde": "accept"
+}

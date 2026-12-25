@@ -50,7 +50,7 @@ pub(crate) async fn upload(
         });
     };
     let mask = FieldMask::new(&mask);
-    let release = named(Some(&parent))?;
+    let release = named(parent.as_ref())?;
     let request = upload_request(endpoints, &replica.path, release, &asset.name, blob)?;
     let response = send(transport, request).await?;
     let created: Attachment = match response.status() {

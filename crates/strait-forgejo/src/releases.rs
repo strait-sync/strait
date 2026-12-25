@@ -204,6 +204,7 @@ pub(crate) fn answer(replica: ReplicaKey) -> Written {
         key: replica,
         degraded: Vec::new(),
         copy: None,
+        url: None,
         fingerprint: None,
         failed_escapes: Vec::new(),
     }

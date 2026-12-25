@@ -234,6 +234,61 @@ pub mod types {
             value.parse()
         }
     }
+    ///What keeps an attachment's copy on a destination: the `object` whose body embeds it, an issue or a comment, which has to be there first and takes a copy of its own (FJ-30), or its `repository`, whose bodies all link to one copy, uploaded before any of them (GL-32).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum AttachmentHolder {
+        #[serde(rename = "object")]
+        Object,
+        #[serde(rename = "repository")]
+        Repository,
+    }
+    impl ::std::fmt::Display for AttachmentHolder {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Object => f.write_str("object"),
+                Self::Repository => f.write_str("repository"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for AttachmentHolder {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "object" => Ok(Self::Object),
+                "repository" => Ok(Self::Repository),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for AttachmentHolder {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for AttachmentHolder {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
     ///What a destination takes as issue and comment attachments: whether it takes any, the largest, and the types it allows (FJ-10).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -263,6 +318,9 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct BlobRequest {
+        ///Whether it goes without the credential to the instance's own origins too: its URL is its own authorization, or is one that a text its author wrote names (GH-37). Absent, it doesn't.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub anonymous: ::std::option::Option<bool>,
         ///The bucket of the manifest it draws on.
         pub bucket: ::std::string::String,
         #[serde(
@@ -271,16 +329,22 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub headers: ::std::vec::Vec<HttpHeader>,
+        ///For an attachment, its file name, which its copy takes.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub name: ::std::option::Option<::std::string::String>,
         pub url: ::std::string::String,
     }
-    ///The arguments of `blob_source`: the object whose bytes the engine is about to download, and where its repository is (GH-38, PROTO-24).
+    ///The arguments of `blob_source`: the object whose bytes the engine is about to download, and where its repository is (GH-37, GH-38, PROTO-24).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct BlobSource {
+        ///For an attachment, the object whose body embeds it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub embedded_in: ::std::option::Option<EmbeddedIn>,
         pub origin: Origin,
         pub path: RepositoryPath,
     }
-    ///The arguments of `blob_upload`: an object to create with its bytes inside another's copy, a release's asset. The connector builds the upload around the handle, and whatever else makes the copy, and answers as for a write item (PROTO-24, FJ-29, GL-30). A file the destination refuses for its size or its type is `validation`, its `field` `size` or `content_type` where the forge says which.
+    ///The arguments of `blob_upload`: an object to create with its bytes, a release's asset inside its copy, or an attachment. The connector builds the upload around the handle, and whatever else makes the copy, and answers as for a write item (PROTO-24, FJ-29, FJ-30, GL-30, GL-32). A file the destination refuses for its size or its type is `validation`, its `field` `size` or `content_type` where the forge says which.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct BlobUpload {
@@ -293,7 +357,9 @@ pub mod types {
         )]
         pub mask: ::std::vec::Vec<::std::string::String>,
         pub object: ReplicaObject,
-        pub parent: CopyKey,
+        ///The copy it goes into: an asset's release, or the issue or the comment that holds an attachment. Absent for an attachment its repository holds.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub parent: ::std::option::Option<CopyKey>,
         pub replica: ReplicaKey,
     }
     ///A cost on one bucket of the manifest: requests, or the points a forge counts in their place.
@@ -828,6 +894,14 @@ pub mod types {
             value.parse()
         }
     }
+    ///An object whose body embeds an attachment, an issue or a comment: what its forge reads the attachment's URL from (GH-37).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct EmbeddedIn {
+        ///The issue's number on the source; for a comment, its issue's.
+        pub number: u64,
+        pub origin: Origin,
+    }
     ///What `estimate` answers: what a pass will cost on each bucket of the manifest, in the units its budget counts, before it runs. The engine plans on it and corrects on what the pass actually cost (ENG-6, ADR 0011). A bucket left out is estimated at nothing.
     #[derive(
         ::serde::Deserialize,
@@ -1265,6 +1339,9 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Manifest {
+        ///On a destination, what keeps the files its bodies embed (FJ-30, GL-32). Absent, it takes none, and each keeps its source link.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub attachments: ::std::option::Option<AttachmentHolder>,
         ///The budget buckets its requests name.
         #[serde(
             default,
@@ -1533,6 +1610,8 @@ pub mod types {
         Release,
         #[serde(rename = "asset")]
         Asset,
+        #[serde(rename = "attachment")]
+        Attachment,
     }
     impl ::std::fmt::Display for ObjectKind {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -1545,6 +1624,7 @@ pub mod types {
                 Self::Relation => f.write_str("relation"),
                 Self::Release => f.write_str("release"),
                 Self::Asset => f.write_str("asset"),
+                Self::Attachment => f.write_str("attachment"),
             }
         }
     }
@@ -1562,6 +1642,7 @@ pub mod types {
                 "relation" => Ok(Self::Relation),
                 "release" => Ok(Self::Release),
                 "asset" => Ok(Self::Asset),
+                "attachment" => Ok(Self::Attachment),
                 _ => Err("invalid value".into()),
             }
         }
@@ -2145,6 +2226,16 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub url: ::std::option::Option<::std::string::String>,
     }
+    ///A file a body embeds, as the engine uploads it to one destination, through `blob_upload` alone (FJ-30, GL-32).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReplicaAttachment {
+        ///The kind of the object whose copy holds it, `issue` or `comment`; absent where its repository does.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub held_by: ::std::option::Option<ObjectKind>,
+        ///Its file name.
+        pub name: ::std::string::String,
+    }
     ///A comment as the engine writes it to one destination: its body already rendered for it, with the header block, the collapse when it is minimized and the reactions footer (ENG-41, ENG-45, FJ-24).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -2232,6 +2323,8 @@ pub mod types {
         Release(ReplicaRelease),
         #[serde(rename = "asset")]
         Asset(ReplicaAsset),
+        #[serde(rename = "attachment")]
+        Attachment(ReplicaAttachment),
     }
     impl ::std::convert::From<ReplicaRepository> for ReplicaObject {
         fn from(value: ReplicaRepository) -> Self {
@@ -2271,6 +2364,11 @@ pub mod types {
     impl ::std::convert::From<ReplicaAsset> for ReplicaObject {
         fn from(value: ReplicaAsset) -> Self {
             Self::Asset(value)
+        }
+    }
+    impl ::std::convert::From<ReplicaAttachment> for ReplicaObject {
+        fn from(value: ReplicaAttachment) -> Self {
+            Self::Attachment(value)
         }
     }
     ///A release as the engine writes it to one destination, once its tag is on the replica (GIT-14): never a draft, which no destination holds (FJ-26, ADR 0004). Its assets are copies of their own.
@@ -2873,6 +2971,14 @@ pub mod types {
         ///A mention of a team: `@org/team`.
         #[serde(rename = "team")]
         Team { organization: ::std::string::String, team: ::std::string::String },
+        ///A file the forge keeps for the texts that embed it, wherever Markdown names its URL: an image, a link's destination or a URL of its own.
+        #[serde(rename = "attachment")]
+        Attachment {
+            ///Its origin's key: GitHub's `user-attachments` uuid, or the path of an older form (GH-28).
+            key: ::std::string::String,
+            ///As the text writes it, which is what stays where it has no copy.
+            url: ::std::string::String,
+        },
     }
     ///How a syntax is neutralised (NEU-8 to NEU-14).
     #[derive(
@@ -3118,6 +3224,9 @@ pub mod types {
         ///For an object the item created, or one it updated with a command run in its text (`failed_escapes`), the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub unfinished: ::std::option::Option<Outcome>,
+        ///For an attachment, the URL a body links it by: on the instance's configured origin, whatever host the forge's answer names, and one a rename of the replica keeps (FJ-30, GL-32).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub url: ::std::option::Option<::std::string::String>,
     }
     /// Error types.
     pub mod error {
@@ -3159,7 +3268,7 @@ pub mod model {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 7,
+        minor: 8,
         patch: 0,
     };
     pub use super::types::{
@@ -3176,21 +3285,22 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 22,
+        minor: 23,
         patch: 0,
     };
     pub use super::types::{
-        Account, AccountRole, Action, AttachmentLimits, Blob, BlobRequest, BlobSource,
-        BlobUpload, BucketCost, BucketLimit, ByteRange, CapabilityDeclaration,
-        CapabilityLevel, CapabilityReason, CapabilityScopeKind, Changed, Compose,
-        ComposeText, Composed, CopyKey, CredentialKind, Cursor, CursorNow, DerivePath,
-        DerivedPath, Detection, Estimate, Fallback, FeatureAccess, FeatureAccessLevel,
-        GitRemote, HttpHeader, IncompleteObject, IssueRelations, KindFields, Known,
-        KnownCount, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
-        ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
-        ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable,
-        RelationEnd, Rendering, ReplicaAsset, ReplicaComment, ReplicaIssue, ReplicaKey,
-        ReplicaLabel, ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
+        Account, AccountRole, Action, AttachmentHolder, AttachmentLimits, Blob,
+        BlobRequest, BlobSource, BlobUpload, BucketCost, BucketLimit, ByteRange,
+        CapabilityDeclaration, CapabilityLevel, CapabilityReason, CapabilityScopeKind,
+        Changed, Compose, ComposeText, Composed, CopyKey, CredentialKind, Cursor,
+        CursorNow, DerivePath, DerivedPath, Detection, EmbeddedIn, Estimate, Fallback,
+        FeatureAccess, FeatureAccessLevel, GitRemote, HttpHeader, IncompleteObject,
+        IssueRelations, KindFields, Known, KnownCount, List, Listed, LowerCapability,
+        Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
+        Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
+        ReadCopy, ReadObject, Readable, RelationEnd, Rendering, ReplicaAsset,
+        ReplicaAttachment, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
+        ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
         ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
         ResolvedSpan, RevisionKind, Role, Side, SourceText, Span, Swept, Syntax, Target,
         Technique, TextKind, Unreadable, WriteItem, Written,
@@ -3230,6 +3340,7 @@ pub fn round_trip(
             "ActorKind" => through::<types::ActorKind>(value),
             "Asset" => through::<types::Asset>(value),
             "AssetKind" => through::<types::AssetKind>(value),
+            "AttachmentHolder" => through::<types::AttachmentHolder>(value),
             "AttachmentLimits" => through::<types::AttachmentLimits>(value),
             "Blob" => through::<types::Blob>(value),
             "BlobRequest" => through::<types::BlobRequest>(value),
@@ -3257,6 +3368,7 @@ pub fn round_trip(
             "DerivedPath" => through::<types::DerivedPath>(value),
             "Detection" => through::<types::Detection>(value),
             "Dialect" => through::<types::Dialect>(value),
+            "EmbeddedIn" => through::<types::EmbeddedIn>(value),
             "Estimate" => through::<types::Estimate>(value),
             "Fallback" => through::<types::Fallback>(value),
             "FeatureAccess" => through::<types::FeatureAccess>(value),
@@ -3307,6 +3419,7 @@ pub fn round_trip(
             "Release" => through::<types::Release>(value),
             "Rendering" => through::<types::Rendering>(value),
             "ReplicaAsset" => through::<types::ReplicaAsset>(value),
+            "ReplicaAttachment" => through::<types::ReplicaAttachment>(value),
             "ReplicaComment" => through::<types::ReplicaComment>(value),
             "ReplicaIssue" => through::<types::ReplicaIssue>(value),
             "ReplicaKey" => through::<types::ReplicaKey>(value),

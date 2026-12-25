@@ -10,11 +10,11 @@
 # repository.
 
 [model]
-version = "0.7.0"
+version = "0.8.0"
 files = ["model.json"]
 
 [protocol]
-version = "0.22.0"
+version = "0.23.0"
 files = ["protocol.json"]
 
 [control]

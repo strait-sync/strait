@@ -169,6 +169,7 @@ impl Resolver<'_> {
                     url: page.map_or_else(|| url.clone(), String::from),
                 }
             }
+            Target::Attachment { url, .. } => Rendering::Url { url: url.clone() },
             Target::Mention { login } => self.link(
                 format!("@{login}"),
                 &ObjectPath::Account {

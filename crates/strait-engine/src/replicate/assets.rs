@@ -271,6 +271,7 @@ impl Run<'_> {
             .blob_source(BlobSource {
                 origin: asset.origin.clone(),
                 path: path.clone(),
+                embedded_in: None,
             })
             .await;
         let failed = match self.settle(source, request)? {

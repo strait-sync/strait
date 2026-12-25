@@ -358,6 +358,7 @@ impl FakeForge {
             key: replica,
             degraded,
             copy: Some(copy),
+            url: None,
             fingerprint: Some(mask.fingerprint(&written)),
             failed_escapes,
         })
@@ -493,6 +494,7 @@ pub(crate) fn unfinished(replica: ReplicaKey, copy: CopyKey, outcome: Outcome) -
         key: replica,
         copy: Some(copy),
         degraded: Vec::new(),
+        url: None,
         fingerprint: None,
         unfinished: Some(outcome),
         failed_escapes: Vec::new(),

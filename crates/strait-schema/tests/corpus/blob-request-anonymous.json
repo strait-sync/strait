@@ -1,0 +1,13 @@
+{
+  "type": "BlobRequest",
+  "about": "an attachment's download, at a URL that is its own authorization",
+  "value": {
+    "url": "https://private-user-images.githubusercontent.com/1/2-1f0c8a1e-6f0b-4c53-9d7e-1a2b3c4d5e6f.png?jwt=x",
+    "headers": [],
+    "bucket": "rest",
+    "anonymous": true,
+    "name": "1f0c8a1e-6f0b-4c53-9d7e-1a2b3c4d5e6f.png"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
