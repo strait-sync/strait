@@ -28,9 +28,9 @@ pub(crate) struct GitHubCursor {
     /// before it was kept has none.
     #[serde(default)]
     window_start: Option<Timestamp>,
-    /// The server's time when the sweep before the last listing of labels past the first
-    /// 100 started: a label edited at or after it is flagged by the next such listing, as
-    /// for the window start (GH-15).
+    /// The server's time when the sweep before the last listing of labels and releases past
+    /// the first 100 started: one edited at or after it is flagged by the next such listing,
+    /// as for the window start (GH-15).
     #[serde(default)]
     beyond_start: Option<Timestamp>,
     /// The sweep page size the last sweep left, which the next one starts at (GH-11). A
@@ -76,12 +76,16 @@ struct Marks {
     labels_edited: Option<Timestamp>,
     #[serde(default)]
     labels_edited_beyond: Option<Timestamp>,
-    /// The releases' `totalCount` and the newest `updatedAt` among the first 100, which the
-    /// detection of releases compares (GH-15, #36).
+    /// The releases' `totalCount`, and the newest `updatedAt` among the first 100 and among
+    /// those past them, as the last recorded collection listings read them (GH-15). A cursor
+    /// from before releases were read kept the first two under other names: every repository
+    /// holding releases is read then.
     #[serde(default)]
-    releases: Option<Timestamp>,
+    releases_counted: Option<u64>,
     #[serde(default)]
-    release_count: Option<u64>,
+    releases_edited: Option<Timestamp>,
+    #[serde(default)]
+    releases_edited_beyond: Option<Timestamp>,
     /// Where the relation probe last read its issue events to (GH-16). A cursor from before
     /// it was kept has none, and has the repository's issues read again, with the relations
     /// no earlier read asked for.
@@ -173,8 +177,8 @@ impl GitHubCursor {
     /// whose issue count isn't the count the engine knows, has its issues reported changed
     /// (GH-13, GH-41), unless the cursor's count, which a complete read explained, is the
     /// sweep's. Pull requests count on neither side. The issues a relation probe named are
-    /// reported as they are (GH-16). Milestones and labels are flagged by
-    /// [`milestones_changed`] and [`labels_changed`]. Against a cursor, a repository it
+    /// reported as they are (GH-16). Milestones, labels and releases are flagged by
+    /// [`milestones_changed`], [`labels_changed`] and [`releases_changed`]. Against a cursor, a repository it
     /// doesn't know was created, one it knows that the sweep didn't find vanished, and one
     /// whose name, archived flag or visibility moved reports that event (GH-12).
     pub(crate) fn detection(
@@ -184,7 +188,7 @@ impl GitHubCursor {
         mut probed: BTreeMap<String, Probed>,
         known: &Known,
     ) -> Detection {
-        // Labels past the first 100 were listed this cycle if any repository's were.
+        // Those past the first 100 were listed this cycle if any repository's labels were.
         let beyond_listed = collections
             .values()
             .any(|listed| listed.labels_edited_beyond.is_some());
@@ -278,6 +282,13 @@ impl GitHubCursor {
                         issues: Vec::new(),
                     });
                 }
+                if releases_changed(previous, listed, starts) {
+                    changed.push(Changed {
+                        repository: key.clone(),
+                        kind: ObjectKind::Release,
+                        issues: Vec::new(),
+                    });
+                }
                 // One no probe read keeps the mark it has.
                 let events = match probed.remove(&key) {
                     Some(probed) => {
@@ -297,6 +308,7 @@ impl GitHubCursor {
                 };
                 // A repository the collection listing missed keeps its marks.
                 let beyond = listed.and_then(|listed| listed.labels_edited_beyond);
+                let releases_beyond = listed.and_then(|listed| listed.releases_edited_beyond);
                 next.repositories.insert(
                     key,
                     Marks {
@@ -315,13 +327,17 @@ impl GitHubCursor {
                             Some(beyond) => beyond,
                             None => previous.labels_edited_beyond,
                         },
-                        releases: match listed {
-                            Some(listed) => listed.releases.stamp,
-                            None => previous.releases,
-                        },
-                        release_count: match listed {
+                        releases_counted: match listed {
                             Some(listed) => Some(listed.releases.count),
-                            None => previous.release_count,
+                            None => previous.releases_counted,
+                        },
+                        releases_edited: match listed {
+                            Some(listed) => listed.releases.stamp,
+                            None => previous.releases_edited,
+                        },
+                        releases_edited_beyond: match releases_beyond {
+                            Some(beyond) => beyond,
+                            None => previous.releases_edited_beyond,
                         },
                         events: Some(events),
                         standing: Some(standing),
@@ -372,10 +388,6 @@ fn labels_changed(
     listed: Option<&Collections>,
     (window_start, beyond_start): (Option<Timestamp>, Option<Timestamp>),
 ) -> bool {
-    let edited = |newest: Option<Timestamp>, mark: Option<Timestamp>, start: Option<Timestamp>| {
-        newest
-            .is_some_and(|newest| Some(newest) > mark || start.is_some_and(|start| newest >= start))
-    };
     let created_or_deleted =
         swept.stamp != previous.labels || swept.count != previous.label_count.unwrap_or(0);
     let edited_first = listed
@@ -384,6 +396,34 @@ fn labels_changed(
         .and_then(|listed| listed.labels_edited_beyond)
         .is_some_and(|newest| edited(newest, previous.labels_edited_beyond, beyond_start));
     created_or_deleted || edited_first || edited_beyond
+}
+
+/// Whether a repository's releases changed (GH-15): their count did, or the collection
+/// listing saw an edit, as for labels. A release published on an old commit may be past the
+/// first 100, but moves the count, or the tags, which the engine sees (ADR 0008). A
+/// repository the listing missed is compared next cycle.
+fn releases_changed(
+    previous: &Marks,
+    listed: Option<&Collections>,
+    (window_start, beyond_start): (Option<Timestamp>, Option<Timestamp>),
+) -> bool {
+    let Some(listed) = listed else { return false };
+    let counted = listed.releases.count != previous.releases_counted.unwrap_or(0);
+    let edited_first = edited(
+        listed.releases.stamp,
+        previous.releases_edited,
+        window_start,
+    );
+    let edited_beyond = listed
+        .releases_edited_beyond
+        .is_some_and(|newest| edited(newest, previous.releases_edited_beyond, beyond_start));
+    counted || edited_first || edited_beyond
+}
+
+/// Whether the `newest` update a listing read is one the last didn't: past its `mark`, or at
+/// or after the `start` of the sweep before it.
+fn edited(newest: Option<Timestamp>, mark: Option<Timestamp>, start: Option<Timestamp>) -> bool {
+    newest.is_some_and(|newest| Some(newest) > mark || start.is_some_and(|start| newest >= start))
 }
 
 /// How many objects of `kind` the engine knows in a repository; none when it names none.

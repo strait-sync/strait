@@ -17,7 +17,8 @@ const PER_PAGE: u64 = 100;
 
 /// The sweep: a GraphQL call per 25 repositories, and the collection listing's per 25, at 1
 /// point each; pages past the first 100 labels, when the listing is due, are corrected from
-/// actuals. Labels and milestones are listed whole, a REST page per 100. Issues read in full
+/// actuals. Labels, milestones and releases are listed whole, a REST page per 100, and one
+/// more request says which release is the latest. Issues read in full
 /// take the request that dates their cursor, a page per 100 and a call per issue for its
 /// comments; read since a cursor, a page and a changed issue's comments, about 2 requests a
 /// changed object. Either way their relations are read with them, 2 GraphQL points per 100
@@ -48,6 +49,7 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
                     (GRAPHQL.0, relation_points(*known)),
                 ],
                 ObjectKind::Issue => vec![(REST.0, 2), (GRAPHQL.0, relation_points(1))],
+                ObjectKind::Release => vec![(REST.0, 1 + pages)],
                 // Labels and milestones are listed whole, every time.
                 _ => vec![(REST.0, pages)],
             }
@@ -138,6 +140,8 @@ mod tests {
         );
         // Labels and milestones are listed whole, a page per 100.
         assert_eq!(costs(list(ObjectKind::Label, 250, false)), rest(3));
+        // And releases, with the request that names the latest.
+        assert_eq!(costs(list(ObjectKind::Release, 250, true)), rest(3 + 1));
         assert_eq!(costs(list(ObjectKind::Label, 250, true)), rest(3));
         assert_eq!(costs(list(ObjectKind::Milestone, 0, true)), rest(1));
     }

@@ -559,7 +559,11 @@ fn github_collections(mock: &Mock, ids: &serde_json::Value) -> serde_json::Value
                     "pageInfo": { "hasNextPage": listed.len() > 100, "endCursor": null },
                     "nodes": edited,
                 },
-                "releases": { "totalCount": 0, "nodes": [] },
+                "releases": {
+                    "totalCount": 0,
+                    "pageInfo": { "hasNextPage": false, "endCursor": null },
+                    "nodes": [],
+                },
             }))
         })
         .collect();

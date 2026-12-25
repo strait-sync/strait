@@ -166,7 +166,11 @@ fn collections_of(repositories: &[(u64, &[&str])]) -> String {
                     "pageInfo": { "hasNextPage": false, "endCursor": null },
                     "nodes": labels.iter().map(|at| serde_json::json!({ "updatedAt": at })).collect::<Vec<_>>(),
                 },
-                "releases": { "totalCount": 0, "nodes": [] },
+                "releases": {
+                    "totalCount": 0,
+                    "pageInfo": { "hasNextPage": false, "endCursor": null },
+                    "nodes": [],
+                },
             })
         })
         .collect();
@@ -658,8 +662,8 @@ async fn the_probe_declares_the_fields_it_reads() {
         .iter()
         .map(|readable| (readable.kind, readable.fields.clone()))
         .collect();
-    // Every field of the model's issue, comment, label and milestone it reads (GH-30,
-    // GH-31, GH-34).
+    // Every field of the model's issue, comment, label, milestone, release and asset it reads
+    // (GH-30, GH-31, GH-33, GH-34).
     let issue = [
         "number",
         "title",
@@ -713,6 +717,36 @@ async fn the_probe_declares_the_fields_it_reads() {
                     "created_at",
                     "updated_at",
                     "closed_at"
+                ]
+                .map(String::from)
+                .to_vec()
+            ),
+            (
+                ObjectKind::Release,
+                [
+                    "tag",
+                    "name",
+                    "body",
+                    "author",
+                    "draft",
+                    "prerelease",
+                    "latest",
+                    "published_at",
+                    "assets"
+                ]
+                .map(String::from)
+                .to_vec()
+            ),
+            (
+                ObjectKind::Asset,
+                [
+                    "kind",
+                    "name",
+                    "label",
+                    "content_type",
+                    "size",
+                    "digest",
+                    "created_at"
                 ]
                 .map(String::from)
                 .to_vec()
@@ -814,6 +848,7 @@ async fn the_graphql_cost_in_the_body_is_reported() {
         sweep::USER_QUERY,
         crate::collections::COLLECTIONS_QUERY,
         crate::collections::LABEL_PAGE_QUERY,
+        crate::collections::RELEASE_PAGE_QUERY,
     ] {
         assert!(
             query.contains("rateLimit { cost limit remaining resetAt }"),
@@ -863,4 +898,5 @@ mod events;
 mod issues;
 mod pages;
 mod relations;
+mod releases;
 mod repositories;
