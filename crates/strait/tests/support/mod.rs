@@ -6,6 +6,7 @@
 //! repositories over smart HTTP through `git http-backend`.
 
 pub mod gitlab;
+pub mod releases;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use base64::Engine as _;
 use bytes::Bytes;
+use releases::{Files, Storage};
 use tokio::io::AsyncWriteExt;
 
 pub const GITHUB_TOKEN: &str = "ghp-SENTINEL-github-token-7f3a";
@@ -106,6 +108,12 @@ pub struct Mock {
     /// serves them.
     pub labels: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
     pub milestones: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    /// Each repository's releases, by `owner/name`, as the forge's REST API serves them.
+    pub releases: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
+    /// Forgejo: the bytes of each release asset uploaded, by its id.
+    pub files: Files,
+    /// GitHub: the storage its assets' bytes are on, and its URL.
+    pub storage: (String, Arc<Storage>),
     /// Forgejo: each repository created, as `owner/name`, its id 17 for the first and one
     /// more for each after it.
     pub created: Mutex<Vec<String>>,
@@ -141,7 +149,7 @@ impl Mock {
         self.owners.lock().unwrap().get(login).cloned()
     }
 
-    fn new(root: PathBuf, events: PathBuf) -> Mock {
+    async fn new(root: PathBuf, events: PathBuf) -> Mock {
         Mock {
             root,
             events,
@@ -155,6 +163,9 @@ impl Mock {
             date: Mutex::new("Wed, 02 Dec 2026 13:00:00 GMT".into()),
             labels: Mutex::default(),
             milestones: Mutex::default(),
+            releases: Mutex::default(),
+            files: Files::default(),
+            storage: releases::storage().await,
             created: Mutex::default(),
         }
     }
@@ -193,6 +204,10 @@ async fn serve(app: Router) -> String {
 }
 
 async fn record(mock: &Mock, request: Request) -> Recorded {
+    record_in(&mock.requests, request).await
+}
+
+async fn record_in(requests: &Mutex<Vec<Recorded>>, request: Request) -> Recorded {
     let (parts, body) = request.into_parts();
     let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
     let recorded = Recorded {
@@ -205,7 +220,7 @@ async fn record(mock: &Mock, request: Request) -> Recorded {
         headers: parts.headers,
         body,
     };
-    mock.requests.lock().unwrap().push(recorded.clone());
+    requests.lock().unwrap().push(recorded.clone());
     recorded
 }
 
@@ -232,7 +247,7 @@ fn json(code: StatusCode, value: serde_json::Value) -> Response {
 /// A GitHub: `POST /api/graphql` answers the probe and the sweep, `/api/v3/repos/…/issues`
 /// a repository's issues, and every other path is Git.
 pub async fn github(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
-    let mock = Arc::new(Mock::new(root, events));
+    let mock = Arc::new(Mock::new(root, events).await);
     let app = Router::new()
         .fallback(github_handler)
         .with_state(mock.clone());
@@ -338,6 +353,12 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
                 .cloned()
                 .unwrap_or_default();
             json(StatusCode::OK, serde_json::Value::Array(listed))
+        }
+        (method, ["repos", owner, name, "releases", rest @ ..]) => {
+            let releases = mock.releases.lock().unwrap();
+            let listed = releases.get(&format!("{owner}/{name}"));
+            let listed = listed.map_or(&[][..], Vec::as_slice);
+            releases::github(listed, method, rest, &mock.storage.0)
         }
         (&Method::GET, ["repos", owner, name, "issues", number]) => issues
             .get(&format!("{owner}/{name}"))
@@ -528,10 +549,11 @@ fn github_sweep(mock: &Mock, query: &str, login: &str) -> serde_json::Value {
 }
 
 /// The collection listing: for each repository node id, its first 100 labels' `updatedAt`
-/// in creation order, and no release.
+/// in creation order, and its releases'.
 fn github_collections(mock: &Mock, ids: &serde_json::Value) -> serde_json::Value {
     let repositories = mock.repositories.lock().unwrap();
     let labels = mock.labels.lock().unwrap();
+    let releases = mock.releases.lock().unwrap();
     let nodes: Vec<_> = ids
         .as_array()
         .unwrap()
@@ -553,6 +575,11 @@ fn github_collections(mock: &Mock, ids: &serde_json::Value) -> serde_json::Value
                 .take(100)
                 .map(|label| serde_json::json!({ "updatedAt": label["updated_at"] }))
                 .collect();
+            let releases = releases.get(&full_name).cloned().unwrap_or_default();
+            let released: Vec<_> = releases
+                .iter()
+                .map(|release| serde_json::json!({ "updatedAt": release["updated_at"] }))
+                .collect();
             Some(serde_json::json!({
                 "databaseId": node["databaseId"],
                 "labels": {
@@ -560,9 +587,9 @@ fn github_collections(mock: &Mock, ids: &serde_json::Value) -> serde_json::Value
                     "nodes": edited,
                 },
                 "releases": {
-                    "totalCount": 0,
+                    "totalCount": released.len(),
                     "pageInfo": { "hasNextPage": false, "endCursor": null },
-                    "nodes": [],
+                    "nodes": released,
                 },
             }))
         })
@@ -574,7 +601,7 @@ fn github_collections(mock: &Mock, ids: &serde_json::Value) -> serde_json::Value
 /// read and edit, and Git for every other path. A created repository gets an `update` hook that logs each ref it
 /// accepts and refuses `refs/heads/blocked`.
 pub async fn forgejo(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
-    let mock = Arc::new(Mock::new(root, events));
+    let mock = Arc::new(Mock::new(root, events).await);
     let app = Router::new()
         .fallback(forgejo_handler)
         .with_state(mock.clone());
@@ -750,6 +777,12 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             rest.first().copied(),
             &recorded.body,
         ),
+        (_, ["api", "v1", "repos", owner, name, "releases", rest @ ..]) => {
+            let repository = mock.root.join(owner).join(format!("{name}.git"));
+            let mut releases = mock.releases.lock().unwrap();
+            let releases = releases.entry(format!("{owner}/{name}")).or_default();
+            releases::forgejo(&repository, releases, &mock.files, &recorded, rest)
+        }
         (_, ["api", ..]) => status(StatusCode::NOT_FOUND),
         _ => git_http_backend(&mock.root, &recorded).await,
     }

@@ -1722,6 +1722,136 @@ async fn a_milestones_losses_are_told_when_its_read_back_failed() {
     );
 }
 
+/// A release of acme/widgets as GitHub answers it, on `tag`, with `assets`.
+fn release(id: u64, tag: &str, assets: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "tag_name": tag,
+        "name": format!("Widgets {tag}"),
+        "body": "What changed.",
+        "draft": false,
+        "prerelease": tag == "v0",
+        "created_at": "2026-12-01T08:00:00Z",
+        "updated_at": "2026-12-01T09:00:00Z",
+        "published_at": format!("2026-12-01T0{id}:00:00Z"),
+        "author": {
+            "login": "ada",
+            "id": 583231,
+            "html_url": "https://github.com/ada",
+            "type": "User",
+        },
+        "assets": assets,
+    })
+}
+
+/// GH-A12, GIT-A4, FJ-A5, GL-A5 (parts): a source's releases reach both destinations after
+/// their tags, published and never as a draft, the latest and the prerelease told as each forge
+/// tells them. An asset's bytes go from the source's signed storage, which gets no token, to a
+/// Forgejo attachment and to a GitLab upload with its link. A release turned back into a draft
+/// takes its copies with it, their assets and uploads too, and leaves its tag.
+#[tokio::test(flavor = "multi_thread")]
+async fn releases_and_their_assets_reach_forgejo_and_gitlab() {
+    let lab = GitLab::serve().await;
+    let world = world_with(&lab).await;
+    // Not text, and holding what ends a multipart part.
+    let bytes = [&[0, 159, 146, 150][..], b"\r\n--strait-\r\n\xff"].concat();
+    std::fs::write(world.dir.join("app.zip"), &bytes).unwrap();
+    let digest = sh(&world.dir, "sha256sum app.zip");
+    let digest = digest.split_whitespace().next().unwrap();
+    let app = serde_json::json!({
+        "id": 5001,
+        "name": "app.zip",
+        "label": "Linux build",
+        "state": "uploaded",
+        "content_type": "application/zip",
+        "size": bytes.len(),
+        "digest": format!("sha256:{digest}"),
+        "created_at": "2026-12-01T08:30:00Z",
+    });
+    let (_, storage) = &world.github.storage;
+    storage.files.put(5001, bytes.clone());
+    let listed = vec![release(1, "v0", Vec::new()), release(2, "v1", vec![app])];
+    let of_widgets = |releases| BTreeMap::from([("acme/widgets".to_string(), releases)]);
+    *world.github.releases.lock().unwrap() = of_widgets(listed.clone());
+
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_no_token_logged(&output);
+    assert_requests_clean(&world);
+    let asked = storage.requests.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2, "once for each destination");
+    for request in &asked {
+        assert_eq!(request.headers.get("authorization"), None);
+        assert_eq!(request.path, "/signed/5001");
+    }
+
+    let on_forgejo = || world.forgejo.releases.lock().unwrap()["replicas/widgets"].clone();
+    let copies = on_forgejo();
+    let told = |release: &serde_json::Value, fields: [&str; 3]| {
+        fields.map(|field| release[field].to_string())
+    };
+    let fields = ["tag_name", "name", "prerelease"];
+    assert_eq!(
+        [told(&copies[0], fields), told(&copies[1], fields)],
+        [
+            ["\"v0\"", "\"Widgets v0\"", "true"],
+            ["\"v1\"", "\"Widgets v1\"", "false"],
+        ]
+    );
+    for request in world.forgejo.requests() {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(!body.contains(r#""draft":true"#), "{body}");
+    }
+    let attached = &copies[1]["assets"][0];
+    assert_eq!(attached["name"], "app.zip");
+    let id = attached["id"].as_u64().unwrap();
+    assert_eq!(world.forgejo.files.get(id).unwrap(), bytes);
+    let body = copies[1]["body"].as_str().unwrap();
+    assert!(body.contains("Assets: app.zip (Linux build)"), "{body}");
+
+    let copies = lab.releases();
+    let fields = ["tag_name", "name", "released_at"];
+    assert_eq!(
+        [told(&copies[0], fields), told(&copies[1], fields)],
+        [
+            ["\"v0\"", "\"Widgets v0\"", "\"2026-12-01T01:00:00Z\""],
+            ["\"v1\"", "\"Widgets v1\"", "\"2026-12-01T02:00:00Z\""],
+        ]
+    );
+    let body = copies[0]["description"].as_str().unwrap();
+    assert!(body.contains("Pre-release"), "{body}");
+    let link = &copies[1]["links"][0];
+    assert_eq!(link["name"], "Linux build");
+    let url = format!("{}-/project/71/uploads/5ec2e7901/app.zip", lab.url);
+    assert_eq!(link["url"], url);
+    let direct = link["direct_asset_url"].as_str().unwrap();
+    assert!(direct.ends_with("/app.zip"), "{direct}");
+    assert_eq!(lab.files().get(901).unwrap(), bytes);
+
+    // Nothing changed: nothing is written, or downloaded, again.
+    world.forgejo.clear();
+    lab.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    assert_eq!(lab.writes(), Vec::<String>::new());
+    assert_eq!(storage.requests.lock().unwrap().len(), 2);
+
+    let mut drafted = listed;
+    drafted[1]["draft"] = true.into();
+    drafted[1]["updated_at"] = "2026-12-03T09:00:00Z".into();
+    *world.github.releases.lock().unwrap() = of_widgets(drafted);
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
+    assert_success(&world.run_once().await);
+    for copies in [on_forgejo(), lab.releases()] {
+        let tags: Vec<_> = copies.iter().map(|copy| copy["tag_name"].clone()).collect();
+        assert_eq!(tags, ["v0"]);
+    }
+    assert_eq!(lab.files().get(901), None, "its upload goes too");
+    for replica in [&world.replica(), &lab.repository("widgets")] {
+        assert!(refs(replica).contains_key("refs/tags/v1"));
+    }
+}
+
 /// NEU-A6, ENG-A15: a quick action GitLab ran, told by the line an issue's answer lacks or by
 /// a comment's `commands_changes`, fails the run and halts the repository there: its copy is
 /// restored once where it has one, and nothing else is written, then or on the next run.
