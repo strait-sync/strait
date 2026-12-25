@@ -533,7 +533,8 @@ impl Run<'_> {
             let done = match &work {
                 Work::Read(_, ObjectKind::Issue) => {
                     let (issues, labels) = (&mut reads.issues, &reads.labels);
-                    self.read_issues(source, swept, issues, labels).await
+                    self.read_issues((sync, source), swept, issues, labels)
+                        .await
                 }
                 Work::Read(_, ObjectKind::Label) => {
                     self.read_labels(source, swept, &reads.labels).await
@@ -544,7 +545,7 @@ impl Run<'_> {
                 }
                 Work::Read(key, ObjectKind::Relation) => {
                     let issues = pending.relations_of(key);
-                    let read = self.read_relations(source, swept, issues).await;
+                    let read = self.read_relations((sync, source), swept, issues).await;
                     if read {
                         pending.relations.remove(key);
                     }

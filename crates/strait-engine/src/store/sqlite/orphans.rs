@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use strait_sdk::model::{ObjectKind, Origin};
 
 use super::repositories::parse_visibility;
-use super::{Sqlite, parse_time, time};
+use super::{Sqlite, parse_time, relations, time};
 use crate::store::{
     Authority, DestinationId, Orphan, OrphanReason, OrphanStore, Result, StopReason,
 };
@@ -171,6 +171,14 @@ impl OrphanStore for Sqlite {
             destination.sync,
             destination.destination
         ];
+        let deleted: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM authority
+                             WHERE instance = ?1 AND repository = ?2 AND sync = ?3
+                               AND destination = ?4 AND state = 'orphaned'
+                               AND reason = 'deleted')",
+            on_destination,
+            |row| row.get(0),
+        )?;
         transaction.execute(
             "DELETE FROM copies
              WHERE instance = ?1 AND sync = ?3 AND destination = ?4
@@ -215,6 +223,7 @@ impl OrphanStore for Sqlite {
             |row| row.get(0),
         )?;
         if !replicated {
+            relations::forget_repository(&transaction, repository, deleted)?;
             let of_repository = params![repository.instance, repository.key];
             transaction.execute(
                 "DELETE FROM object_actors

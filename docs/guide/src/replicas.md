@@ -212,9 +212,9 @@ A relation GitHub records between two issues is a line at the end of the header 
 
 An issue with a copy on the destination is named by the copy's number there, with the replica's path when it is in another repository. Any other is a link to it on GitHub, such as `acme/widgets#124`.
 
-- **A relation can name a private repository.** Strait names the issue at the other end wherever it is, as long as its token can read it, while GitHub hides it from people who can't open it. A public replica of an issue blocked by one in a private repository then says `Blocked by acme/secrets#5`: the repository's name and the issue's number, never its title. The link opens only for people with access.
-- **Only the blocked issue and the sub-issue say so.** Strait reads a blocker from the issue it blocks, and a parent from its sub-issues. When that issue is in a repository Strait doesn't read, the other one doesn't show the relation.
-- **A relation takes up to an hour to land.** GitHub doesn't mark an issue as changed when a relation is added or removed, so Strait asks for those apart, every [`relation_probe_interval`](configuration.md#top-level). It comes with the next cycle when the issue that says so changes for another reason.
+- **A relation can name a private repository.** Strait names the issue at the other end wherever it is, as long as the token of the replica's own sync can read it, while GitHub hides it from people who can't open it. A public replica of an issue blocked by one in a private repository then says `Blocked by acme/secrets#5`: the repository's name and the issue's number, never its title. The link opens only for people with access.
+- **Only the blocked issue and the sub-issue say so.** Strait reads a blocker from the issue it blocks, and a parent from its sub-issues. When that issue is in a repository the sync doesn't read, even one another sync does, the other one doesn't show the relation.
+- **A relation can land later than an edit.** GitHub doesn't mark an issue as changed when a relation is added or removed, so Strait asks for those apart, every [`relation_probe_interval`](configuration.md#top-level): an hour by default, or `cycle` when longer. It comes with the next cycle when the issue that says so changes for another reason.
 
 ### References, mentions and links
 

@@ -21,17 +21,19 @@ pub(crate) struct Place {
 }
 
 pub(crate) trait RelationStore {
-    /// Records the relations read from an issue's side, whole, in one transaction: what the
-    /// state holds on that side and `read` doesn't is gone, and what the issue at the other
-    /// end alone says of it stays (GH-19).
-    fn record_relations(&mut self, read: &IssueRelations) -> Result<()>;
+    /// Records the relations `sync` read from an issue's side, whole, in one transaction: what
+    /// the state holds of its reads on that side and `read` doesn't is gone, and what the issue
+    /// at the other end alone says of it stays (GH-19). What another sync read, with a token
+    /// that may see more or less, is that sync's.
+    fn record_relations(&mut self, sync: &str, read: &IssueRelations) -> Result<()>;
 
-    /// Drops every relation a deleted issue is an end of (ENG-21).
+    /// Drops every relation a deleted issue is an end of, for every sync (ENG-21).
     fn drop_relations(&mut self, issue: &Origin) -> Result<()>;
 
-    /// The relations an issue shows, by kind, then by their ends' keys: each one it is an end
-    /// of, but that another issue is a duplicate of it (ENG-49).
-    fn relations_shown(&self, issue: &Origin) -> Result<Vec<Relation>>;
+    /// The relations an issue shows on the destinations of `sync`, by kind, then by their ends'
+    /// keys: each one that sync read and it is an end of, but that another issue is a duplicate
+    /// of it (ENG-49).
+    fn relations_shown(&self, sync: &str, issue: &Origin) -> Result<Vec<Relation>>;
 
     /// Where an issue is, if the state holds it or a relation it records names it.
     fn place(&self, issue: &Origin) -> Result<Option<Place>>;

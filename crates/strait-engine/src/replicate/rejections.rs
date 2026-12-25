@@ -233,7 +233,7 @@ impl Run<'_> {
             probes.insert(scope, hash);
         }
         let relations = match origin.kind {
-            ObjectKind::Issue => self.store.relations_shown(origin)?,
+            ObjectKind::Issue => self.store.relations_shown(&destination.id.sync, origin)?,
             _ => Vec::new(),
         };
         let source_fingerprint = match relations.as_slice() {

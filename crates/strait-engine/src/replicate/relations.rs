@@ -21,11 +21,11 @@ impl Run<'_> {
     /// detection cursor waits for them (ENG-19).
     pub(super) async fn read_relations(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         issues: &BTreeSet<String>,
     ) -> bool {
-        match self.list_relations(source, swept, issues).await {
+        match self.list_relations((sync, source), swept, issues).await {
             Ok(complete) => complete,
             Err(error) => {
                 tracing::warn!(
@@ -40,7 +40,7 @@ impl Run<'_> {
 
     async fn list_relations(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         issues: &BTreeSet<String>,
     ) -> Result<bool, Error> {
@@ -58,7 +58,7 @@ impl Run<'_> {
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
         for relations in &listed.relations {
-            self.record_relations(ConnectorOperation::List, relations)?;
+            self.record_relations(ConnectorOperation::List, sync, relations)?;
         }
         for incomplete in &listed.incomplete {
             tracing::warn!(
@@ -70,12 +70,13 @@ impl Run<'_> {
         Ok(listed.incomplete.is_empty())
     }
 
-    /// Records the relations read from one issue's side, for an issue the state holds: any other
+    /// Records the relations `sync` read from one issue's side, for an issue the state holds: any other
     /// is read with its relations when it is first read. What a relation's other end isn't said
     /// to be can't be rendered, so such an answer of `operation` is refused whole.
     pub(super) fn record_relations(
         &mut self,
         operation: ConnectorOperation,
+        sync: &str,
         read: &IssueRelations,
     ) -> Result<(), Error> {
         if let Some(detail) = misread(read) {
@@ -85,7 +86,7 @@ impl Run<'_> {
         if self.store.fingerprint(&read.issue)?.is_none() {
             return Ok(());
         }
-        Ok(self.store.record_relations(read)?)
+        Ok(self.store.record_relations(sync, read)?)
     }
 }
 

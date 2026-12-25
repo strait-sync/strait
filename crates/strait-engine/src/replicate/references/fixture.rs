@@ -192,7 +192,7 @@ impl State {
             relations: relations.to_vec(),
             ends: ends.to_vec(),
         };
-        self.store.record_relations(&read).unwrap();
+        self.store.record_relations(&self.id.sync, &read).unwrap();
     }
 
     /// The relations an issue of `path`, the repository whose key is 4242, shows.

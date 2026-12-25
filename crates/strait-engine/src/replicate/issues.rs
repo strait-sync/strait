@@ -100,13 +100,13 @@ impl Run<'_> {
     /// advances only then (ENG-19).
     pub(super) async fn read_issues(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         read: &mut IssuesRead,
         labels: &LabelsRead,
     ) -> bool {
         let repository = &swept.repository.origin.key;
-        match self.list_issues(source, swept, labels).await {
+        match self.list_issues((sync, source), swept, labels).await {
             Ok((issues, comments, complete)) => {
                 if !complete {
                     read.held.insert(repository.clone());
@@ -139,7 +139,7 @@ impl Run<'_> {
     /// the replica is provisioned is read afterwards (GIT-28, GH-27).
     async fn list_issues(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         labels: &LabelsRead,
     ) -> Result<(BTreeMap<String, Issue>, BTreeMap<String, Comment>, bool), Error> {
@@ -192,7 +192,7 @@ impl Run<'_> {
         }
         // After the issues themselves: a relation is recorded for an issue the state holds.
         for relations in &listed.relations {
-            self.record_relations(ConnectorOperation::List, relations)?;
+            self.record_relations(ConnectorOperation::List, sync, relations)?;
         }
         // A comment is recorded with its issue's number, from the same listing, in the
         // order the source created them (ST-6).
@@ -335,7 +335,7 @@ impl Run<'_> {
             let fetched = match read.issues.get(&queued.origin.key) {
                 Some(issue) => Fetched::Found(issue.clone()),
                 None => {
-                    let reading = self.read_issue(source, swept, &queued);
+                    let reading = self.read_issue((&destination.id.sync, source), swept, &queued);
                     read.reread
                         .take(&destination.id.destination, &queued.origin.key, reading)
                         .await?
@@ -518,7 +518,7 @@ impl Run<'_> {
     /// (#38).
     async fn read_issue(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         queued: &Queued,
     ) -> Result<Fetched<Issue>, Error> {
@@ -538,7 +538,7 @@ impl Run<'_> {
                 relations,
             }) => {
                 if let Some(relations) = &relations {
-                    self.record_relations(ConnectorOperation::Read, relations)?;
+                    self.record_relations(ConnectorOperation::Read, sync, relations)?;
                 }
                 Ok(Fetched::Found(issue))
             }

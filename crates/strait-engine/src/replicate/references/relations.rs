@@ -22,7 +22,7 @@ impl Resolver<'_> {
         &mut self,
         issue: &Origin,
     ) -> Result<Vec<ShownRelation>, Error> {
-        let relations = self.store.relations_shown(issue)?;
+        let relations = self.store.relations_shown(&self.id.sync, issue)?;
         let mut shown: BTreeMap<Shown, Vec<(Place, Origin)>> = BTreeMap::new();
         for relation in &relations {
             let from = relation.from == *issue;

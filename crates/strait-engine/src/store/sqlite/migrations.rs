@@ -483,23 +483,27 @@ SELECT instance, lower(name), min(key) FROM objects
  GROUP BY instance, lower(name) HAVING count(*) = 1;
 ";
 
-/// Relations between issues (ST-9), each keyed by its kind and ends, on one instance; where the
-/// issue at an end of one is on the source, for an issue the state may not hold; and, per copy
-/// of an issue, the relations its body shows, which go with the copy whatever forgets it. An
+/// Relations between issues (ST-9), each keyed by the sync that read it, whose token alone is
+/// known to see both ends, its kind and its ends, on one instance; where the issue at an end of
+/// one is on the source, for an issue the state may not hold; and, per copy of an issue, the
+/// relations its body shows, which go with the copy whatever forgets it. An
 /// issue shows each relation it is an end of, a duplicate's original aside (ENG-49):
 /// `shown_relations` has a row per relation and issue that shows it. `issue_places` says where
 /// each issue is, by what the state holds of it first. Nothing yet of a state an earlier
-/// release wrote: its issues are read again, with their relations.
+/// release wrote: its issues are read again, with their relations. That is one listing a
+/// repository, for the first sync that reads it, so an issue several syncs copy is left behind
+/// for each to read.
 pub(super) const V21: &str = "
 CREATE TABLE relations (
     instance TEXT NOT NULL,
+    sync TEXT NOT NULL,
     kind TEXT NOT NULL,
     from_key TEXT NOT NULL,
     to_key TEXT NOT NULL,
-    PRIMARY KEY (instance, kind, from_key, to_key)
+    PRIMARY KEY (instance, sync, kind, from_key, to_key)
 ) WITHOUT ROWID;
-CREATE INDEX relations_from ON relations (instance, from_key);
-CREATE INDEX relations_to ON relations (instance, to_key);
+CREATE INDEX relations_from ON relations (instance, from_key, sync);
+CREATE INDEX relations_to ON relations (instance, to_key, sync);
 CREATE TABLE relation_ends (
     instance TEXT NOT NULL,
     issue TEXT NOT NULL,
@@ -524,9 +528,9 @@ CREATE TRIGGER forgotten_issue_copy AFTER DELETE ON copies WHEN old.kind = 'issu
        AND sync = old.sync AND destination = old.destination;
 END;
 CREATE VIEW shown_relations AS
-SELECT instance, from_key AS issue, kind, from_key, to_key FROM relations
+SELECT instance, sync, from_key AS issue, kind, from_key, to_key FROM relations
 UNION ALL
-SELECT instance, to_key AS issue, kind, from_key, to_key FROM relations
+SELECT instance, sync, to_key AS issue, kind, from_key, to_key FROM relations
  WHERE kind <> 'duplicate_of';
 CREATE VIEW issue_places AS
 SELECT o.instance, o.key AS issue, o.repository, r.name, o.number
@@ -542,6 +546,11 @@ SELECT e.instance, e.issue, e.repository, coalesce(r.name, e.name), e.number
                       AND held.key = o.repository
                     WHERE o.instance = e.instance AND o.kind = 'issue' AND o.key = e.issue
                       AND o.number IS NOT NULL AND held.name IS NOT NULL);
+UPDATE copies SET source_fingerprint = NULL
+ WHERE kind = 'issue'
+   AND EXISTS (SELECT 1 FROM copies other
+                WHERE other.instance = copies.instance AND other.kind = 'issue'
+                  AND other.key = copies.key AND other.sync <> copies.sync);
 ";
 
 #[cfg(test)]
@@ -681,6 +690,50 @@ mod tests {
             let replica = store.replica(&repository(), &destination()).unwrap();
             assert_eq!(replica.unwrap().narrowing_refused, refused, "{state}");
         }
+    }
+
+    /// ST-9: the first sync to list a repository's issues again takes the listing: an issue
+    /// another copies too is read again for each.
+    #[test]
+    fn an_issue_two_syncs_copied_before_relations_is_behind_on_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for version in &MIGRATIONS[..20] {
+                connection.execute_batch(version).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance,
+                                         copy_key, copy_owner, copy_name, status,
+                                         source_fingerprint)
+                     VALUES ('github', 'issue', '1', 'main', 'home', 'home', '1', 'replicas',
+                             'widgets', 'written', 'f'),
+                            ('github', 'issue', '1', 'other', 'home', 'away', '1', 'replicas',
+                             'widgets', 'written', 'f'),
+                            ('github', 'issue', '2', 'main', 'home', 'home', '2', 'replicas',
+                             'widgets', 'written', 'f'),
+                            ('github', 'issue', '2', 'main', 'away', 'away', '2', 'replicas',
+                             'widgets', 'written', 'f');
+                     PRAGMA user_version = 20;",
+                )
+                .unwrap();
+        }
+        let store = Sqlite::open(&path).unwrap();
+        let behind: Vec<(String, String)> = store
+            .connection
+            .prepare("SELECT key, sync FROM copies WHERE source_fingerprint IS NULL ORDER BY sync")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let expected = [("1", "main"), ("1", "other")];
+        assert_eq!(
+            behind,
+            expected.map(|(key, sync)| (key.into(), sync.into()))
+        );
     }
 
     /// A repository renamed since it was read still has, in the state, the name another took.

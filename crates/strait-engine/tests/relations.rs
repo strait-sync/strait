@@ -347,3 +347,70 @@ async fn a_rejected_copy_is_retried_when_its_relations_change() {
     after(&world, SignedDuration::from_hours(1)).await;
     assert_eq!(line(&world, "widgets", "Second"), None);
 }
+
+/// A relation only another sync read, whose token may see more, isn't published by this one:
+/// it would name a private repository this one's token can't see.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_shows_no_relation_another_sync_read() {
+    let world = World::with(
+        r#"include = [{ name = "widgets" }]
+
+        [syncs.second]
+        source = { credential = "ada", org = "acme" }
+
+        [syncs.second.destinations.home]
+        credential = "bot"
+        org = "replicas"
+        include = [{ name = "secrets" }]"#,
+    )
+    .await;
+    let source = &world.source;
+    source.repository("acme", "secrets");
+    source.open_issue("acme", "widgets", "ada", "Epic", None);
+    source.open_issue("acme", "secrets", "ada", "Task", None);
+    source.relate(RelationKind::Parent, ("acme", "secrets", 1), widgets(1));
+    for _ in 0..2 {
+        after(&world, SignedDuration::from_hours(1)).await;
+        let task = line(&world, "secrets", "Task").unwrap();
+        assert!(task.starts_with("Sub-issue of [acme/widgets#1]("), "{task}");
+        assert_eq!(line(&world, "widgets", "Epic"), None);
+    }
+}
+
+/// ENG-49, ENG-21: once a repository's last replica is deleted, its issues are named on GitHub,
+/// where they still are; those of a repository deleted there are named nowhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forgotten_repository_s_issues_are_named_on_the_source_if_still_there() {
+    for deleted in [false, true] {
+        let world = with_issues(&["Epic"]).await;
+        let source = &world.source;
+        source.organization("globex");
+        source.repository("acme", "gadgets");
+        source.open_issue("acme", "gadgets", "ada", "Task", None);
+        source.relate(RelationKind::Parent, ("acme", "gadgets", 1), widgets(1));
+        after(&world, CYCLE).await;
+        after(&world, CYCLE).await;
+        let epic = || line(&world, "widgets", "Epic");
+        assert_eq!(epic().as_deref(), Some("Sub-issues: replicas/gadgets#1"));
+
+        if deleted {
+            source.delete("acme", "gadgets");
+        } else {
+            source.transfer("acme", "gadgets", "globex");
+        }
+        after(&world, CYCLE).await;
+        let plan = world.plan_delete("acme/gadgets", "home").await.unwrap();
+        world.delete(&plan).await.unwrap();
+        after(&world, CYCLE).await;
+        if deleted {
+            assert_eq!(epic(), None);
+            assert_eq!(
+                (rows(&world, "relations"), rows(&world, "relation_ends")),
+                (0, 0)
+            );
+        } else {
+            let epic = epic().unwrap();
+            assert!(epic.starts_with("Sub-issues: [acme/gadgets#1]("), "{epic}");
+        }
+    }
+}

@@ -13,11 +13,11 @@ use super::{Sqlite, count, stored};
 use crate::store::{DestinationId, Place, RelationStore, Result};
 
 /// Whether the copy `c` of the object `o`, an issue the source still has, shows other
-/// relations than the state holds for it.
+/// relations than its sync read for it.
 pub(super) const SHOWS_OTHERWISE: &str = "
     (o.kind = 'issue' AND NOT o.gone AND (
         EXISTS (SELECT 1 FROM shown_relations s
-                 WHERE s.instance = o.instance AND s.issue = o.key
+                 WHERE s.instance = o.instance AND s.issue = o.key AND s.sync = c.sync
                    AND NOT EXISTS (SELECT 1 FROM relation_copies r
                                     WHERE r.instance = o.instance AND r.issue = o.key
                                       AND r.sync = c.sync AND r.destination = c.destination
@@ -27,7 +27,8 @@ pub(super) const SHOWS_OTHERWISE: &str = "
                     WHERE r.instance = o.instance AND r.issue = o.key
                       AND r.sync = c.sync AND r.destination = c.destination
                       AND NOT EXISTS (SELECT 1 FROM relations s
-                                       WHERE s.instance = r.instance AND s.kind = r.kind
+                                       WHERE s.instance = r.instance AND s.sync = r.sync
+                                         AND s.kind = r.kind
                                          AND s.from_key = r.from_key AND s.to_key = r.to_key))))";
 
 /// Replaces the relations an issue's copy shows.
@@ -61,13 +62,19 @@ pub(super) fn replace_copies(
     Ok(())
 }
 
-/// Deletes the relations of `issue` that `which` picks, by its key as `?2`, and returns the
-/// issues at their ends.
-fn delete(transaction: &Transaction<'_>, issue: &Origin, which: &str) -> Result<BTreeSet<String>> {
+/// Deletes the relations of `issue` that `which` picks, by its key as `?2`, of those `sync`
+/// read, or every sync, and returns the issues at their ends.
+fn delete(
+    transaction: &Transaction<'_>,
+    sync: Option<&str>,
+    issue: &Origin,
+    which: &str,
+) -> Result<BTreeSet<String>> {
     let mut statement = transaction.prepare_cached(&format!(
-        "DELETE FROM relations WHERE instance = ?1 AND ({which}) RETURNING from_key, to_key"
+        "DELETE FROM relations WHERE instance = ?1 AND (?3 IS NULL OR sync = ?3) AND ({which})
+         RETURNING from_key, to_key"
     ))?;
-    let rows = statement.query_map(params![issue.instance, issue.key], |row| {
+    let rows = statement.query_map(params![issue.instance, issue.key, sync], |row| {
         Ok([row.get(0)?, row.get(1)?])
     })?;
     let mut ends = BTreeSet::new();
@@ -96,8 +103,60 @@ fn forget_ends(
     Ok(())
 }
 
+/// What becomes of the relations with the issues of a repository the state is about to forget.
+/// They go with one the source `deleted` (ENG-21). Those with the issues of any other stay, and
+/// where each is with them: the link form needs it (ENG-49).
+pub(super) fn forget_repository(
+    transaction: &Transaction<'_>,
+    repository: &Origin,
+    deleted: bool,
+) -> Result<()> {
+    if !deleted {
+        transaction.execute(
+            "INSERT INTO relation_ends (instance, issue, repository, name, number)
+             SELECT p.instance, p.issue, p.repository, p.name, p.number
+               FROM objects o JOIN issue_places p ON p.instance = o.instance AND p.issue = o.key
+              WHERE o.instance = ?1 AND o.kind = 'issue' AND o.repository = ?2
+                AND (EXISTS (SELECT 1 FROM relations r
+                              WHERE r.instance = o.instance AND r.from_key = o.key)
+                     OR EXISTS (SELECT 1 FROM relations r
+                                 WHERE r.instance = o.instance AND r.to_key = o.key))
+             ON CONFLICT (instance, issue) DO UPDATE SET
+                 repository = excluded.repository, name = excluded.name,
+                 number = excluded.number",
+            params![repository.instance, repository.key],
+        )?;
+        return Ok(());
+    }
+    let issues: Vec<String> = transaction
+        .prepare_cached(
+            "SELECT key FROM objects WHERE instance = ?1 AND kind = 'issue' AND repository = ?2",
+        )?
+        .query_map(params![repository.instance, repository.key], |row| {
+            row.get(0)
+        })?
+        .collect::<Result<_>>()?;
+    for key in issues {
+        drop_relations(
+            transaction,
+            &Origin {
+                instance: repository.instance.clone(),
+                kind: ObjectKind::Issue,
+                key,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Drops every relation an issue is an end of, whichever sync read it.
+fn drop_relations(transaction: &Transaction<'_>, issue: &Origin) -> Result<()> {
+    let named = delete(transaction, None, issue, "from_key = ?2 OR to_key = ?2")?;
+    forget_ends(transaction, &issue.instance, &named)
+}
+
 impl RelationStore for Sqlite {
-    fn record_relations(&mut self, read: &IssueRelations) -> Result<()> {
+    fn record_relations(&mut self, sync: &str, read: &IssueRelations) -> Result<()> {
         let IssueRelations {
             issue,
             relations,
@@ -106,15 +165,16 @@ impl RelationStore for Sqlite {
         let transaction = self.connection.transaction()?;
         let named = delete(
             &transaction,
+            Some(sync),
             issue,
             "(from_key = ?2 AND kind IN ('parent', 'duplicate_of', 'relates_to'))
              OR (to_key = ?2 AND kind IN ('blocks', 'relates_to'))",
         )?;
         for Relation { kind, from, to } in relations {
             transaction.execute(
-                "INSERT INTO relations (instance, kind, from_key, to_key)
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
-                params![issue.instance, kind.as_str(), from.key, to.key],
+                "INSERT INTO relations (instance, sync, kind, from_key, to_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+                params![issue.instance, sync, kind.as_str(), from.key, to.key],
             )?;
         }
         for end in ends {
@@ -139,17 +199,16 @@ impl RelationStore for Sqlite {
 
     fn drop_relations(&mut self, issue: &Origin) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        let named = delete(&transaction, issue, "from_key = ?2 OR to_key = ?2")?;
-        forget_ends(&transaction, &issue.instance, &named)?;
+        drop_relations(&transaction, issue)?;
         transaction.commit()
     }
 
-    fn relations_shown(&self, issue: &Origin) -> Result<Vec<Relation>> {
+    fn relations_shown(&self, sync: &str, issue: &Origin) -> Result<Vec<Relation>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT kind, from_key, to_key FROM shown_relations
-             WHERE instance = ?1 AND issue = ?2 ORDER BY kind, from_key, to_key",
+             WHERE instance = ?1 AND issue = ?2 AND sync = ?3 ORDER BY kind, from_key, to_key",
         )?;
-        let rows = statement.query_map(params![issue.instance, issue.key], |row| {
+        let rows = statement.query_map(params![issue.instance, issue.key, sync], |row| {
             let end = |key| Origin {
                 instance: issue.instance.clone(),
                 kind: ObjectKind::Issue,
@@ -224,7 +283,7 @@ mod tests {
             relations: relations.to_vec(),
             ends: Vec::new(),
         };
-        store.record_relations(&read).unwrap();
+        store.record_relations(&destination().sync, &read).unwrap();
     }
 
     /// A state with the issues 1 to 4 of `acme/widgets`, by the keys `1` to `4`.
@@ -241,7 +300,9 @@ mod tests {
     }
 
     fn shown(store: &Sqlite, of: &str) -> Vec<Relation> {
-        store.relations_shown(&issue(of)).unwrap()
+        store
+            .relations_shown(&destination().sync, &issue(of))
+            .unwrap()
     }
 
     /// Records a copy of an issue that shows what the state holds for it.
@@ -359,6 +420,42 @@ mod tests {
         assert_eq!(queued(&store), [1, 2]);
     }
 
+    /// Two syncs' tokens may not see the same issues: neither shows what the other alone read,
+    /// nor takes away what the other's token doesn't see.
+    #[test]
+    fn a_sync_shows_what_it_read_itself_and_nothing_another_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = widgets(&dir);
+        for key in ["1", "2", "3", "4"] {
+            copied(&mut store, key);
+        }
+        let other = |store: &mut Sqlite, relations: &[Relation]| {
+            let read = IssueRelations {
+                issue: issue("2"),
+                relations: relations.to_vec(),
+                ends: Vec::new(),
+            };
+            store.record_relations("other", &read).unwrap();
+        };
+        let blocks = relation(RelationKind::Blocks, "1", "2");
+        other(&mut store, std::slice::from_ref(&blocks));
+        assert_eq!((shown(&store, "1"), shown(&store, "2")), (vec![], vec![]));
+        assert!(queued(&store).is_empty());
+        for key in ["1", "2"] {
+            let there = store.relations_shown("other", &issue(key)).unwrap();
+            assert_eq!(there, std::slice::from_ref(&blocks));
+        }
+
+        read(&mut store, "2", std::slice::from_ref(&blocks));
+        assert_eq!(queued(&store), [1, 2]);
+        other(&mut store, &[]);
+        assert_eq!(shown(&store, "1"), [blocks]);
+
+        // A deletion is one for both.
+        store.drop_relations(&issue("2")).unwrap();
+        assert_eq!(shown(&store, "1"), []);
+    }
+
     /// ENG-A5: the other ends stop showing them, and the deleted issue's own copy stays.
     #[test]
     fn a_deleted_issue_s_relations_leave_the_state() {
@@ -432,7 +529,7 @@ mod tests {
                 end("77", "88", ("acme", "secrets"), 5),
             ],
         };
-        store.record_relations(&names).unwrap();
+        store.record_relations(&destination().sync, &names).unwrap();
         let place = |store: &Sqlite, key: &str| {
             let place = store.place(&issue(key)).unwrap()?;
             let name = format!("{}/{}", place.path.owner, place.path.name);
