@@ -32,6 +32,7 @@ pub(crate) trait RelationStore {
     /// of it (ENG-49).
     fn relations_shown(&self, sync: &str, issue: &Origin) -> Result<Vec<Relation>>;
 
-    /// Where an issue is, if the state holds it or a relation it records names it.
+    /// Where an issue is, if the state holds it, or a relation it records or the tombstone of an
+    /// issue transferred there names it.
     fn place(&self, issue: &Origin) -> Result<Option<Place>>;
 }

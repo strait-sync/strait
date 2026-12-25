@@ -399,7 +399,7 @@ impl Run<'_> {
         // An issue gone is found again after a restart, which lost what the backlog held.
         for swept in &detection.repositories {
             if selected.read.contains(&swept.repository.origin.key) {
-                self.queue_missing(pending, swept, now)?;
+                self.queue_missing(pending, swept, 0, now)?;
             }
         }
         let mut slots = vec![(Slot::ActorCheck, String::new())];
@@ -562,9 +562,12 @@ impl Run<'_> {
                     let read = self
                         .read_issues((sync, source), swept, issues, labels)
                         .await;
-                    // What it read explains how many the source counts, but for those gone.
-                    if read && self.queue_missing(pending, swept, self.clock.now())? {
-                        order.push_back(Work::Missing(swept.repository.origin.key.clone()));
+                    // What it read, or couldn't, explains how many the source counts, but for
+                    // those gone.
+                    let key = &swept.repository.origin.key;
+                    let unread = reads.issues.unread.get(key).copied().unwrap_or(0);
+                    if self.queue_missing(pending, swept, unread, self.clock.now())? {
+                        order.push_back(Work::Missing(key.clone()));
                     }
                     read
                 }

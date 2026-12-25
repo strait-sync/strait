@@ -9,15 +9,16 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use strait_sdk::model::{ObjectKind, Origin, Relation, RelationKind};
 use strait_sdk::protocol::{IssueRelations, RepositoryPath};
 
+use super::tombstones::LIVE;
 use super::{Sqlite, count, stored};
 use crate::store::{DestinationId, Place, RelationStore, Result};
 
 /// Whether the copy `c` of the object `o`, an issue the source still has, shows other
 /// relations than its sync read for it.
-pub(super) const SHOWS_OTHERWISE: &str = "
-    (o.kind = 'issue' AND NOT o.gone
-     AND NOT EXISTS (SELECT 1 FROM tombstones t
-                      WHERE t.instance = o.instance AND t.kind = o.kind AND t.key = o.key)
+pub(super) fn shows_otherwise() -> String {
+    format!(
+        "(o.kind = 'issue' AND NOT o.gone
+     AND {LIVE}
      AND (
         EXISTS (SELECT 1 FROM shown_relations s
                  WHERE s.instance = o.instance AND s.issue = o.key AND s.sync = c.sync
@@ -32,7 +33,9 @@ pub(super) const SHOWS_OTHERWISE: &str = "
                       AND NOT EXISTS (SELECT 1 FROM relations s
                                        WHERE s.instance = r.instance AND s.sync = r.sync
                                          AND s.kind = r.kind
-                                         AND s.from_key = r.from_key AND s.to_key = r.to_key))))";
+                                         AND s.from_key = r.from_key AND s.to_key = r.to_key))))"
+    )
+}
 
 /// Replaces the relations an issue's copy shows.
 pub(super) fn replace_copies(
@@ -152,8 +155,10 @@ pub(super) fn forget_repository(
     Ok(())
 }
 
-/// Gives every relation an issue is an end of, whichever sync read it, to its successor, which
-/// is at `place`: the issue at the other end isn't read again for it.
+/// Gives the relations an issue is an end of, whichever sync read them, to its successor, which
+/// is at `place`: those that the issue at the other end is read with, since it isn't read again
+/// for this. The issue's own go, as its successor is read with its own: only one that either end
+/// is read with passes too, unless the state holds the successor already.
 pub(super) fn pass_relations(
     transaction: &Transaction<'_>,
     issue: &Origin,
@@ -162,14 +167,20 @@ pub(super) fn pass_relations(
     let held: Vec<(String, String, String, String)> = transaction
         .prepare_cached(
             "SELECT sync, kind, from_key, to_key FROM relations
-             WHERE instance = ?1 AND (from_key = ?2 OR to_key = ?2)",
+             WHERE instance = ?1
+               AND (from_key = ?2 AND kind = 'blocks'
+                    OR to_key = ?2 AND kind IN ('parent', 'duplicate_of')
+                    OR (from_key = ?2 OR to_key = ?2) AND kind = 'relates_to'
+                       AND NOT EXISTS (SELECT 1 FROM objects held
+                                        WHERE held.instance = ?1 AND held.kind = 'issue'
+                                          AND held.key = ?3))",
         )?
-        .query_map(params![issue.instance, issue.key], |row| {
+        .query_map(params![issue.instance, issue.key, successor.key], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
         .collect::<Result<_>>()?;
     if held.is_empty() {
-        return Ok(());
+        return drop_relations(transaction, issue);
     }
     transaction.execute(
         "INSERT INTO relation_ends (instance, issue, repository, name, number)

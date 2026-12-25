@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::CopyKey;
 
+use super::objects::forget_uncredited;
 use super::{Sqlite, count, relations, stored, time};
 use crate::store::{DestinationId, RelationStore, Result, Tombstone, TombstoneStore};
 
@@ -64,12 +65,7 @@ impl TombstoneStore for Sqlite {
                                                        AND parent = ?2))",
             params![issue.instance, issue.key],
         )?;
-        transaction.execute(
-            "DELETE FROM actors WHERE instance = ?1 AND NOT EXISTS (
-                 SELECT 1 FROM object_actors credit
-                 WHERE credit.instance = actors.instance AND credit.actor = actors.id)",
-            params![issue.instance],
-        )?;
+        forget_uncredited(&transaction, &issue.instance)?;
         transaction.execute(
             "UPDATE objects SET withdrawn = 1, fingerprint = NULL
              WHERE instance = ?1 AND kind = 'comment' AND parent = ?2",
@@ -170,7 +166,7 @@ impl TombstoneStore for Sqlite {
     }
 }
 
-/// Whether the object `o` is still its source's, as far as the state knows.
+/// Whether the object `o` is still its source's, as far as the state knows: it has no tombstone.
 pub(super) const LIVE: &str = "NOT EXISTS (SELECT 1 FROM tombstones gone
      WHERE gone.instance = o.instance AND gone.kind = o.kind AND gone.key = o.key)";
 
@@ -366,29 +362,51 @@ mod tests {
         assert_eq!(store.tombstone(&issue("1")).unwrap(), Some(renamed));
     }
 
+    /// ENG-21: those another issue is read with name the successor, and one that either is read
+    /// with does until the state holds the successor.
     #[test]
-    fn a_deleted_issues_relations_go_and_a_transferred_ones_pass_to_its_successor() {
+    fn a_deleted_issues_relations_go_and_the_others_name_a_transferred_ones_successor() {
         let relation = |kind, from: &str, to: &str| Relation::between(kind, issue(from), issue(to));
-        for (tombstone, left) in [
-            (Tombstone::Deleted, vec![]),
+        let named = [
+            relation(RelationKind::Blocks, "9", "2"),
+            relation(RelationKind::Parent, "2", "9"),
+        ];
+        let either = relation(RelationKind::RelatesTo, "3", "9");
+        for (tombstone, successor_held, left) in [
+            (Tombstone::Deleted, false, vec![]),
             (
                 moved(),
-                vec![
-                    relation(RelationKind::Blocks, "3", "9"),
-                    relation(RelationKind::Parent, "2", "9"),
-                ],
+                false,
+                [&named[..], std::slice::from_ref(&either)].concat(),
             ),
+            (moved(), true, named.to_vec()),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut store = widgets(&dir);
+            if successor_held {
+                record(&mut store, "9", 9, "f", &[]);
+            }
             for (of, held) in [
-                ("2", relation(RelationKind::Parent, "2", "1")),
-                ("1", relation(RelationKind::Blocks, "3", "1")),
-                ("3", relation(RelationKind::RelatesTo, "3", "2")),
+                (
+                    "2",
+                    vec![
+                        relation(RelationKind::Parent, "2", "1"),
+                        relation(RelationKind::Blocks, "1", "2"),
+                    ],
+                ),
+                // Its own: its successor is read with those it still has.
+                (
+                    "1",
+                    vec![
+                        relation(RelationKind::Blocks, "3", "1"),
+                        relation(RelationKind::Parent, "1", "3"),
+                    ],
+                ),
+                ("3", vec![relation(RelationKind::RelatesTo, "3", "1")]),
             ] {
                 let read = IssueRelations {
                     issue: issue(of),
-                    relations: vec![held],
+                    relations: held,
                     ends: Vec::new(),
                 };
                 store.record_relations("main", &read).unwrap();
@@ -397,7 +415,7 @@ mod tests {
             let shown = |of| store.relations_shown("main", &issue(of)).unwrap();
             assert_eq!(shown("1"), []);
             assert_eq!(shown("9"), left);
-            assert_eq!(shown("3").len(), 1 + left.len() / 2, "its own stays");
+            assert_eq!(shown("3").len(), left.len().saturating_sub(named.len()));
         }
     }
 }

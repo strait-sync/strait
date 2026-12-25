@@ -94,13 +94,16 @@ impl Run<'_> {
         destination: &Destination,
         (repository, replica, copy): StubPlace<'_>,
         (queued, stub): (&Queued, Stub<'_>),
-        (object, uses): (ReplicaIssue, Uses),
+        (mut object, uses): (ReplicaIssue, Uses),
         progress: &mut Progress,
     ) -> Result<bool, Error> {
         let (source_fingerprint, stands_in) = match stub {
             Stub::Gone(tombstone) => (tombstone.fingerprint(), false),
             Stub::Rejected => (queued.fingerprint.clone(), true),
         };
+        // Asked for again where a destination gives an issue its source's, for a copy deleted
+        // there (ENG-32).
+        object.number = queued.number;
         let mask = ISSUE_FIELDS.map(|(field, _)| field.to_string());
         let wrote = self
             .write_copy(
@@ -184,13 +187,7 @@ impl Run<'_> {
                 Removed::Waits => done = false,
                 Removed::ReplicaLost => return Ok(None),
                 Removed::Refused(outcome) => {
-                    tracing::warn!(
-                        comment = %origin.key,
-                        destination = %destination.id.destination,
-                        "the destination refused to remove the copy of a comment whose issue is \
-                         gone, which is tried again next cycle: {outcome}"
-                    );
-                    self.failure();
+                    self.refused_removal(destination, &origin, &outcome);
                     done = false;
                 }
             }

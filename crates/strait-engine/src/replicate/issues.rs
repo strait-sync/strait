@@ -48,6 +48,9 @@ pub(super) struct IssuesRead {
     pub(super) held: BTreeSet<String>,
     readable: BTreeSet<String>,
     pub(super) comment_readable: BTreeSet<String>,
+    /// How many issues of each repository the source listed and couldn't read whole, of those
+    /// the state doesn't hold.
+    pub(super) unread: BTreeMap<String, u64>,
     /// What the destinations' queues read again, each object once for all of them (ENG-24).
     reread: Rereads<Issue>,
     pub(super) comments_reread: Rereads<Comment>,
@@ -61,6 +64,7 @@ impl IssuesRead {
             issues: BTreeMap::new(),
             comments: BTreeMap::new(),
             held: BTreeSet::new(),
+            unread: BTreeMap::new(),
             readable,
             comment_readable,
             reread: Rereads::new(|issue| issue.body.as_ref().map_or(0, |body| body.text.len())),
@@ -83,6 +87,17 @@ impl IssuesRead {
     }
 }
 
+/// What a listing of a repository's changed issues read.
+struct Listed {
+    /// The issues and their comments, by key.
+    issues: BTreeMap<String, Issue>,
+    comments: BTreeMap<String, Comment>,
+    /// How many issues the source couldn't read whole, of those the state doesn't hold.
+    unread: u64,
+    /// Whether every object was read whole.
+    complete: bool,
+}
+
 impl Run<'_> {
     /// Reads one repository's changed issues into `read`, and the labels they carry into
     /// `labels` (GH-20). Returns whether every one was recorded: the detection cursor
@@ -96,13 +111,14 @@ impl Run<'_> {
     ) -> bool {
         let repository = &swept.repository.origin.key;
         match self.list_issues((sync, source), swept, labels).await {
-            Ok((issues, comments, complete)) => {
-                if !complete {
+            Ok(listed) => {
+                if !listed.complete {
                     read.held.insert(repository.clone());
                 }
-                read.issues.extend(issues);
-                read.comments.extend(comments);
-                complete
+                read.unread.insert(repository.clone(), listed.unread);
+                read.issues.extend(listed.issues);
+                read.comments.extend(listed.comments);
+                listed.complete
             }
             Err(error) => {
                 tracing::warn!(
@@ -118,10 +134,9 @@ impl Run<'_> {
 
     /// Reads a repository's issues changed since its cursor, with their comments, and records
     /// each one whose source fingerprint changed; an unchanged one writes nothing (ENG-17).
-    /// Returns them by key, and whether the listing was complete: the repository's cursor
-    /// advances only then, once every object it covers is recorded, and an object the source
-    /// couldn't read whole keeps its copy and the cursor where they were (GH-36, ENG-18,
-    /// ENG-19).
+    /// Returns what it read, and whether that is complete: the repository's cursor advances only
+    /// then, once every object it covers is recorded, and an object the source couldn't read
+    /// whole keeps its copy and the cursor where they were (GH-36, ENG-18, ENG-19).
     ///
     /// A first read, with no cursor yet, is the provisioning read: a cursor at the present
     /// is taken before it, and kept in place of the listing's, so that what changes while
@@ -131,7 +146,7 @@ impl Run<'_> {
         (sync, source): (&str, &Connected),
         swept: &Swept,
         labels: &LabelsRead,
-    ) -> Result<(BTreeMap<String, Issue>, BTreeMap<String, Comment>, bool), Error> {
+    ) -> Result<Listed, Error> {
         let repository = &swept.repository.origin;
         let cursor = self
             .store
@@ -208,6 +223,17 @@ impl Run<'_> {
                 incomplete.reason
             );
         }
+        let mut unread: BTreeSet<_> = listed
+            .incomplete
+            .iter()
+            .filter(|incomplete| incomplete.origin.kind == ObjectKind::Issue)
+            .map(|incomplete| incomplete.origin.key.clone())
+            .collect();
+        if !unread.is_empty() {
+            for (issue, _) in self.store.live_issues(repository)? {
+                unread.remove(&issue.key);
+            }
+        }
         let complete = listed.incomplete.is_empty() && !unplaced;
         if complete {
             self.store.set_cursor(
@@ -217,7 +243,12 @@ impl Run<'_> {
                 taken.as_ref().unwrap_or(&listed.cursor),
             )?;
         }
-        Ok((issues, comments, complete))
+        Ok(Listed {
+            issues,
+            comments,
+            unread: unread.len() as u64,
+            complete,
+        })
     }
 
     /// A cursor of a repository's issues at the present, by the source's clock (GH-27); none

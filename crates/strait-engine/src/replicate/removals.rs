@@ -103,6 +103,26 @@ impl Run<'_> {
     }
 }
 
+impl Run<'_> {
+    /// Logs and counts a copy the destination refused to remove: it stays, and its removal is
+    /// asked for again next cycle.
+    pub(super) fn refused_removal(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+        outcome: &Outcome,
+    ) {
+        tracing::warn!(
+            object = %origin.key,
+            kind = %origin.kind,
+            destination = %destination.id.destination,
+            "the destination refused to remove the copy, which is tried again next cycle: \
+             {outcome}"
+        );
+        self.failure();
+    }
+}
+
 /// The object a delete names, of which it says the kind alone.
 fn nothing_of(kind: ObjectKind) -> ReplicaObject {
     match kind {

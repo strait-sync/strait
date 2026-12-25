@@ -20,21 +20,25 @@ use crate::{ConnectorOperation, Error};
 
 impl Run<'_> {
     /// Queues the search for a repository's missing issues, where the state holds more of them
-    /// than the source counts. Only once its issues are read: one opened since would hide one
-    /// gone, and a source that counts none leaves them to the reconciliation pass. It is bounded
+    /// than the source counts, less the `unread` ones that this cycle's read couldn't read whole
+    /// and the state doesn't hold. Again once its issues are read, which may add some that hid
+    /// one gone. A source that counts none leaves them to the reconciliation pass. It is bounded
     /// work, done within the deletion bound (ENG-7). Returns whether it wasn't queued yet.
     pub(super) fn queue_missing(
         &mut self,
         pending: &mut Pending,
         swept: &Swept,
+        unread: u64,
         now: jiff::Timestamp,
     ) -> Result<bool, Error> {
-        let key = &swept.repository.origin.key;
-        let read = Work::Read(key.clone(), ObjectKind::Issue);
-        if pending.backlog.get(&read).is_some() || self.missing_issues(swept)?.1 == 0 {
+        let known = self.store.live_issue_count(&swept.repository.origin)?;
+        if swept
+            .issue_count
+            .is_none_or(|count| known + unread <= count)
+        {
             return Ok(false);
         }
-        let work = Work::Missing(key.clone());
+        let work = Work::Missing(swept.repository.origin.key.clone());
         let new = pending.backlog.get(&work).is_none();
         let deadline = now + RECONCILIATION_INTERVAL;
         pending
@@ -43,25 +47,19 @@ impl Run<'_> {
         Ok(new)
     }
 
-    /// What the search for a repository's missing issues is estimated by.
+    /// What the search for a repository's missing issues is estimated by: how many the state
+    /// holds, and how many more that is than its source counts, one at least.
     pub(super) fn missing_pass(&self, swept: &Swept) -> Result<Pass, Error> {
-        let (known, missing) = self.missing_issues(swept)?;
-        Ok(Pass::Keys {
-            object_kind: ObjectKind::Issue,
-            repository: swept.repository.origin.clone(),
-            known,
-            missing,
-        })
-    }
-
-    /// How many issues of a repository the state holds, and how many more that is than its
-    /// source counts.
-    fn missing_issues(&self, swept: &Swept) -> Result<(u64, u64), Error> {
         let known = self.store.live_issue_count(&swept.repository.origin)?;
         let missing = swept
             .issue_count
             .map_or(0, |count| known.saturating_sub(count));
-        Ok((known, missing))
+        Ok(Pass::Keys {
+            object_kind: ObjectKind::Issue,
+            repository: swept.repository.origin.clone(),
+            known,
+            missing: missing.max(1),
+        })
     }
 
     /// Finds the issues of a repository the source no longer lists, and records what became of
@@ -144,9 +142,9 @@ impl Run<'_> {
         if self.store.record_tombstone(issue, &tombstone, now)? {
             match &tombstone {
                 Tombstone::Deleted => {
-                    tracing::info!(issue = %issue.key, "the issue was deleted at the source");
+                    tracing::debug!(issue = %issue.key, "the issue was deleted at the source");
                 }
-                Tombstone::Moved(successor, _) => tracing::info!(
+                Tombstone::Moved(successor, _) => tracing::debug!(
                     issue = %issue.key,
                     successor = %successor.key,
                     "the issue was transferred at the source"

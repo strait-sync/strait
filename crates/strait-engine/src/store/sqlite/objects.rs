@@ -5,12 +5,12 @@
 //! `object_actors` and `copies` (ST-5 to ST-7, ST-14).
 
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Cursor, KnownCount};
 
 use super::references::{self, CURRENT};
-use super::relations::{self, SHOWS_OTHERWISE};
+use super::relations;
 use super::tombstones::LIVE;
 use super::{Sqlite, count, stored, time};
 use crate::store::{
@@ -158,12 +158,7 @@ impl ObjectStore for Sqlite {
                 ],
             )?;
         }
-        transaction.execute(
-            "DELETE FROM actors WHERE instance = ?1 AND NOT EXISTS (
-                 SELECT 1 FROM object_actors credit
-                 WHERE credit.instance = actors.instance AND credit.actor = actors.id)",
-            params![origin.instance],
-        )?;
+        forget_uncredited(&transaction, &origin.instance)?;
         transaction.commit()
     }
 
@@ -443,13 +438,25 @@ impl ObjectStore for Sqlite {
     }
 }
 
+/// Forgets the Actors that no object credits any more.
+pub(super) fn forget_uncredited(transaction: &Transaction<'_>, instance: &str) -> Result<()> {
+    transaction.execute(
+        "DELETE FROM actors WHERE instance = ?1 AND NOT EXISTS (
+             SELECT 1 FROM object_actors credit
+             WHERE credit.instance = actors.instance AND credit.actor = actors.id)",
+        params![instance],
+    )?;
+    Ok(())
+}
+
 /// Whether the copy `c` of the object `o` is missing, or doesn't hold what the source does:
 /// written from another source fingerprint, unfinished, a stub in its place, or an issue's that
 /// shows other relations than the source has (ENG-52).
 fn behind() -> String {
     format!(
         "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
-          OR c.written_fingerprint IS NULL OR c.rejection_stub OR {SHOWS_OTHERWISE})"
+          OR c.written_fingerprint IS NULL OR c.rejection_stub OR {})",
+        relations::shows_otherwise()
     )
 }
 

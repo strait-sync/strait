@@ -16,7 +16,7 @@ use strait_engine::Report;
 use strait_engine::sync_log::{Kind, Logged};
 use strait_fake_forge::api::Issue;
 use strait_sdk::model::IssueState;
-use support::World;
+use support::{World, numbering_registry};
 
 const CYCLE: SignedDuration = SignedDuration::from_mins(5);
 
@@ -369,5 +369,57 @@ async fn a_refused_stub_still_loses_strait_s_comments() {
             .destination
             .comments("replicas", "widgets", 2)
             .is_empty()
+    );
+}
+
+/// ENG-32, ENG-71: a destination that gives an issue its source's number gives it to the stub
+/// too, when somebody deleted the copy there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stub_in_place_of_a_copy_deleted_there_takes_its_number_again() {
+    let mut world = World::new().await;
+    world.connectors = numbering_registry;
+    for title in ["One", "Two", "Three"] {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", title, None);
+    }
+    after(&world, CYCLE).await;
+    world.destination.delete_issue("replicas", "widgets", 2);
+    world.source.delete_issue("acme", "widgets", 2);
+    after(&world, CYCLE).await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Four", None);
+    after(&world, CYCLE).await;
+    assert_stub(
+        &copy(&world, "widgets", 2),
+        "This issue was deleted at the source.",
+    );
+    assert_eq!(copy(&world, "widgets", 4).title, "Four");
+}
+
+/// ENG-20, ADR 0008: an issue the source can't read whole, one Strait copied or a new one, hides
+/// no deletion in its repository.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_issue_doesn_t_hide_a_deletion() {
+    let world = copied(&["One", "Two", "Three"]).await;
+    let source = &world.source;
+    source.edit_issue("acme", "widgets", 1, |issue| issue.title = "Edited".into());
+    source.set_issue_unreadable("acme", "widgets", 1, true);
+    source.delete_issue("acme", "widgets", 2);
+    after(&world, CYCLE).await;
+    assert_stub(
+        &copy(&world, "widgets", 2),
+        "This issue was deleted at the source.",
+    );
+    assert_eq!(copy(&world, "widgets", 1).title, "One");
+
+    source.open_issue("acme", "widgets", "ada", "Four", None);
+    source.set_issue_unreadable("acme", "widgets", 4, true);
+    source.delete_issue("acme", "widgets", 3);
+    after(&world, CYCLE).await;
+    assert_stub(
+        &copy(&world, "widgets", 3),
+        "This issue was deleted at the source.",
     );
 }

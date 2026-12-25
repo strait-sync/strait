@@ -247,6 +247,28 @@ async fn a_transferred_issue_s_relations_are_its_successor_s() {
     );
 }
 
+/// ENG-21: a transferred issue's own relations are those its successor is read with, not those
+/// it was last read with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relation_removed_before_a_transfer_stays_removed() {
+    for kind in [RelationKind::Blocks, RelationKind::RelatesTo] {
+        let world = with_issues(&["Other", "Task"]).await;
+        let source = &world.source;
+        source.repository("acme", "gadgets");
+        source.relate(kind, widgets(1), widgets(2));
+        after(&world, CYCLE).await;
+        assert!(line(&world, "widgets", "Other").is_some());
+
+        source.unrelate(kind, widgets(1), widgets(2));
+        source.transfer_issue("acme", "widgets", 2, "gadgets");
+        after(&world, CYCLE).await;
+        after(&world, CYCLE).await;
+        assert_eq!(rows(&world, "relations"), 0, "{kind}");
+        assert_eq!(line(&world, "widgets", "Other"), None, "{kind}");
+        assert_eq!(line(&world, "gadgets", "Task"), None, "{kind}");
+    }
+}
+
 /// ENG-92: the stub in the place of an issue deleted before any copy shows nothing of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_issue_deleted_before_its_copy_leaves_no_relation() {
