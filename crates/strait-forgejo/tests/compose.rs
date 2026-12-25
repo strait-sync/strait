@@ -468,3 +468,16 @@ fn a_text_span_records_each_syntax_it_holds() {
         [CrossNumber, Pull].map(|syntax| fallback(syntax, Technique::InlineCode))
     );
 }
+
+/// ENG-43, FJ-30: an attachment's URL is written alone where its source's was, a link's, an
+/// image's or a definition's destination, and what is around it is left as it is.
+#[test]
+fn an_attachment_s_url_is_written_at_its_destination() {
+    let url = "https://forgejo.example/attachments/0b8e6a94-8c0f-4b3f-a0b3-0f6e2e0c9a11";
+    let written = |url: &str| {
+        format!("![a *shot*]({url} \"t\") [![x](<{url}>)]({url})\n\n{url}\n\n[r]: {url}")
+    };
+    let renderings = vec![Rendering::Url { url: url.into() }; 5];
+    let composed = &compose(vec![body(&written("⟦u⟧"), renderings)], false)[0];
+    assert!(composed.text.contains(&written(url)), "{}", composed.text);
+}

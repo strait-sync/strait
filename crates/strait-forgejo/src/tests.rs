@@ -611,6 +611,8 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::Comment(repository, 1300),
         Route::EditComment(repository, 1300),
         Route::ReplaceIssueLabels(repository, 4),
+        Route::CreateIssueAttachment(repository, 4),
+        Route::CreateCommentAttachment(repository, 1300),
         Route::CreateLabel(repository),
         Route::Label(repository, 11),
         Route::EditLabel(repository, 11),
@@ -990,6 +992,7 @@ async fn a_token_the_forge_refuses_fails_the_probe() {
     assert_eq!(outcome, Outcome::NoAccess);
 }
 
+mod attachments;
 mod capabilities;
 mod comments;
 mod issues;
