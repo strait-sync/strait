@@ -68,6 +68,10 @@ use serde::{Deserialize, Serialize};
 use strait_sdk::model::{IssueState, MilestoneState, ObjectFormat, RelationKind, Visibility};
 use strait_sdk::protocol::NamespaceKind;
 
+mod limits;
+
+pub use limits::{ASSET_TYPE, Limits, MISSING_SCOPE, NAMESPACE_FULL, Refusal, TOKEN_SCOPES};
+
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
 /// repository keeps none.
 pub const WEBSITE_LIMIT: usize = 64;
@@ -161,83 +165,6 @@ impl Default for Permissions {
         }
     }
 }
-
-/// The limits the forge enforces, or would.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Limits {
-    /// The largest repository it takes, in bytes, if it has a limit.
-    pub repository_size: Option<u64>,
-    /// The longest issue title it takes, in characters, if it has a limit. A longer one is
-    /// refused with `422`.
-    #[serde(default)]
-    pub title: Option<u64>,
-    /// The largest push it takes, in bytes, if it has a limit: a bigger one is refused with
-    /// Git's `pack exceeds maximum allowed size`, as GitLab refuses it.
-    #[serde(default)]
-    pub push_size: Option<u64>,
-    /// Whether its probe leaves the push limit out, as GitHub's leaves its own: a push is
-    /// then found too big only from its refusal.
-    #[serde(default)]
-    pub push_size_hidden: bool,
-    /// Whether it creates SHA-1 repositories only, as GitLab without its SHA-256 feature
-    /// flag: a SHA-256 create is refused with `422`.
-    #[serde(default)]
-    pub sha1_only: bool,
-    /// The most repositories a namespace holds, if it has a limit, as Codeberg's 100: a
-    /// create past it is refused with `403` and a [`Refusal`] naming [`NAMESPACE_FULL`].
-    #[serde(default)]
-    pub repositories: Option<u64>,
-    /// Whether it runs no Git LFS server, as Forgejo with `LFS_START_SERVER` off: every LFS
-    /// request is then `404`, and its probe says so (GIT-24, FJ-10).
-    #[serde(default)]
-    pub lfs_disabled: bool,
-    /// The largest release asset it takes, in bytes, if it has a limit: a bigger one is
-    /// refused with `413`.
-    #[serde(default)]
-    pub asset_size: Option<u64>,
-    /// Whether its probe leaves the asset limit out: an asset is then found too big only from
-    /// its refusal.
-    #[serde(default)]
-    pub asset_size_hidden: bool,
-    /// Whether it takes no asset's bytes, only links, as Strait treats a GitLab whose uploads'
-    /// URLs a rename breaks (SCOPE-11).
-    #[serde(default)]
-    pub asset_links_only: bool,
-    /// Whether the storage answers each download of an asset with `429`.
-    #[serde(skip)]
-    pub storage_throttled: bool,
-    /// The forge's version, if it reports one. It is served with the limits, so that a
-    /// probe costs no request more for it.
-    #[serde(default)]
-    pub version: Option<String>,
-}
-
-/// Why the forge refused a request, where its status alone doesn't say.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Refusal {
-    pub reason: String,
-    /// For [`MISSING_SCOPE`], the scopes of which the token lacks at least one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scopes: Vec<String>,
-}
-
-/// The reason a write the token lacks a scope for is refused with, `403`.
-pub const MISSING_SCOPE: &str = "missing_scope";
-
-/// The forge's token scopes, its closed list: a refusal names only these.
-pub const TOKEN_SCOPES: [&str; 4] = [
-    "read:repository",
-    "write:repository",
-    "read:issue",
-    "write:issue",
-];
-
-/// The reason a create past [`Limits::repositories`] is refused with.
-pub const NAMESPACE_FULL: &str = "namespace_full";
-
-/// The reason an asset of a type the forge refuses is refused with, as Forgejo's
-/// `[repository.release] ALLOWED_TYPES`, which no endpoint tells.
-pub const ASSET_TYPE: &str = "asset_type";
 
 /// The fields of each object the forge serves, by their names in the canonical model: what
 /// the connector declares it reads. A field left out stands for one a source can't read.
