@@ -79,6 +79,7 @@ Meanwhile:
 - **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift. On GitLab with Owner there is no stub: the number stays free, and the issue takes it once GitLab takes the issue.
 - **A rejected label or milestone** is left off the issues that use it.
 - **A rejected new release** isn't on the replica, nor are its assets.
+- **A rejected [deletion](#when-something-else-is-deleted)** leaves the copy where it is.
 - **Rejected settings** of a new replica, such as its website field, keep the replica empty: [its protections](#the-settings-strait-sets) come before anything of its source.
 - **A rejected description, topics or default branch** stays as it was on the replica, and everything else is copied.
 
@@ -108,8 +109,8 @@ With **`lfs = false`** on a destination, Strait copies no LFS object: the replic
 Strait copies each published release once the replica holds its tag: its name, or the tag's where it has none, its text behind the [header block](#how-a-copy-reads), whether it is a pre-release, and its assets. A release whose tag waits, such as for [LFS objects](#git-lfs), or was [refused](#what-forgejo-refuses), waits with it, and so does a change to one already copied, its assets included.
 
 - **Drafts aren't copied,** and Strait never creates one on a replica.
-- **A release turned back into a draft stays on the replica until you delete it there.** GitHub shows a draft only to a token that can push, and [Strait's](credentials.md#a-github-organization) can only read: to it the release is gone, as if deleted, and Strait [doesn't copy deletions yet](limits.md#what-isnt-copied-yet). Strait doesn't make the copy you delete again unless the release is published again. On GitLab, its assets' files outlast it: [delete them too](#on-gitlab). With a token that can push, Strait removes the copy itself, with its assets, and keeps the tag.
-- **One release a tag.** When a release is deleted on GitHub and another is made on the same tag, the copy of the first still holds the tag on the replica: the new one waits, without counting as refused, until you delete that copy there. The next sync then makes the new one's.
+- **A release turned back into a draft goes from the replica,** with its assets, and its tag stays. GitHub shows a draft only to a token that can push, and [Strait's](credentials.md#a-github-organization) can only read: to it the release is gone, as if [deleted](#when-something-else-is-deleted). Published again, it gets a new copy.
+- **One release a tag.** When a release is [deleted](#when-something-else-is-deleted) on GitHub and another is made on the same tag, Strait removes the copy of the first, then makes the new one's. If the destination refuses to remove it, the new one waits, without counting as refused.
 - **Dates.** Forgejo dates a release by its tag and takes no other date. The header has the day it was published on GitHub.
 - **The latest release** is the one Forgejo finds newest, pre-releases aside, whichever GitHub shows as such. Where the two differ, the sync log holds a `degraded` entry.
 - **Assets** keep their file names, so `/releases/download/<tag>/<name>` leads to the same file on both. The label one has on GitHub is in the release's header: `Assets: app-linux.tar.gz (Linux build)`. One removed or replaced on GitHub is removed or replaced on the replica too.
@@ -126,7 +127,7 @@ An image or a file dropped into an issue or a comment on GitHub is an *attachmen
 - **An attachment the destination can't take, or Strait can't download, keeps its link to GitHub,** and the issue or comment is copied all the same. Such are a file over the size Forgejo takes, one of a type it refuses, any file where the instance has attachments turned off, and one GitHub's storage no longer serves. Each is a `degraded` entry in the sync log and one more in the `attachments_degraded` count, and Strait tries it again when it would [a rejected object](#what-forgejo-refuses). One it couldn't download is also tried again when the text that holds it changes, or when another text holds it.
 - **A private repository's files aren't copied, only its images and videos.** GitHub gives a token no access to an attachment of a private repository, and lets Strait download only what it shows in the text itself. Any other file, such as a PDF, a log or a ZIP archive, and an image that a text links to without showing it, keeps its link to GitHub, as above. A public repository's files are copied like its images.
 - **One that only a release's text holds isn't copied,** and keeps its link to GitHub.
-- **One taken out of a text stays on the replica:** Strait [doesn't copy deletions yet](limits.md#what-isnt-copied-yet). One you delete by hand on a replica isn't uploaded again.
+- **One taken out of a text goes from the replica** once no issue or comment there holds it any more ([When something else is deleted](#when-something-else-is-deleted)). One you delete by hand on a replica isn't uploaded again.
 
 Strait downloads an attachment as it does an [asset](#releases), into a temporary file beside its Git cache, once per destination, and on Forgejo once for each issue or comment that holds it. GitHub's storage gets no token.
 
@@ -188,7 +189,7 @@ A replica on GitLab is a project in the destination group. It holds the source's
 - **A release has its date,** the day it was published on GitHub. GitLab has no pre-releases: the header says `Pre-release`.
 - **An asset is two things on GitLab:** a file among the project's uploads, and a link to it in the release. The link is named by the asset's label, or by its file name where it has none or another link has that name. An asset over 100 MiB is [left out](#releases), since GitLab's uploads stop there.
 - **A token can't download an asset from a private replica.** GitLab serves an upload of a private project only to a person signed in who can see the project. A script that fetches assets with a token needs GitHub, or a replica open to all.
-- **Assets on an older GitLab.** Before 17.1, GitLab gives an upload no address that outlasts a rename: the release links to each asset on GitHub instead, and Strait uploads them once GitLab is upgraded. Before 17.2, an asset removed from a release leaves its file among the project's uploads, where Strait can't delete it. On 17.2 itself, when GitLab takes a file and then fails to list it, Strait uploads the file again with the asset, and the first one stays among the uploads, with no link to it.
+- **Assets on an older GitLab.** Before 17.1, GitLab gives an upload no address that outlasts a rename: the release links to each asset on GitHub instead, and Strait uploads them once GitLab is upgraded. Before 17.2, a file stays among the project's uploads, where Strait can't delete it, when its asset is removed or replaced, its release is deleted, or no text holds the attachment any more: anyone who may see the project and has the address can still download it. On 17.2 itself, when GitLab takes a file and then fails to list it, Strait uploads the file again with the asset, and the first one stays among the uploads, with no link to it.
 - **Deleting a release by hand leaves its files.** GitLab removes the release and its links, and keeps the uploads they led to: anyone who may see the project and has the address can still download them. Delete them as well, with [GitLab's uploads API](https://docs.gitlab.com/api/project_markdown_uploads/), which needs Maintainer and GitLab 17.2 or later.
 - **An attachment is a file among the project's uploads,** one for all the texts that hold it, and is there before them: a new issue or comment links to it at once. The link goes by the project's id, so it outlasts a rename. Like an asset's, it opens on a private replica only for a person signed in, and a file over 100 MiB is left out. Before GitLab 17.1, attachments aren't copied: each link keeps leading to GitHub, the sync log says so once for the whole instance, and Strait uploads them once GitLab is upgraded. On 17.2, one GitLab takes and then fails to list is uploaded twice, as an asset is.
 - **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. A person who is Maintainer of the group can turn CI/CD back on, and the replica then runs the source's pipelines on Strait's next push: keep Maintainer and Owner to Strait's account, and give people Reporter at most. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
@@ -273,7 +274,7 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 
 A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to but an attachment: any other URL is rewritten only where it is written as such. A title takes no link: what would be one is written there as text that links nowhere.
 
-**Copies follow what they refer to.** When an issue, a release or an attachment gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose comment or release is gone from GitHub stays as it is.
+**Copies follow what they refer to.** When an issue, a release or an attachment gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles.
 
 ## When an issue is deleted or transferred
 
@@ -284,7 +285,20 @@ Each cycle, Strait compares how many issues GitHub counts in a repository with h
 - **An issue gone before it had a copy** gets a stub as well, so that the issues after it keep their numbers. On GitLab with Owner, its number stays free instead.
 - **A repository that doesn't answer isn't a deletion.** When Strait's token can't read the repository any more, or its issues are turned off on GitHub, the copies stay as they are.
 
-**A stub erases less than it seems.** The forge keeps the copy's old title and text in its history, where people who can read the issue can find them, and the files attached to the issue and its comments stay in its storage. When they must go, [clear the history by hand](#what-attribution-cant-cover) where the forge allows it.
+**A stub erases less than it seems.** The forge keeps the copy's old title and text in its history, where people who can read the issue can find them, and [before GitLab 17.2](#on-gitlab) the files attached to the issue and its comments stay there too. When they must go, [clear the history by hand](#what-attribution-cant-cover) where the forge allows it.
+
+## When something else is deleted
+
+What is deleted on GitHub goes from each replica on the next cycle that reads the repository.
+
+- **A comment's copy is deleted,** with the attachments no other text there holds. The comments other people wrote on the replica stay.
+- **A release's copy is deleted,** with its assets. Its tag stays as long as GitHub has it.
+- **An attachment's copy is deleted** once no issue or comment on the replica holds it. That comes after every issue and comment is written, in a later cycle if there is no time left. Before GitLab 17.2, its file [stays](#on-gitlab).
+- **A label or a milestone is deleted,** unless an issue or a pull or merge request that Strait didn't write uses it, open or closed. Strait then keeps it for them. It takes it off its own copies, and gives it the description `This label was deleted at the source.`, or `This milestone was deleted at the source.` The sync log holds a `native object found` entry that names what uses it. Strait looks again every day and deletes it once nothing does. If GitHub has a label or a milestone of that name again, it takes over the kept one.
+
+Someone who puts a label on an issue of their own on the replica just as Strait deletes it loses it there.
+
+**A deletion the destination refuses** is set aside like [a rejected object](#what-forgejo-refuses), and tried again when it would be. Until then the copy stays, and people who can see the replica can read it: a warning in the log and the `rejected` count tell you.
 
 ## Edits on a replica
 
