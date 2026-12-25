@@ -19,7 +19,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaKey, ReplicaRelease, Reposit
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::write::{index, json_request, unfinished};
+use crate::write::{answer, index, json_request, named, unfinished};
 use crate::{call, decode, missing};
 
 /// Creates a release, published, on a tag the replica holds (GIT-14), then re-reads it. From
@@ -185,27 +185,5 @@ pub(crate) fn key(id: u64) -> CopyKey {
     CopyKey {
         key: id.to_string(),
         number: None,
-    }
-}
-
-/// The Forgejo id of a release's or an asset's copy.
-pub(crate) fn named(copy: Option<&CopyKey>) -> Result<u64, Outcome> {
-    copy.and_then(|copy| copy.key.parse().ok())
-        .ok_or_else(|| Outcome::ProtocolError {
-            detail: "a release or an asset is named by no copy id".into(),
-        })
-}
-
-/// What a delete answers: what a write says beside its copy.
-pub(crate) fn answer(replica: ReplicaKey) -> Written {
-    Written {
-        dropped: Vec::new(),
-        unfinished: None,
-        key: replica,
-        degraded: Vec::new(),
-        copy: None,
-        url: None,
-        fingerprint: None,
-        failed_escapes: Vec::new(),
     }
 }

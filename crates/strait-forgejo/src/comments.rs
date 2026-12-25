@@ -13,8 +13,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaComment, ReplicaKey, Reposit
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::releases::answer;
-use crate::write::{index, json_request, unfinished};
+use crate::write::{answer, index, json_request, named, unfinished};
 use crate::{call, decode};
 
 /// Creates a comment on its issue's copy, by the token's account: no date, which only an
@@ -82,14 +81,6 @@ pub(crate) async fn delete(
     let request = endpoints.request(&Route::DeleteComment(&replica.path, id), None);
     call(transport, request).await?;
     Ok(answer(replica))
-}
-
-/// The id of a comment's copy.
-fn named(copy: Option<&CopyKey>) -> Result<u64, Outcome> {
-    copy.and_then(|copy| copy.key.parse().ok())
-        .ok_or_else(|| Outcome::ProtocolError {
-            detail: "a comment write names no copy id".into(),
-        })
 }
 
 pub(crate) fn create_request(
