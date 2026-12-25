@@ -43,6 +43,7 @@ impl Run<'_> {
             repository: &comment.repository,
             number: Some(number),
             parent: Some(&comment.issue),
+            tag: None,
             created_at: Some(comment.created_at),
             fingerprint: &fingerprint,
             actors: vec![(&comment.author, "author")],
@@ -188,6 +189,7 @@ impl Run<'_> {
                         render_restore: Some(&|run| render(run, true)),
                         uses,
                         stands_in: false,
+                        bytes: None,
                     },
                 )
                 .await?;

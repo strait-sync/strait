@@ -18,6 +18,7 @@ const SHA: &str = "8740309adacd88249d5c2b4a7f37f6857eefebb8";
 /// - `acme/widgets`, the texts' own, at `widgets`: issue 4 is copied as 14; 5 isn't; 6 was
 ///   deleted before any copy; 8 was deleted since, and its stub is 18. Comment 1300001 on
 ///   issue 4 is copied as 77.
+///   Its release on `v1` is copied; the one on `v2` isn't.
 /// - `acme/gadgets`, at `gizmos`: issue 15 is copied as 115.
 /// - Both hold the commit [`SHA`].
 /// - `acme/parts`, at `parts`: its commit [`SHA`] is fetched, and no push of it landed.
@@ -39,6 +40,9 @@ fn state(namespace: &str) -> State {
     state.copy(&issue("908"), "2008", Some(18));
     state.deleted("906");
     state.copy(&origin(ObjectKind::Comment, "1300001"), "77", None);
+    state.release("4242", "701", "refs/tags/v1");
+    state.copy(&origin(ObjectKind::Release, "701"), "51", None);
+    state.release("4242", "702", "refs/tags/v2");
     state.repository("77", "acme/gadgets");
     state.replica("77", namespace, "gizmos");
     state.issue("77", "915", 15);
@@ -252,6 +256,11 @@ async fn a_url_to_what_the_replica_holds_leads_there() {
             "widgets/src/commit/8740309/a.rs",
             "widgets/-/blob/8740309/a.rs",
         ),
+        (
+            "widgets/releases/tag/v1",
+            "widgets/releases/tag/v1",
+            "widgets/-/releases/v1",
+        ),
         // A heading's anchor, which the replica's page has too.
         (
             "widgets/blob/main/README.md#installation",
@@ -284,7 +293,10 @@ async fn every_other_url_stays_as_it_is() {
         "https://github.com/acme/widgets/issues/5",
         "https://github.com/acme/widgets/issues/6",
         "https://github.com/acme/widgets/issues/99",
-        "https://github.com/acme/widgets/releases/tag/v1",
+        // A release with no copy, one the state doesn't know, and a file to download.
+        "https://github.com/acme/widgets/releases/tag/v2",
+        "https://github.com/acme/widgets/releases/tag/v3",
+        "https://github.com/acme/widgets/releases/download/v1/widgets.zip",
         "https://github.com/acme/widgets",
         // No branch, no tag and no commit of the repository.
         "https://github.com/acme/widgets/blob/gone/a.rs",
@@ -423,6 +435,22 @@ async fn a_rendering_records_what_it_used() {
             (issue("904"), Some("14".into())),
             (path("4242"), Some("replicas/widgets".into())),
         ]
+    );
+    // A release's page, before it has a copy: what makes one has the text rendered again.
+    let release = |tag: &str| Dependency::Release {
+        repository: origin(ObjectKind::Repository, "4242"),
+        tag: format!("refs/tags/{tag}"),
+    };
+    assert_eq!(
+        used(&state, "https://github.com/acme/widgets/releases/tag/v1").await,
+        [
+            (release("v1"), Some("51".into())),
+            (path("4242"), Some("replicas/widgets".into())),
+        ]
+    );
+    assert_eq!(
+        used(&state, "https://github.com/acme/widgets/releases/tag/v2").await,
+        [(release("v2"), None)]
     );
     // Neither a mention nor a URL of nothing Strait copies depends on the state.
     assert_eq!(

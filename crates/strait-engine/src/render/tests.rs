@@ -16,6 +16,7 @@ use super::*;
 use crate::replicate::references::fixture::{State, forgejo, github, gitlab};
 
 mod relations;
+mod releases;
 
 fn person(login: &str, id: u64, kind: ActorKind) -> Actor {
     Actor {

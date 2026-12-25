@@ -17,6 +17,7 @@ mod references;
 mod refs;
 mod rejections;
 mod relations;
+mod releases;
 mod repositories;
 mod schedule;
 mod selection;
@@ -148,6 +149,7 @@ mod fixtures {
                     repository: &repository,
                     number: Some(number),
                     parent: None,
+                    tag: None,
                     created_at: None,
                     fingerprint,
                     actors: actors.to_vec(),

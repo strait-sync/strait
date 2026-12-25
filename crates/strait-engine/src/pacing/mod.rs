@@ -10,6 +10,7 @@
 //! restart doesn't forget it; the budgets and the current delays aren't.
 
 pub mod backoff;
+pub(crate) mod blobs;
 pub mod budget;
 pub mod clock;
 pub(crate) mod patience;

@@ -144,11 +144,23 @@ impl State {
 
     /// The repository has the issue `number`, whose key is `issue`.
     pub(crate) fn issue(&mut self, repository: &str, issue: &str, number: u64) {
+        let issue = origin(ObjectKind::Issue, issue);
+        self.object(repository, &issue, Some(number), None);
+    }
+
+    /// The repository has a release on `tag`, a full ref name, whose key is `release`.
+    pub(super) fn release(&mut self, repository: &str, release: &str, tag: &str) {
+        let release = origin(ObjectKind::Release, release);
+        self.object(repository, &release, None, Some(tag));
+    }
+
+    fn object(&mut self, repository: &str, of: &Origin, number: Option<u64>, tag: Option<&str>) {
         let record = ObjectRecord {
-            origin: &origin(ObjectKind::Issue, issue),
+            origin: of,
             repository: &origin(ObjectKind::Repository, repository),
-            number: Some(number),
+            number,
             parent: None,
+            tag,
             created_at: None,
             fingerprint: "f",
             actors: Vec::new(),

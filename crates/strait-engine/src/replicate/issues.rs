@@ -269,6 +269,7 @@ impl Run<'_> {
             repository: &issue.repository,
             number: Some(issue.number),
             parent: None,
+            tag: None,
             created_at: None,
             fingerprint: &fingerprint,
             actors,
@@ -409,6 +410,7 @@ impl Run<'_> {
                         render_restore: Some(&|run| render(run, true)),
                         uses,
                         stands_in: false,
+                        bytes: None,
                     },
                 )
                 .await?;
@@ -483,6 +485,7 @@ impl Run<'_> {
                     render_restore: None,
                     uses: Uses::default(),
                     stands_in: stub == Stub::Rejected,
+                    bytes: None,
                 },
             )
             .await?;

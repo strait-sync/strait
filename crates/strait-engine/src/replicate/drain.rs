@@ -47,8 +47,9 @@ impl Run<'_> {
     /// Drains a sync's write queue to one destination, derived from the state (ENG-22), as
     /// far as this run's time goes, starting with the repository `from`: each repository in
     /// the order a new replica is provisioned in (GIT-28), its refs, then its labels and
-    /// milestones, then its issues, then their comments; it is `replicating` once they all
-    /// landed. Returns the repository to start with next time, if some were left.
+    /// milestones, then its issues, then their comments, then its releases; it is
+    /// `replicating` once they all landed. Returns the repository to start with next time, if
+    /// some were left.
     ///
     /// The drain ends between two writes at the cycle's end, in the middle of a repository
     /// too: what is left is in the state, and the next one starts with the repository after
@@ -161,9 +162,10 @@ impl Run<'_> {
 
     /// Brings one repository's replica on one destination up to date, in the order a new
     /// replica is provisioned in (GIT-28): the repository, then its labels and milestones,
-    /// its issues and their comments, then its widening. Refs waiting on LFS objects hold
-    /// back only the widening and the end of provisioning (GIT-29). Whether nothing is left
-    /// pending for it: everything written, and no read of its source waiting.
+    /// its issues and their comments, its releases, then its widening. Refs waiting on LFS
+    /// objects hold back the releases on them, the widening and the end of provisioning
+    /// (GIT-14, GIT-29). Whether nothing is left pending for it: everything written, and no
+    /// read of its source waiting.
     async fn drain_replica(
         &mut self,
         source: &Connected,
@@ -228,7 +230,8 @@ impl Run<'_> {
     }
 
     /// Drains one repository's labels and milestones, which its issues carry, then its issues,
-    /// then their comments. Whether nothing is left pending of what `work` says.
+    /// then their comments, then its releases. Whether nothing is left pending of what `work`
+    /// says.
     async fn drain_kinds(
         &mut self,
         source: &Connected,
@@ -263,6 +266,12 @@ impl Run<'_> {
                 .drain_comments(source, destination, swept, &reads.issues, work)
                 .await;
             done &= self.drained("comments", destination, swept, drained);
+        }
+        if self.takes(destination, ObjectKind::Release)? {
+            let drained = self
+                .drain_releases(source, destination, swept, &reads.releases, work)
+                .await;
+            done &= self.drained("releases", destination, swept, drained);
         }
         Ok(done)
     }

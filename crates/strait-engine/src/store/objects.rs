@@ -18,11 +18,14 @@ pub(crate) struct ObjectRecord<'a> {
     pub(crate) origin: &'a Origin,
     pub(crate) repository: &'a Origin,
     /// An issue's or a milestone's number; for a comment, its issue's, which a read of it
-    /// needs (ST-6). A label has none.
+    /// needs (ST-6). A label, a release and an asset have none.
     pub(crate) number: Option<u64>,
-    /// For a comment, the issue it is on.
+    /// For a comment, the issue it is on; for an asset, its release.
     pub(crate) parent: Option<&'a Origin>,
-    /// For a comment, when the source created it: an issue's comments queue in that order.
+    /// For a release, its tag, by its full ref name.
+    pub(crate) tag: Option<&'a str>,
+    /// For a comment, when the source created it: an issue's comments queue in that order. For
+    /// a release, when it was published.
     pub(crate) created_at: Option<Timestamp>,
     pub(crate) fingerprint: &'a str,
     /// Each Actor the object credits, and the role it credits them in: `author`,
@@ -36,10 +39,13 @@ pub(crate) struct ObjectRecord<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Queued {
     pub(crate) origin: Origin,
-    /// As recorded: none for a label.
+    /// As recorded: none for a label, a release or an asset.
     pub(crate) number: Option<u64>,
-    /// For a comment, the key of the issue it is on, on the same instance.
+    /// For a comment, the key of the issue it is on, on the same instance; for an asset, that
+    /// of its release.
     pub(crate) parent: Option<String>,
+    /// For a release, its tag, by its full ref name.
+    pub(crate) tag: Option<String>,
     pub(crate) fingerprint: String,
     pub(crate) copy: Option<RecordedCopy>,
     /// For an issue with no copy there, whether it left its number free (see `GapStore`).
@@ -107,7 +113,8 @@ pub(crate) trait ObjectStore {
     /// so an issue's comments queue in the order the source created them, whatever pass
     /// recorded each (ENG-22, ENG-83). Labels, which have no number, queue in the order
     /// first recorded. An issue that left a gap there as deleted isn't queued, nor are its
-    /// comments (ENG-92).
+    /// comments (ENG-92). Releases queue in the order they were published, and nothing
+    /// withdrawn does.
     fn queue(
         &self,
         repository: &Origin,
@@ -144,7 +151,7 @@ pub(crate) trait ObjectStore {
     /// that replaces it (ENG-32).
     fn forget_comment_copies(&mut self, issue: &Origin, destination: &DestinationId) -> Result<()>;
     /// Forgets an object's copy on a destination: it was deleted there, and the destination
-    /// refused to take it again (ENG-32, ENG-78).
+    /// refused to take it again (ENG-32, ENG-78), or Strait removed it (ENG-76).
     fn forget_copy(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
     /// Takes an object off every destination's queue: the source reports it not found and
     /// no copy of it is to be written. A later read that finds it records it again.

@@ -13,6 +13,11 @@
 //! origin that answered a `5xx`, a `429` or nothing. A request that would wait longer than
 //! its work has isn't sent (ENG-23). Every response carries a [`Meter`] for the connector's
 //! report of its cost.
+//!
+//! The bytes of a release's assets go through it too, and never through a connector
+//! (PROTO-24): [`Transport::download`] writes an answer to a file as it comes, and a request
+//! that carries a `BlobBody` is sent with the bytes the engine holds (see [`super::blobs`]).
+//!
 //! Nothing it logs holds a token, a path or a query.
 
 use std::future::Future;
@@ -26,8 +31,11 @@ use bytes::Bytes;
 use http::header::{AUTHORIZATION, PROXY_AUTHORIZATION};
 use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use jiff::{SignedDuration, Timestamp};
-use strait_sdk::protocol::Presentation;
+use sha2::{Digest, Sha256};
+use strait_sdk::blob::BlobBody;
+use strait_sdk::protocol::{BlobRequest, Presentation};
 use strait_sdk::transport::{Bucket, Held, HttpService, Meter, RefusedBody, TransportError};
+use tokio::io::AsyncWriteExt;
 use tower::Service;
 use tower::util::BoxCloneSyncService;
 use url::Url;
@@ -35,6 +43,8 @@ use url::Url;
 use crate::USER_AGENT;
 use crate::pacing::Paced;
 use crate::pacing::backoff::Failure;
+use crate::pacing::blobs::{Blobs, HeldBlob};
+use crate::pacing::budget::{Charge, Ticket};
 use crate::secret::Secret;
 
 /// A credential bound to the origins it may be presented to.
@@ -81,33 +91,74 @@ fn header(presentation: &Presentation) -> Option<HeaderName> {
 /// The transport for one instance and credential.
 #[derive(Clone)]
 pub(crate) struct Transport {
-    client: reqwest::Client,
+    http: Http,
     credential: Arc<Credential>,
     presentation: Presentation,
     buckets: Arc<[String]>,
     paced: Paced,
+    /// The bytes its uploads may name.
+    blobs: Blobs,
+}
+
+/// A response whose headers are in, and what its request is counted on.
+struct Opened {
+    response: reqwest::Response,
+    ticket: Ticket,
+    charge: Charge,
+    /// The origin the request went to.
+    origin: String,
+    /// Whether another origin answered, which the request was redirected to.
+    elsewhere: bool,
+}
+
+/// What became of a download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Downloaded {
+    /// All of it is in the file: its size, in bytes, and its SHA-256, in lowercase hexadecimal.
+    Whole { size: u64, sha256: String },
+    /// It passed the size it was to have, and the rest wasn't read.
+    TooLong,
+    /// The forge, or where it redirected, answered this status instead.
+    Refused(StatusCode),
+}
+
+impl std::fmt::Display for Downloaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Downloaded::Whole { size, sha256 } => write!(f, "{size} bytes, SHA-256 {sha256}"),
+            Downloaded::TooLong => f.write_str("more bytes than that"),
+            Downloaded::Refused(status) => write!(f, "{status}"),
+        }
+    }
 }
 
 impl Transport {
     pub(crate) fn new(
-        client: reqwest::Client,
+        http: Http,
         credential: Credential,
         presentation: Presentation,
         buckets: &[String],
         paced: Paced,
     ) -> Self {
         Transport {
-            client,
+            http,
             credential: Arc::new(credential),
             presentation,
             buckets: buckets.into(),
             paced,
+            blobs: Blobs::default(),
         }
     }
 
     /// The transport as the service a connector gets.
     pub(crate) fn service(self) -> HttpService {
         BoxCloneSyncService::new(self)
+    }
+
+    /// Holds a file's bytes for an upload through this transport, for as long as what it
+    /// returns lives.
+    pub(crate) fn hold(&self, file: std::fs::File, size: u64) -> HeldBlob {
+        self.blobs.hold(file, size)
     }
 }
 
@@ -119,10 +170,29 @@ const REDIRECTS: usize = 10;
 /// origin backs off, rather than holding the work that waits for it (ENG-13, ENG-23).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the body of an answer a connector reads may take, once its headers are in.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The HTTP client every transport shares. It follows a redirect inside an origin, and
+/// The HTTP clients every transport shares.
+#[derive(Clone)]
+pub(crate) struct Http {
+    client: reqwest::Client,
+    /// For a request whose body is a blob: a forge answers nothing before it has the whole of
+    /// it, however long that takes, so its silence is timed from the last bytes it took.
+    uploads: reqwest::Client,
+}
+
+/// The HTTP clients every transport shares. Each follows a redirect inside an origin, and
 /// stops at one to another, which [`Transport::execute`] follows without the credential.
-pub(crate) fn client() -> reqwest::Client {
+pub(crate) fn http() -> Http {
+    let requests = client().read_timeout(SILENCE_TIMEOUT);
+    Http {
+        client: requests.build().expect("the HTTP client builds"),
+        uploads: client().build().expect("the HTTP client builds"),
+    }
+}
+
+fn client() -> reqwest::ClientBuilder {
     let inside = reqwest::redirect::Policy::custom(|attempt| {
         let from = attempt.previous().last().map(Url::origin);
         if attempt.previous().len() > REDIRECTS {
@@ -137,9 +207,6 @@ pub(crate) fn client() -> reqwest::Client {
         .user_agent(USER_AGENT)
         .redirect(inside)
         .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(SILENCE_TIMEOUT)
-        .build()
-        .expect("the HTTP client builds")
 }
 
 /// Where a response redirects to, if it does.
@@ -167,25 +234,54 @@ impl Service<Request<Bytes>> for Transport {
 }
 
 impl Transport {
-    /// Sends the request. A read redirected to another origin is followed there without the
-    /// credential, whatever header carries it (PROTO-23), and never gets it back; a write is
-    /// not, since its body is the instance's: the redirect is its answer.
-    async fn execute(&self, request: reqwest::Request) -> reqwest::Result<reqwest::Response> {
+    /// Sends the request, and says whether another origin answered. A read redirected to
+    /// another origin is followed there without the credential, whatever header carries it
+    /// (PROTO-23), and never gets it back; a write is not, since its body is the instance's:
+    /// the redirect is its answer.
+    async fn execute(
+        &self,
+        request: reqwest::Request,
+    ) -> (reqwest::Result<reqwest::Response>, bool) {
         let method = request.method().clone();
         let mut headers = request.headers().clone();
         for name in self.credential_headers() {
             headers.remove(name);
         }
-        let mut response = self.client.execute(request).await?;
+        let mut answer = self.http.client.execute(request).await;
+        let mut elsewhere = false;
         for _ in 0..REDIRECTS {
-            let Some(to) = redirected(&response).filter(|_| method.is_safe()) else {
+            let to = answer.as_ref().ok().and_then(redirected);
+            let Some(to) = to.filter(|_| method.is_safe()) else {
                 break;
             };
             let mut anonymous = reqwest::Request::new(method.clone(), to);
             *anonymous.headers_mut() = headers.clone();
-            response = self.client.execute(anonymous).await?;
+            elsewhere = true;
+            answer = self.http.client.execute(anonymous).await;
         }
-        Ok(response)
+        (answer, elsewhere)
+    }
+
+    /// Sends the request with the bytes `upload` names for its body, unless the forge stops
+    /// taking them, or then answers nothing. None for bytes the engine doesn't hold.
+    async fn upload(
+        &self,
+        mut request: reqwest::Request,
+        upload: &BlobBody,
+    ) -> Result<Option<reqwest::Response>, TransportError> {
+        let body = self
+            .blobs
+            .body(upload)
+            .map_err(|error| TransportError::Invalid(format!("its bytes can't be read: {error}")))?
+            .ok_or_else(|| {
+                TransportError::Invalid("it names bytes the engine doesn't hold".into())
+            })?;
+        let progress = body.progress();
+        *request.body_mut() = Some(reqwest::Body::wrap(body));
+        tokio::select! {
+            answer = self.http.uploads.execute(request) => Ok(answer.ok()),
+            () = progress.stalled(SILENCE_TIMEOUT) => Ok(None),
+        }
     }
 
     /// The headers a credential goes in, which a connector never sets: `Authorization`, and
@@ -196,15 +292,13 @@ impl Transport {
             .chain(header(&self.presentation))
     }
 
-    async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
-        let bucket = *request
-            .extensions()
-            .get::<Bucket>()
-            .ok_or(TransportError::NoBucket)?;
-        if !self.buckets.iter().any(|name| name == bucket.0) {
+    /// Sends a request once `bucket` lets it through, and returns its answer with its body
+    /// still to read. Whatever says that the origin fails, or asks to wait, is recorded; what
+    /// another origin answered, which the request was redirected to, says nothing of it.
+    async fn open(&self, bucket: &str, request: Request<Bytes>) -> Result<Opened, TransportError> {
+        if !self.buckets.iter().any(|name| name == bucket) {
             return Err(TransportError::Invalid(format!(
-                "the bucket {:?} isn't in the connector's manifest",
-                bucket.0
+                "the bucket {bucket:?} isn't in the connector's manifest"
             )));
         }
         let held = request.extensions().get::<Held>().cloned();
@@ -213,6 +307,7 @@ impl Transport {
             .get::<RefusedBody>()
             .map_or(&[][..], |pinned| pinned.0);
         let (mut parts, body) = request.into_parts();
+        let upload = parts.extensions.remove::<BlobBody>();
         let url = Url::parse(&parts.uri.to_string())
             .map_err(|_| TransportError::Invalid("the request's URI isn't absolute".into()))?;
 
@@ -237,51 +332,92 @@ impl Transport {
         // Held until the response is read: a serial bucket has one request in flight. How
         // long the request waited for it is the connector's to know (GH-11).
         let waiting = tokio::time::Instant::now();
-        let ticket = self.paced.ticket(&origin, bucket.0).await?;
+        let ticket = self.paced.ticket(&origin, bucket).await?;
         if let Some(held) = held {
             held.record(waiting.elapsed());
         }
         let charge = ticket.charge();
-        let response = match self.execute(request).await {
-            Ok(response) => response,
-            Err(_) => {
-                tracing::debug!(%method, %host, bucket = bucket.0, "no response");
-                self.paced.fail(&origin, Failure::Unavailable, None);
-                return Err(TransportError::Unavailable);
+        let (answer, elsewhere) = match upload {
+            Some(upload) => (self.upload(request, &upload).await?, false),
+            None => {
+                let (answer, elsewhere) = self.execute(request).await;
+                (answer.ok(), elsewhere)
             }
         };
+        let Some(response) = answer else {
+            tracing::debug!(%method, %host, bucket, elsewhere, "no response");
+            if !elsewhere {
+                self.paced.fail(&origin, Failure::Unavailable, None);
+            }
+            return Err(TransportError::Unavailable);
+        };
         let status = response.status();
-        tracing::trace!(%method, %host, bucket = bucket.0, status = status.as_u16(), "request sent");
+        let code = status.as_u16();
+        tracing::trace!(%method, %host, bucket, elsewhere, status = code, "request sent");
+        let opened = Opened {
+            response,
+            ticket,
+            charge,
+            origin,
+            elsewhere,
+        };
+        if elsewhere {
+            if status.is_server_error() {
+                return Err(TransportError::Unavailable);
+            }
+            return Ok(opened);
+        }
+        let (origin, headers) = (&opened.origin, opened.response.headers());
         let now = self.paced.now();
-        let retry_after = retry_after(response.headers(), now);
+        let retry_after = retry_after(headers, now);
         if let Some(wait) = retry_after {
-            charge.block_until(now.saturating_add(wait).expect("a wait stays in range"));
+            let until = now.saturating_add(wait).expect("a wait stays in range");
+            opened.charge.block_until(until);
         }
         // The engine assigns `unavailable` to a 5xx before a connector sees it (ADR 0015),
         // but for one the connector pins as a refusal of this body: the forge is up.
         if status.is_server_error() && !refusals.contains(&status) {
-            self.paced.fail(&origin, Failure::Unavailable, retry_after);
+            self.paced.fail(origin, Failure::Unavailable, retry_after);
             return Err(TransportError::Unavailable);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
-            self.paced.fail(&origin, Failure::RateLimited, retry_after);
+            self.paced.fail(origin, Failure::RateLimited, retry_after);
         } else if !status.is_client_error() && !status.is_server_error() {
-            self.paced.succeed(&origin);
+            self.paced.succeed(origin);
         }
         for header in ["deprecation", "sunset"] {
-            if response.headers().contains_key(header) {
+            if headers.contains_key(header) {
                 tracing::warn!(%host, header, "the forge announces a deprecation");
             }
         }
+        Ok(opened)
+    }
 
+    async fn send(&self, request: Request<Bytes>) -> Result<Response<Bytes>, TransportError> {
+        let bucket = *request
+            .extensions()
+            .get::<Bucket>()
+            .ok_or(TransportError::NoBucket)?;
+        let Opened {
+            response,
+            ticket,
+            charge,
+            origin,
+            elsewhere,
+        } = self.open(bucket.0, request).await?;
+        let status = response.status();
         let mut builder = Response::builder()
             .status(status)
             .version(response.version());
         if let Some(headers) = builder.headers_mut() {
             *headers = response.headers().clone();
         }
-        let body = response.bytes().await.map_err(|_| {
-            self.paced.fail(&origin, Failure::Unavailable, None);
+        // The uploads' client times nothing itself.
+        let body = tokio::time::timeout(ANSWER_TIMEOUT, response.bytes());
+        let body = body.await.ok().and_then(Result::ok).ok_or_else(|| {
+            if !elsewhere {
+                self.paced.fail(&origin, Failure::Unavailable, None);
+            }
             TransportError::Unavailable
         })?;
         drop(ticket);
@@ -296,6 +432,63 @@ impl Transport {
         builder
             .body(body)
             .map_err(|_| TransportError::Invalid("the response can't be rebuilt".into()))
+    }
+
+    /// Downloads what `request` describes into `file`, as it comes, `size` bytes at most
+    /// (GH-38). A failure to write the file is the inner error.
+    pub(crate) async fn download(
+        &self,
+        request: &BlobRequest,
+        file: &mut tokio::fs::File,
+        size: Option<u64>,
+    ) -> Result<std::io::Result<Downloaded>, TransportError> {
+        let invalid = |_| TransportError::Invalid("the download can't be built".into());
+        let mut get = Request::get(&request.url);
+        for header in &request.headers {
+            get = get.header(&header.name, &header.value);
+        }
+        let get = get.body(Bytes::new()).map_err(invalid)?;
+        let Opened {
+            mut response,
+            ticket,
+            origin,
+            elsewhere,
+            ..
+        } = self.open(&request.bucket, get).await?;
+        // The bucket is the forge's API's, which takes other requests while its storage
+        // answers.
+        let _ticket = (!elsewhere).then_some(ticket);
+        if !response.status().is_success() {
+            return Ok(Ok(Downloaded::Refused(response.status())));
+        }
+        let mut digest = Sha256::new();
+        let mut written = 0;
+        loop {
+            let chunk = response.chunk().await.map_err(|_| {
+                if !elsewhere {
+                    self.paced.fail(&origin, Failure::Unavailable, None);
+                }
+                TransportError::Unavailable
+            })?;
+            let Some(chunk) = chunk else {
+                break;
+            };
+            written += chunk.len() as u64;
+            if size.is_some_and(|size| written > size) {
+                return Ok(Ok(Downloaded::TooLong));
+            }
+            digest.update(&chunk);
+            if let Err(error) = file.write_all(&chunk).await {
+                return Ok(Err(error));
+            }
+        }
+        if let Err(error) = file.flush().await {
+            return Ok(Err(error));
+        }
+        Ok(Ok(Downloaded::Whole {
+            size: written,
+            sha256: data_encoding::HEXLOWER.encode(&digest.finalize()),
+        }))
     }
 }
 
@@ -392,7 +585,7 @@ mod tests {
     ) -> HttpService {
         let paced = pacing.paced("home", "c", InstanceBudgets::default(), schedule);
         Transport::new(
-            client(),
+            http(),
             Credential {
                 origins: vec![origin.origin()],
                 secret: Secret::new("tok3n"),

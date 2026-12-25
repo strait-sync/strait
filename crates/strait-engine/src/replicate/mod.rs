@@ -10,11 +10,12 @@
 //! module with a read phase, which records what the source changed, and a drain phase,
 //! which brings one repository's replica on one destination up to date: `repositories`
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
-//! `milestones`, `issues` and `comments`, whose read is their issues' and whose copies are
-//! written through `copies`, which sets a refused one aside through `rejections`. What their
-//! texts name is resolved through `references`. What a
-//! drain writes to one replica goes as a batch, `batch`.
+//! `milestones`, `issues`, `comments`, whose read is their issues', and `releases` with their
+//! `assets`. Copies are written through `copies`, which sets a refused one aside through
+//! `rejections`, and removed through `removals`. What their texts name is resolved through
+//! `references`. What a drain writes to one replica goes as a batch, `batch`.
 
+mod assets;
 mod backlog;
 mod batch;
 pub(crate) mod capabilities;
@@ -33,6 +34,8 @@ mod queues;
 pub(crate) mod references;
 mod rejections;
 mod relations;
+mod releases;
+mod removals;
 mod report;
 pub(crate) mod repositories;
 mod rereads;
@@ -106,7 +109,7 @@ pub(crate) struct Run<'a> {
     pub(crate) store: Sqlite,
     pub(crate) log: SyncLog,
     cache_root: PathBuf,
-    http: reqwest::Client,
+    http: transport::Http,
     pub(crate) report: Report,
     /// What passes cost against their estimates, for as long as the process runs.
     pub(crate) ledger: Ledger,
@@ -188,7 +191,7 @@ impl<'a> Run<'a> {
             store,
             log,
             cache_root: data.git_cache(config.git_cache_dir.as_deref()),
-            http: transport::client(),
+            http: transport::http(),
             report: Report::default(),
             ledger: Ledger::default(),
             stop: Stop::default(),
@@ -295,6 +298,50 @@ impl Run<'_> {
             destination = %destination.id.destination,
             fields,
             "degraded: the destination couldn't hold these values exactly"
+        );
+        Ok(())
+    }
+
+    /// Records, once per capability scope, each of `fields` of a kind the source reads, as
+    /// `readable` says, and the destination can't hold whatever its value, if its probe
+    /// declared it so: Forgejo stamps its own close time on a milestone (FJ-33) and dates a
+    /// release by its tag (FJ-28), and GitLab holds neither a milestone's number nor when it was
+    /// created (GL-37, ADR 0014). The scope is the destination's instance, where that holds.
+    fn degraded_in_scope(
+        &mut self,
+        destination: &Destination,
+        kind: ObjectKind,
+        readable: &BTreeSet<String>,
+        fields: impl IntoIterator<Item = &'static str>,
+    ) -> Result<(), Error> {
+        for field in fields {
+            let declared = (kind, field.to_string());
+            if readable.contains(field) && destination.degraded.contains(&declared) {
+                self.log_in_scope(destination, format!("{kind}.{field}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn log_in_scope(&mut self, destination: &Destination, field: String) -> Result<(), Error> {
+        let scope = &destination.connected.instance;
+        if self
+            .log
+            .has_scoped(Kind::Degraded, scope, &field)
+            .map_err(Error::Log)?
+        {
+            return Ok(());
+        }
+        let entry = Entry {
+            scope: Some(scope.clone()),
+            field: Some(field.clone()),
+            ..Entry::new(Kind::Degraded, self.clock.now())
+        };
+        self.log.append(&entry).map_err(Error::Log)?;
+        tracing::warn!(
+            instance = %scope,
+            field,
+            "degraded: the destination can't hold this field, on any object"
         );
         Ok(())
     }

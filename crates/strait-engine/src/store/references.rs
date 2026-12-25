@@ -27,6 +27,9 @@ pub(crate) enum Dependency {
     /// An object's copy on the copy's destination: for an issue, the number it holds, or that
     /// the source deleted the issue; for any other, its key.
     Copy { origin: Origin },
+    /// The copy, on the copy's destination, of the release a repository has on a tag, given by
+    /// its full ref name: its key.
+    Release { repository: Origin, tag: String },
     /// Where an issue a relation names is on the source, its repository's full name and its
     /// number: a link form holds both (ENG-49).
     Place { issue: Origin },

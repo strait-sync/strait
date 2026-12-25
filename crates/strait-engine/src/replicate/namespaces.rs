@@ -41,6 +41,7 @@ impl Run<'_> {
             push: probe.push_size_limit.map(|limit| limit.get()),
             object_formats: probe.object_formats.clone(),
             title: probe.title_limit.map(|limit| limit.get()),
+            asset: probe.asset_size_limit.map(|limit| limit.get()),
             readable: kind_fields(
                 probe
                     .readable
@@ -48,6 +49,7 @@ impl Run<'_> {
                     .map(|readable| (readable.kind, &readable.fields)),
             ),
             degraded: kind_fields(probe.degraded.iter().map(|of| (of.kind, &of.fields))),
+            rendered: kind_fields(probe.rendered.iter().map(|of| (of.kind, &of.fields))),
             visibilities: probe.visibilities.clone(),
             lfs_server: probe.lfs,
             probe: probe.clone(),
@@ -107,10 +109,13 @@ pub(crate) struct Declared {
     pub(super) push: Option<u64>,
     pub(super) object_formats: Vec<strait_sdk::model::ObjectFormat>,
     pub(super) title: Option<u64>,
+    pub(super) asset: Option<u64>,
     readable: BTreeSet<(ObjectKind, String)>,
     /// On a destination, the fields of each kind it holds degraded whatever their value
     /// (ADR 0014).
     pub(super) degraded: BTreeSet<(ObjectKind, String)>,
+    /// On a destination, those the engine writes on the fields line instead (ENG-48).
+    pub(super) rendered: BTreeSet<(ObjectKind, String)>,
     /// On a destination, the visibilities a replica can take there, narrowest first
     /// (ENG-60).
     pub(super) visibilities: Vec<strait_sdk::model::Visibility>,

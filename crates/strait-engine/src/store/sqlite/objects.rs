@@ -105,12 +105,13 @@ impl ObjectStore for Sqlite {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO objects (instance, kind, key, detected_at, repository, number,
-                                  fingerprint, fingerprint_at, parent, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8, ?9)
+                                  fingerprint, fingerprint_at, parent, created_at, tag)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8, ?9, ?10)
              ON CONFLICT (instance, kind, key) DO UPDATE SET
                  repository = excluded.repository, number = excluded.number,
                  fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at,
-                 parent = excluded.parent, created_at = excluded.created_at",
+                 parent = excluded.parent, created_at = excluded.created_at,
+                 tag = excluded.tag, withdrawn = 0",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -120,7 +121,8 @@ impl ObjectStore for Sqlite {
                 record.number.map(stored),
                 record.fingerprint,
                 record.parent.map(|parent| &parent.key),
-                record.created_at.map(|created_at| created_at.as_second())
+                record.created_at.map(|created_at| created_at.as_second()),
+                record.tag
             ],
         )?;
         transaction.execute(
@@ -170,7 +172,7 @@ impl ObjectStore for Sqlite {
         let mut statement = self.connection.prepare(&format!(
             "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
                     c.written_fingerprint, o.parent, c.field_mask, c.rejection_stub,
-                    o.kind = 'issue' AND g.issue IS NOT NULL, NOT {behind}
+                    o.kind = 'issue' AND g.issue IS NOT NULL, NOT {behind}, o.tag
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?3 AND c.destination = ?4
@@ -179,7 +181,8 @@ impl ObjectStore for Sqlite {
               AND g.issue = CASE o.kind WHEN 'issue' THEN o.key
                                         WHEN 'comment' THEN o.parent END
              WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?6
-               AND o.fingerprint IS NOT NULL AND (o.number IS NOT NULL OR o.kind = 'label')
+               AND o.fingerprint IS NOT NULL
+               AND (o.number IS NOT NULL OR o.kind IN ('label', 'release', 'asset'))
                AND ({behind} OR {renders_otherwise})
                AND g.deleted IS NOT 1
              ORDER BY o.number, o.created_at, o.rowid",
@@ -221,6 +224,7 @@ impl ObjectStore for Sqlite {
                         },
                         gap: row.get(9)?,
                         gradual: row.get(10)?,
+                        tag: row.get(11)?,
                     })
                 },
             )?
@@ -363,9 +367,10 @@ impl ObjectStore for Sqlite {
             "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance, copy_key,
                                  copy_owner, copy_name, status, copy_number,
                                  written_fingerprint, field_mask, source_fingerprint,
-                                 rendering_version, rejection_stub, source_name)
+                                 rendering_version, rejection_stub, source_name, tag)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'written', ?10, ?11, ?12, ?13, ?14,
-                     ?15, ?16)
+                     ?15, ?16, (SELECT tag FROM objects
+                                WHERE instance = ?1 AND kind = ?2 AND key = ?3))
              ON CONFLICT (instance, kind, key, sync, destination) DO UPDATE SET
                  copy_instance = excluded.copy_instance, copy_key = excluded.copy_key,
                  copy_owner = excluded.copy_owner, copy_name = excluded.copy_name,
@@ -375,7 +380,7 @@ impl ObjectStore for Sqlite {
                  source_fingerprint = excluded.source_fingerprint,
                  rendering_version = excluded.rendering_version,
                  rejection_stub = excluded.rejection_stub,
-                 source_name = excluded.source_name",
+                 source_name = excluded.source_name, tag = excluded.tag",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -652,6 +657,7 @@ mod tests {
                         repository: &repository,
                         number: Some(number),
                         parent: Some(&issue),
+                        tag: None,
                         created_at: Some(Timestamp::from_second(created).unwrap()),
                         fingerprint: &format!("{key}-{created}"),
                         actors: vec![(&ada, "author")],
@@ -755,6 +761,7 @@ mod tests {
                     repository: &repository,
                     number: Some(3),
                     parent: Some(&issue_origin),
+                    tag: None,
                     created_at: Some(Timestamp::UNIX_EPOCH),
                     fingerprint: "c",
                     actors: Vec::new(),

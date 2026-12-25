@@ -17,6 +17,7 @@ use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
 use super::queues::QueueKey;
+use super::releases::ReleasesRead;
 use super::{Connected, Destination, Run, outcome_error};
 use crate::schedule::{Costs, PassKind, Slot};
 use crate::store::{NamespaceOf, ObjectStore, ScheduleStore, SelectionStore};
@@ -203,6 +204,10 @@ impl Run<'_> {
             ),
             labels: LabelsRead::new(declared.readable(ObjectKind::Label)),
             milestones: MilestonesRead::new(declared.readable(ObjectKind::Milestone)),
+            releases: ReleasesRead::new(
+                declared.readable(ObjectKind::Release),
+                declared.readable(ObjectKind::Asset),
+            ),
         };
         Ok(Sweep {
             key: key.to_string(),

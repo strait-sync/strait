@@ -35,6 +35,9 @@ pub(crate) struct Connected {
     /// The credential's key in the configuration.
     pub(super) credential_key: String,
     pub(super) connector: Arc<dyn Connector>,
+    /// The connector's transport, which the engine moves the bytes of assets through itself
+    /// (PROTO-24).
+    pub(super) transport: Transport,
     pub(super) credential: Credential,
     /// The pacing of the credential's requests, Git's included.
     pub(super) paced: Paced,
@@ -163,6 +166,11 @@ pub(crate) struct Destination {
     /// The fields of each kind it holds degraded whatever their value, as its probe
     /// declared them, each recorded once per capability scope (ADR 0014).
     pub(crate) degraded: BTreeSet<(ObjectKind, String)>,
+    /// The fields of each kind it has no place for, which go on the copy's fields line
+    /// instead, as its probe declared them (ENG-48).
+    pub(crate) rendered: BTreeSet<(ObjectKind, String)>,
+    /// The largest release asset it takes, in bytes, as its probe read it (FJ-29, GL-31).
+    pub(crate) asset_limit: Option<u64>,
     /// The repositories it selects (ENG-58), and whether a new one joins unasked.
     pub(crate) selection: Selection,
     pub(crate) auto_join: bool,
@@ -224,8 +232,21 @@ impl Destination {
         self.object_formats = declared.object_formats;
         self.title_limit = declared.title;
         self.degraded = declared.degraded;
+        self.rendered = declared.rendered;
+        self.asset_limit = declared.asset;
         self.visibilities = declared.visibilities;
         self.lfs_server = declared.lfs_server;
+    }
+
+    /// Whether its copies hold `field` of a kind natively, as far as its probe declared.
+    pub(super) fn holds(&self, kind: ObjectKind, field: &str) -> bool {
+        let field = (kind, field.to_string());
+        !self.degraded.contains(&field) && !self.rendered.contains(&field)
+    }
+
+    /// Whether `field` of a kind goes on a copy's fields line there (ENG-48).
+    pub(super) fn renders(&self, kind: ObjectKind, field: &str) -> bool {
+        self.rendered.contains(&(kind, field.to_string()))
     }
 
     /// The path the configuration names for a source repository, which wins (ENG-66).
@@ -276,6 +297,8 @@ impl Run<'_> {
             object_formats: Vec::new(),
             title_limit: None,
             degraded: BTreeSet::new(),
+            rendered: BTreeSet::new(),
+            asset_limit: None,
             selection: destination.selection(codeberg),
             auto_join: destination.auto_join,
             ceiling: destination.ceiling(),
@@ -346,12 +369,13 @@ impl Run<'_> {
         let connector = (entry.start)(ConnectorContext {
             instance: instance_id.to_string(),
             url: instance.url.clone(),
-            transport: transport.service(),
+            transport: transport.clone().service(),
         });
         Ok(Connected {
             instance: instance_id.to_string(),
             credential_key: credential_key.to_string(),
             connector,
+            transport,
             credential,
             paced,
             git_bucket: manifest.buckets.iter().any(|bucket| bucket == GIT_BUCKET),

@@ -5,8 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 21] = [
+pub(super) const MIGRATIONS: [&str; 22] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
+    V22,
 ];
 
 pub(super) const V1: &str = "
@@ -551,6 +552,17 @@ UPDATE copies SET source_fingerprint = NULL
    AND EXISTS (SELECT 1 FROM copies other
                 WHERE other.instance = copies.instance AND other.kind = 'issue'
                   AND other.key = copies.key AND other.sync <> copies.sync);
+";
+
+/// Releases (SCOPE-18): the tag each is on, by its full ref name, and the one its copy was
+/// created on, which no write changes; and the objects whose copies go though the source
+/// still has them, a release turned back into a draft or an asset its release no longer lists
+/// (ENG-76).
+pub(super) const V22: &str = "
+ALTER TABLE objects ADD COLUMN tag TEXT;
+ALTER TABLE objects ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE copies ADD COLUMN tag TEXT;
+CREATE INDEX objects_tag ON objects (instance, repository, tag) WHERE tag IS NOT NULL;
 ";
 
 #[cfg(test)]
