@@ -1,0 +1,14 @@
+{
+  "type": "Carrier",
+  "about": "a carrier listed with content, which `carriers` never carries",
+  "value": {
+    "kind": "issue",
+    "object": {
+      "key": "900001",
+      "number": 4
+    },
+    "title": "A title"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

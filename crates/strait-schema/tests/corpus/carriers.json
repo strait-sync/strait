@@ -1,0 +1,19 @@
+{
+  "type": "Carriers",
+  "about": "what carries a label's copy is asked for",
+  "value": {
+    "kind": "label",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "31"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

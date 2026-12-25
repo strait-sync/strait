@@ -1,0 +1,7 @@
+{
+  "type": "CarrierKind",
+  "about": "a kind that carries no label",
+  "value": "comment",
+  "validator": "reject",
+  "serde": "reject"
+}
