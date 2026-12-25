@@ -63,8 +63,27 @@ const CREATE_MILESTONE: Template = template("POST", "/repos/{owner}/{repo}/miles
 const MILESTONE: Template = template("GET", "/repos/{owner}/{repo}/milestones/{id}");
 const EDIT_MILESTONE: Template = template("PATCH", "/repos/{owner}/{repo}/milestones/{id}");
 
+const CREATE_RELEASE: Template = template("POST", "/repos/{owner}/{repo}/releases");
+const RELEASE: Template = template("GET", "/repos/{owner}/{repo}/releases/{id}");
+const LATEST_RELEASE: Template = template("GET", "/repos/{owner}/{repo}/releases/latest");
+const EDIT_RELEASE: Template = template("PATCH", "/repos/{owner}/{repo}/releases/{id}");
+const DELETE_RELEASE: Template = template("DELETE", "/repos/{owner}/{repo}/releases/{id}");
+const CREATE_ASSET: Template = template("POST", "/repos/{owner}/{repo}/releases/{id}/assets");
+const ASSET: Template = template(
+    "GET",
+    "/repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}",
+);
+const EDIT_ASSET: Template = template(
+    "PATCH",
+    "/repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}",
+);
+const DELETE_ASSET: Template = template(
+    "DELETE",
+    "/repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}",
+);
+
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 29] = [
+pub const ROUTES: [Template; 38] = [
     CURRENT_USER,
     REPOSITORY_SETTINGS,
     ATTACHMENT_SETTINGS,
@@ -94,6 +113,16 @@ pub const ROUTES: [Template; 29] = [
     CREATE_MILESTONE,
     MILESTONE,
     EDIT_MILESTONE,
+    CREATE_RELEASE,
+    // Before the release by its id, which its path matches too.
+    LATEST_RELEASE,
+    RELEASE,
+    EDIT_RELEASE,
+    DELETE_RELEASE,
+    CREATE_ASSET,
+    ASSET,
+    EDIT_ASSET,
+    DELETE_ASSET,
 ];
 
 /// The template on the list a request's method and path, under the API root, match.
@@ -184,6 +213,27 @@ pub(crate) enum Route<'a> {
     Milestone(&'a RepositoryPath, u64),
     /// `PATCH /repos/{owner}/{repo}/milestones/{id}`.
     EditMilestone(&'a RepositoryPath, u64),
+    /// `POST /repos/{owner}/{repo}/releases`: published, never a draft (FJ-26).
+    CreateRelease(&'a RepositoryPath),
+    /// `GET /repos/{owner}/{repo}/releases/{id}`: the read before a write and the re-read
+    /// after it (FJ-35).
+    Release(&'a RepositoryPath, u64),
+    /// `GET /repos/{owner}/{repo}/releases/latest`: the one Forgejo shows as the latest
+    /// (FJ-27).
+    LatestRelease(&'a RepositoryPath),
+    /// `PATCH /repos/{owner}/{repo}/releases/{id}`.
+    EditRelease(&'a RepositoryPath, u64),
+    /// `DELETE /repos/{owner}/{repo}/releases/{id}`: the release and its assets, never its
+    /// tag, which another route deletes (FJ-26).
+    DeleteRelease(&'a RepositoryPath, u64),
+    /// `POST /repos/{owner}/{repo}/releases/{id}/assets`: one file (FJ-29).
+    CreateAsset(&'a RepositoryPath, u64),
+    /// `GET /repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}`.
+    Asset(&'a RepositoryPath, u64, u64),
+    /// `PATCH /repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}`: its name.
+    EditAsset(&'a RepositoryPath, u64, u64),
+    /// `DELETE /repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}`.
+    DeleteAsset(&'a RepositoryPath, u64, u64),
 }
 
 impl Route<'_> {
@@ -225,6 +275,15 @@ impl Route<'_> {
             Route::CreateMilestone(_) => CREATE_MILESTONE,
             Route::Milestone(..) => MILESTONE,
             Route::EditMilestone(..) => EDIT_MILESTONE,
+            Route::CreateRelease(_) => CREATE_RELEASE,
+            Route::Release(..) => RELEASE,
+            Route::LatestRelease(_) => LATEST_RELEASE,
+            Route::EditRelease(..) => EDIT_RELEASE,
+            Route::DeleteRelease(..) => DELETE_RELEASE,
+            Route::CreateAsset(..) => CREATE_ASSET,
+            Route::Asset(..) => ASSET,
+            Route::EditAsset(..) => EDIT_ASSET,
+            Route::DeleteAsset(..) => DELETE_ASSET,
         }
     }
 
@@ -307,6 +366,36 @@ impl Route<'_> {
             Route::Milestone(path, id) | Route::EditMilestone(path, id) => {
                 let mut segments = repository(path);
                 segments.extend(["milestones".to_string(), id.to_string()]);
+                segments
+            }
+            Route::CreateRelease(path) => {
+                let mut segments = repository(path);
+                segments.push("releases".into());
+                segments
+            }
+            Route::LatestRelease(path) => {
+                let mut segments = repository(path);
+                segments.extend(["releases".to_string(), "latest".into()]);
+                segments
+            }
+            Route::Release(path, id)
+            | Route::EditRelease(path, id)
+            | Route::DeleteRelease(path, id) => {
+                let mut segments = repository(path);
+                segments.extend(["releases".to_string(), id.to_string()]);
+                segments
+            }
+            Route::CreateAsset(path, id) => {
+                let mut segments = repository(path);
+                segments.extend(["releases".to_string(), id.to_string(), "assets".into()]);
+                segments
+            }
+            Route::Asset(path, id, asset)
+            | Route::EditAsset(path, id, asset)
+            | Route::DeleteAsset(path, id, asset) => {
+                let mut segments = repository(path);
+                segments.extend(["releases".to_string(), id.to_string(), "assets".into()]);
+                segments.push(asset.to_string());
                 segments
             }
         }

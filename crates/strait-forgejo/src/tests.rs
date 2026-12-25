@@ -617,6 +617,15 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::CreateMilestone(repository),
         Route::Milestone(repository, 21),
         Route::EditMilestone(repository, 21),
+        Route::CreateRelease(repository),
+        Route::Release(repository, 51),
+        Route::LatestRelease(repository),
+        Route::EditRelease(repository, 51),
+        Route::DeleteRelease(repository, 51),
+        Route::CreateAsset(repository, 51),
+        Route::Asset(repository, 51, 61),
+        Route::EditAsset(repository, 51, 61),
+        Route::DeleteAsset(repository, 51, 61),
     ]
 }
 
@@ -988,5 +997,6 @@ mod labels;
 mod milestones;
 mod probe;
 mod read;
+mod releases;
 mod repositories;
 mod visibility;

@@ -219,22 +219,29 @@ async fn a_create_whose_re_read_fails_still_names_its_copy() {
     assert!(written.unfinished.is_some());
 }
 
-/// FJ-33: Forgejo records when Strait closes a milestone, so the probe declares `closed_at`
-/// degraded, for the engine to log once per capability scope.
+/// FJ-28, FJ-29, FJ-33: Forgejo records when Strait closes a milestone and dates a release by
+/// its tag, so the probe declares each degraded, for the engine to log once per capability
+/// scope; an asset's label, which it has no field for, goes on the fields line.
 #[tokio::test]
-async fn the_probe_declares_closed_at_degraded() {
+async fn the_probe_declares_what_forgejo_cant_hold() {
     let replay = probed([respond(StatusCode::OK, user_json(5, "ada"))]);
     let probe = forgejo(&replay)
         .probe(&namespace(NamespaceKind::User, "ada"))
         .await
         .unwrap();
+    let of = |kind, fields: &[&str]| KindFields {
+        kind,
+        fields: fields.iter().map(|field| field.to_string()).collect(),
+    };
     assert_eq!(
         probe.degraded,
-        [KindFields {
-            kind: ObjectKind::Milestone,
-            fields: vec!["closed_at".into()],
-        }]
+        [
+            of(ObjectKind::Milestone, &["closed_at"]),
+            of(ObjectKind::Release, &["published_at"]),
+            of(ObjectKind::Asset, &["content_type", "created_at"]),
+        ]
     );
+    assert_eq!(probe.rendered, [of(ObjectKind::Asset, &["label"])]);
 }
 
 /// FJ-A1 (part): a `403` on a milestone's due date is `validation`, not lost access (FJ-5),

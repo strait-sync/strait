@@ -20,7 +20,7 @@ use crate::endpoints::{Endpoints, Route};
 use crate::labels::stored_label;
 use crate::milestones::stored_milestone;
 use crate::write::stored_issue;
-use crate::{call, decode, missing};
+use crate::{call, decode, missing, releases};
 
 pub(crate) async fn copy(
     transport: &HttpService,
@@ -31,7 +31,7 @@ pub(crate) async fn copy(
         kind,
         replica,
         copy,
-        parent: _,
+        parent,
     } = arguments;
     let Some(copy) = copy else {
         return repository(transport, endpoints, &replica)
@@ -43,6 +43,12 @@ pub(crate) async fn copy(
         ObjectKind::Comment => comment(transport, endpoints, &replica, &copy).await,
         ObjectKind::Label => label(transport, endpoints, &replica, &copy).await,
         ObjectKind::Milestone => milestone(transport, endpoints, &replica, &copy).await,
+        ObjectKind::Release => releases::read(transport, endpoints, &replica, &copy)
+            .await
+            .map(ReplicaObject::Release),
+        ObjectKind::Asset => releases::read_asset(transport, endpoints, &replica, (parent, copy))
+            .await
+            .map(ReplicaObject::Asset),
         kind => {
             return Err(Outcome::refused(format!("a read of a {kind} copy")));
         }

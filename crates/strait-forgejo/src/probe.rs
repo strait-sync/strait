@@ -118,18 +118,29 @@ pub(crate) async fn probe(
         // format fails (FJ-10). A GitHub source is SHA-1 only.
         object_formats: vec![ObjectFormat::Sha1, ObjectFormat::Sha256],
         lfs,
+        // A release's assets are attachments, under the same limit (FJ-10, FJ-29).
+        asset_size_limit: attachments.as_ref().and_then(|limits| limits.max_size),
         attachments,
-        asset_size_limit: None,
         title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.
         readable: Vec::new(),
-        // Forgejo records when Strait closes a milestone, never the source's time (FJ-33).
-        degraded: vec![KindFields {
-            kind: ObjectKind::Milestone,
-            fields: vec!["closed_at".to_string()],
-        }],
-        rendered: Vec::new(),
+        // Forgejo records when Strait closes a milestone (FJ-33), dates a release by its tag
+        // (FJ-28), and holds neither an asset's type nor when its source got it (ADR 0014).
+        degraded: vec![
+            fields(ObjectKind::Milestone, &["closed_at"]),
+            fields(ObjectKind::Release, &["published_at"]),
+            fields(ObjectKind::Asset, &["content_type", "created_at"]),
+        ],
+        // An asset has no label there: it goes on its release's fields line (FJ-29).
+        rendered: vec![fields(ObjectKind::Asset, &["label"])],
     })
+}
+
+fn fields(kind: ObjectKind, fields: &[&str]) -> KindFields {
+    KindFields {
+        kind,
+        fields: fields.iter().map(|field| field.to_string()).collect(),
+    }
 }
 
 /// The capability of deleting a replica, which takes an Owner (FJ-6).

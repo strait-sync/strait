@@ -19,7 +19,7 @@ use strait_sdk::protocol::{
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::{call, comments, decode, labels, milestones, missing, repositories};
+use crate::{call, comments, decode, labels, milestones, missing, releases, repositories};
 
 pub(crate) async fn item(
     transport: &HttpService,
@@ -127,6 +127,25 @@ pub(crate) async fn item(
         (Action::Update, ReplicaObject::Milestone(milestone), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
             milestones::update(transport, endpoints, replica, item.copy, milestone, mask).await
+        }
+        (Action::Create, ReplicaObject::Release(release), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            releases::create(transport, endpoints, replica, release, mask).await
+        }
+        (Action::Update, ReplicaObject::Release(release), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            releases::update(transport, endpoints, replica, item.copy, release, mask).await
+        }
+        (Action::Delete, ReplicaObject::Release(_), Some(replica)) => {
+            releases::delete(transport, endpoints, replica, item.copy).await
+        }
+        (Action::Update, ReplicaObject::Asset(asset), Some(replica)) => {
+            let mask = FieldMask::new(&item.mask);
+            let named = (item.parent, item.copy);
+            releases::update_asset(transport, endpoints, replica, named, asset, mask).await
+        }
+        (Action::Delete, ReplicaObject::Asset(_), Some(replica)) => {
+            releases::delete_asset(transport, endpoints, replica, (item.parent, item.copy)).await
         }
         _ => Err(Outcome::ProtocolError {
             detail: "a write item the Forgejo connector doesn't take".into(),
