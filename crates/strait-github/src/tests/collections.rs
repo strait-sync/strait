@@ -47,12 +47,20 @@ fn listing(first: &[&str], more: bool) -> Response<Bytes> {
                         "pageInfo": { "hasNextPage": more, "endCursor": more.then_some("Y3Vyc29yOjEwMA==") },
                         "nodes": nodes,
                     },
-                    "releases": { "totalCount": 0, "nodes": [] },
+                    "releases": {
+                    "totalCount": 0,
+                    "pageInfo": { "hasNextPage": false, "endCursor": null },
+                    "nodes": [],
+                },
                 },
                 {
                     "databaseId": 4343,
                     "labels": { "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [] },
-                    "releases": { "totalCount": 0, "nodes": [] },
+                    "releases": {
+                    "totalCount": 0,
+                    "pageInfo": { "hasNextPage": false, "endCursor": null },
+                    "nodes": [],
+                },
                 },
             ]
         }

@@ -67,7 +67,7 @@ impl Run<'_> {
         write: &CopyWrite<'_, T>,
         copy: &RecordedCopy,
     ) -> Result<Found, Error> {
-        let answered = self.answers(destination);
+        let answered = self.answers(&destination.connected);
         let read = destination
             .connected
             .connector
@@ -75,6 +75,7 @@ impl Run<'_> {
                 kind: write.origin.kind,
                 replica: write.replica.key.clone(),
                 copy: Some(copy.key.clone()),
+                parent: write.parent_in(false),
             })
             .await;
         let stored = match self.settle(&destination.connected, read)? {
@@ -142,6 +143,7 @@ impl Run<'_> {
                 kind: repository.kind,
                 replica: replica.key.clone(),
                 copy: None,
+                parent: None,
             })
             .await;
         Ok(match self.settle(&destination.connected, read)? {
@@ -360,6 +362,8 @@ fn fields(object: &ReplicaObject) -> Option<(ObjectKind, Value)> {
         ReplicaObject::Milestone(milestone) => {
             (ObjectKind::Milestone, serde_json::to_value(milestone))
         }
+        ReplicaObject::Release(release) => (ObjectKind::Release, serde_json::to_value(release)),
+        ReplicaObject::Asset(asset) => (ObjectKind::Asset, serde_json::to_value(asset)),
         _ => return None,
     };
     Some((kind, value.expect("a schema value always serializes")))

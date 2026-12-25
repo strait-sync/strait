@@ -1,6 +1,6 @@
 # Introduction
 
-Strait keeps a copy of your GitHub projects on Forgejo and GitLab: repositories with their branches and tags, issues with their comments, labels and milestones. The copies are **replicas**: Strait creates them and keeps them up to date, and an edit made there by hand doesn't last: Strait puts the source's version back. GitHub stays the source of truth.
+Strait keeps a copy of your GitHub projects on Forgejo and GitLab: repositories with their branches, tags and releases, issues with their comments, labels and milestones. The copies are **replicas**: Strait creates them and keeps them up to date, and an edit made there by hand doesn't last: Strait puts the source's version back. GitHub stays the source of truth.
 
 This guide covers the **preview**, a 0.0.x release published so people can try Strait before its first milestone. The preview is experimental, and it has limits: [The preview's limits](limits.md) lists them, and you should read that page before pointing Strait at anything you care about.
 

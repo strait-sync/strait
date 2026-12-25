@@ -1,0 +1,20 @@
+{
+  "type": "Probe",
+  "about": "a destination with no place for a release's prerelease",
+  "value": {
+    "account": {
+      "id": 583231,
+      "login": "ada"
+    },
+    "rendered": [
+      {
+        "kind": "release",
+        "fields": [
+          "prerelease"
+        ]
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

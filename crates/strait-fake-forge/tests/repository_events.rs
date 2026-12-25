@@ -308,6 +308,7 @@ async fn a_replicas_description_topics_and_default_branch_follow_the_mask() {
             kind: strait_sdk::model::ObjectKind::Repository,
             replica: widgets.clone(),
             copy: None,
+            parent: None,
         })
         .await
         .unwrap();

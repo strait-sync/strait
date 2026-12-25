@@ -24,7 +24,7 @@ pub mod types {
         pub held: ::std::option::Option<::std::string::String>,
         pub needed: ::std::string::String,
     }
-    ///What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`.
+    ///What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`. A `delete` of a release leaves its tag, and one of an asset deletes the bytes the forge holds for it, its release deleted before it or not; a forge that can't delete the bytes keeps them (ENG-76, GL-33, ADR 0013). A copy already gone is `not_found`.
     #[derive(
         ::serde::Deserialize,
         ::serde::Serialize,
@@ -154,6 +154,86 @@ pub mod types {
             value.parse()
         }
     }
+    ///One asset of a release, a part of its snapshot (ADR 0004, GH-34). Its bytes are never in the model: the engine copies them (PROTO-24).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Asset {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub content_type: ::std::option::Option<::std::string::String>,
+        pub created_at: ::jiff::Timestamp,
+        ///The SHA-256 of its bytes, in lowercase hexadecimal; absent when the source states none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub digest: ::std::option::Option<::std::string::String>,
+        pub kind: AssetKind,
+        ///The text shown in place of its file name; absent when it has none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub label: ::std::option::Option<::std::string::String>,
+        ///Its file name, unique in its release.
+        pub name: ::std::string::String,
+        ///An asset replaced at the source is another one, with another key (GH-28, ADR 0008).
+        pub origin: Origin,
+        ///In bytes; absent for a link.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub size: ::std::option::Option<u64>,
+        ///For a link, what it points at.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub url: ::std::option::Option<::std::string::String>,
+    }
+    ///What a release asset is: a file whose bytes the forge holds, or a link to a URL elsewhere, GitLab's release link (ADR 0004).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum AssetKind {
+        #[serde(rename = "file")]
+        File,
+        #[serde(rename = "link")]
+        Link,
+    }
+    impl ::std::fmt::Display for AssetKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::File => f.write_str("file"),
+                Self::Link => f.write_str("link"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for AssetKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "file" => Ok(Self::File),
+                "link" => Ok(Self::Link),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for AssetKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for AssetKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
     ///What a destination takes as issue and comment attachments: whether it takes any, the largest, and the types it allows (FJ-10).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -169,6 +249,52 @@ pub mod types {
         ///The largest attachment, in bytes; absent for no limit.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub max_size: ::std::option::Option<::std::num::NonZeroU64>,
+    }
+    ///A handle to bytes the engine holds, for a request that uploads them: a connector names it in the request's body, and never reads it (PROTO-24).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Blob {
+        ///The engine's name for it, while the operation it was given for runs: letters and digits nobody can guess, so that a multipart boundary made of it is in none of the bytes.
+        pub id: ::std::string::String,
+        ///In bytes.
+        pub size: u64,
+    }
+    ///A download, as `blob_source` describes it: a `GET` the engine sends itself, with the credential for the instance's own origins alone, and none past a redirect to another (PROTO-23, PROTO-24). Its bytes never reach the connector.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct BlobRequest {
+        ///The bucket of the manifest it draws on.
+        pub bucket: ::std::string::String,
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub headers: ::std::vec::Vec<HttpHeader>,
+        pub url: ::std::string::String,
+    }
+    ///The arguments of `blob_source`: the object whose bytes the engine is about to download, and where its repository is (GH-38, PROTO-24).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct BlobSource {
+        pub origin: Origin,
+        pub path: RepositoryPath,
+    }
+    ///The arguments of `blob_upload`: an object to create with its bytes inside another's copy, a release's asset. The connector builds the upload around the handle, and whatever else makes the copy, and answers as for a write item (PROTO-24, FJ-29, GL-30). A file the destination refuses for its size or its type is `validation`, its `field` `size` or `content_type` where the forge says which.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct BlobUpload {
+        pub blob: Blob,
+        ///As a write item's.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub mask: ::std::vec::Vec<::std::string::String>,
+        pub object: ReplicaObject,
+        pub parent: CopyKey,
+        pub replica: ReplicaKey,
     }
     ///A cost on one bucket of the manifest: requests, or the points a forge counts in their place.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -533,7 +659,7 @@ pub mod types {
         pub degraded: ::std::vec::Vec<Fallback>,
         pub text: ::std::string::String,
     }
-    ///An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7). A comment's number, where its forge finds one only under its issue, is its issue's (GL-26).
+    ///An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7). A comment's number, where its forge finds one only under its issue, is its issue's (GL-26); an asset's, where its bytes are an upload the forge keeps apart, is that upload's id (GL-33).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct CopyKey {
@@ -814,6 +940,13 @@ pub mod types {
     pub struct GitRemote {
         pub presentation: Presentation,
         pub url: ::std::string::String,
+    }
+    ///One header of a request a connector describes.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct HttpHeader {
+        pub name: ::std::string::String,
+        pub value: ::std::string::String,
     }
     ///An object a connector couldn't read in full: the fields it couldn't read and why, never an empty value (PROTO-9).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1396,6 +1529,10 @@ pub mod types {
         Label,
         #[serde(rename = "relation")]
         Relation,
+        #[serde(rename = "release")]
+        Release,
+        #[serde(rename = "asset")]
+        Asset,
     }
     impl ::std::fmt::Display for ObjectKind {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -1406,6 +1543,8 @@ pub mod types {
                 Self::Comment => f.write_str("comment"),
                 Self::Label => f.write_str("label"),
                 Self::Relation => f.write_str("relation"),
+                Self::Release => f.write_str("release"),
+                Self::Asset => f.write_str("asset"),
             }
         }
     }
@@ -1421,6 +1560,8 @@ pub mod types {
                 "comment" => Ok(Self::Comment),
                 "label" => Ok(Self::Label),
                 "relation" => Ok(Self::Relation),
+                "release" => Ok(Self::Release),
+                "asset" => Ok(Self::Asset),
                 _ => Err("invalid value".into()),
             }
         }
@@ -1454,6 +1595,16 @@ pub mod types {
         ///A comment, by its issue's repository and number and its own native key.
         #[serde(rename = "comment")]
         Comment { key: ::std::string::String, number: u64, repository: RepositoryPath },
+        ///A release, by its repository and its tag's name, without `refs/tags/`.
+        #[serde(rename = "release")]
+        Release { repository: RepositoryPath, tag: ::std::string::String },
+        ///The file of a release's asset, by its release and its file name.
+        #[serde(rename = "asset")]
+        Asset {
+            name: ::std::string::String,
+            repository: RepositoryPath,
+            tag: ::std::string::String,
+        },
         ///A commit, by its repository and its SHA, whole or abbreviated.
         #[serde(rename = "commit")]
         Commit { repository: RepositoryPath, sha: ::std::string::String },
@@ -1692,6 +1843,13 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub readable: ::std::vec::Vec<Readable>,
+        ///On a destination, the fields of each object kind it has no place for, by their names in the model, and that the engine writes on the copy's fields line instead: a release's `prerelease` on GitLab, an asset's `label` on Forgejo (ENG-48, ADR 0014). A documented rendering, never a loss.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub rendered: ::std::vec::Vec<KindFields>,
         ///On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the forge states none, which is an answer, as for `tier` (GIT-18, GIT-26).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository_size_limit: ::std::option::Option<u64>,
@@ -1806,6 +1964,9 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub copy: ::std::option::Option<CopyKey>,
         pub kind: ObjectKind,
+        ///For an asset, its release's copy, under which a forge finds it.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub parent: ::std::option::Option<CopyKey>,
         pub replica: ReplicaKey,
     }
     ///What a source `read` found: the object, and for an issue its relations.
@@ -1911,6 +2072,38 @@ pub mod types {
             value.parse()
         }
     }
+    ///A source release as a canonical snapshot, with its assets (ADR 0004, GH-33). `milestones` come with a later model version: GitHub has none on a release.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Release {
+        ///In the source's order.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub assets: ::std::vec::Vec<Asset>,
+        pub author: Actor,
+        ///Absent when the release has no body.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub body: ::std::option::Option<Markdown>,
+        ///Whether only those who write to the repository see it. Fail-closed: a draft has no copy, and one turned back into a draft loses the copy it had (ADR 0004, ENG-76).
+        pub draft: bool,
+        ///Whether the source shows it as its repository's latest release.
+        pub latest: bool,
+        ///Absent when the release has none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub name: ::std::option::Option<::std::string::String>,
+        pub origin: Origin,
+        pub prerelease: bool,
+        ///When it was made public; absent for a draft (GH-33).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub published_at: ::std::option::Option<::jiff::Timestamp>,
+        ///The origin of the repository the release belongs to: its scope, never part of its key.
+        pub repository: Origin,
+        ///Its tag, by its full ref name, such as `refs/tags/v1.0`: with the repository, the tag's origin (GH-28).
+        pub tag: ::std::string::String,
+    }
     ///What a resolved span becomes on the destination, which the destination connector formats in its dialect.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "kind", deny_unknown_fields)]
@@ -1938,6 +2131,19 @@ pub mod types {
         ///A URL, written as it is.
         #[serde(rename = "url")]
         Url { url: ::std::string::String },
+    }
+    ///A release's asset as the engine writes it to one destination, in its release's copy. Its bytes go through `blob_upload`, and an update changes the rest; a `create` item makes one with no bytes, which has a `url` (SCOPE-11).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReplicaAsset {
+        ///Absent when it has none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub label: ::std::option::Option<::std::string::String>,
+        ///Its file name.
+        pub name: ::std::string::String,
+        ///Where a destination that can't hold its bytes links it: the file at its source (SCOPE-11).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub url: ::std::option::Option<::std::string::String>,
     }
     ///A comment as the engine writes it to one destination: its body already rendered for it, with the header block, the collapse when it is minimized and the reactions footer (ENG-41, ENG-45, FJ-24).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2022,6 +2228,10 @@ pub mod types {
         Label(ReplicaLabel),
         #[serde(rename = "milestone")]
         Milestone(ReplicaMilestone),
+        #[serde(rename = "release")]
+        Release(ReplicaRelease),
+        #[serde(rename = "asset")]
+        Asset(ReplicaAsset),
     }
     impl ::std::convert::From<ReplicaRepository> for ReplicaObject {
         fn from(value: ReplicaRepository) -> Self {
@@ -2052,6 +2262,34 @@ pub mod types {
         fn from(value: ReplicaMilestone) -> Self {
             Self::Milestone(value)
         }
+    }
+    impl ::std::convert::From<ReplicaRelease> for ReplicaObject {
+        fn from(value: ReplicaRelease) -> Self {
+            Self::Release(value)
+        }
+    }
+    impl ::std::convert::From<ReplicaAsset> for ReplicaObject {
+        fn from(value: ReplicaAsset) -> Self {
+            Self::Asset(value)
+        }
+    }
+    ///A release as the engine writes it to one destination, once its tag is on the replica (GIT-14): never a draft, which no destination holds (FJ-26, ADR 0004). Its assets are copies of their own.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReplicaRelease {
+        ///Already rendered for the destination, with the header block (ENG-41, ENG-45).
+        pub body: ::std::string::String,
+        ///In what a `read` answers alone: whether the destination shows it as the replica's latest release, which no write sets (FJ-27, ADR 0014).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub latest: ::std::option::Option<bool>,
+        ///Its tag's name when the source's release has none.
+        pub name: ::std::string::String,
+        pub prerelease: bool,
+        ///In whole seconds (GL-29).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub published_at: ::std::option::Option<::jiff::Timestamp>,
+        ///Its tag's name, without `refs/tags/`. Set at the create alone: the engine removes the copy of a release that takes another tag, and creates it again.
+        pub tag: ::std::string::String,
     }
     ///A replica repository: as Strait creates it (FJ-14, GIT-25); as an update, which sets the fields its mask names, among `name`, `description`, `topics`, `default_branch`, `visibility` and `archived`, and leaves the rest alone (ENG-60, ENG-61, ENG-62); and as a destination `read` with no copy answers it.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2415,6 +2653,8 @@ pub mod types {
         Label(Label),
         #[serde(rename = "milestone")]
         Milestone(Milestone),
+        #[serde(rename = "release")]
+        Release(Release),
     }
     impl ::std::convert::From<Repository> for Snapshot {
         fn from(value: Repository) -> Self {
@@ -2439,6 +2679,11 @@ pub mod types {
     impl ::std::convert::From<Milestone> for Snapshot {
         fn from(value: Milestone) -> Self {
             Self::Milestone(value)
+        }
+    }
+    impl ::std::convert::From<Release> for Snapshot {
+        fn from(value: Release) -> Self {
+            Self::Release(value)
         }
     }
     ///One text of a source object, as the source wrote it.
@@ -2820,7 +3065,7 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct WriteItem {
         pub action: Action,
-        ///The copy an update of an object inside the replica writes to.
+        ///The copy an update or a delete of an object inside the replica writes to.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub copy: ::std::option::Option<CopyKey>,
         ///Its field mask: the fields of `object` to set, by name. A field outside it is left alone, and one in it with no value is cleared. For an object inside the replica, the engine computes it from capabilities, configuration and the fields the source declares readable (ENG-26, PROTO-28). An update of a repository sets only the fields its mask names, and one that names `archived` names nothing else; a repository's create and its settings set every field they carry. `number` and `created_at` are named by a create alone, and only where the connector's manifest names their capability and it is full (GL-8, GL-21, GL-26).
@@ -2831,7 +3076,7 @@ pub mod types {
         )]
         pub mask: ::std::vec::Vec<::std::string::String>,
         pub object: ReplicaObject,
-        ///For a create of an object that lives inside another's copy, that copy: a comment's issue.
+        ///For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always, but for the delete of an asset whose release's copy is gone: only what the forge keeps apart of it, an upload, is left to remove, and a forge that keeps nothing answers success.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub parent: ::std::option::Option<CopyKey>,
         ///The replica the item writes to; absent only for a repository create.
@@ -2914,14 +3159,14 @@ pub mod model {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 6,
+        minor: 7,
         patch: 0,
     };
     pub use super::types::{
-        Actor, ActorKind, CloseReason, Comment, Dialect, Features, Issue, IssueState,
-        Label, LockReason, Markdown, Milestone, MilestoneReference, MilestoneState,
-        ObjectFormat, ObjectKind, Origin, Reaction, Relation, RelationKind, Repository,
-        Snapshot, Visibility,
+        Actor, ActorKind, Asset, AssetKind, CloseReason, Comment, Dialect, Features,
+        Issue, IssueState, Label, LockReason, Markdown, Milestone, MilestoneReference,
+        MilestoneState, ObjectFormat, ObjectKind, Origin, Reaction, Relation,
+        RelationKind, Release, Repository, Snapshot, Visibility,
     };
 }
 /// Strait's connector protocol
@@ -2931,23 +3176,24 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 21,
+        minor: 22,
         patch: 0,
     };
     pub use super::types::{
-        Account, AccountRole, Action, AttachmentLimits, BucketCost, BucketLimit,
-        ByteRange, CapabilityDeclaration, CapabilityLevel, CapabilityReason,
-        CapabilityScopeKind, Changed, Compose, ComposeText, Composed, CopyKey,
-        CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate,
-        Fallback, FeatureAccess, FeatureAccessLevel, GitRemote, IncompleteObject,
-        IssueRelations, KindFields, Known, KnownCount, List, Listed, LowerCapability,
-        Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
-        Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
-        ReadCopy, ReadObject, Readable, RelationEnd, Rendering, ReplicaComment,
-        ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject,
-        ReplicaRepository, ReplicaSettings, RepositoryEvent, RepositoryEventKind,
-        RepositoryPath, ResolvedSpan, RevisionKind, Role, Side, SourceText, Span, Swept,
-        Syntax, Target, Technique, TextKind, Unreadable, WriteItem, Written,
+        Account, AccountRole, Action, AttachmentLimits, Blob, BlobRequest, BlobSource,
+        BlobUpload, BucketCost, BucketLimit, ByteRange, CapabilityDeclaration,
+        CapabilityLevel, CapabilityReason, CapabilityScopeKind, Changed, Compose,
+        ComposeText, Composed, CopyKey, CredentialKind, Cursor, CursorNow, DerivePath,
+        DerivedPath, Detection, Estimate, Fallback, FeatureAccess, FeatureAccessLevel,
+        GitRemote, HttpHeader, IncompleteObject, IssueRelations, KindFields, Known,
+        KnownCount, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
+        ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
+        ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable,
+        RelationEnd, Rendering, ReplicaAsset, ReplicaComment, ReplicaIssue, ReplicaKey,
+        ReplicaLabel, ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
+        ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
+        ResolvedSpan, RevisionKind, Role, Side, SourceText, Span, Swept, Syntax, Target,
+        Technique, TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -2982,7 +3228,13 @@ pub fn round_trip(
             "Action" => through::<types::Action>(value),
             "Actor" => through::<types::Actor>(value),
             "ActorKind" => through::<types::ActorKind>(value),
+            "Asset" => through::<types::Asset>(value),
+            "AssetKind" => through::<types::AssetKind>(value),
             "AttachmentLimits" => through::<types::AttachmentLimits>(value),
+            "Blob" => through::<types::Blob>(value),
+            "BlobRequest" => through::<types::BlobRequest>(value),
+            "BlobSource" => through::<types::BlobSource>(value),
+            "BlobUpload" => through::<types::BlobUpload>(value),
             "BucketCost" => through::<types::BucketCost>(value),
             "BucketLimit" => through::<types::BucketLimit>(value),
             "ByteRange" => through::<types::ByteRange>(value),
@@ -3011,6 +3263,7 @@ pub fn round_trip(
             "FeatureAccessLevel" => through::<types::FeatureAccessLevel>(value),
             "Features" => through::<types::Features>(value),
             "GitRemote" => through::<types::GitRemote>(value),
+            "HttpHeader" => through::<types::HttpHeader>(value),
             "IncompleteObject" => through::<types::IncompleteObject>(value),
             "Issue" => through::<types::Issue>(value),
             "IssueRelations" => through::<types::IssueRelations>(value),
@@ -3051,13 +3304,16 @@ pub fn round_trip(
             "Relation" => through::<types::Relation>(value),
             "RelationEnd" => through::<types::RelationEnd>(value),
             "RelationKind" => through::<types::RelationKind>(value),
+            "Release" => through::<types::Release>(value),
             "Rendering" => through::<types::Rendering>(value),
+            "ReplicaAsset" => through::<types::ReplicaAsset>(value),
             "ReplicaComment" => through::<types::ReplicaComment>(value),
             "ReplicaIssue" => through::<types::ReplicaIssue>(value),
             "ReplicaKey" => through::<types::ReplicaKey>(value),
             "ReplicaLabel" => through::<types::ReplicaLabel>(value),
             "ReplicaMilestone" => through::<types::ReplicaMilestone>(value),
             "ReplicaObject" => through::<types::ReplicaObject>(value),
+            "ReplicaRelease" => through::<types::ReplicaRelease>(value),
             "ReplicaRepository" => through::<types::ReplicaRepository>(value),
             "ReplicaSettings" => through::<types::ReplicaSettings>(value),
             "Repository" => through::<types::Repository>(value),

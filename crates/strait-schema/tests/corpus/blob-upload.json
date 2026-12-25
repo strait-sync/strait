@@ -1,0 +1,33 @@
+{
+  "type": "BlobUpload",
+  "about": "an asset to upload under its release",
+  "value": {
+    "replica": {
+      "key": "4242",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "parent": {
+      "key": "12"
+    },
+    "object": {
+      "tag": "asset",
+      "data": {
+        "name": "app-linux.tar.gz",
+        "label": "Linux build"
+      }
+    },
+    "mask": [
+      "name",
+      "label"
+    ],
+    "blob": {
+      "id": "5f0c",
+      "size": 1048576
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,7 @@
+{
+  "type": "AssetKind",
+  "about": "a file the forge holds",
+  "value": "file",
+  "validator": "accept",
+  "serde": "accept"
+}

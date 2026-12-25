@@ -9,6 +9,8 @@ use strait_sdk::protocol::{
     ProbeContainer,
 };
 
+use strait_sdk::model::ObjectKind;
+
 use super::*;
 
 fn organization_json() -> Response<Bytes> {
@@ -102,8 +104,17 @@ async fn a_personal_namespaces_owner_has_nothing_degraded() {
         (Some(true), Some(true))
     );
     assert!(probe.lower.is_empty(), "{:?}", probe.lower);
-    // Only the milestone's closing time, which no account can set, whatever the role.
-    assert_eq!(probe.degraded.len(), 1);
+    // Only what no account can set, whatever its role: a milestone's closing time, a
+    // release's date, and what Forgejo keeps nothing of on an asset.
+    let kinds: Vec<_> = probe.degraded.iter().map(|of| of.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ObjectKind::Milestone,
+            ObjectKind::Release,
+            ObjectKind::Asset
+        ]
+    );
 }
 
 /// FJ-A2 (part): the version, the visibility order, no keys-only listing, and whether a

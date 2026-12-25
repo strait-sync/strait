@@ -7,6 +7,7 @@
 //! keeps its endpoints private: the endpoint layer here builds each request from a closed
 //! list of routes (FJ-41) and the engine's transport sends it (FJ-1).
 
+mod assets;
 mod comments;
 mod compose;
 mod endpoints;
@@ -16,6 +17,7 @@ mod outcome;
 mod pages;
 mod probe;
 mod read;
+mod releases;
 mod repositories;
 mod write;
 
@@ -24,9 +26,9 @@ use bytes::Bytes;
 use http::Request;
 use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
-    CapabilityDeclaration, CapabilityScopeKind, Compose, Composed, CredentialKind, DerivePath,
-    DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
-    ProbeContainer, ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side,
+    BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Compose, Composed, CredentialKind,
+    DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome, Presentation,
+    Probe, ProbeContainer, ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side,
     Unreadable, WriteItem, Written,
 };
 use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
@@ -128,6 +130,11 @@ impl Connector for Forgejo {
             results.push(result);
         }
         results
+    }
+
+    /// Adds an asset to a release's copy, its bytes the engine's (FJ-29, PROTO-24).
+    async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
+        assets::upload(&self.transport, &self.endpoints, arguments).await
     }
 
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {

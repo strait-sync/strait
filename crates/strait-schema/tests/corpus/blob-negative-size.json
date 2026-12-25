@@ -1,0 +1,10 @@
+{
+  "type": "Blob",
+  "about": "a size below zero",
+  "value": {
+    "id": "5f0c",
+    "size": -1
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

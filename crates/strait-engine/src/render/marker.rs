@@ -135,7 +135,7 @@ mod tests {
             "",
             "strait origin",
             "strait origin m5uxi2dvmi repository",
-            "strait origin m5uxi2dvmi release gqzdimq",
+            "strait origin m5uxi2dvmi wiki gqzdimq",
             "strait origin M5UXI2DVMI repository gqzdimq",
             "strait origin m5uxi2dvmi repository gqzdimq extra",
             "strait origin m5uxi2dvmi repository gqzdimq=",

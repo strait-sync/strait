@@ -10,25 +10,20 @@
 //! with the engine, so the forge's dates and the engine's intervals are on one clock.
 //!
 //! Each object kind has its own module, with what a test does to it and its API routes:
-//! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`] and [`milestones`]; [`git`]
-//! serves Git's smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`]
-//! holds the writes a test has it refuse.
+//! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`], [`milestones`],
+//! [`releases`] and [`assets`], with the storage they are downloaded from; [`git`] serves Git's
+//! smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`] holds the writes a
+//! test has it refuse.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use axum::Json;
-use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path as Segments, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
-use base64::Engine as _;
+use axum::http::Method;
 use bytes::Bytes;
 use jiff::Timestamp;
+use strait_sdk::blob::BlobBody;
 use strait_sdk::model::RelationKind;
 use strait_sdk::protocol::NamespaceKind;
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
@@ -38,6 +33,7 @@ use url::Url;
 
 use crate::api;
 
+mod assets;
 mod capabilities;
 mod comments;
 mod git;
@@ -47,10 +43,16 @@ mod lfs;
 mod milestones;
 mod refusals;
 mod relations;
+mod releases;
 mod repositories;
+mod routes;
+
+use routes::{authenticated, token, under_repository};
 
 /// The forge's URL when it is reached in process: nothing ever resolves it.
 const IN_PROCESS: &str = "http://fake-forge.invalid/";
+/// The URL of its storage then, another origin (see [`assets`]).
+const IN_PROCESS_STORAGE: &str = "http://storage.fake-forge.invalid/";
 
 /// Where the forge reads the time: a test passes one that reads the engine's clock.
 type Clock = Box<dyn Fn() -> Timestamp + Send + Sync>;
@@ -110,6 +112,7 @@ pub struct Forge {
 struct Shared {
     root: PathBuf,
     url: Url,
+    storage: Url,
     clock: Clock,
     state: Mutex<ForgeState>,
 }
@@ -134,6 +137,15 @@ struct ForgeState {
     /// Each repository's labels and milestones, by repository id and their own.
     labels: BTreeMap<u64, BTreeMap<u64, api::Label>>,
     milestones: BTreeMap<u64, BTreeMap<u64, api::Milestone>>,
+    /// Each repository's releases with their assets, by repository id and their own; the one a
+    /// test made the latest; the bytes of each asset ever uploaded, by its id; and the endings
+    /// of the file names whose type is refused.
+    releases: BTreeMap<u64, BTreeMap<u64, api::Release>>,
+    latest_releases: BTreeMap<u64, u64>,
+    asset_contents: BTreeMap<u64, Bytes>,
+    refused_asset_types: assets::RefusedTypes,
+    /// The bytes a test holds for an upload in process, by their handle's id.
+    held_blobs: BTreeMap<String, Bytes>,
     /// The relations between issues, by kind and the ids of the issue each goes from and to.
     relations: BTreeSet<(RelationKind, u64, u64)>,
     /// The relation changes recorded on each repository, by its id, oldest first.
@@ -183,6 +195,7 @@ impl Forge {
         Forge::at(
             root.into(),
             Url::parse(IN_PROCESS).unwrap(),
+            Url::parse(IN_PROCESS_STORAGE).unwrap(),
             Box::new(clock),
         )
     }
@@ -193,25 +206,22 @@ impl Forge {
         root: impl Into<PathBuf>,
         clock: impl Fn() -> Timestamp + Send + Sync + 'static,
     ) -> Forge {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback port is free");
-        let address = listener.local_addr().unwrap();
-        let forge = Forge::at(
-            root.into(),
-            Url::parse(&format!("http://{address}/")).unwrap(),
-            Box::new(clock),
-        );
+        let (listener, url) = listener().await;
+        let (storage_listener, storage) = self::listener().await;
+        let forge = Forge::at(root.into(), url, storage, Box::new(clock));
         let router = forge.router();
         tokio::spawn(async move { axum::serve(listener, router).await });
+        let router = forge.storage();
+        tokio::spawn(async move { axum::serve(storage_listener, router).await });
         forge
     }
 
-    fn at(root: PathBuf, url: Url, clock: Clock) -> Forge {
+    fn at(root: PathBuf, url: Url, storage: Url, clock: Clock) -> Forge {
         Forge {
             shared: Arc::new(Shared {
                 root,
                 url,
+                storage,
                 clock,
                 state: Mutex::new(ForgeState {
                     next_id: 1,
@@ -224,6 +234,11 @@ impl Forge {
                     comments: BTreeMap::new(),
                     labels: BTreeMap::new(),
                     milestones: BTreeMap::new(),
+                    releases: BTreeMap::new(),
+                    latest_releases: BTreeMap::new(),
+                    asset_contents: BTreeMap::new(),
+                    refused_asset_types: Default::default(),
+                    held_blobs: BTreeMap::new(),
                     relations: BTreeSet::new(),
                     relation_changes: BTreeMap::new(),
                     issue_page_size: 100,
@@ -256,12 +271,14 @@ impl Forge {
 
     /// A stand-in for the engine's transport that reaches this forge in process: it refuses
     /// a request naming no bucket of the example connector's manifest, presents `token` as
-    /// a bearer, and answers a `5xx` as `unavailable`, as the engine does.
+    /// a bearer to the forge and never to its storage, sends the bytes [`Forge::hold_blob`]
+    /// holds where a request's body names them, and answers a `5xx` as `unavailable`, as the
+    /// engine does.
     pub fn transport(&self, token: &str) -> HttpService {
-        let router = self.router();
+        let forge = self.clone();
         let authorization = format!("Bearer {token}");
         BoxCloneSyncService::new(tower::service_fn(move |request: http::Request<Bytes>| {
-            let router = router.clone();
+            let forge = forge.clone();
             let authorization = authorization.clone();
             async move {
                 let bucket = request
@@ -279,11 +296,28 @@ impl Forge {
                         bucket.0
                     )));
                 }
-                let (mut parts, body) = request.into_parts();
-                parts.headers.insert(
-                    http::header::AUTHORIZATION,
-                    authorization.parse().expect("a token is a header value"),
-                );
+                let (mut parts, mut body) = request.into_parts();
+                let to = Url::parse(&parts.uri.to_string());
+                let to_storage = to.is_ok_and(|to| to.origin() == forge.shared.storage.origin());
+                let router = if to_storage {
+                    forge.storage()
+                } else {
+                    parts.headers.insert(
+                        http::header::AUTHORIZATION,
+                        authorization.parse().expect("a token is a header value"),
+                    );
+                    forge.router()
+                };
+                if let Some(upload) = parts.extensions.get::<BlobBody>() {
+                    let held = forge.state().held_blobs.get(&upload.blob.id).cloned();
+                    let held = held.ok_or_else(|| {
+                        TransportError::Invalid("the request names no blob the test holds".into())
+                    })?;
+                    body = [&upload.before, &held, &upload.after]
+                        .map(|part| &part[..])
+                        .concat()
+                        .into();
+                }
                 let response = router
                     .oneshot(http::Request::from_parts(parts, Body::from(body)))
                     .await
@@ -444,7 +478,7 @@ impl Forge {
     }
 
     /// Whether a request writes inside an archived repository, to one of its issues,
-    /// comments, labels or milestones, which Forgejo answers `423`.
+    /// comments, labels, milestones or releases, which Forgejo answers `423`.
     fn writes_archived(&self, method: &Method, path: &str) -> bool {
         let Some((owner, name, true)) = under_repository(path) else {
             return false;
@@ -484,77 +518,16 @@ impl Forge {
             login: login.clone(),
         })
     }
+}
 
-    fn router(&self) -> Router {
-        Router::new()
-            .route("/api/account", get(account))
-            .route("/api/limits", get(limits))
-            .route("/api/fields", get(fields))
-            .route("/api/namespaces/{login}", get(namespace))
-            .route("/api/namespaces/{login}/role", get(role))
-            .route(
-                "/api/namespaces/{login}/repositories",
-                get(repositories::repositories).post(repositories::create),
-            )
-            .route("/api/repository-ids/{id}", get(repositories::by_id))
-            .route(
-                "/api/repositories/{owner}/{name}",
-                get(repositories::get_repository)
-                    .patch(repositories::edit)
-                    .delete(repositories::delete_repository),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/permissions",
-                get(capabilities::permissions),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/issues",
-                get(issues::list_issues).post(issues::create_issue),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/issues/{number}",
-                get(issues::get_issue).patch(issues::edit_issue),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/issues/{number}/lock",
-                put(issues::lock_issue).delete(issues::unlock_issue),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/issues/{number}/comments",
-                get(comments::list_comments).post(comments::create_comment),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/comments/{id}",
-                get(comments::get_comment).patch(comments::edit_comment),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/relations",
-                get(relations::list_relations),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/relation-changes",
-                get(relations::list_changes),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/labels",
-                get(labels::list_labels).post(labels::create_label),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/labels/{id}",
-                get(labels::get_label).patch(labels::edit_label),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/milestones",
-                get(milestones::list_milestones).post(milestones::create_milestone),
-            )
-            .route(
-                "/api/repositories/{owner}/{name}/milestones/{id}",
-                get(milestones::get_milestone).patch(milestones::edit_milestone),
-            )
-            .fallback(git::git)
-            .layer(middleware::from_fn_with_state(self.clone(), record))
-            .with_state(self.clone())
-    }
+/// A free port of the loopback interface, and its base URL.
+async fn listener() -> (tokio::net::TcpListener, Url) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback port is free");
+    let address = listener.local_addr().unwrap();
+    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    (listener, url)
 }
 
 impl ForgeState {
@@ -574,171 +547,4 @@ impl ForgeState {
             .unwrap_or_else(|| panic!("no repository {owner}/{name}"))
             .id
     }
-}
-
-/// The token a request presents: a bearer, or the password of basic auth.
-fn token(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    if let Some(token) = value.strip_prefix("Bearer ") {
-        return Some(token.to_string());
-    }
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(value.strip_prefix("Basic ")?)
-        .ok()?;
-    let decoded = String::from_utf8(decoded).ok()?;
-    Some(decoded.split_once(':')?.1.to_string())
-}
-
-async fn record(State(forge): State<Forge>, request: Request, next: Next) -> Response {
-    if request.uri().path().starts_with("/api/") {
-        // Out of the state's lock: the hook may change the forge.
-        let hook = forge.state().on_api_request.clone();
-        if let Some(hook) = hook {
-            hook(request.method(), request.uri().path());
-        }
-    }
-    let recorded = Recorded {
-        method: request.method().clone(),
-        path: request
-            .uri()
-            .path_and_query()
-            .map(|path| path.to_string())
-            .unwrap_or_default(),
-        token: token(request.headers()),
-        user_agent: request
-            .headers()
-            .get(http::header::USER_AGENT)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string),
-        at: forge.now(),
-    };
-    let at = recorded.at;
-    let api = recorded.path.starts_with("/api/");
-    let answer = {
-        let mut state = forge.state();
-        state.requests.push(recorded);
-        if state.down {
-            Some(Answer::Unavailable(503))
-        } else if api {
-            state.answers.pop_front()
-        } else {
-            None
-        }
-    };
-    let revoked = api && forge.revoked(request.uri().path());
-    let locked = api && forge.writes_archived(request.method(), request.uri().path());
-    let refused = api
-        .then(|| forge.refused(request.method(), request.uri().path()))
-        .flatten();
-    let mut response = match answer {
-        None | Some(Answer::Serve) if revoked => unauthorized(),
-        None | Some(Answer::Serve) if locked => StatusCode::LOCKED.into_response(),
-        None | Some(Answer::Serve) if refused.is_some() => {
-            refused.expect("a refusal, as the guard checked")
-        }
-        None | Some(Answer::Serve) => match forge.screened(request).await {
-            Ok(request) => next.run(request).await,
-            Err(refusal) => refusal,
-        },
-        Some(Answer::Hang) => std::future::pending().await,
-        Some(Answer::RateLimited { retry_after }) => (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(http::header::RETRY_AFTER, retry_after.to_string())],
-        )
-            .into_response(),
-        Some(Answer::NotFound) => StatusCode::NOT_FOUND.into_response(),
-        Some(Answer::Unavailable(status)) => StatusCode::from_u16(status)
-            .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
-            .into_response(),
-    };
-    // Every answer carries the forge's time when the request arrived, by its clock, which
-    // a cursor keeps in place of the local one (GH-41).
-    response.headers_mut().insert(
-        http::header::DATE,
-        strait_sdk::date::http_date(at)
-            .parse()
-            .expect("an HTTP date is a header value"),
-    );
-    response
-}
-
-/// The repository an API path is under, `/api/repositories/{owner}/{name}…`, and whether
-/// the path goes further, inside it.
-fn under_repository(path: &str) -> Option<(&str, &str, bool)> {
-    let mut segments = path.trim_start_matches('/').split('/');
-    let (Some("api"), Some("repositories"), Some(owner), Some(name)) = (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    ) else {
-        return None;
-    };
-    Some((owner, name, segments.next().is_some()))
-}
-
-/// The account the request's token is, or `401`.
-fn authenticated(forge: &Forge, headers: &HeaderMap) -> Result<api::Account, Response> {
-    forge
-        .account(token(headers).as_deref())
-        .ok_or_else(unauthorized)
-}
-
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        [(http::header::WWW_AUTHENTICATE, "Basic realm=\"fake forge\"")],
-    )
-        .into_response()
-}
-
-async fn account(State(forge): State<Forge>, headers: HeaderMap) -> Response {
-    match authenticated(&forge, &headers) {
-        Ok(account) => Json(account).into_response(),
-        Err(response) => response,
-    }
-}
-
-async fn fields(State(forge): State<Forge>, headers: HeaderMap) -> Response {
-    if let Err(response) = authenticated(&forge, &headers) {
-        return response;
-    }
-    Json(forge.state().fields.clone()).into_response()
-}
-
-async fn limits(State(forge): State<Forge>, headers: HeaderMap) -> Response {
-    if let Err(response) = authenticated(&forge, &headers) {
-        return response;
-    }
-    Json(forge.state().limits.clone()).into_response()
-}
-
-async fn namespace(
-    State(forge): State<Forge>,
-    Segments(login): Segments<String>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = authenticated(&forge, &headers) {
-        return response;
-    }
-    match forge.state().namespace(&login) {
-        Some(namespace) => Json(namespace).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-async fn role(
-    State(forge): State<Forge>,
-    Segments(login): Segments<String>,
-    headers: HeaderMap,
-) -> Response {
-    let account = match authenticated(&forge, &headers) {
-        Ok(account) => account,
-        Err(response) => return response,
-    };
-    let state = forge.state();
-    let Some(namespace) = state.namespace(&login) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    Json(state.role(&namespace, &account.login)).into_response()
 }

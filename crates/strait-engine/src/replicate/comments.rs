@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Compose, ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
+    ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
 };
 
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
@@ -43,6 +43,7 @@ impl Run<'_> {
             repository: &comment.repository,
             number: Some(number),
             parent: Some(&comment.issue),
+            tag: None,
             created_at: Some(comment.created_at),
             fingerprint: &fingerprint,
             actors: vec![(&comment.author, "author")],
@@ -188,6 +189,7 @@ impl Run<'_> {
                         render_restore: Some(&|run| render(run, true)),
                         uses,
                         stands_in: false,
+                        bytes: None,
                     },
                 )
                 .await?;
@@ -288,23 +290,7 @@ impl Run<'_> {
         let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
         let (body, fenced) =
             render::comment(comment, &render::Source { forge, url: &url }, resolved);
-        let composed = destination
-            .connected
-            .connector
-            .compose(Compose {
-                texts: vec![body],
-                external_tracker: destination.tracks_issues().then_some(true),
-                command_ran: command_ran.then_some(true),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
-        let Ok([body]) = <[_; 1]>::try_from(composed) else {
-            return Err(outcome_error(
-                ConnectorOperation::Compose,
-                Outcome::ProtocolError {
-                    detail: "compose answered another number of texts".into(),
-                },
-            ));
-        };
+        let [body] = destination.compose([body], command_ran)?;
         let mut degraded = Vec::new();
         if !body.degraded.is_empty() {
             degraded.push("body".to_string());

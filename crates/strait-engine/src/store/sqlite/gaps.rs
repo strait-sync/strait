@@ -124,6 +124,7 @@ mod tests {
             repository: &repository(),
             number: Some(number),
             parent: Some(issue),
+            tag: None,
             created_at: Some(Timestamp::UNIX_EPOCH),
             fingerprint: "c",
             actors: Vec::new(),

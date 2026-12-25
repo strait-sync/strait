@@ -140,7 +140,7 @@ impl Run<'_> {
             action: Action::Update,
             replica: Some(write.replica.key.clone()),
             copy: Some(copy.clone()),
-            parent: None,
+            parent: write.parent_in(false),
             object: (write.object)(rendered),
             mask: mask.clone(),
         };

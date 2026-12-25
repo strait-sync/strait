@@ -517,6 +517,7 @@ fn read(copy: CopyKey) -> ReadCopy {
         kind: ObjectKind::Issue,
         replica: widgets(),
         copy: Some(copy),
+        parent: None,
     }
 }
 

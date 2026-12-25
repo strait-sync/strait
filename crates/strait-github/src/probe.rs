@@ -114,8 +114,20 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
                     .map(|field| field.to_string())
                     .collect(),
             },
+            Readable {
+                kind: ObjectKind::Release,
+                fields: RELEASE_FIELDS
+                    .iter()
+                    .map(|field| field.to_string())
+                    .collect(),
+            },
+            Readable {
+                kind: ObjectKind::Asset,
+                fields: ASSET_FIELDS.iter().map(|field| field.to_string()).collect(),
+            },
         ],
         degraded: Vec::new(),
+        rendered: Vec::new(),
     })
 }
 
@@ -138,6 +150,29 @@ const ISSUE_FIELDS: [&str; 17] = [
     "milestone",
     "issue_type",
     "reactions",
+];
+
+/// The fields of the model's release the connector reads (GH-33), and of its asset (GH-34).
+/// GitHub has no asset that is a link, so `url` isn't one.
+const RELEASE_FIELDS: [&str; 9] = [
+    "tag",
+    "name",
+    "body",
+    "author",
+    "draft",
+    "prerelease",
+    "latest",
+    "published_at",
+    "assets",
+];
+const ASSET_FIELDS: [&str; 7] = [
+    "kind",
+    "name",
+    "label",
+    "content_type",
+    "size",
+    "digest",
+    "created_at",
 ];
 
 /// The fields of the model's comment the connector reads (GH-31). `reply_to` and

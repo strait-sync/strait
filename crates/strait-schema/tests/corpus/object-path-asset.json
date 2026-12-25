@@ -1,0 +1,15 @@
+{
+  "type": "ObjectPath",
+  "about": "an asset's file, by its release's tag and its name",
+  "value": {
+    "kind": "asset",
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "tag": "v1.0",
+    "name": "app-linux.tar.gz"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

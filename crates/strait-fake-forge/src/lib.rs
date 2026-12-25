@@ -16,6 +16,7 @@
 //! interface (see [`api`]).
 
 pub mod api;
+mod assets;
 mod comments;
 mod cursor;
 #[cfg(feature = "forge")]
@@ -24,6 +25,7 @@ mod issues;
 mod labels;
 mod milestones;
 mod relations;
+mod releases;
 mod repositories;
 mod text;
 
@@ -37,13 +39,13 @@ use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Account, AccountRole, Action, BucketCost, CapabilityDeclaration, CapabilityLevel,
-    CapabilityReason, CapabilityScopeKind, Compose, Composed, CredentialKind, Cursor, CursorNow,
-    DerivePath, DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed,
-    LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
-    Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
-    ReadObject, Readable, ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem,
-    Written,
+    Account, AccountRole, Action, BlobRequest, BlobSource, BlobUpload, BucketCost,
+    CapabilityDeclaration, CapabilityLevel, CapabilityReason, CapabilityScopeKind, Compose,
+    Composed, CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate,
+    GitRemote, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace,
+    NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
+    ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject,
+    RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -92,8 +94,8 @@ pub fn manifest() -> Manifest {
 }
 
 /// What the connector declares for a forge that takes an issue's number and an object's date
-/// from an owner of the organization alone, and links the source's issues as a replica's
-/// tracker, as GitLab does (see [`FakeForge::numbering`]).
+/// from an owner of the organization alone, links the source's issues as a replica's tracker
+/// and may take a release's assets as links alone, as GitLab does (see [`FakeForge::numbering`]).
 pub fn numbering_manifest() -> Manifest {
     let mut manifest = manifest();
     let named = FROM_OWNERS.map(|name| CapabilityDeclaration {
@@ -104,6 +106,10 @@ pub fn numbering_manifest() -> Manifest {
     manifest.capabilities.push(CapabilityDeclaration {
         name: ISSUE_TRACKER.to_string(),
         scope: CapabilityScopeKind::Repository,
+    });
+    manifest.capabilities.push(CapabilityDeclaration {
+        name: ASSET_BYTES.to_string(),
+        scope: CapabilityScopeKind::Instance,
     });
     manifest
 }
@@ -122,6 +128,8 @@ const FROM_OWNERS: [&str; 3] = ["issue.number", "issue.created_at", "comment.cre
 /// And a replica's external tracker, which it declares so that `compose` is told of one: the
 /// forge holds none.
 const ISSUE_TRACKER: &str = "replica_settings.issue_tracker";
+/// And the bytes of a release's assets, which such a forge may take as links alone.
+const ASSET_BYTES: &str = "asset.bytes";
 
 /// The example connector for one fake-forge instance and credential.
 pub struct FakeForge {
@@ -143,7 +151,8 @@ impl FakeForge {
     }
 
     /// The connector of a forge whose copies keep their source's numbers and dates where the
-    /// account owns the organization, as GitLab's do. The fake forge serves both.
+    /// account owns the organization, as GitLab's do, and whose releases keep their dates, and
+    /// say on their fields line that they are prereleases. The fake forge serves both.
     pub fn numbering(context: ConnectorContext) -> Self {
         FakeForge {
             numbering: true,
@@ -279,6 +288,29 @@ impl FakeForge {
                 self.update_milestone(replica, item.copy, milestone, FieldMask::new(&item.mask))
                     .await
             }
+            (Action::Create, ReplicaObject::Release(release), Some(replica)) => {
+                self.create_release(replica, release, FieldMask::new(&item.mask))
+                    .await
+            }
+            (Action::Update, ReplicaObject::Release(release), Some(replica)) => {
+                self.update_release(replica, item.copy, release, FieldMask::new(&item.mask))
+                    .await
+            }
+            (Action::Delete, ReplicaObject::Release(_), Some(replica)) => {
+                self.delete_release(replica, item.copy).await
+            }
+            (Action::Create, ReplicaObject::Asset(asset), Some(replica)) => {
+                self.create_asset(replica, item.parent, asset, FieldMask::new(&item.mask))
+                    .await
+            }
+            (Action::Update, ReplicaObject::Asset(asset), Some(replica)) => {
+                let mask = FieldMask::new(&item.mask);
+                self.update_asset(replica, item.parent, item.copy, asset, mask)
+                    .await
+            }
+            (Action::Delete, ReplicaObject::Asset(_), Some(replica)) => {
+                self.delete_asset(replica, item.parent, item.copy).await
+            }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the example connector doesn't take".into(),
             }),
@@ -324,7 +356,7 @@ impl Connector for FakeForge {
         };
         // Only an owner of an organization deletes its repositories, as on Forgejo, and, where
         // the forge says so, changes their visibility, as on GitLab.
-        let lower = match (&found, &role) {
+        let mut lower = match (&found, &role) {
             (Some(found), Some(role))
                 if found.kind == NamespaceKind::Organization && !role.owner =>
             {
@@ -350,6 +382,28 @@ impl Connector for FakeForge {
                 lower
             }
             _ => Vec::new(),
+        };
+        if self.numbering && limits.asset_links_only {
+            lower.push(LowerCapability {
+                capability: ASSET_BYTES.to_string(),
+                level: CapabilityLevel::NotHeld,
+                reason: CapabilityReason::Version,
+            });
+        }
+        // The forge stamps its own close time on a milestone, as Forgejo does, and its own
+        // date on a release where it takes none.
+        let mut degraded = vec![(ObjectKind::Milestone, "closed_at")];
+        if !self.numbering {
+            degraded.push((ObjectKind::Release, "published_at"));
+        }
+        let rendered = if self.numbering {
+            (ObjectKind::Release, "prerelease")
+        } else {
+            (ObjectKind::Asset, "label")
+        };
+        let kind_fields = |(kind, field): (ObjectKind, &str)| KindFields {
+            kind,
+            fields: vec![field.to_string()],
         };
         Ok(Probe {
             account: Account {
@@ -391,33 +445,25 @@ impl Connector for FakeForge {
             },
             lfs: Some(!limits.lfs_disabled),
             attachments: None,
-            asset_size_limit: None,
+            asset_size_limit: limits
+                .asset_size
+                .filter(|_| !limits.asset_size_hidden)
+                .and_then(std::num::NonZeroU64::new),
             // A replica is private or public, as on Forgejo (FJ-9).
             visibilities: vec![Visibility::Private, Visibility::Public],
             title_limit: limits.title.and_then(std::num::NonZeroU64::new),
-            readable: vec![
-                Readable {
-                    kind: ObjectKind::Issue,
-                    fields: fields.issue,
-                },
-                Readable {
-                    kind: ObjectKind::Comment,
-                    fields: fields.comment,
-                },
-                Readable {
-                    kind: ObjectKind::Label,
-                    fields: fields.label,
-                },
-                Readable {
-                    kind: ObjectKind::Milestone,
-                    fields: fields.milestone,
-                },
-            ],
-            // The forge stamps its own close time on a milestone, as Forgejo does.
-            degraded: vec![KindFields {
-                kind: ObjectKind::Milestone,
-                fields: vec!["closed_at".to_string()],
-            }],
+            readable: [
+                (ObjectKind::Issue, fields.issue),
+                (ObjectKind::Comment, fields.comment),
+                (ObjectKind::Label, fields.label),
+                (ObjectKind::Milestone, fields.milestone),
+                (ObjectKind::Release, fields.release),
+                (ObjectKind::Asset, fields.asset),
+            ]
+            .map(|(kind, fields)| Readable { kind, fields })
+            .to_vec(),
+            degraded: degraded.into_iter().map(kind_fields).collect(),
+            rendered: vec![kind_fields(rendered)],
         })
     }
 
@@ -485,7 +531,7 @@ impl Connector for FakeForge {
     }
 
     /// A sweep is one request, and one more for each repository a relation changed in, corrected
-    /// from actuals; a listing of labels or milestones is one; issues read since a
+    /// from actuals; a listing of labels, milestones or releases is one; issues read since a
     /// cursor take a page and a changed issue's comments, and read in full the request that
     /// dates the cursor, a page and a request per issue for its comments (ENG-6).
     async fn estimate(&self, pass: Pass) -> Result<Estimate, Outcome> {
@@ -519,6 +565,7 @@ impl Connector for FakeForge {
             ObjectKind::Label => self.list_labels(arguments).await,
             ObjectKind::Milestone => self.list_milestones(arguments).await,
             ObjectKind::Relation => self.list_relations(arguments).await,
+            ObjectKind::Release => self.list_releases(arguments).await,
             _ => self.list_issues(arguments).await,
         }
     }
@@ -568,8 +615,24 @@ impl Connector for FakeForge {
                 .read_milestone_copy(replica, copy)
                 .await
                 .map(ReplicaObject::Milestone),
+            (ObjectKind::Release, Some(copy)) => self
+                .read_release_copy(replica, copy)
+                .await
+                .map(ReplicaObject::Release),
+            (ObjectKind::Asset, Some(copy)) => self
+                .read_asset_copy(replica, arguments.parent.as_ref(), copy)
+                .await
+                .map(ReplicaObject::Asset),
             (kind, Some(_)) => Err(Outcome::refused(format!("a read of a {kind} copy"))),
         }
+    }
+
+    async fn blob_source(&self, arguments: BlobSource) -> Result<BlobRequest, Outcome> {
+        self.download(arguments)
+    }
+
+    async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
+        self.upload_asset(arguments).await
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
@@ -644,6 +707,25 @@ impl Connector for FakeForge {
             ObjectPath::Account { login } => {
                 url_with_segments(&self.url, ["users", login.as_str()])
             }
+            ObjectPath::Release { repository, tag } => url_with_segments(
+                &self.url,
+                [&repository.owner, &repository.name, "releases", tag],
+            ),
+            ObjectPath::Asset {
+                repository,
+                tag,
+                name,
+            } => url_with_segments(
+                &self.url,
+                [
+                    &repository.owner,
+                    &repository.name,
+                    "releases",
+                    "download",
+                    tag,
+                    name,
+                ],
+            ),
             // The fake forge has no page for what Git holds, and no team.
             ObjectPath::Commit { .. }
             | ObjectPath::Blob { .. }

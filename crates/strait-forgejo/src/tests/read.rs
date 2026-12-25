@@ -27,6 +27,7 @@ fn read_issue() -> ReadCopy {
             key: "301".into(),
             number: Some(4),
         }),
+        parent: None,
     }
 }
 
@@ -38,6 +39,7 @@ fn read_comment() -> ReadCopy {
             key: "1300".into(),
             number: None,
         }),
+        parent: None,
     }
 }
 
@@ -158,6 +160,7 @@ async fn a_read_with_no_copy_is_the_replica_with_its_visibility_and_a_404_not_fo
         kind: ObjectKind::Repository,
         replica: replica(),
         copy: None,
+        parent: None,
     };
     let replay = Replay::new([respond(
         StatusCode::OK,

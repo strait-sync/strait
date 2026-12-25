@@ -17,6 +17,7 @@ use strait_sdk::protocol::{
 };
 use url::Url;
 
+use super::releases::tags;
 use super::{Connected, Destination, Run, cache_of, outcome_error};
 use crate::git::Git;
 use crate::render::Resolved;
@@ -262,8 +263,17 @@ impl Resolver<'_> {
                     path: path.clone(),
                     revision: Some(revision),
                 }),
-            // An account isn't Strait's to copy, and a repository's own URL stays as it is.
-            ObjectPath::Repository { .. }
+            ObjectPath::Release { repository, tag } => {
+                self.release_page(repository, tag)?
+                    .map(|repository| ObjectPath::Release {
+                        repository,
+                        tag: tag.clone(),
+                    })
+            }
+            // An account isn't Strait's to copy, and a repository's own URL stays as it is, as
+            // does an asset's, which is a download and no page.
+            ObjectPath::Asset { .. }
+            | ObjectPath::Repository { .. }
             | ObjectPath::Account { .. }
             | ObjectPath::Team { .. } => None,
         })
@@ -280,6 +290,25 @@ impl Resolver<'_> {
         };
         let replica = self.replica(&repository.origin)?;
         Ok(replica.map(|replica| (replica, number)))
+    }
+
+    /// The replica that holds a copy of the release on `tag`, which its page shows.
+    fn release_page(
+        &mut self,
+        repository: &RepositoryPath,
+        tag: &str,
+    ) -> Result<Option<RepositoryPath>, Error> {
+        let Some(named) = self.named(repository)? else {
+            return Ok(None);
+        };
+        let copied = self.used(Dependency::Release {
+            repository: named.origin.clone(),
+            tag: tags::full_name(tag),
+        })?;
+        match copied {
+            Some(_) => self.replica(&named.origin),
+            None => Ok(None),
+        }
     }
 
     /// Whether `sha`, whole or abbreviated, is a commit the repository's replica holds: one a

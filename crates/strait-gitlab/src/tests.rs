@@ -22,6 +22,7 @@ use url::Url;
 use super::*;
 
 mod api;
+mod assets;
 mod comments;
 mod compose;
 mod issues;
@@ -29,6 +30,7 @@ mod labels;
 mod milestones;
 mod probe;
 mod protections;
+mod releases;
 mod repositories;
 mod spec;
 

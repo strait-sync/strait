@@ -43,12 +43,22 @@
 //! | `POST /api/repositories/{owner}/{name}/milestones` | [`CreateMilestone`] → `201` [`Milestone`] |
 //! | `GET /api/repositories/{owner}/{name}/milestones/{id}` | the [`Milestone`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/milestones/{id}` | [`EditMilestone`] → `200` [`Milestone`]; a milestone closed takes the forge's time as its `closed_at`, as on Forgejo |
+//! | `GET /api/repositories/{owner}/{name}/releases` | every [`Release`] with its assets, newest first; drafts to an account with `push` alone, as on GitHub |
+//! | `POST /api/repositories/{owner}/{name}/releases` | [`CreateRelease`] → `201` [`Release`], by the token's account; `409` a tag another release has, `422` a tag the repository doesn't hold |
+//! | `GET /api/repositories/{owner}/{name}/releases/{id}` | the [`Release`], or `404` |
+//! | `PATCH /api/repositories/{owner}/{name}/releases/{id}` | [`EditRelease`] → `200` [`Release`] |
+//! | `DELETE /api/repositories/{owner}/{name}/releases/{id}` | `204`: the release deleted with its assets, its tag kept |
+//! | `POST /api/repositories/{owner}/{name}/releases/{id}/assets?name=…&label=…` | the asset's bytes, or `url=…` and none → `201` [`Asset`]; `413` over [`Limits::asset_size`], `409` a name another asset of the release has, `422` with a [`Refusal`] naming [`ASSET_TYPE`] a type it refuses, or bytes to a forge that takes links alone |
+//! | `GET /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | the [`Asset`], or `404` |
+//! | `PATCH /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | [`EditAsset`] → `200` [`Asset`] |
+//! | `DELETE /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | `204` |
+//! | `GET /api/repositories/{owner}/{name}/assets/{asset}` | `302` to the asset's bytes on the storage, another origin, at a signed URL: a request there that carries an `Authorization` is `400`, as S3 answers one |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository or one the account has no push to |
 //!
 //! Every other write under `/api/repositories/{owner}/{name}/…`, to an issue, a comment, a
-//! label or a milestone, answers `423 Locked` while the repository is archived, as Forgejo
-//! answers it, and `403` with a [`Refusal`] naming [`MISSING_SCOPE`] while the token lacks
-//! a scope. Without `push` on a repository, every write inside it answers `403`; without
+//! label, a milestone or a release, answers `423 Locked` while the repository is archived, as
+//! Forgejo answers it, and `403` with a [`Refusal`] naming [`MISSING_SCOPE`] while the token
+//! lacks a scope. Without `push` on a repository, every write inside it answers `403`; without
 //! `admin`, every change to the repository itself.
 //! | `/{owner}/{name}` | a repository's page, never served |
 
@@ -181,6 +191,21 @@ pub struct Limits {
     /// request is then `404`, and its probe says so (GIT-24, FJ-10).
     #[serde(default)]
     pub lfs_disabled: bool,
+    /// The largest release asset it takes, in bytes, if it has a limit: a bigger one is
+    /// refused with `413`.
+    #[serde(default)]
+    pub asset_size: Option<u64>,
+    /// Whether its probe leaves the asset limit out: an asset is then found too big only from
+    /// its refusal.
+    #[serde(default)]
+    pub asset_size_hidden: bool,
+    /// Whether it takes no asset's bytes, only links, as Strait treats a GitLab whose uploads'
+    /// URLs a rename breaks (SCOPE-11).
+    #[serde(default)]
+    pub asset_links_only: bool,
+    /// Whether the storage answers each download of an asset with `429`.
+    #[serde(skip)]
+    pub storage_throttled: bool,
     /// The forge's version, if it reports one. It is served with the limits, so that a
     /// probe costs no request more for it.
     #[serde(default)]
@@ -210,6 +235,10 @@ pub const TOKEN_SCOPES: [&str; 4] = [
 /// The reason a create past [`Limits::repositories`] is refused with.
 pub const NAMESPACE_FULL: &str = "namespace_full";
 
+/// The reason an asset of a type the forge refuses is refused with, as Forgejo's
+/// `[repository.release] ALLOWED_TYPES`, which no endpoint tells.
+pub const ASSET_TYPE: &str = "asset_type";
+
 /// The fields of each object the forge serves, by their names in the canonical model: what
 /// the connector declares it reads. A field left out stands for one a source can't read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,12 +250,38 @@ pub struct Fields {
     pub label: Vec<String>,
     #[serde(default)]
     pub milestone: Vec<String>,
+    #[serde(default)]
+    pub release: Vec<String>,
+    #[serde(default)]
+    pub asset: Vec<String>,
 }
 
 impl Default for Fields {
-    /// Every issue, comment, label and milestone field the connector reads.
+    /// Every field the connector reads of each kind.
     fn default() -> Self {
         Fields {
+            release: [
+                "tag",
+                "name",
+                "body",
+                "author",
+                "draft",
+                "prerelease",
+                "latest",
+                "published_at",
+            ]
+            .map(String::from)
+            .to_vec(),
+            asset: [
+                "name",
+                "label",
+                "content_type",
+                "size",
+                "digest",
+                "created_at",
+            ]
+            .map(String::from)
+            .to_vec(),
             label: ["name", "color", "description"].map(String::from).to_vec(),
             milestone: [
                 "number",
@@ -333,6 +388,11 @@ pub struct Repository {
     pub milestone_count: u64,
     #[serde(default)]
     pub milestones_updated_at: Option<Timestamp>,
+    /// The same of its releases, drafts included; a change of an asset is one of its release.
+    #[serde(default)]
+    pub release_count: u64,
+    #[serde(default)]
+    pub releases_updated_at: Option<Timestamp>,
     /// The newest change of a relation of one of its issues, 0 before the first.
     #[serde(default)]
     pub relation_change: u64,
@@ -531,6 +591,99 @@ pub struct EditMilestone {
     pub due: Option<Date>,
     #[serde(default)]
     pub clear_due: bool,
+}
+
+/// One release of a repository, on one of its tags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    pub id: u64,
+    /// Its tag's name, without `refs/tags/`.
+    pub tag: String,
+    pub name: Option<String>,
+    pub body: Option<String>,
+    /// Absent when the forge can't say who made it.
+    pub author: Option<User>,
+    pub draft: bool,
+    pub prerelease: bool,
+    /// Whether it is the repository's latest: the one a test chose, or else the one last
+    /// published that is no prerelease. Computed as it is served.
+    #[serde(default)]
+    pub latest: bool,
+    /// When it was made public, kept when it goes back to draft, as on GitHub.
+    pub published_at: Option<Timestamp>,
+    pub updated_at: Timestamp,
+    #[serde(default)]
+    pub assets: Vec<Asset>,
+}
+
+/// A release to create. With no `published_at`, it takes the forge's time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateRelease {
+    pub tag: String,
+    pub name: Option<String>,
+    pub body: Option<String>,
+    pub draft: bool,
+    pub prerelease: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<Timestamp>,
+}
+
+/// The fields of a release to change; a field left out is left alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRelease {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prerelease: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<Timestamp>,
+}
+
+/// One asset of a release: a file whose bytes the forge holds, or a link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    /// In bytes; none for a link.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// The SHA-256 of its bytes, in lowercase hexadecimal; none for a link.
+    #[serde(default)]
+    pub digest: Option<String>,
+    pub created_at: Timestamp,
+    /// What a link points at.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// What an asset is created with, in the query of its upload: its bytes are the body, unless
+/// it is a link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAsset {
+    pub name: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// The fields of an asset to change; a field left out is left alone, and an empty label clears
+/// it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditAsset {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// What a link points at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// How many reacted with one emoji.

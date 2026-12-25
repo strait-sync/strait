@@ -29,7 +29,7 @@ use super::capabilities::SETTINGS;
 use super::rejections::Sorted;
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::store::{
-    Authority, NotProvisionedReason, RefStore, RejectionStore, Replica, RepositoryStore,
+    Authority, NotProvisionedReason, RefStore, Refs, RejectionStore, Replica, RepositoryStore,
 };
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
@@ -73,12 +73,13 @@ impl Run<'_> {
     /// `pushedAt`, when the refs were never read, when the cache is gone, and once a day.
     /// A cache that was lost, refetched, downloads again the LFS objects of the refs it
     /// fetched, for the replicas of `sync` that take them, against the allowance (GIT-5).
+    /// Whether a tag was created or deleted since they were last read.
     pub(super) async fn refresh_source(
         &mut self,
         (sync, source): (&str, &Connected),
         swept: &Swept,
         now: Timestamp,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let repository = &swept.repository;
         let cache = self.cache(&repository.origin);
         let recorded = self.store.source_refs(&repository.origin)?;
@@ -97,7 +98,7 @@ impl Run<'_> {
                 .is_some_and(|recorded| recorded.refs == listed)
         {
             self.store.mark_source_checked(&repository.origin, now)?;
-            return Ok(());
+            return Ok(false);
         }
         if !cache_exists {
             // A first fetch can take minutes on a large repository; later ones are quiet.
@@ -124,7 +125,7 @@ impl Run<'_> {
         if !cache_exists && recorded.is_some() {
             self.refetch_lfs((sync, source), swept, &fetched).await?;
         }
-        Ok(())
+        Ok(recorded.is_some_and(|recorded| !tags(&recorded.refs).eq(tags(&fetched))))
     }
 
     /// Brings one repository's replica on one destination up to date: provisions it if it
@@ -460,4 +461,9 @@ pub(crate) fn visibility_dropped(written: &Written) -> bool {
 /// A replica, as a sync-log entry names its copy.
 pub(crate) fn copy_of(destination: &Destination, replica: &Replica) -> CopyOf {
     destination.copy_of(&replica.key.key)
+}
+
+/// The names of the tags among a repository's refs.
+fn tags(refs: &Refs) -> impl Iterator<Item = &String> {
+    refs.keys().filter(|name| name.starts_with("refs/tags/"))
 }

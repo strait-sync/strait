@@ -1,0 +1,15 @@
+{
+  "type": "BlobRequest",
+  "about": "a download that names no bucket",
+  "value": {
+    "url": "https://api.github.com/repos/acme/widgets/releases/assets/9001",
+    "headers": [
+      {
+        "name": "accept",
+        "value": "application/octet-stream"
+      }
+    ]
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

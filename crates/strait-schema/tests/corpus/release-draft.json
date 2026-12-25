@@ -1,0 +1,29 @@
+{
+  "type": "Release",
+  "about": "a draft, with no publication date, name, body or asset",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "release",
+      "key": "7001"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "tag": "refs/tags/v1.0",
+    "author": {
+      "instance": "github",
+      "id": 583231,
+      "login": "octocat",
+      "url": "https://github.com/octocat",
+      "kind": "user"
+    },
+    "prerelease": false,
+    "draft": true,
+    "latest": false
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

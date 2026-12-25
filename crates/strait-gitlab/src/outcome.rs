@@ -127,6 +127,7 @@ impl Refusal {
                 })
                 .collect(),
             Some(serde_json::Value::String(message)) => shown_fields(&message),
+            Some(serde_json::Value::Array(messages)) => full_messages(&messages),
             _ => BTreeMap::new(),
         };
         Refusal {
@@ -209,6 +210,18 @@ fn shown_fields(message: &str) -> BTreeMap<String, bool> {
     named.collect()
 }
 
+/// The fields named in a list of whole sentences, each opening with its field, as a refused
+/// release link's does: `["Name has already been taken"]`.
+fn full_messages(messages: &[serde_json::Value]) -> BTreeMap<String, bool> {
+    let named = messages.iter().filter_map(|message| {
+        let message = message.as_str()?;
+        let field = message.split(' ').next()?.to_ascii_lowercase();
+        let taken = TAKEN.iter().any(|taken| message.contains(taken));
+        (!field.is_empty()).then_some((field, taken))
+    });
+    named.collect()
+}
+
 /// The token scopes a refusal names as lacking, those of the closed list, in its order.
 fn lacking_scopes(answer: &Answer) -> Vec<String> {
     let insufficient = answer
@@ -285,6 +298,19 @@ mod tests {
         assert_eq!(refused.clone().needing(OWNER), refused.outcome);
         let role = read(StatusCode::FORBIDDEN, json!({ "message": "403 Forbidden" }));
         assert_eq!(role.needing(OWNER), Outcome::refused("the Owner role"));
+    }
+
+    #[test]
+    fn a_refusal_in_whole_sentences_names_the_field_each_opens_with() {
+        let refused = read(
+            StatusCode::BAD_REQUEST,
+            json!({ "message": [
+                "Name has already been taken",
+                "Filepath is in an invalid format",
+            ] }),
+        );
+        assert!(refused.taken("name"));
+        assert!(refused.names("filepath") && !refused.taken("filepath"));
     }
 
     #[test]

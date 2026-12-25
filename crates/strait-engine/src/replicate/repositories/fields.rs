@@ -65,7 +65,7 @@ impl Run<'_> {
             capability: SETTINGS,
             stands_in: false,
         };
-        let answered = self.answers(destination);
+        let answered = self.answers(&destination.connected);
         let written = write_one(&destination.connected, item).await;
         let copy = copy_of(destination, replica);
         match self.settle(&destination.connected, written)? {

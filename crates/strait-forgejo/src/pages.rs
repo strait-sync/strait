@@ -39,6 +39,7 @@ pub(crate) fn url_of(endpoints: &Endpoints, object: &ObjectPath) -> Result<Url, 
             page.set_fragment(Some(&format!("issuecomment-{key}")));
             page
         }
+        ObjectPath::Release { repository, tag } => under(repository, &["releases", "tag"], tag),
         ObjectPath::Commit { repository, sha } => under(repository, &["commit"], sha),
         ObjectPath::Blob {
             repository,
@@ -60,7 +61,8 @@ pub(crate) fn url_of(endpoints: &Endpoints, object: &ObjectPath) -> Result<Url, 
             path,
             revision,
         } => source(repository, revision, path),
-        ObjectPath::Account { .. } | ObjectPath::Team { .. } => {
+        // Nor is an asset's file ever linked: only its release is (ENG-43).
+        ObjectPath::Asset { .. } | ObjectPath::Account { .. } | ObjectPath::Team { .. } => {
             return Err(Outcome::refused("the source role"));
         }
     })

@@ -17,7 +17,7 @@ use strait_sdk::protocol::Outcome;
 use super::capabilities::Why;
 use super::drain::Work;
 use super::drift::Access;
-use super::{Destination, Run};
+use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
 use crate::store::{
@@ -249,13 +249,11 @@ impl Run<'_> {
         })
     }
 
-    /// Whether the destination's forge answers: none of its origins is in a run of failures.
-    /// Asked before a call, it tells a copy that fails alone from a forge that is down
-    /// (ENG-14).
-    pub(super) fn answers(&self, destination: &Destination) -> bool {
+    /// Whether a forge answers: none of its origins is in a run of failures. Asked before a
+    /// call, it tells a copy that fails alone from a forge that is down (ENG-14).
+    pub(super) fn answers(&self, connected: &Connected) -> bool {
         let backoff = self.pacing.backoff();
-        !destination
-            .connected
+        !connected
             .credential
             .origins
             .iter()
@@ -332,7 +330,11 @@ impl Run<'_> {
     /// Whether a copy that got `unavailable` from a forge that answers got it as many times
     /// in a row as sets it aside (ENG-14). One already set aside for it failed its daily
     /// retry, and stays so.
-    fn poisonous(&mut self, destination: &Destination, write: &Subject<'_>) -> Result<bool, Error> {
+    pub(super) fn poisonous(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+    ) -> Result<bool, Error> {
         if !write.stands_in {
             let earlier = self.store.rejection(write.origin, &destination.id)?;
             if earlier.is_some_and(|earlier| earlier.is_poison()) {
@@ -345,11 +347,73 @@ impl Run<'_> {
         Ok(attempts >= POISON)
     }
 
+    /// Logs a rejection, and counts it unless the copy was refused so `again`.
+    fn note_rejected(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+        outcome: &Outcome,
+        field: Option<String>,
+        again: bool,
+    ) -> Result<(), Error> {
+        if !again {
+            let key = write.copy.map(str::to_string);
+            let entry = Entry {
+                origin: Some(write.origin.clone()),
+                copy: Some(copy_on(&destination.id, key)),
+                field,
+                after: Some(outcome.name().to_string()),
+                ..Entry::new(Kind::Rejected, self.clock.now())
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+            self.report.rejected += 1;
+        }
+        tracing::warn!(
+            object = %write.origin.key,
+            kind = %write.origin.kind,
+            destination = %destination.id.destination,
+            "rejected: the destination refused the copy, which waits for something to change \
+             or for `strait retry`: {outcome}"
+        );
+        Ok(())
+    }
+
+    /// Logs an asset its release syncs without, `field` what of it was lost, and counts it
+    /// unless it was lost so `again` (ENG-39).
+    fn note_lost_asset(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+        outcome: &Outcome,
+        field: Option<String>,
+        again: bool,
+    ) -> Result<(), Error> {
+        tracing::warn!(
+            asset = %write.origin.key,
+            destination = %destination.id.destination,
+            field = field.as_deref(),
+            "degraded: the asset isn't copied, until something changes or `strait retry`: \
+             {outcome}"
+        );
+        if !again {
+            let entry = Entry {
+                origin: Some(write.origin.clone()),
+                copy: Some(copy_on(&destination.id, None)),
+                field,
+                ..Entry::new(Kind::Degraded, self.clock.now())
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+            self.report.assets_degraded += 1;
+        }
+        Ok(())
+    }
+
     /// Sets a copy aside (ENG-78): its `rejected` entry, then its record. A copy refused
     /// again with the same outcome keeps its first time, takes fresh keys and logs nothing
     /// (ST-26). A stub refused in its issue's place is only noted on the issue's record:
-    /// the numbers after it shift (ENG-81).
-    fn reject(
+    /// the numbers after it shift (ENG-81). An asset whose create fails is degraded rather
+    /// than rejected: a loss its own value makes, logged as such (ENG-39).
+    pub(super) fn reject(
         &mut self,
         destination: &Destination,
         write: &Subject<'_>,
@@ -366,29 +430,19 @@ impl Run<'_> {
             return self.no_stub(destination, write.repository, write.origin);
         }
         let now = self.clock.now();
-        let field = field(outcome, write.mask);
+        let lost_asset = write.origin.kind == ObjectKind::Asset && write.copy.is_none();
+        let field = match lost_asset {
+            true => Some(lost(outcome).to_string()),
+            false => field(outcome, write.mask),
+        };
         let again = earlier
             .as_ref()
             .is_some_and(|earlier| earlier.outcome == outcome.name() && earlier.field == field);
-        if !again {
-            let key = write.copy.map(str::to_string);
-            let entry = Entry {
-                origin: Some(write.origin.clone()),
-                copy: Some(copy_on(&destination.id, key)),
-                field: field.clone(),
-                after: Some(outcome.name().to_string()),
-                ..Entry::new(Kind::Rejected, now)
-            };
-            self.log.append(&entry).map_err(Error::Log)?;
-            self.report.rejected += 1;
+        if lost_asset {
+            self.note_lost_asset(destination, write, outcome, field.clone(), again)?;
+        } else {
+            self.note_rejected(destination, write, outcome, field.clone(), again)?;
         }
-        tracing::warn!(
-            object = %write.origin.key,
-            kind = %write.origin.kind,
-            destination = %destination.id.destination,
-            "rejected: the destination refused the copy, which waits for something to change \
-             or for `strait retry`: {outcome}"
-        );
         let rejection = Rejection {
             origin: write.origin.clone(),
             outcome: outcome.name().to_string(),
@@ -510,6 +564,19 @@ pub(super) fn copy_on(destination: &DestinationId, key: Option<String>) -> CopyO
         sync: destination.sync.clone(),
         destination: destination.destination.clone(),
         key,
+    }
+}
+
+/// What of an asset kept it from being copied: its size or its type, which no write names, or
+/// its name, where the outcome says so; its bytes otherwise.
+fn lost(outcome: &Outcome) -> &str {
+    match outcome {
+        Outcome::Validation { field: Some(field) }
+            if ["size", "content_type", "name"].contains(&field.as_str()) =>
+        {
+            field
+        }
+        _ => "bytes",
     }
 }
 

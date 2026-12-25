@@ -8,6 +8,7 @@
 //! and counts every request; the connector builds requests and reads responses.
 
 mod actor;
+mod assets;
 mod client;
 mod collections;
 mod comments;
@@ -27,6 +28,7 @@ mod parse;
 mod probe;
 mod reactions;
 mod relations;
+mod releases;
 mod repositories;
 mod rest;
 mod sweep;
@@ -34,9 +36,9 @@ mod sweep;
 use async_trait::async_trait;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
-    CredentialKind, Cursor, CursorNow, Detection, Estimate, GitRemote, Known, List, Listed,
-    Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, Read,
-    ReadObject, RepositoryPath, Role, Side,
+    BlobRequest, BlobSource, CredentialKind, Cursor, CursorNow, Detection, Estimate, GitRemote,
+    Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass,
+    Presentation, Probe, Read, ReadObject, RepositoryPath, Role, Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -45,8 +47,8 @@ pub use client::{GIT, GRAPHQL, REST, SEARCH};
 
 use endpoints::Endpoints;
 
-/// The cursor of a listing that needs no position, labels' and milestones': whole every
-/// time.
+/// The cursor of a listing that needs no position, labels', milestones' and releases': whole
+/// every time.
 const WHOLE_LISTING: &str = r#"{"version":1}"#;
 
 /// The `kind` of a GitHub instance.
@@ -155,6 +157,7 @@ impl Connector for GitHub {
             ObjectKind::Label => labels::list(client, endpoints, instance, arguments).await,
             ObjectKind::Milestone => milestones::list(client, endpoints, instance, arguments).await,
             ObjectKind::Relation => relations::list(client, endpoints, instance, arguments).await,
+            ObjectKind::Release => releases::list(client, endpoints, instance, arguments).await,
             _ => issues::list(client, endpoints, instance, arguments).await,
         }
     }
@@ -174,6 +177,10 @@ impl Connector for GitHub {
 
     async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {
         issues::cursor_now(&self.client, &self.endpoints, arguments).await
+    }
+
+    async fn blob_source(&self, arguments: BlobSource) -> Result<BlobRequest, Outcome> {
+        assets::download(&self.endpoints, &arguments)
     }
 
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {

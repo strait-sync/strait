@@ -1,0 +1,22 @@
+{
+  "type": "ReadCopy",
+  "about": "an asset's copy, under its release's",
+  "value": {
+    "kind": "asset",
+    "replica": {
+      "key": "4242",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "31"
+    },
+    "parent": {
+      "key": "12"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

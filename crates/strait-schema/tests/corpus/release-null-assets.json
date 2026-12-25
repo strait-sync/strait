@@ -1,0 +1,36 @@
+{
+  "type": "Release",
+  "about": "a null list of assets reads as an empty one",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "release",
+      "key": "7001"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "tag": "refs/tags/v1.0",
+    "name": "First release",
+    "body": {
+      "dialect": "gfm",
+      "text": "Closes #3."
+    },
+    "author": {
+      "instance": "github",
+      "id": 583231,
+      "login": "octocat",
+      "url": "https://github.com/octocat",
+      "kind": "user"
+    },
+    "draft": false,
+    "prerelease": false,
+    "latest": true,
+    "published_at": "2026-12-01T10:00:00Z",
+    "assets": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

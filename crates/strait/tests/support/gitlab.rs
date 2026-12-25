@@ -19,6 +19,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use serde_json::{Value, json};
 
+use super::releases::{self, Files};
 use super::{Recorded, git_http_backend, json as answer, serve, sh, status};
 
 pub const GITLAB_TOKEN: &str = "glpat-SENTINEL-gitlab-token-55d0";
@@ -45,6 +46,10 @@ struct Shared {
     /// Each label, and each milestone, with its project's id.
     labels: Mutex<Vec<(u64, Value)>>,
     milestones: Mutex<Vec<(u64, Value)>>,
+    /// The releases, each with its links, of the one project that has any.
+    releases: Mutex<Vec<Value>>,
+    /// The uploads' bytes, by their ids.
+    files: Files,
     /// The titles of the group's own milestones.
     group_milestones: Mutex<Vec<String>>,
     /// The access level of Strait's account in the group.
@@ -70,6 +75,8 @@ impl GitLab {
             issues: Mutex::default(),
             labels: Mutex::default(),
             milestones: Mutex::default(),
+            releases: Mutex::default(),
+            files: Files::default(),
             group_milestones: Mutex::default(),
             level: AtomicU64::new(OWNER),
             command: Mutex::default(),
@@ -182,6 +189,16 @@ impl GitLab {
 
     pub fn milestones(&self, name: &str) -> Vec<Value> {
         self.held(name, &self.shared.milestones)
+    }
+
+    /// The releases, in the order they were created, each with its `links`.
+    pub fn releases(&self) -> Vec<Value> {
+        self.shared.releases.lock().unwrap().clone()
+    }
+
+    /// The bytes of an upload, by the id its URL ends in the secret of.
+    pub fn files(&self) -> &Files {
+        &self.shared.files
     }
 
     fn held(&self, name: &str, objects: &Mutex<Vec<(u64, Value)>>) -> Vec<Value> {
@@ -306,6 +323,15 @@ async fn handler(State(shared): State<Arc<Shared>>, request: Request) -> Respons
             }
             if let ["milestones", rest @ ..] = rest {
                 return on_milestones(&shared, id, &recorded.method, rest, &body);
+            }
+            if let ["uploads", rest @ ..] = rest {
+                return releases::gitlab_uploads(id, &shared.files, &recorded, rest);
+            }
+            if let ["releases", rest @ ..] = rest {
+                let path = project["path"].as_str().unwrap();
+                let repository = shared.root.join(format!("replicas/{path}.git"));
+                let mut held = shared.releases.lock().unwrap();
+                return releases::gitlab(&repository, &mut held, &recorded.method, rest, &body);
             }
             on_project(&shared.root, project, &recorded.method, rest, &body)
         }

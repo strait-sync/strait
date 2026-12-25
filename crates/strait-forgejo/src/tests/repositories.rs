@@ -307,6 +307,7 @@ async fn the_replica_reads_with_its_description_and_topics() {
             kind: strait_sdk::model::ObjectKind::Repository,
             replica: widgets(),
             copy: None,
+            parent: None,
         })
         .await
         .unwrap();

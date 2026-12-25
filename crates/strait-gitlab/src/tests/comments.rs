@@ -193,6 +193,7 @@ async fn a_404_is_not_found_only_while_the_replica_answers() {
         kind: ObjectKind::Comment,
         replica: widgets(),
         copy: Some(copy()),
+        parent: None,
     };
     for (replica, expected) in [
         (project(json!({})), Outcome::NotFound),

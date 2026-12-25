@@ -155,6 +155,7 @@ async fn a_label_copy_is_read_by_its_id() {
                 key: "11".into(),
                 number: None,
             }),
+            parent: None,
         })
         .await;
     assert_eq!(read, Ok(ReplicaObject::Label(label("area/ui"))));

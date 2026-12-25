@@ -328,12 +328,20 @@ impl FakeForge {
                 }
                 if previous.milestones_moved(repository.id, milestones) {
                     changed.push(Changed {
-                        repository: key,
+                        repository: key.clone(),
                         kind: ObjectKind::Milestone,
                         issues: Vec::new(),
                     });
                 }
-                next.record_collections(repository.id, labels, milestones);
+                let releases = (repository.release_count, repository.releases_updated_at);
+                if previous.releases_moved(repository.id, releases) {
+                    changed.push(Changed {
+                        repository: key,
+                        kind: ObjectKind::Release,
+                        issues: Vec::new(),
+                    });
+                }
+                next.record_collections(repository.id, labels, milestones, releases);
                 next.record(
                     repository.id,
                     pushed_at,

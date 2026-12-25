@@ -162,8 +162,8 @@ impl<T> Kept<T> {
     }
 }
 
-/// The objects of a kind with no read of their own, labels or milestones, that a cycle read,
-/// by key, with the repositories whose objects it listed whole.
+/// The objects of a kind with no read of their own, labels, milestones or releases, that a cycle
+/// read, by key, with the repositories whose objects it listed whole.
 pub(super) struct Listings<T> {
     objects: RefCell<BTreeMap<String, T>>,
     listed: RefCell<BTreeSet<String>>,
@@ -181,6 +181,16 @@ impl<T: Clone> Listings<T> {
 
     pub(super) fn insert(&self, key: String, object: T) {
         self.objects.borrow_mut().insert(key, object);
+    }
+
+    /// Every object read this cycle that `of` picks.
+    pub(super) fn all(&self, of: impl Fn(&T) -> bool) -> Vec<T> {
+        let objects = self.objects.borrow();
+        objects
+            .values()
+            .filter(|object| of(object))
+            .cloned()
+            .collect()
     }
 
     pub(super) fn holds(&self, key: &str) -> bool {

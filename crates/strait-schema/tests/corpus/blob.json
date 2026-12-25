@@ -1,0 +1,10 @@
+{
+  "type": "Blob",
+  "about": "a handle",
+  "value": {
+    "id": "5f0c",
+    "size": 1048576
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

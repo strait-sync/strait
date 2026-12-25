@@ -541,6 +541,7 @@ impl Run<'_> {
                 kind: ObjectKind::Repository,
                 replica: replica.key.clone(),
                 copy: None,
+                parent: None,
             })
             .await;
         match self.settle(&destination.connected, read)? {

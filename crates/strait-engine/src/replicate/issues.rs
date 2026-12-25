@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Read, ReadObject, ReplicaIssue,
-    ReplicaObject, RepositoryPath, Swept,
+    Cursor, CursorNow, List, ObjectPath, Outcome, Read, ReadObject, ReplicaIssue, ReplicaObject,
+    RepositoryPath, Swept,
 };
 
 use super::capabilities::MILESTONE;
@@ -269,6 +269,7 @@ impl Run<'_> {
             repository: &issue.repository,
             number: Some(issue.number),
             parent: None,
+            tag: None,
             created_at: None,
             fingerprint: &fingerprint,
             actors,
@@ -409,6 +410,7 @@ impl Run<'_> {
                         render_restore: Some(&|run| render(run, true)),
                         uses,
                         stands_in: false,
+                        bytes: None,
                     },
                 )
                 .await?;
@@ -483,6 +485,7 @@ impl Run<'_> {
                     render_restore: None,
                     uses: Uses::default(),
                     stands_in: stub == Stub::Rejected,
+                    bytes: None,
                 },
             )
             .await?;
@@ -595,25 +598,7 @@ impl Run<'_> {
             &render::Source { forge, url: &url },
             (&resolved.texts, &resolved.relations),
             destination.title_limit,
-            |texts| {
-                let composed = destination
-                    .connected
-                    .connector
-                    .compose(Compose {
-                        texts: vec![texts.title, texts.body],
-                        external_tracker: destination.tracks_issues().then_some(true),
-                        command_ran: command_ran.then_some(true),
-                    })
-                    .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
-                <[_; 2]>::try_from(composed).map_err(|_| {
-                    outcome_error(
-                        ConnectorOperation::Compose,
-                        Outcome::ProtocolError {
-                            detail: "compose answered another number of texts".into(),
-                        },
-                    )
-                })
-            },
+            |texts| destination.compose([texts.title, texts.body], command_ran),
         )?;
         let mut fallbacks = Vec::new();
         if !title.degraded.is_empty() {

@@ -9,15 +9,20 @@
 use serde::Serialize;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectKind, Origin};
-use strait_sdk::protocol::{Action, CopyKey, Outcome, ReplicaObject, WriteItem};
+use strait_sdk::protocol::{
+    Action, BlobUpload, CopyKey, Outcome, ReplicaObject, WriteItem, Written,
+};
 
+use super::assets::Bytes;
 use super::capabilities::Why;
 use super::drift::Found;
 use super::rejections::{Sorted, Subject};
-use super::{Destination, Run, write_one};
+use super::removals::{Removal, Removed};
+use super::{Connected, Destination, Run, write_one};
 use crate::Error;
+use crate::pacing::blobs::HeldBlob;
 use crate::render::RENDERING_VERSION;
-use crate::store::{CopyRecord, ObjectStore, RecordedCopy, Replica, Uses};
+use crate::store::{CopyRecord, ObjectStore, RecordedCopy, ReleaseStore, Replica, Uses};
 
 /// One copy to bring up to date.
 pub(super) struct CopyWrite<'a, T> {
@@ -31,7 +36,7 @@ pub(super) struct CopyWrite<'a, T> {
     pub(super) number: Option<u64>,
     /// The copy the state records, if any: an update writes to it.
     pub(super) copy: Option<&'a RecordedCopy>,
-    /// For a create inside another object's copy, that copy: a comment's issue.
+    /// For an object inside another's copy, that copy: a comment's issue, an asset's release.
     pub(super) parent: Option<&'a CopyKey>,
     /// The object as rendered for the destination, and the replica object it is written as.
     pub(super) rendered: &'a T,
@@ -50,6 +55,9 @@ pub(super) struct CopyWrite<'a, T> {
     /// Whether it is the stub standing in for an issue the destination refused: the issue
     /// stays rejected, and queued, until it is written itself (ENG-81).
     pub(super) stands_in: bool,
+    /// For an asset the destination holds the bytes of, where they come from: a create uploads
+    /// them (PROTO-24).
+    pub(super) bytes: Option<&'a Bytes<'a>>,
 }
 
 /// An object as rendered for a destination.
@@ -97,7 +105,24 @@ pub(super) enum Wrote {
     ReplicaLost,
 }
 
+impl Wrote {
+    /// Whether the copy is there now, as this write left it or found it.
+    pub(super) fn landed(self) -> bool {
+        matches!(
+            self,
+            Wrote::Unchanged | Wrote::Written { .. } | Wrote::Unfinished { .. }
+        )
+    }
+}
+
 impl<T> CopyWrite<'_, T> {
+    /// The copy a call names beside its own: a comment's issue at its create alone, and an
+    /// asset's release always, under which a forge finds it.
+    pub(super) fn parent_in(&self, created: bool) -> Option<CopyKey> {
+        let named = created || self.origin.kind == ObjectKind::Asset;
+        self.parent.filter(|_| named).cloned()
+    }
+
     /// What its outcomes are sorted for.
     pub(super) fn subject(&self) -> Subject<'_> {
         Subject {
@@ -194,6 +219,12 @@ impl Run<'_> {
                 )?,
                 Found::Deleted => {
                     self.log_correction(destination, write.origin, &recorded.key, None, &expected)?;
+                    if !self
+                        .remove_apart(destination, &write, &recorded.key)
+                        .await?
+                    {
+                        return Ok(Wrote::Failed);
+                    }
                     copy = None;
                     recreated = true;
                 }
@@ -217,7 +248,7 @@ impl Run<'_> {
             },
             replica: Some(write.replica.key.clone()),
             copy: copy.map(|copy| copy.key.clone()),
-            parent: if created { write.parent.cloned() } else { None },
+            parent: write.parent_in(created),
             object: (write.object)(write.rendered.clone()),
             mask: set,
         };
@@ -230,8 +261,24 @@ impl Run<'_> {
             copy: copy.map(|copy| copy.key.key.as_str()),
             ..write.subject()
         };
-        let answered = self.answers(destination);
-        let written = write_one(&destination.connected, item).await;
+        // Its bytes, for an asset: they are uploaded with it.
+        let bytes = match write.bytes.filter(|_| created) {
+            Some(bytes) => match self.download(destination, &subject, bytes).await? {
+                Ok(held) => Some(held),
+                Err(sorted) => {
+                    if sorted == Sorted::Rejected && recreated {
+                        self.forget_deleted(destination, write.origin)?;
+                    }
+                    return Ok(wrote(sorted, true));
+                }
+            },
+            None => None,
+        };
+        let answered = self.answers(&destination.connected);
+        let written = match &bytes {
+            Some(held) => upload(&destination.connected, item, held).await,
+            None => write_one(&destination.connected, item).await,
+        };
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
             Err(outcome) => {
@@ -342,8 +389,39 @@ impl Run<'_> {
         })
     }
 
-    /// Records a copy just written, and forgets an issue's comments' where it was `recreated`:
-    /// they went with it, and are created again under the new copy.
+    /// Removes what a forge kept apart of an asset deleted there, its upload, before the asset
+    /// is uploaded again (GL-33). Whether the write may go on: also where the forge refuses,
+    /// which leaves an upload nothing links to.
+    async fn remove_apart<T>(
+        &mut self,
+        destination: &Destination,
+        write: &CopyWrite<'_, T>,
+        copy: &CopyKey,
+    ) -> Result<bool, Error> {
+        if write.origin.kind != ObjectKind::Asset || copy.number.is_none() {
+            return Ok(true);
+        }
+        let removal = Removal {
+            origin: write.origin,
+            repository: write.repository,
+            replica: write.replica,
+            copy,
+            parent: None,
+        };
+        let removed = self.remove(destination, removal).await?;
+        if let Removed::Refused(outcome) = &removed {
+            tracing::warn!(
+                asset = %write.origin.key,
+                destination = %destination.id.destination,
+                "the upload of an asset deleted there stays: {outcome}"
+            );
+        }
+        Ok(matches!(removed, Removed::Gone | Removed::Refused(_)))
+    }
+
+    /// Records a copy just written. Where it was `recreated`, what lived in it went with it:
+    /// an issue's comments are forgotten, to be created again under the new copy, and a
+    /// release's assets are written again.
     fn record_written(
         &mut self,
         destination: &Destination,
@@ -352,20 +430,50 @@ impl Run<'_> {
         recreated: bool,
     ) -> Result<(), Error> {
         self.store.record_copy(origin, &destination.id, record)?;
-        if recreated && origin.kind == ObjectKind::Issue {
-            self.store.forget_comment_copies(origin, &destination.id)?;
+        match origin.kind {
+            ObjectKind::Issue if recreated => {
+                self.store.forget_comment_copies(origin, &destination.id)?;
+            }
+            ObjectKind::Release if recreated => {
+                self.store.requeue_assets(origin, &destination.id)?;
+            }
+            _ => {}
         }
         Ok(())
     }
 
     /// Forgets a copy deleted on the destination that it refused to take again, and an
-    /// issue's comments with it, which went with it.
+    /// issue's comments with it, which went with it. A release's assets are then copies to
+    /// remove, for what the forge keeps apart of them.
     fn forget_deleted(&mut self, destination: &Destination, origin: &Origin) -> Result<(), Error> {
         if origin.kind == ObjectKind::Issue {
             self.store.forget_comment_copies(origin, &destination.id)?;
         }
         Ok(self.store.forget_copy(origin, &destination.id)?)
     }
+}
+
+/// Creates an asset with its bytes, as `item` describes it.
+async fn upload(
+    connected: &Connected,
+    item: WriteItem,
+    held: &HeldBlob,
+) -> Result<Written, Outcome> {
+    let (Some(replica), Some(parent)) = (item.replica, item.parent) else {
+        return Err(Outcome::ProtocolError {
+            detail: "an upload names no release's copy".into(),
+        });
+    };
+    connected
+        .connector
+        .blob_upload(BlobUpload {
+            replica,
+            parent,
+            object: item.object,
+            mask: item.mask,
+            blob: held.blob.clone(),
+        })
+        .await
 }
 
 /// What a write came to, once what the destination answered is sorted; `missing` when no

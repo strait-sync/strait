@@ -22,7 +22,6 @@ use super::drain::Work;
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
 use crate::store::{ObjectRecord, ObjectStore, RepositoryStore, Uses};
-use crate::sync_log::{Entry, Kind};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica milestone, each with the source field it is written from.
@@ -132,6 +131,7 @@ impl Run<'_> {
             repository: &milestone.repository,
             number: Some(milestone.number),
             parent: None,
+            tag: None,
             created_at: None,
             fingerprint: &fingerprint,
             actors: Vec::new(),
@@ -169,6 +169,7 @@ impl Run<'_> {
             (ObjectKind::Milestone, work),
         )?;
         let mask = mask(&MILESTONE_FIELDS, &read.readable);
+        let kind = ObjectKind::Milestone;
         let (mut complete, mut relisted) = (true, false);
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
@@ -223,6 +224,7 @@ impl Run<'_> {
                         render_restore: None,
                         uses: Uses::default(),
                         stands_in: false,
+                        bytes: None,
                     },
                 )
                 .await?;
@@ -233,14 +235,24 @@ impl Run<'_> {
                     if let Wrote::Written { created } = wrote {
                         self.report.count_written(ObjectKind::Milestone, created);
                     }
-                    self.degraded_in_scope(destination, read, ["number", "created_at"])?;
+                    self.degraded_in_scope(
+                        destination,
+                        kind,
+                        &read.readable,
+                        ["number", "created_at"],
+                    )?;
                     // Only once the close landed, whose time a destination may stamp.
                     let closed = milestone.closed_at.map(|_| "closed_at");
-                    self.degraded_in_scope(destination, read, closed)?;
+                    self.degraded_in_scope(destination, kind, &read.readable, closed)?;
                 }
                 Wrote::Unfinished { created, rejected } => {
                     self.report.count_written(ObjectKind::Milestone, created);
-                    self.degraded_in_scope(destination, read, ["number", "created_at"])?;
+                    self.degraded_in_scope(
+                        destination,
+                        kind,
+                        &read.readable,
+                        ["number", "created_at"],
+                    )?;
                     complete &= rejected;
                 }
                 // Set aside: the issues using it are written without it (ENG-80).
@@ -254,49 +266,6 @@ impl Run<'_> {
             }
         }
         Ok(complete)
-    }
-
-    /// Records, once per capability scope, each of a milestone's `fields` the source reads and
-    /// the destination can't hold whatever its value, if its probe declared it so: Forgejo stamps its own close time on a
-    /// milestone (FJ-33), and GitLab holds neither that, nor its number, nor when it was
-    /// created (GL-37, ADR 0014). The scope is the destination's instance, where that holds.
-    fn degraded_in_scope(
-        &mut self,
-        destination: &Destination,
-        read: &MilestonesRead,
-        fields: impl IntoIterator<Item = &'static str>,
-    ) -> Result<(), Error> {
-        for field in fields {
-            let declared = (ObjectKind::Milestone, field.to_string());
-            if read.readable.contains(field) && destination.degraded.contains(&declared) {
-                self.log_in_scope(destination, field)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn log_in_scope(&mut self, destination: &Destination, field: &str) -> Result<(), Error> {
-        let scope = &destination.connected.instance;
-        let field = format!("{}.{field}", ObjectKind::Milestone);
-        if self
-            .log
-            .has_scoped(Kind::Degraded, scope, &field)
-            .map_err(Error::Log)?
-        {
-            return Ok(());
-        }
-        let entry = Entry {
-            scope: Some(scope.clone()),
-            field: Some(field.clone()),
-            ..Entry::new(Kind::Degraded, self.clock.now())
-        };
-        self.log.append(&entry).map_err(Error::Log)?;
-        tracing::warn!(
-            instance = %scope,
-            field,
-            "degraded: the destination can't hold this field, on any object"
-        );
-        Ok(())
     }
 }
 

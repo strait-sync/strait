@@ -9,7 +9,7 @@
 //! reported again; the state holds the newest cursor none of whose changes waits, so a
 //! change whose read a restart lost is detected again (ENG-19).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use jiff::Timestamp;
 use strait_sdk::model::{ObjectKind, Origin};
@@ -19,6 +19,7 @@ use super::connect::GIT_BUCKET;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
+use super::releases::ReleasesRead;
 use super::repositories::Selected;
 use super::{Connected, Run};
 use crate::Error;
@@ -114,12 +115,15 @@ impl Pending {
             .map(|(_, cursor)| cursor)
     }
 
-    /// Whether a read of labels or milestones waits: what a collection listing found.
+    /// Whether a read of labels, milestones or releases waits: what a collection listing found.
     pub(super) fn collections_wait(&self) -> bool {
         self.backlog.keys().any(|work| {
             matches!(
                 work,
-                Work::Read(_, ObjectKind::Label | ObjectKind::Milestone)
+                Work::Read(
+                    _,
+                    ObjectKind::Label | ObjectKind::Milestone | ObjectKind::Release
+                )
             )
         })
     }
@@ -214,6 +218,7 @@ pub(super) struct Reads {
     pub(super) issues: IssuesRead,
     pub(super) labels: LabelsRead,
     pub(super) milestones: MilestonesRead,
+    pub(super) releases: ReleasesRead,
 }
 
 impl Run<'_> {
@@ -329,7 +334,12 @@ impl Run<'_> {
                 && pending.catching_up.insert(origin.key.clone())
             {
                 pending.backlog.push(work, Class::SourceChange, now, None);
-                for kind in [ObjectKind::Issue, ObjectKind::Label, ObjectKind::Milestone] {
+                for kind in [
+                    ObjectKind::Issue,
+                    ObjectKind::Label,
+                    ObjectKind::Milestone,
+                    ObjectKind::Release,
+                ] {
                     let work = Work::Read(origin.key.clone(), kind);
                     pending.backlog.push(work, Class::SourceChange, now, None);
                 }
@@ -375,6 +385,7 @@ impl Run<'_> {
                 ObjectKind::Issue
                     | ObjectKind::Label
                     | ObjectKind::Milestone
+                    | ObjectKind::Release
                     | ObjectKind::Relation
             ) {
                 let work = Work::Read(changed.repository.clone(), changed.kind);
@@ -428,17 +439,18 @@ impl Run<'_> {
     ) -> Result<Costs, Error> {
         let cycle = self.config.cycle();
         let now = self.clock.now();
-        let order = {
+        let mut order: VecDeque<Work> = {
             let (ledger, estimates) = (&self.ledger, &pending.estimates);
             pending.backlog.order(now, |work, _| {
                 let costs = estimates.get(work).cloned().unwrap_or_default();
                 ledger.time_to_finish(&source.instance, &costs, cycle)
             })
-        };
+        }
+        .into();
         let known = self.known_counts(source)?;
         let mut closed: BTreeSet<String> = BTreeSet::new();
         let mut spent_on_work = Costs::new();
-        for work in order {
+        while let Some(work) = order.pop_front() {
             if until.passed(self.clock.now()) || self.stopping() {
                 break;
             }
@@ -543,6 +555,10 @@ impl Run<'_> {
                     let milestones = &reads.milestones;
                     self.read_milestones(source, swept, milestones).await
                 }
+                Work::Read(_, ObjectKind::Release) => {
+                    let releases = &reads.releases;
+                    self.read_releases(source, swept, releases).await
+                }
                 Work::Read(key, ObjectKind::Relation) => {
                     let issues = pending.relations_of(key);
                     let read = self.read_relations((sync, source), swept, issues).await;
@@ -566,6 +582,21 @@ impl Run<'_> {
                         .is_some_and(|task| task.class == Class::Bounded)
                     {
                         *self.report.slots.entry(LS_REMOTE.into()).or_default() += 1;
+                    }
+                    // A tag created or deleted has the releases listed, in this cycle too: one
+                    // published on an old commit may be past those detection reads (GH-15).
+                    let key = &swept.repository.origin.key;
+                    let releases = Work::Read(key.clone(), ObjectKind::Release);
+                    if matches!(refreshed, Ok(true))
+                        && !reads.releases.releases.listed(key)
+                        && pending.backlog.get(&releases).is_none()
+                    {
+                        // Detected when the refs were: the sweep's cursor waits for it.
+                        let detected = task.as_ref().map_or(now, |task| task.detected.min(now));
+                        pending
+                            .backlog
+                            .push(releases.clone(), Class::SourceChange, detected, None);
+                        order.push_back(releases);
                     }
                     refreshed.is_ok()
                 }

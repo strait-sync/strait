@@ -1,0 +1,10 @@
+{
+  "type": "ReplicaAsset",
+  "about": "an asset with a label",
+  "value": {
+    "name": "app-linux.tar.gz",
+    "label": "Linux build"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

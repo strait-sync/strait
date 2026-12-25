@@ -12,7 +12,7 @@ use crate::milestones::{
     StateEvent,
 };
 use crate::releases::{DeleteRelease, EditRelease, Release};
-use crate::uploads::{DeleteUpload, ListUploads, ListedUpload, Upload, upload};
+use crate::uploads::{ListUploads, ListedUpload, upload};
 
 fn milestone_json() -> Value {
     json!({
@@ -153,20 +153,11 @@ async fn a_release_is_edited_and_deleted_by_its_tag_encoded_in_one_segment() {
     );
 }
 
-/// GL-5: an upload draws on `uploads`; the listing and the deletion of uploads don't.
+/// GL-5: the listing and the deletion of uploads draw on the API's bucket: an upload alone
+/// draws on `uploads`.
 #[tokio::test]
-async fn an_upload_is_one_file_part_and_draws_on_its_own_bucket() {
+async fn uploads_are_listed_and_deleted_on_the_apis_bucket() {
     let replay = Replay::new([
-        respond(
-            201,
-            json!({
-                "id": 5,
-                "alt": "notes",
-                "url": "/uploads/0123/notes.txt",
-                "full_path": "/-/project/17/uploads/0123/notes.txt",
-                "markdown": "[notes](/uploads/0123/notes.txt)",
-            }),
-        ),
         respond(
             200,
             json!([{
@@ -180,17 +171,6 @@ async fn an_upload_is_one_file_part_and_draws_on_its_own_bucket() {
         no_content(),
     ]);
     let client = gitlab(&replay).client;
-    let content = b"--strait-upload-0000000000000000\r\n";
-    let uploaded = upload(&client, 17, "no\"tes\r\n.txt", content)
-        .await
-        .unwrap();
-    assert_eq!(
-        uploaded,
-        Upload {
-            id: Some(5),
-            full_path: Some("/-/project/17/uploads/0123/notes.txt".into()),
-        }
-    );
     let listed: Vec<ListedUpload> = client
         .get(&ListUploads {
             project: 17,
@@ -201,45 +181,16 @@ async fn an_upload_is_one_file_part_and_draws_on_its_own_bucket() {
         .unwrap();
     assert_eq!((listed[0].id, listed[0].size), (5, 11));
     assert_eq!(listed[0].filename, "notes.txt");
-    assert_eq!(listed[0].created_at.as_second(), 1_767_323_045);
-    client
-        .call(&DeleteUpload {
-            project: 17,
-            upload: 5,
-        })
-        .await
-        .unwrap();
-
+    crate::uploads::delete(&client, 17, 5).await.unwrap();
     assert_eq!(
         replay.sent(),
         [
-            "POST /projects/17/uploads",
             "GET /projects/17/uploads?page=1&per_page=100",
             "DELETE /projects/17/uploads/5",
         ]
     );
     let bucket = |index| replay.request(index).extensions().get::<Bucket>().copied();
-    assert_eq!(
-        [bucket(0), bucket(1), bucket(2)],
-        [Some(UPLOADS), Some(API), Some(API)]
-    );
-
-    // The boundary is one the content doesn't hold, and the name stays in its quotes.
-    let request = replay.request(0);
-    let kind = request.headers()["content-type"].to_str().unwrap();
-    assert_eq!(
-        kind,
-        "multipart/form-data; boundary=strait-upload-0000000000000001"
-    );
-    let body = std::str::from_utf8(request.body()).unwrap();
-    assert_eq!(
-        body,
-        "--strait-upload-0000000000000001\r\n\
-         Content-Disposition: form-data; name=\"file\"; filename=\"no%22tes%0D%0A.txt\"\r\n\
-         Content-Type: application/octet-stream\r\n\r\n\
-         --strait-upload-0000000000000000\r\n\
-         \r\n--strait-upload-0000000000000001--\r\n"
-    );
+    assert_eq!([bucket(0), bucket(1)], [Some(API), Some(API)]);
 }
 
 /// A release's answer with GitLab's rate-limit headers, as GitLab.com sends them.
@@ -275,7 +226,11 @@ async fn recorded_rate_limit_headers_fill_the_api_window() {
     for _ in 0..4 {
         crate::repositories::get(&client, 17).await.unwrap();
     }
-    let _ = upload(&client, 17, "a", b"b").await;
+    let blob = strait_sdk::protocol::Blob {
+        id: "5f0c9a".into(),
+        size: 1,
+    };
+    let _ = upload(&client, 17, "a", blob).await;
     let reported = Cost {
         spent: None,
         limit: Some(2000),

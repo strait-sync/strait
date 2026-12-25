@@ -6,10 +6,11 @@ A replica is a repository Strait created on a destination from a GitHub reposito
 - **Git LFS objects**, on Forgejo's LFS server, uploaded before the branches and tags that need them, within [the LFS allowance](#git-lfs).
 - **Issues and their comments.** Strait creates issues in the order of their GitHub numbers. Forgejo numbers them itself, so a number differs from GitHub's where a pull request took a number there.
 - **Labels and milestones**, set on each issue natively.
+- **Published releases and their assets**, as [below](#releases).
 - **Relations between issues**, sub-issues and blockers among them, as [text in each issue's header](#relations-between-issues).
 - **The repository's description, topics and default branch**, and whether it is archived, as [below](#following-the-source-repository).
 
-It doesn't hold pull requests, releases, attachments or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
+It doesn't hold pull requests, the attachments of issues or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
 
 ## The settings Strait sets
 
@@ -61,7 +62,7 @@ A repository Forgejo can't host isn't provisioned there, and the end of a run co
 
 ## What Forgejo refuses
 
-**An issue, comment, label or milestone Forgejo refuses,** or GitLab, is set aside, and Strait goes on with the others. It is *rejected*: Strait doesn't send it again every cycle, since it would be refused the same way. It tries again when something the refusal depended on changes:
+**An issue, comment, label, milestone or release Forgejo refuses,** or GitLab, is set aside, and Strait goes on with the others. It is *rejected*: Strait doesn't send it again every cycle, since it would be refused the same way. It tries again when something the refusal depended on changes:
 
 - the object itself, on GitHub;
 - Strait's version;
@@ -76,6 +77,7 @@ Meanwhile:
 - **A rejected change** leaves the copy as it was before it.
 - **A rejected new issue** gets a stub in its place, titled "Not available on this replica", closed and locked, so that the issues after it keep their numbers. Its comments wait. Once Forgejo takes the issue, it is written over the stub, at the same number. If Forgejo refuses the stub as well, the numbers after it shift. On GitLab with Owner there is no stub: the number stays free, and the issue takes it once GitLab takes the issue.
 - **A rejected label or milestone** is left off the issues that use it.
+- **A rejected new release** isn't on the replica, nor are its assets.
 - **Rejected settings** of a new replica, such as its website field, keep the replica empty: [its protections](#the-settings-strait-sets) come before anything of its source.
 - **A rejected description, topics or default branch** stays as it was on the replica, and everything else is copied.
 
@@ -93,12 +95,26 @@ A file Git LFS tracks is a small pointer file in Git, and its content, the LFS o
 
 Each branch and tag is charged for the objects its history reaches that the cache doesn't hold yet. Once the cache holds a repository's objects, a push is charged for its new commits' objects alone. The default branch comes first, then the others by name.
 
-- **When the allowance is spent,** a branch or tag whose objects don't fit what is left waits for the next month, and so do the releases on its tags once Strait copies releases. Every other ref, and the issues, comments, labels and milestones, keep syncing. The end of the run counts the replica in `lfs_waiting`, every cycle until the ref lands, and its log line says which repository. Of a ref that waits, Strait still downloads as much of its history as fits, oldest commits first, so a branch whose objects take more than a whole month's allowance lands over several months; its log line says so. A commit that alone brings more than a whole month's allowance can't land that way: its branch waits until you raise `lfs_allowance`, which its log line asks for. A replica that is still being provisioned keeps the visibility it was created with, private unless [`protections.create_private`](configuration.md#destinations) is off, and stays `provisioning` until those refs land: it is widened last, as [below](#visibility).
+- **When the allowance is spent,** a branch or tag whose objects don't fit what is left waits for the next month, and so do the releases on its tags. Every other ref, the other releases, and the issues, comments, labels and milestones, keep syncing. The end of the run counts the replica in `lfs_waiting`, every cycle until the ref lands, and its log line says which repository. Of a ref that waits, Strait still downloads as much of its history as fits, oldest commits first, so a branch whose objects take more than a whole month's allowance lands over several months; its log line says so. A commit that alone brings more than a whole month's allowance can't land that way: its branch waits until you raise `lfs_allowance`, which its log line asks for. A replica that is still being provisioned keeps the visibility it was created with, private unless [`protections.create_private`](configuration.md#destinations) is off, and stays `provisioning` until those refs land: it is widened last, as [below](#visibility).
 - **An object GitHub can't serve,** such as a pointer someone committed without uploading its object, keeps its ref waiting too, counted in `lfs_missing` and logged every cycle. Strait doesn't charge what it couldn't download: within the same cycle, that part of the allowance goes to the refs that don't need the object. An object Forgejo didn't take, such as while its LFS server is down, keeps its ref waiting the same way, and the refs that need no new object still go.
 - **A lost cache** is fetched again from GitHub, and every LFS object of its replicas is downloaded again: those downloads count against the allowance like any other. What this month's allowance doesn't take comes down later, when a branch or tag that reaches it moves or a new replica needs it; the replicas hold it already. Keep the data directory, cache included.
 - **`lfs_downloaded`** at the end of the run says how many bytes Strait downloaded.
 
 With **`lfs = false`** on a destination, Strait copies no LFS object: the replica holds the pointer files as plain files, so a clone of it gets pointers rather than content, and Strait logs `lfs` as `degraded` for it, once, as it creates it. Strait turns LFS off on such a replica where the destination has a switch for it; Forgejo has none, its LFS server being the instance's. Strait downloads nothing for it, so it draws on no allowance. The value is fixed when Strait creates a replica: changing it later changes what new replicas get, not the existing ones. A replica Strait 0.0.3 or an earlier preview created holds its pointers as plain files, as with `lfs = false`, and keeps them so: Strait logs `lfs` as `degraded` for it, once, the first time this release syncs it.
+
+## Releases
+
+Strait copies each published release once the replica holds its tag: its name, or the tag's where it has none, its text behind the [header block](#how-a-copy-reads), whether it is a pre-release, and its assets. A release whose tag waits, such as for [LFS objects](#git-lfs), or was [refused](#what-forgejo-refuses), waits with it, and so does a change to one already copied, its assets included.
+
+- **Drafts aren't copied,** and Strait never creates one on a replica.
+- **A release turned back into a draft stays on the replica until you delete it there.** GitHub shows a draft only to a token that can push, and [Strait's](credentials.md#a-github-organization) can only read: to it the release is gone, as if deleted, and Strait [doesn't copy deletions yet](limits.md#what-isnt-copied-yet). Strait doesn't make the copy you delete again unless the release is published again. On GitLab, its assets' files outlast it: [delete them too](#on-gitlab). With a token that can push, Strait removes the copy itself, with its assets, and keeps the tag.
+- **One release a tag.** When a release is deleted on GitHub and another is made on the same tag, the copy of the first still holds the tag on the replica: the new one waits, without counting as refused, until you delete that copy there. The next sync then makes the new one's.
+- **Dates.** Forgejo dates a release by its tag and takes no other date. The header has the day it was published on GitHub.
+- **The latest release** is the one Forgejo finds newest, pre-releases aside, whichever GitHub shows as such. Where the two differ, the sync log holds a `degraded` entry.
+- **Assets** keep their file names, so `/releases/download/<tag>/<name>` leads to the same file on both. The label one has on GitHub is in the release's header: `Assets: app-linux.tar.gz (Linux build)`. One removed or replaced on GitHub is removed or replaced on the replica too.
+- **An asset the destination can't take is left out,** and the release is copied without it: one over the size Forgejo takes, or of a type it refuses. So is one Strait can't download three times in a row, or whose bytes aren't those GitHub says it holds. Each is a `degraded` entry in the sync log and one more in the `assets_degraded` count, and Strait tries it again when it would [a rejected object](#what-forgejo-refuses).
+
+Strait downloads an asset once per destination, into a temporary file beside its Git cache, checks its size and its digest, and uploads it. Leave room there for your largest asset. These downloads don't count against the LFS allowance.
 
 ## Following the source repository
 
@@ -110,7 +126,7 @@ With **`lfs = false`** on a destination, Strait copies no LFS object: the replic
 
 A replica takes its source repository's visibility, as far as its destination's [`ceiling`](configuration.md#destinations) allows. A public GitHub repository is public on Forgejo; an internal or private one is private, since Forgejo has nothing in between. The ceiling is `"private"` unless you set it, so by default every replica is private, and the end of a run counts those it holds below their source as `capped`. Strait never opens a replica past its ceiling.
 
-**A replica opens last.** Strait creates it private and makes it public only once its branches, tags, labels, milestones, issues and comments are all copied, so nobody sees a half-built replica. With [`protections.create_private`](configuration.md#destinations) off, the default on Codeberg, a replica is created at its final visibility instead; its website field points to the source before any of the source's content is pushed. Strait's marker ref, which holds no content of the source's, is pushed first either way.
+**A replica opens last.** Strait creates it private and makes it public only once its branches, tags, labels, milestones, issues, comments and releases are all copied, so nobody sees a half-built replica. With [`protections.create_private`](configuration.md#destinations) off, the default on Codeberg, a replica is created at its final visibility instead; its website field points to the source before any of the source's content is pushed. Strait's marker ref, which holds no content of the source's, is pushed first either way.
 
 **A source that goes private is followed first.** On the next cycle, before it reads anything or writes anything else, Strait makes the replica private. An archived replica is unarchived, made private and archived again, since Forgejo changes nothing else on an archived repository; when Strait can't archive it again, it writes nothing else to the replica and archives it again on a later cycle. When Forgejo fails to answer, such as with a `503`, the replica stays as it was for now: Strait writes nothing else to it and tries again on the next cycle. A replica Strait has lost access to is made private once it can read it again. When Forgejo refuses, the repository is **halted**: its replica is now more open than its source, Strait writes nothing more to it, and the sync log holds a `halted` entry that says which replica it is. Make the replica private yourself: Strait doesn't ask Forgejo again, unless the source is made public and then private once more. Strait doesn't resume a halted repository by itself, and a command that does comes later ([#50](https://github.com/strait-sync/strait/issues/50)).
 
@@ -146,7 +162,7 @@ Both also work before the 90 days are up. **Keeping the replica of a deleted rep
 
 ## On GitLab
 
-A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. It holds the source's issues and comments too, written [as below](#how-a-copy-reads), with their labels and milestones. What differs:
+A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. It holds the source's issues, comments and releases too, written [as below](#how-a-copy-reads), with their labels, milestones and assets. What differs:
 
 - **Issue numbers and dates.** Where Strait's account is Owner, an issue keeps its GitHub number and the date it was opened, and a comment keeps its date. A number a pull request took on GitHub stays free, and so does that of an issue GitLab [refuses](#what-forgejo-refuses): it gets no stub, and takes its number once GitLab takes it. If Strait's account is no longer Owner by then, the issue waits until it is again, rather than take another number. When someone opened an issue of their own on the replica and it holds the number, the copy takes the next free one, and a warning in the log names both. With another role, GitLab numbers the issues itself, as Forgejo does, and dates each copy the day it is made: the header has the source's date.
 - **Issues are locked,** so that only the project's members can comment. GitLab reopens no locked issue: to reopen a copy, Strait unlocks it, reopens it and locks it again, and its history shows both.
@@ -155,6 +171,11 @@ A replica on GitLab is a project in the destination group. It holds the source's
 - **A label with `::` in its name isn't scoped.** On its paid plans, GitLab lets an issue hold only one label of a scope, and `priority::high` would be one of the scope `priority`. On every plan, Strait writes a zero-width space between the two colons, so the label looks the same and an issue keeps all of its labels. Filtering by `priority::high` on the replica therefore finds nothing: pick the label from GitLab's list instead. The sync log holds a `degraded` entry for each such label.
 - **A label's name or a milestone's title already taken is refused.** GitLab refuses a project a new label or a milestone named as one its group has, or a group above it. Strait's copy is [rejected](#what-forgejo-refuses), and the issues that use it go without the label, or name the milestone in their header. Rename or delete the group's, then run `strait retry`: the next sync gives the project its own, and those issues take it [once every change on GitHub is written](#references-mentions-and-links), in a later cycle if there is no time left.
 - **A milestone's number and dates aren't kept.** GitLab numbers and dates a milestone itself, and shows no closing date. Its title, description, due date and whether it is closed are as on GitHub.
+- **A release has its date,** the day it was published on GitHub. GitLab has no pre-releases: the header says `Pre-release`.
+- **An asset is two things on GitLab:** a file among the project's uploads, and a link to it in the release. The link is named by the asset's label, or by its file name where it has none or another link has that name. An asset over 100 MiB is [left out](#releases), since GitLab's uploads stop there.
+- **A token can't download an asset from a private replica.** GitLab serves an upload of a private project only to a person signed in who can see the project. A script that fetches assets with a token needs GitHub, or a replica open to all.
+- **Assets on an older GitLab.** Before 17.1, GitLab gives an upload no address that outlasts a rename: the release links to each asset on GitHub instead, and Strait uploads them once GitLab is upgraded. Before 17.2, an asset removed from a release leaves its file among the project's uploads, where Strait can't delete it. On 17.2 itself, when GitLab takes a file and then fails to list it, Strait uploads the file again with the asset, and the first one stays among the uploads, with no link to it.
+- **Deleting a release by hand leaves its files.** GitLab removes the release and its links, and keeps the uploads they led to: anyone who may see the project and has the address can still download them. Delete them as well, with [GitLab's uploads API](https://docs.gitlab.com/api/project_markdown_uploads/), which needs Maintainer and GitLab 17.2 or later.
 - **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. A person who is Maintainer of the group can turn CI/CD back on, and the replica then runs the source's pipelines on Strait's next push: keep Maintainer and Owner to Strait's account, and give people Reporter at most. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
 - **The default branch is protected,** as GitLab protects one, so that nobody below Maintainer pushes to it. Strait opens that protection to force pushes, so that a branch rewritten on GitHub is rewritten on the replica, and moves it when the default branch changes. With [`protections.branch_protection`](configuration.md#destinations) off, Strait doesn't touch GitLab's own protection, which refuses a force push: a default branch rewritten on GitHub then stays behind, counted in `refs_refused`.
 - **Signposting is the issue tracker link.** A GitLab project has no website field. Strait sets the project's *Custom issue tracker* integration to the source's issues, so the project's menu links there.
@@ -188,11 +209,11 @@ Codeberg also caps a namespace at 100 repositories, and raises the cap on reques
 
 ## How a copy reads
 
-Neither Forgejo nor GitLab can post as someone else, so every issue and comment on a replica is created by Strait's account, or by you in a [personal namespace](quick-start/personal.md). Each starts with a **header block** that says who wrote it and where:
+Neither Forgejo nor GitLab can post as someone else, so every issue, comment and release on a replica is created by Strait's account, or by you in a [personal namespace](quick-start/personal.md). Each starts with a **header block** that says who wrote it and where:
 
 - the author's GitHub login, as text, never a link to a profile there, "on GitHub", a link to the original, and its date;
 - when set, who it is assigned to and who closed it;
-- a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy;
+- a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy; for a [release](#releases), its assets' labels on Forgejo and that it is a pre-release on GitLab;
 - its [relations to other issues](#relations-between-issues).
 
 These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. What it refers to is [resolved for the replica](#references-mentions-and-links). On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command. So are a `#123` that GitHub doesn't link, as in `v2#123`, and the short forms GitLab has and GitHub doesn't: `!123`, `GL-12`, `~bug`, `%"v1"`, `&12`, `$12`, `[issue:12]`, `[[Page]]`, `group/project>` and the like, and `ABC-12` where the source's issues are the replica's issue tracker. Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
@@ -229,21 +250,22 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 | a commit | the same commit id; `acme/gadgets@1a2b3c4` takes the replica's path, or links to GitHub when there is none |
 | the URL of an issue or a comment copied to one of these replicas | the copy's URL |
 | the URL of a commit, a file or a folder on a branch or tag such a replica holds | its URL there |
-| any other URL, such as a pull request's, a release's or that of a commit only a pull request holds | unchanged |
+| the URL of a release copied to one of these replicas | the copy's URL |
+| any other URL, such as a pull request's, a release asset's or that of a commit only a pull request holds | unchanged |
 | `@octocat`, `@acme/team` | a link to the profile or the team on GitHub, which notifies nobody |
 
 A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to: only a URL written as such is rewritten. A title takes no link: what would be one is written there as text that links nowhere.
 
-**Copies follow what they refer to.** When an issue gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues and comments that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue and comment from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose issue or comment is gone from GitHub stays as it is.
+**Copies follow what they refer to.** When an issue or a release gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose issue, comment or release is gone from GitHub stays as it is.
 
 ## Edits on a replica
 
 A replica is a copy, not a place to work. In the preview, Strait doesn't scan replicas for edits: it finds one when it next writes what was edited, which is when that thing changes on GitHub or [renders otherwise](#references-mentions-and-links).
 
 - **A branch or tag moved on a replica** is put back to the source's the next time that branch or tag changes on GitHub. Strait keeps the commit it overwrote reachable for 90 days under `refs/strait/overwritten/` (see [`keep_overwritten_tips`](configuration.md#destinations)). Until then, the replica's branch or tag differs from GitHub's.
-- **An issue or comment edited by hand on a replica** is put back the next time Strait writes it.
+- **An issue, comment or release edited by hand on a replica** is put back the next time Strait writes it. So is a release or an asset deleted there.
 
-A branch or tag that exists only on the replica, and an issue or comment that someone else wrote there without Strait's marker, are theirs: Strait leaves them alone. Don't copy Strait's header or its marker lines into an object of your own: a marker tells Strait the object is its copy.
+A branch or tag that exists only on the replica, and an issue, comment or release that someone else wrote there without Strait's marker, are theirs: Strait leaves them alone. Don't copy Strait's header or its marker lines into an object of your own: a marker tells Strait the object is its copy.
 
 ## Who may do what
 

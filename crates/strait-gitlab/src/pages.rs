@@ -47,6 +47,11 @@ pub(crate) fn url_of(client: &Client, object: &ObjectPath) -> Result<Url, Outcom
             page.set_fragment(Some(&format!("note_{key}")));
             page
         }
+        // GitLab takes the tag as one segment, a `/` in it encoded.
+        ObjectPath::Release { repository, tag } => {
+            let project = repository.owner.split('/');
+            client.under(project.chain([&*repository.name, "-", "releases", tag.as_str()]))
+        }
         ObjectPath::Commit { repository, sha } => under(repository, &["commit"], sha),
         ObjectPath::Blob {
             repository,
@@ -68,7 +73,8 @@ pub(crate) fn url_of(client: &Client, object: &ObjectPath) -> Result<Url, Outcom
             path,
             revision,
         } => at(under(repository, &["tree"], path), revision),
-        ObjectPath::Account { .. } | ObjectPath::Team { .. } => {
+        // Nor is an asset's file ever linked: only its release is (ENG-43).
+        ObjectPath::Asset { .. } | ObjectPath::Account { .. } | ObjectPath::Team { .. } => {
             return Err(Outcome::refused("the source role"));
         }
     })

@@ -36,6 +36,9 @@ pub(crate) struct Marks {
     labels: BTreeMap<u64, Collection>,
     #[serde(default)]
     milestones: BTreeMap<u64, Collection>,
+    /// The same of its releases.
+    #[serde(default)]
+    releases: BTreeMap<u64, Collection>,
     /// The newest relation change read of each repository.
     #[serde(default)]
     relations: BTreeMap<u64, u64>,
@@ -77,6 +80,7 @@ impl Default for Marks {
             issue_counts: BTreeMap::new(),
             labels: BTreeMap::new(),
             milestones: BTreeMap::new(),
+            releases: BTreeMap::new(),
             relations: BTreeMap::new(),
             standing: BTreeMap::new(),
         }
@@ -131,6 +135,11 @@ impl Marks {
         self.collection_moved(self.milestones.get(&id), now)
     }
 
+    /// The same for releases, which a change of an asset is one of.
+    pub(crate) fn releases_moved(&self, id: u64, now: Collection) -> bool {
+        self.collection_moved(self.releases.get(&id), now)
+    }
+
     fn collection_moved(&self, previous: Option<&Collection>, now: Collection) -> bool {
         let recent = now
             .1
@@ -146,9 +155,11 @@ impl Marks {
         id: u64,
         labels: Collection,
         milestones: Collection,
+        releases: Collection,
     ) {
         self.labels.insert(id, labels);
         self.milestones.insert(id, milestones);
+        self.releases.insert(id, releases);
     }
 
     /// The newest relation change read of a repository, if these marks know it.

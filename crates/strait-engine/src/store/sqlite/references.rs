@@ -11,7 +11,8 @@ use crate::address::Repository;
 use crate::store::{Dependency, DestinationId, ReferenceStore, Result, Uses};
 
 /// What the dependency `d` comes to now: `d` is a row of `render_dependencies`, or one of its
-/// shape. A `target` that is none of the first four is an object's kind.
+/// shape. A `target` that is none of the first five is an object's kind. A tag's is its
+/// repository's key and its name, with a space between.
 pub(super) const CURRENT: &str = "
     CASE d.target
     WHEN 'name' THEN
@@ -29,6 +30,13 @@ pub(super) const CURRENT: &str = "
     WHEN 'place' THEN
         (SELECT p.name || '#' || p.number FROM issue_places p
           WHERE p.instance = d.target_instance AND p.issue = d.target_key)
+    WHEN 'tag' THEN
+        (SELECT t.copy_key FROM objects o JOIN copies t
+            ON t.instance = o.instance AND t.kind = o.kind AND t.key = o.key AND t.tag = o.tag
+           AND t.sync = d.sync AND t.destination = d.destination
+          WHERE o.instance = d.target_instance AND o.kind = 'release'
+            AND o.repository = substr(d.target_key, 1, instr(d.target_key, ' ') - 1)
+            AND o.tag = substr(d.target_key, instr(d.target_key, ' ') + 1) LIMIT 1)
     ELSE coalesce(
         (SELECT CASE t.kind WHEN 'issue' THEN CAST(t.copy_number AS TEXT) ELSE t.copy_key END
            FROM copies t
@@ -54,6 +62,12 @@ fn row(dependency: &Dependency) -> (&'static str, &str, String, i64) {
             &repository.instance,
             repository.key.clone(),
             stored(*number),
+        ),
+        Dependency::Release { repository, tag } => (
+            "tag",
+            &repository.instance,
+            format!("{} {tag}", repository.key),
+            0,
         ),
         Dependency::Place { issue } => ("place", &issue.instance, issue.key.clone(), 0),
         Dependency::Copy { origin } => (

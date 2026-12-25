@@ -483,7 +483,7 @@ async fn a_maintainer_creates_and_holds_none_of_what_takes_owner() {
 /// GL-37: every kind a source has is written, and what GitLab holds nothing of is named, for
 /// the engine to record once.
 #[tokio::test]
-async fn every_kind_is_written_and_a_milestones_losses_are_named() {
+async fn every_kind_is_written_and_what_gitlab_holds_nothing_of_is_named() {
     let replay = Replay::new([
         user(),
         group(),
@@ -494,13 +494,23 @@ async fn every_kind_is_written_and_a_milestones_losses_are_named() {
     let probe = gitlab(&replay).probe(&acme()).await.unwrap();
     let unwritten = |(_, _, reason): &(_, _, _)| *reason == CapabilityReason::Connector;
     assert!(!lower(&probe).iter().any(unwritten), "{:?}", probe.lower);
-    let losses = ["number", "created_at", "closed_at"];
+    let named = |kind, fields: &[&str]| KindFields {
+        kind,
+        fields: fields.iter().map(|field| field.to_string()).collect(),
+    };
     assert_eq!(
         probe.degraded,
-        [KindFields {
-            kind: ObjectKind::Milestone,
-            fields: losses.map(str::to_string).to_vec(),
-        }]
+        [
+            named(
+                ObjectKind::Milestone,
+                &["number", "created_at", "closed_at"]
+            ),
+            named(ObjectKind::Asset, &["created_at"]),
+        ]
+    );
+    assert_eq!(
+        probe.rendered,
+        [named(ObjectKind::Release, &["prerelease"])]
     );
     assert_eq!(probe.title_limit.map(u64::from), Some(255));
     let declared: Vec<String> = manifest()

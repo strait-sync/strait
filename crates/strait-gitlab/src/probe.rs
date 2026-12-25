@@ -230,9 +230,21 @@ pub(crate) async fn probe(
         title_limit: Some(TITLE_LIMIT),
         // A destination only, it reads no object as a source.
         readable: Vec::new(),
-        degraded: vec![KindFields {
-            kind: ObjectKind::Milestone,
-            fields: MILESTONE_LOSSES.map(str::to_string).to_vec(),
+        degraded: vec![
+            KindFields {
+                kind: ObjectKind::Milestone,
+                fields: MILESTONE_LOSSES.map(str::to_string).to_vec(),
+            },
+            // An upload has the date Strait uploads it on (ADR 0014).
+            KindFields {
+                kind: ObjectKind::Asset,
+                fields: vec!["created_at".to_string()],
+            },
+        ],
+        // GitLab has no prerelease (ADR 0014).
+        rendered: vec![KindFields {
+            kind: ObjectKind::Release,
+            fields: vec!["prerelease".to_string()],
         }],
         version: instance.version,
     })

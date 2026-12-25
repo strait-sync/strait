@@ -347,6 +347,7 @@ async fn a_deletion_answers_where_the_replica_was_and_one_pending_is_gone() {
             kind: strait_sdk::model::ObjectKind::Repository,
             replica: widgets(),
             copy: None,
+            parent: None,
         })
         .await;
     assert_eq!(read, Err(Outcome::NotFound));
@@ -426,6 +427,7 @@ async fn a_replica_reads_as_gitlab_stores_it() {
             kind: strait_sdk::model::ObjectKind::Repository,
             replica: widgets(),
             copy: None,
+            parent: None,
         })
         .await
         .unwrap();
@@ -544,6 +546,13 @@ fn each_object_a_replica_holds_has_its_page() {
             "issues/4#note_88",
         ),
         (
+            ObjectPath::Release {
+                repository: repository(),
+                tag: "release/1.1 #2".into(),
+            },
+            "releases/release%2F1.1%20%232",
+        ),
+        (
             ObjectPath::Commit {
                 repository: repository(),
                 sha: sha.into(),
@@ -579,6 +588,11 @@ fn each_object_a_replica_holds_has_its_page() {
         );
     }
     for object in [
+        ObjectPath::Asset {
+            repository: repository(),
+            tag: "v1".into(),
+            name: "a.zip".into(),
+        },
         ObjectPath::Account {
             login: "octocat".into(),
         },

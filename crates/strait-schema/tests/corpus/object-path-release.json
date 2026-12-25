@@ -1,0 +1,14 @@
+{
+  "type": "ObjectPath",
+  "about": "a release, by its tag's name",
+  "value": {
+    "kind": "release",
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "tag": "v1.0"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

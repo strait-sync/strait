@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Rendering an issue or a comment for a destination, at write time; nothing rendered is
+//! Rendering an issue, a comment or a release for a destination, at write time; nothing rendered is
 //! stored (ENG-41).
 //!
 //! The engine lays the body out ([`layout`]): the header block, its opening marker, the
@@ -18,6 +18,7 @@
 mod layout;
 pub(crate) mod marker;
 mod relations;
+mod releases;
 
 use jiff::Timestamp;
 use strait_sdk::model::{
@@ -30,6 +31,7 @@ use url::Url;
 
 use layout::{After, Layout, Part, fixed, text_span};
 pub(crate) use relations::{Shown, ShownRelation};
+pub(crate) use releases::{ReleaseFields, release, release_parse_texts};
 
 /// The rendering version: a copy rendered by another is queued again (ST-6). Version 2
 /// locks every copy, and fingerprints the fields of its mask alone (ENG-68, ENG-26).
@@ -79,7 +81,7 @@ pub(crate) fn issue(
     cut: bool,
 ) -> Texts {
     let mut body = Layout::open(&marker::comment(&issue.origin));
-    attribution(&mut body, &issue.author, issue.created_at, source);
+    attribution(&mut body, &issue.author, Some(issue.created_at), source);
     people(&mut body, issue);
     fields(&mut body, issue, cut);
     body.line(relations::items(relations));
@@ -113,7 +115,7 @@ pub(crate) fn comment(
     resolved: &[Resolved],
 ) -> (ComposeText, bool) {
     let mut body = Layout::open(&marker::comment(&comment.origin));
-    attribution(&mut body, &comment.author, comment.created_at, source);
+    attribution(&mut body, &comment.author, Some(comment.created_at), source);
     let laid_out = body.finish(After {
         text: comment.body.as_ref().map_or("", |body| body.text.as_str()),
         resolved: resolved.first(),
@@ -261,19 +263,20 @@ fn cut_title(title: String, limit: Option<u64>) -> String {
 }
 
 /// `octocat on GitHub · source · 2024-03-01`: the author's login as text, never a profile
-/// link, the source forge's name, a link to the source object, and its creation date in UTC
-/// (ENG-47).
-fn attribution(header: &mut Layout, author: &Actor, created_at: Timestamp, source: &Source<'_>) {
+/// link, the source forge's name, a link to the source object, and its creation date in UTC,
+/// or a release's publication date (ENG-47).
+fn attribution(header: &mut Layout, author: &Actor, at: Option<Timestamp>, source: &Source<'_>) {
     let mut author = actor(author);
     author.push(fixed(format!(" on {}", source.forge)));
-    header.line(vec![
+    let mut items = vec![
         author,
         vec![Part::Span(Rendering::Link {
             text: "source".into(),
             url: source.url.to_string(),
         })],
-        vec![fixed(date(created_at))],
-    ]);
+    ];
+    items.extend(at.map(|at| vec![fixed(date(at))]));
+    header.line(items);
 }
 
 /// `Assigned to alice, bob · Closed by carol on 2024-05-02` (ADR 0014).

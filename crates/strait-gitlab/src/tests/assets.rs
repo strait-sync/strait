@@ -1,0 +1,427 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! GL-A5, the assets' half: an asset makes one upload and one link to it by the project's id,
+//! with a path under its release where GitLab takes one, and its label or its file name as the
+//! link's.
+
+use strait_sdk::blob::BlobBody;
+use strait_sdk::field_mask::FieldMask;
+use strait_sdk::model::ObjectKind;
+use strait_sdk::protocol::{Blob, CopyKey, ReadCopy, ReplicaAsset};
+
+use super::*;
+
+const NAMES: [&str; 2] = ["name", "label"];
+const UPLOAD: &str = "POST /projects/17/uploads";
+const LIST: &str = "GET /projects/17/uploads?page=1&per_page=20";
+const USER: &str = "GET /user";
+const LINK: &str = "POST /projects/17/releases/v1.0/assets/links";
+const GET: &str = "GET /projects/17/releases/v1.0/assets/links/3";
+const PUT: &str = "PUT /projects/17/releases/v1.0/assets/links/3";
+const DELETE: &str = "DELETE /projects/17/releases/v1.0/assets/links/3";
+const DELETE_UPLOAD: &str = "DELETE /projects/17/uploads/5";
+const SOURCE: &str = "https://github.example/acme/widgets/releases/download/v1.0/app.zip";
+
+fn asset(name: &str, label: Option<&str>) -> ReplicaAsset {
+    ReplicaAsset {
+        name: name.into(),
+        label: label.map(str::to_string),
+        url: None,
+    }
+}
+
+fn release() -> CopyKey {
+    CopyKey {
+        key: "17/v1.0".into(),
+        number: None,
+    }
+}
+
+/// An asset's copy: its link's id, and its upload's.
+fn copy(upload: Option<u64>) -> CopyKey {
+    CopyKey {
+        key: "3".into(),
+        number: upload,
+    }
+}
+
+/// GitLab's answer to an upload of `file`, from 17.3 on.
+fn uploaded(file: &str) -> Response<Bytes> {
+    respond(
+        201,
+        json!({
+            "id": 5,
+            "alt": "app",
+            "url": format!("/uploads/0123/{file}"),
+            "full_path": format!("/-/project/17/uploads/0123/{file}"),
+            "markdown": format!("[app](/uploads/0123/{file})"),
+        }),
+    )
+}
+
+/// The link as GitLab answers it: to `url`, at `path` under the release.
+fn link(status: u16, name: &str, url: &str, path: Option<&str>) -> Response<Bytes> {
+    let direct = path.map(|path| {
+        format!("https://gitlab.example/acme/replicas/widgets/-/releases/v1.0/downloads{path}")
+    });
+    respond(
+        status,
+        json!({
+            "id": 3,
+            "name": name,
+            "url": url,
+            "direct_asset_url": direct.as_deref().unwrap_or(url),
+            "link_type": "other",
+        }),
+    )
+}
+
+fn at(file: &str) -> String {
+    format!("https://gitlab.example/-/project/17/uploads/0123/{file}")
+}
+
+fn name_taken() -> Response<Bytes> {
+    respond(400, json!({ "message": ["Name has already been taken"] }))
+}
+
+async fn upload(replay: &Replay, asset: ReplicaAsset) -> Result<Written, Outcome> {
+    gitlab(replay)
+        .blob_upload(BlobUpload {
+            replica: widgets(),
+            parent: release(),
+            object: ReplicaObject::Asset(asset),
+            mask: NAMES.map(str::to_string).to_vec(),
+            blob: Blob {
+                id: "5f0c9a".into(),
+                size: 31,
+            },
+        })
+        .await
+}
+
+fn item(action: Action, copy: Option<CopyKey>, asset: ReplicaAsset, mask: &[&str]) -> WriteItem {
+    WriteItem {
+        action,
+        replica: Some(widgets()),
+        copy,
+        parent: Some(release()),
+        object: ReplicaObject::Asset(asset),
+        mask: mask.iter().map(|field| field.to_string()).collect(),
+    }
+}
+
+fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    let pairs = pairs.iter();
+    pairs.map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+/// GL-30: one upload, then one link to it by the project's id, under the asset's label, at its
+/// file name's path. The bytes are the engine's, and never in the request (PROTO-24).
+#[tokio::test]
+async fn an_asset_is_one_upload_and_one_link_to_it() {
+    let url = at("app.zip");
+    let answer = |status| link(status, "Linux build", &url, Some("/app.zip"));
+    let replay = Replay::new([uploaded("app.zip"), answer(201), answer(200)]);
+    let asset = asset("app.zip", Some("Linux build"));
+    let written = upload(&replay, asset.clone()).await.unwrap();
+
+    assert_eq!(replay.sent(), [UPLOAD, LINK, GET]);
+    let request = replay.request(0);
+    assert!(request.body().is_empty());
+    assert_eq!(request.extensions().get::<Bucket>(), Some(&UPLOADS));
+    let body = request.extensions().get::<BlobBody>().unwrap();
+    assert_eq!((body.blob.id.as_str(), body.blob.size), ("5f0c9a", 31));
+    let sent = [
+        ("name", "Linux build"),
+        ("url", url.as_str()),
+        ("direct_asset_path", "/app.zip"),
+        ("link_type", "other"),
+    ];
+    assert_eq!(replay.form(1), pairs(&sent));
+
+    assert_eq!(written.copy, Some(copy(Some(5))));
+    let fields = NAMES.map(str::to_string);
+    let fingerprint = FieldMask::new(&fields).fingerprint(&asset);
+    assert_eq!(written.fingerprint, Some(fingerprint));
+    assert_eq!(written.degraded, Vec::<String>::new());
+}
+
+/// GL-30: with no label, the link has the file's name; and no path is sent for one GitLab
+/// wouldn't take, by its length or by its characters.
+#[tokio::test]
+async fn a_file_name_that_fits_no_path_is_the_links_name_alone() {
+    let long = format!("{}.zip", "a".repeat(130));
+    for (name, file) in [(long.as_str(), long.as_str()), ("app+1.zip", "app+1.zip")] {
+        let url = at(file);
+        let replay = Replay::new([
+            uploaded(file),
+            link(201, name, &url, None),
+            link(200, name, &url, None),
+        ]);
+        let written = upload(&replay, asset(name, None)).await.unwrap();
+        let sent = [
+            ("name", name),
+            ("url", url.as_str()),
+            ("link_type", "other"),
+        ];
+        assert_eq!(replay.form(1), pairs(&sent));
+        assert_eq!(written.degraded, Vec::<String>::new(), "{name}");
+    }
+}
+
+/// GL-30: links' names are one release's alone. On a label another has, the file name, and the
+/// label is degraded.
+#[tokio::test]
+async fn a_label_another_link_has_gives_way_to_the_file_name() {
+    let url = at("app.zip");
+    let answer = |status| link(status, "app.zip", &url, Some("/app.zip"));
+    let replay = Replay::new([uploaded("app.zip"), name_taken(), answer(201), answer(200)]);
+    let written = upload(&replay, asset("app.zip", Some("Build")))
+        .await
+        .unwrap();
+    assert_eq!(replay.sent(), [UPLOAD, LINK, LINK, GET]);
+    assert_eq!(replay.form(1)[0].1, "Build");
+    assert_eq!(replay.form(2)[0].1, "app.zip");
+    assert_eq!(written.degraded, ["label"]);
+
+    // The same on an edit.
+    let replay = Replay::new([name_taken(), answer(200), answer(200)]);
+    let edited = asset("app.zip", Some("Build"));
+    let update = item(Action::Update, Some(copy(Some(5))), edited, &NAMES);
+    let written = write_one(&replay, update).await.unwrap();
+    assert_eq!(replay.sent(), [PUT, PUT, GET]);
+    assert_eq!(written.degraded, ["label"]);
+}
+
+/// An upload whose link GitLab refused is named by nothing: its bytes go. One whose link got no
+/// answer may have it, and stays.
+#[tokio::test]
+async fn bytes_whose_link_was_refused_are_deleted() {
+    let replay = Replay::new([uploaded("app.zip"), name_taken(), no_content()]);
+    let result = upload(&replay, asset("app.zip", None)).await;
+    let name = Outcome::Validation {
+        field: Some("name".into()),
+    };
+    assert_eq!(result, Err(name));
+    assert_eq!(replay.sent(), [UPLOAD, LINK, DELETE_UPLOAD]);
+
+    // Its release is gone, which the replica's own answer confirms (GL-41).
+    let replay = Replay::new([
+        uploaded("app.zip"),
+        not_found(),
+        no_content(),
+        project(json!({})),
+    ]);
+    let result = upload(&replay, asset("app.zip", None)).await;
+    assert_eq!(result, Err(Outcome::NotFound));
+
+    let replay = Replay::new([uploaded("app.zip")]);
+    let result = upload(&replay, asset("app.zip", None)).await;
+    assert_eq!(result, Err(Outcome::Unavailable));
+    assert_eq!(replay.sent(), [UPLOAD, LINK]);
+}
+
+/// GL-10, GL-31: an instance's own limit, under the one the probe states.
+#[tokio::test]
+async fn an_upload_over_the_instances_limit_is_refused_for_its_size() {
+    let replay = Replay::new([respond(413, json!({ "message": "413 Too Large" }))]);
+    let size = Outcome::Validation {
+        field: Some("size".into()),
+    };
+    assert_eq!(upload(&replay, asset("app.zip", None)).await, Err(size));
+}
+
+/// What GitLab 17.2 answers an upload: its id only the listing has.
+fn without_id() -> Response<Bytes> {
+    let answer = json!({ "full_path": "/-/project/17/uploads/0123/app.zip" });
+    respond(201, answer)
+}
+
+/// GL-33: GitLab 17.2 deletes an upload by an id it doesn't answer yet, which its listing
+/// holds: the newest of the file that Strait's own account made. Someone else's of the same
+/// name and size is never taken for it, nor deleted in its place. 17.1 has no listing, nor
+/// has an account that may not read it a way to delete: the bytes stay there.
+#[tokio::test]
+async fn an_upload_answered_with_no_id_is_found_in_the_listing() {
+    let url = at("app.zip");
+    let answer = |status| link(status, "app.zip", &url, Some("/app.zip"));
+    let held = |id: u64, size: u64, filename: &str, by: Value| {
+        json!({
+            "id": id,
+            "size": size,
+            "filename": filename,
+            "created_at": "2026-01-02T03:04:05.678Z",
+            "uploaded_by": by,
+        })
+    };
+    let strait = || json!({ "id": 7, "name": "strait", "username": "strait" });
+    let ada = || json!({ "id": 8, "name": "Ada", "username": "ada" });
+    let user = || respond(200, json!({ "id": 7, "username": "strait" }));
+    let others = [
+        held(9, 31, "app.zip", ada()),
+        held(8, 31, "app.zip", Value::Null),
+        held(7, 31, "other.zip", strait()),
+        held(6, 30, "app.zip", strait()),
+    ];
+    let mut listing = others.to_vec();
+    listing.push(held(5, 31, "app.zip", strait()));
+    listing.push(held(4, 31, "app.zip", strait()));
+    for (listing, number) in [(listing, Some(5)), (others.to_vec(), None)] {
+        let listed = respond(200, Value::Array(listing));
+        let replay = Replay::new([without_id(), listed, user(), answer(201), answer(200)]);
+        let written = upload(&replay, asset("app.zip", None)).await.unwrap();
+        assert_eq!(replay.sent(), [UPLOAD, LIST, USER, LINK, GET]);
+        assert_eq!(written.copy, Some(copy(number)));
+    }
+    for status in [403, 404, 405] {
+        let listed = respond(status, json!({ "message": "no" }));
+        let replay = Replay::new([without_id(), listed, answer(201), answer(200)]);
+        let written = upload(&replay, asset("app.zip", None)).await.unwrap();
+        assert_eq!(replay.sent(), [UPLOAD, LIST, LINK, GET], "{status}");
+        assert_eq!(written.copy, Some(copy(None)), "{status}");
+    }
+}
+
+/// GL-33, ENG-76: a listing that fails for now says nothing of what GitLab can delete. No link
+/// is made to bytes Strait couldn't delete again: the asset is tried again whole.
+#[tokio::test]
+async fn an_upload_whose_id_isnt_known_yet_is_never_linked() {
+    let throttled = || respond(429, json!({ "message": "Retry later" }));
+    let held = json!([{
+        "id": 5,
+        "size": 31,
+        "filename": "app.zip",
+        "uploaded_by": { "id": 7 },
+    }]);
+    let limited = Outcome::RateLimited { retry_after: None };
+    let replay = Replay::new([without_id(), throttled()]);
+    let written = upload(&replay, asset("app.zip", None)).await;
+    assert_eq!(written, Err(limited.clone()));
+    assert_eq!(replay.sent(), [UPLOAD, LIST]);
+
+    let replay = Replay::new([without_id(), respond(200, held), throttled()]);
+    let written = upload(&replay, asset("app.zip", None)).await;
+    assert_eq!(written, Err(limited));
+    assert_eq!(replay.sent(), [UPLOAD, LIST, USER]);
+}
+
+/// GL-30: under a relative root, which GitLab's own path holds, the URL has it once.
+#[tokio::test]
+async fn an_instance_under_a_path_links_its_uploads_there() {
+    let replay = Replay::new([respond(
+        201,
+        json!({ "id": 5, "full_path": "/gitlab/-/project/17/uploads/0123/app.zip" }),
+    )]);
+    let gitlab = gitlab_at("https://forge.example/gitlab/", &replay);
+    let upload = gitlab.blob_upload(BlobUpload {
+        replica: widgets(),
+        parent: release(),
+        object: ReplicaObject::Asset(asset("app.zip", None)),
+        mask: Vec::new(),
+        blob: Blob {
+            id: "5f0c9a".into(),
+            size: 31,
+        },
+    });
+    assert_eq!(upload.await, Err(Outcome::Unavailable));
+    let url = url::form_urlencoded::parse(replay.request(1).body())
+        .find(|(name, _)| name == "url")
+        .map(|(_, url)| url.into_owned());
+    let expected = "https://forge.example/gitlab/-/project/17/uploads/0123/app.zip";
+    assert_eq!(url.as_deref(), Some(expected));
+}
+
+/// SCOPE-11: where GitLab takes no bytes, a link to the file at the source, and no upload.
+#[tokio::test]
+async fn an_asset_with_no_bytes_is_a_link_to_its_source() {
+    let mask = ["name", "label", "url"];
+    let linked = ReplicaAsset {
+        url: Some(SOURCE.into()),
+        ..asset("app.zip", None)
+    };
+    let answer = |status| link(status, "app.zip", SOURCE, Some("/app.zip"));
+    let replay = Replay::new([answer(201), answer(200)]);
+    let create = item(Action::Create, None, linked, &mask);
+    let written = write_one(&replay, create).await.unwrap();
+    assert_eq!(replay.sent(), [LINK, GET]);
+    assert_eq!(written.copy, Some(copy(None)));
+    assert_eq!(written.degraded, Vec::<String>::new());
+}
+
+/// A link's name and its path are edited; its upload's file keeps the name it has.
+#[tokio::test]
+async fn an_asset_renamed_keeps_its_bytes() {
+    let url = at("app.zip");
+    let answer = || link(200, "Linux build", &url, Some("/app-1.zip"));
+    let replay = Replay::new([answer(), answer()]);
+    let renamed = asset("app-1.zip", Some("Linux build"));
+    let update = item(Action::Update, Some(copy(Some(5))), renamed, &NAMES);
+    let written = write_one(&replay, update).await.unwrap();
+    assert_eq!(replay.sent(), [PUT, GET]);
+    let sent = [("name", "Linux build"), ("direct_asset_path", "/app-1.zip")];
+    assert_eq!(replay.form(0), pairs(&sent));
+    assert_eq!(written.copy, Some(copy(Some(5))));
+    assert_eq!(written.degraded, Vec::<String>::new());
+}
+
+/// GL-33: the bytes first, then the link, so that a deletion stopped between the two is done
+/// again whole: GitLab answers `400` for an upload that isn't there.
+#[tokio::test]
+async fn an_asset_is_deleted_with_its_bytes() {
+    let missing = || respond(400, json!({ "message": "400 Bad request" }));
+    for upload in [no_content(), missing(), not_found()] {
+        let answer = link(200, "app.zip", &at("app.zip"), None);
+        let replay = Replay::new([upload, answer]);
+        let gone = asset("app.zip", None);
+        let delete = item(Action::Delete, Some(copy(Some(5))), gone, &[]);
+        write_one(&replay, delete).await.unwrap();
+        assert_eq!(replay.sent(), [DELETE_UPLOAD, DELETE]);
+    }
+
+    // Its release went first: the bytes alone are left. An older GitLab gave no id of them.
+    for (number, sent) in [(Some(5), vec![DELETE_UPLOAD]), (None, Vec::new())] {
+        let replay = Replay::new([no_content()]);
+        let delete = WriteItem {
+            parent: None,
+            ..item(
+                Action::Delete,
+                Some(copy(number)),
+                asset("app.zip", None),
+                &[],
+            )
+        };
+        write_one(&replay, delete).await.unwrap();
+        assert_eq!(replay.sent(), sent);
+    }
+
+    // Bytes the account can't delete keep their link, and are tried again.
+    let replay = Replay::new([respond(403, json!({ "message": "403 Forbidden" }))]);
+    let kept = asset("app.zip", None);
+    let delete = item(Action::Delete, Some(copy(Some(5))), kept, &[]);
+    let result = write_one(&replay, delete).await;
+    assert_eq!(result, Err(Outcome::refused("a permission")));
+    assert_eq!(replay.sent(), [DELETE_UPLOAD]);
+}
+
+/// GL-39, GL-41: an asset is read by its release's copy and its own.
+#[tokio::test]
+async fn an_asset_is_read_by_its_link() {
+    let read = async |replay: &Replay| {
+        let read = ReadCopy {
+            kind: ObjectKind::Asset,
+            replica: widgets(),
+            copy: Some(copy(Some(5))),
+            parent: Some(release()),
+        };
+        gitlab(replay).read_copy(read).await
+    };
+    let answer = link(200, "Linux build", &at("app.zip"), Some("/app.zip"));
+    let expected = asset("app.zip", Some("Linux build"));
+    let replay = Replay::new([answer]);
+    assert_eq!(read(&replay).await, Ok(ReplicaObject::Asset(expected)));
+    assert_eq!(replay.sent(), [GET]);
+
+    let gone = Replay::new([not_found(), project(json!({}))]);
+    assert_eq!(read(&gone).await, Err(Outcome::NotFound));
+}

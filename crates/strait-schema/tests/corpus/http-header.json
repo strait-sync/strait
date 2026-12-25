@@ -1,0 +1,10 @@
+{
+  "type": "HttpHeader",
+  "about": "a header",
+  "value": {
+    "name": "accept",
+    "value": "application/octet-stream"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
