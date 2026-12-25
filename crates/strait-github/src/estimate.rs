@@ -22,7 +22,8 @@ const PER_PAGE: u64 = 100;
 /// take the request that dates their cursor, a page per 100 and a call per issue for its
 /// comments; read since a cursor, a page and a changed issue's comments, about 2 requests a
 /// changed object. Either way their relations are read with them, 2 GraphQL points per 100
-/// issues, as are those of the issues a relation probe named (ADR 0008).
+/// issues, as are those of the issues a relation probe named (ADR 0008). Issue keys are listed
+/// 100 a GraphQL point.
 pub(crate) fn estimate(pass: &Pass) -> Estimate {
     let costs = match pass {
         // The relation probes are conditional requests, and a `304` is free: one that finds an
@@ -31,6 +32,11 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
             let calls = repositories.div_ceil(PER_CALL).max(1);
             vec![(GRAPHQL.0, 2 * calls)]
         }
+        // Each issue missing is read at its old URL, then its repository (GH-22).
+        Pass::Keys { known, missing, .. } => vec![
+            (GRAPHQL.0, known.div_ceil(PER_PAGE).max(1)),
+            (REST.0, 2 * missing),
+        ],
         Pass::List {
             object_kind: ObjectKind::Relation,
             known,
@@ -113,6 +119,23 @@ mod tests {
         assert_eq!(costs(sweep(0)), [("graphql".to_string(), 2)]);
         assert_eq!(costs(sweep(25)), [("graphql".to_string(), 2)]);
         assert_eq!(costs(sweep(500)), [("graphql".to_string(), 40)]);
+    }
+
+    #[test]
+    fn a_listing_of_keys_costs_a_point_a_page_and_two_requests_an_issue_missing() {
+        let Pass::List { repository, .. } = list(ObjectKind::Issue, 0, false) else {
+            unreachable!()
+        };
+        let keys = Pass::Keys {
+            object_kind: ObjectKind::Issue,
+            repository,
+            known: 250,
+            missing: 3,
+        };
+        assert_eq!(
+            costs(keys),
+            [("graphql".to_string(), 3), ("rest".to_string(), 6)]
+        );
     }
 
     #[test]

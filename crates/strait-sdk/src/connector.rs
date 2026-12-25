@@ -8,9 +8,9 @@ use url::Url;
 
 use crate::protocol::{
     BlobRequest, BlobSource, BlobUpload, Compose, Composed, Cursor, CursorNow, DerivePath,
-    DerivedPath, Detection, Estimate, GitRemote, Known, List, Listed, Manifest, Namespace,
-    ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer, ProbedContainer, Read,
-    ReadCopy, ReadObject, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
+    DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound, Known, List, Listed, Manifest,
+    Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer, ProbedContainer,
+    Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -81,6 +81,14 @@ pub trait Connector: Send + Sync {
         Err(not_in_role("list"))
     }
 
+    /// Source: the keys of a repository's objects of one kind, every one of them, and never
+    /// their content (ADR 0011): what the engine compares with the objects it knows, to find
+    /// those the source no longer has (ENG-20). A listing cut off is `incomplete`.
+    async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("keys"))
+    }
+
     /// Source: a cursor at the present for a repository's objects of one kind, positions
     /// only, taken before a provisioning read so that what changes during the read is read
     /// afterwards (GH-27, GIT-28).
@@ -90,7 +98,9 @@ pub trait Connector: Send + Sync {
     }
 
     /// Source: one object, as a canonical snapshot (ADR 0011), an issue with its relations
-    /// (GH-19).
+    /// (GH-19). An issue transferred is `moved`, with its successor; one gone is `not_found`
+    /// or `deleted` only once its repository was found readable, and `no_access` otherwise
+    /// (ENG-20).
     async fn read(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         let _ = arguments;
         Err(not_in_role("read"))

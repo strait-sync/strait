@@ -349,6 +349,7 @@ impl GitHubCursor {
                     pushed_at: swept.pushed_at,
                     size: swept.size,
                     refs_moved,
+                    issue_count: None,
                 }
             })
             .collect();

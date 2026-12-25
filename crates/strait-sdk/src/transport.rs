@@ -15,6 +15,7 @@ use http::{Request, Response, StatusCode};
 use jiff::Timestamp;
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
+use url::Url;
 
 use crate::protocol::Outcome;
 
@@ -128,6 +129,12 @@ impl Held {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
+
+/// Where a response comes from, when the engine's transport followed a redirect to it: set in
+/// the response's extensions, since what a redirect leads to can be an answer in itself, as an
+/// issue's transferred to another repository is (GH-22).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirected(pub Url);
 
 /// Where a connector reports a response's [`Cost`]: the engine sets one in the extensions of
 /// every response its transport answers.

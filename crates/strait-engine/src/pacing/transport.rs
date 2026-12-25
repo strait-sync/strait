@@ -34,7 +34,9 @@ use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
 use strait_sdk::blob::BlobBody;
 use strait_sdk::protocol::{BlobRequest, Presentation};
-use strait_sdk::transport::{Bucket, Held, HttpService, Meter, RefusedBody, TransportError};
+use strait_sdk::transport::{
+    Bucket, Held, HttpService, Meter, Redirected, RefusedBody, TransportError,
+};
 use tokio::io::AsyncWriteExt;
 use tower::Service;
 use tower::util::BoxCloneSyncService;
@@ -411,6 +413,7 @@ impl Transport {
             .extensions()
             .get::<Bucket>()
             .ok_or(TransportError::NoBucket)?;
+        let asked = Url::parse(&request.uri().to_string());
         let Opened {
             response,
             ticket,
@@ -422,6 +425,10 @@ impl Transport {
         let mut builder = Response::builder()
             .status(status)
             .version(response.version());
+        // What a redirect leads to may be the answer: an issue's successor (GH-22).
+        if asked.is_ok_and(|asked| asked != *response.url()) {
+            builder = builder.extension(Redirected(response.url().clone()));
+        }
         if let Some(headers) = builder.headers_mut() {
             *headers = response.headers().clone();
         }
@@ -760,6 +767,16 @@ mod tests {
             let (path, headers) = seen.lock().unwrap().last().unwrap().clone();
             assert_eq!(path, "/back");
             assert!(!headers.contains_key(&header), "{header} on the way back");
+            // The connector learns where it led (GH-22), and that a plain answer led nowhere.
+            let led_to = |response: &Response<Bytes>| {
+                let to = response.extensions().get::<Redirected>().cloned();
+                to.map(|Redirected(url)| url)
+            };
+            assert_eq!(led_to(&response), Some(back));
+            let response = get(&service, &url, &inside, "api").await.unwrap();
+            assert_eq!(led_to(&response), Some(url.join("inside").unwrap()));
+            let response = get(&service, &url, "inside", "api").await.unwrap();
+            assert_eq!(led_to(&response), None);
         }
     }
 

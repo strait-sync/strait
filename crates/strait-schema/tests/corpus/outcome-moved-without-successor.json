@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "a moved outcome that names no successor",
+  "value": {
+    "kind": "moved"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,15 @@
+{
+  "type": "Successor",
+  "about": "where a transferred issue is now",
+  "value": {
+    "key": "900010",
+    "repository": "4243",
+    "path": {
+      "owner": "acme",
+      "name": "gadgets"
+    },
+    "number": 7
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

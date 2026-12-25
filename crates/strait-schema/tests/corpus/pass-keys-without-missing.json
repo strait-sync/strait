@@ -1,0 +1,16 @@
+{
+  "type": "Pass",
+  "about": "a listing of keys that says nothing of how many are expected gone",
+  "value": {
+    "kind": "keys",
+    "object_kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "known": 120
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

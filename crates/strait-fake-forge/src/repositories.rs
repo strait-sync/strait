@@ -356,6 +356,7 @@ impl FakeForge {
                     pushed_at,
                     size,
                     refs_moved,
+                    issue_count: None,
                 }
             })
             .collect();

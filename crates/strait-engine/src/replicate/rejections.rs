@@ -65,7 +65,7 @@ pub(super) fn class(outcome: &Outcome) -> Class<'_> {
         | Outcome::PathTaken
         | Outcome::ProtocolError { .. }
         | Outcome::Incomplete { .. }
-        | Outcome::Moved
+        | Outcome::Moved { .. }
         | Outcome::Deleted
         | Outcome::CursorUnusable
         | Outcome::NamespaceFull => Class::Rejected,

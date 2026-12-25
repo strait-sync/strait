@@ -1,0 +1,9 @@
+{
+  "type": "KeysFound",
+  "about": "no key, as null",
+  "value": {
+    "keys": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

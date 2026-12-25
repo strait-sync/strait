@@ -486,6 +486,8 @@ impl Connector for FakeForge {
     async fn estimate(&self, pass: Pass) -> Result<Estimate, Outcome> {
         let requests = match pass {
             Pass::Sweep { .. } => 1,
+            // The listing, then each issue missing from it, read at its old place.
+            Pass::Keys { missing, .. } => 1 + missing,
             Pass::List {
                 object_kind: ObjectKind::Issue,
                 known,

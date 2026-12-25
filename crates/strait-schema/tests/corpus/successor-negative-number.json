@@ -1,0 +1,15 @@
+{
+  "type": "Successor",
+  "about": "a successor with a negative number",
+  "value": {
+    "key": "900010",
+    "repository": "4243",
+    "path": {
+      "owner": "acme",
+      "name": "gadgets"
+    },
+    "number": -7
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

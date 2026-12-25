@@ -1157,6 +1157,35 @@ pub mod types {
             value.parse()
         }
     }
+    ///The arguments of `keys`: a repository's objects of one kind, all of them, listed by key and never with their content (PROTO-26, ADR 0011).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Keys {
+        pub kind: ObjectKind,
+        ///The repository's path on the source, as the last sweep read it.
+        pub path: RepositoryPath,
+        ///The repository's origin.
+        pub repository: Origin,
+    }
+    ///What `keys` listed, whole: a listing cut off is `incomplete`, never a shorter one, since the engine takes an object it leaves out for missing (ENG-20, GH-36).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Debug,
+        Default,
+        Eq,
+        PartialEq
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct KeysFound {
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub keys: ::std::vec::Vec<ObjectKey>,
+    }
     ///Some fields of one object kind, by their names in the model.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1580,6 +1609,13 @@ pub mod types {
             value.parse()
         }
     }
+    ///One object as `keys` lists it.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ObjectKey {
+        ///Its native key.
+        pub key: ::std::string::String,
+    }
     ///The kinds of objects Strait syncs.
     #[derive(
         ::serde::Deserialize,
@@ -1734,7 +1770,7 @@ pub mod types {
         #[serde(rename = "no_access")]
         NoAccess,
         #[serde(rename = "moved")]
-        Moved,
+        Moved { successor: Successor },
         #[serde(rename = "deleted")]
         Deleted,
         #[serde(rename = "incomplete")]
@@ -1835,6 +1871,17 @@ pub mod types {
             full: ::std::option::Option<bool>,
             ///How many objects of the kind the engine holds in the repository.
             known: u64,
+            object_kind: ObjectKind,
+            ///The repository's origin.
+            repository: Origin,
+        },
+        ///A `keys` of one repository's objects of one kind, with the `read` that confirms each one it no longer lists (ENG-20).
+        #[serde(rename = "keys")]
+        Keys {
+            ///How many objects of the kind the engine holds in the repository.
+            known: u64,
+            ///How many of those the engine expects to be gone, by the source's count.
+            missing: u64,
             object_kind: ObjectKind,
             ///The repository's origin.
             repository: Origin,
@@ -2021,7 +2068,7 @@ pub mod types {
         pub count: ::std::num::NonZeroU64,
         pub emoji: ::std::string::String,
     }
-    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63).
+    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63). An issue transferred to another repository is `moved`, with its successor; one the source no longer has is `deleted`, or `not_found` where the source can't say more while its repository can be read, and `no_access` when the repository can't either (GH-22, ENG-20).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Read {
@@ -2799,10 +2846,25 @@ pub mod types {
         pub start: u64,
         pub target: Target,
     }
+    ///Where an issue transferred to another repository is now, a new object on the same instance (GH-22, ADR 0009).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Successor {
+        ///Its native key.
+        pub key: ::std::string::String,
+        pub number: u64,
+        ///Its repository's path on the source.
+        pub path: RepositoryPath,
+        ///The native key of its repository.
+        pub repository: ::std::string::String,
+    }
     ///One repository as the sweep saw it, with the facts outside the model the engine needs (GH-12).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Swept {
+        ///How many issues the repository holds, pull requests left out. The engine compares it with how many it knows once it read those that changed: fewer here means that issues were deleted or transferred (GH-13, ENG-20, ADR 0008). Absent when the source counts none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub issue_count: ::std::option::Option<u64>,
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub pushed_at: ::std::option::Option<::jiff::Timestamp>,
         ///Whether the repository's refs may have moved since the cursor: a moved `pushedAt`, or a repository the cursor doesn't know (GH-17, GIT-6).
@@ -3285,7 +3347,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 23,
+        minor: 24,
         patch: 0,
     };
     pub use super::types::{
@@ -3295,15 +3357,16 @@ pub mod protocol {
         Changed, Compose, ComposeText, Composed, CopyKey, CredentialKind, Cursor,
         CursorNow, DerivePath, DerivedPath, Detection, EmbeddedIn, Estimate, Fallback,
         FeatureAccess, FeatureAccessLevel, GitRemote, HttpHeader, IncompleteObject,
-        IssueRelations, KindFields, Known, KnownCount, List, Listed, LowerCapability,
-        Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
-        Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
-        ReadCopy, ReadObject, Readable, RelationEnd, Rendering, ReplicaAsset,
-        ReplicaAttachment, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
-        ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
-        ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
-        ResolvedSpan, RevisionKind, Role, Side, SourceText, Span, Swept, Syntax, Target,
-        Technique, TextKind, Unreadable, WriteItem, Written,
+        IssueRelations, Keys, KeysFound, KindFields, Known, KnownCount, List, Listed,
+        LowerCapability, Manifest, Namespace, NamespaceKind, ObjectKey, ObjectPath,
+        Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
+        ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable,
+        RelationEnd, Rendering, ReplicaAsset, ReplicaAttachment, ReplicaComment,
+        ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject,
+        ReplicaRelease, ReplicaRepository, ReplicaSettings, RepositoryEvent,
+        RepositoryEventKind, RepositoryPath, ResolvedSpan, RevisionKind, Role, Side,
+        SourceText, Span, Successor, Swept, Syntax, Target, Technique, TextKind,
+        Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -3380,6 +3443,8 @@ pub fn round_trip(
             "Issue" => through::<types::Issue>(value),
             "IssueRelations" => through::<types::IssueRelations>(value),
             "IssueState" => through::<types::IssueState>(value),
+            "Keys" => through::<types::Keys>(value),
+            "KeysFound" => through::<types::KeysFound>(value),
             "KindFields" => through::<types::KindFields>(value),
             "Known" => through::<types::Known>(value),
             "KnownCount" => through::<types::KnownCount>(value),
@@ -3396,6 +3461,7 @@ pub fn round_trip(
             "Namespace" => through::<types::Namespace>(value),
             "NamespaceKind" => through::<types::NamespaceKind>(value),
             "ObjectFormat" => through::<types::ObjectFormat>(value),
+            "ObjectKey" => through::<types::ObjectKey>(value),
             "ObjectKind" => through::<types::ObjectKind>(value),
             "ObjectPath" => through::<types::ObjectPath>(value),
             "Origin" => through::<types::Origin>(value),
@@ -3440,6 +3506,7 @@ pub fn round_trip(
             "Snapshot" => through::<types::Snapshot>(value),
             "SourceText" => through::<types::SourceText>(value),
             "Span" => through::<types::Span>(value),
+            "Successor" => through::<types::Successor>(value),
             "Swept" => through::<types::Swept>(value),
             "Syntax" => through::<types::Syntax>(value),
             "Target" => through::<types::Target>(value),

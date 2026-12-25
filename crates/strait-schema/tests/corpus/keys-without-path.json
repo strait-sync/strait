@@ -1,0 +1,14 @@
+{
+  "type": "Keys",
+  "about": "a listing of keys with no path to list them at",
+  "value": {
+    "kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}
