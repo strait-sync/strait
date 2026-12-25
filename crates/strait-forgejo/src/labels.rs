@@ -13,7 +13,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaKey, ReplicaLabel, Repositor
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::write::{index, json_request, unfinished};
+use crate::write::{answer, index, json_request, named, unfinished};
 use crate::{call, decode, missing};
 
 /// Creates a label, then re-reads it. From the create on, a call that fails leaves the item
@@ -64,6 +64,20 @@ pub(crate) async fn update(
     let request = edit_request(endpoints, &replica.path, id, &label, mask);
     let _: Label = decode(call(transport, request).await?)?;
     reread(transport, endpoints, replica, id, &label, mask).await
+}
+
+/// Deletes a label by its copy's id. Forgejo takes it off every issue, its past timeline
+/// entries included, so the engine looked at what carries it first (FJ-34).
+pub(crate) async fn delete(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: ReplicaKey,
+    copy: Option<CopyKey>,
+) -> Result<Written, Outcome> {
+    let id = named(copy.as_ref())?;
+    let request = endpoints.request(&Route::DeleteLabel(&replica.path, id), None);
+    call(transport, request).await?;
+    Ok(answer(replica))
 }
 
 /// A label's create: its name and colour, and its description when the mask holds it.

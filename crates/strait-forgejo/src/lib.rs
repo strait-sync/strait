@@ -9,6 +9,7 @@
 
 mod assets;
 mod attachments;
+mod carriers;
 mod comments;
 mod compose;
 mod endpoints;
@@ -28,10 +29,10 @@ use bytes::Bytes;
 use http::Request;
 use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
-    AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Compose, Composed,
-    CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome,
-    Presentation, Probe, ProbeContainer, ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath,
-    Role, Side, Unreadable, WriteItem, Written,
+    AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Carriers,
+    CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest,
+    Namespace, ObjectPath, Outcome, Presentation, Probe, ProbeContainer, ProbedContainer, ReadCopy,
+    ReplicaObject, RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
 use strait_sdk::{Connector, ConnectorContext};
@@ -122,6 +123,11 @@ impl Connector for Forgejo {
 
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         read::copy(&self.transport, &self.endpoints, arguments).await
+    }
+
+    /// The issues and pull requests that carry a label or a milestone, in every state (FJ-34).
+    async fn carriers(&self, arguments: Carriers) -> Result<CarriersFound, Outcome> {
+        carriers::list(&self.transport, &self.endpoints, arguments).await
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {

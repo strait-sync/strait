@@ -304,3 +304,52 @@ async fn a_refusal_that_isnt_about_the_date_stays_refused() {
         assert_eq!(results, [Err(expected)], "{status} {message}");
     }
 }
+
+/// ENG-74: a milestone nothing native belongs to is deleted by its copy's id.
+#[tokio::test]
+async fn a_milestone_is_deleted_by_its_id() {
+    let delete = WriteItem {
+        action: Action::Delete,
+        mask: Vec::new(),
+        ..update(milestone(MilestoneState::Open, None))
+    };
+    let replay = Replay::new([respond(StatusCode::NO_CONTENT, serde_json::Value::Null)]);
+    let written = forgejo(&replay).write(vec![delete]).await.remove(0);
+    assert_eq!(written.unwrap().copy, None);
+    let request = replay.request(0);
+    assert_eq!(request.method(), "DELETE");
+    assert_eq!(
+        request.uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/milestones/21"
+    );
+}
+
+/// ENG-74: a milestone kept for the native issues that belong to it has its description alone
+/// written: neither its state nor its due date.
+#[tokio::test]
+async fn a_milestone_s_description_is_written_alone() {
+    let stored = || {
+        respond(
+            StatusCode::OK,
+            milestone_json(copy().key.parse().unwrap(), "open", None),
+        )
+    };
+    let replay = Replay::new([stored(), stored()]);
+    let kept = WriteItem {
+        mask: vec!["description".into()],
+        ..update(ReplicaMilestone {
+            description: "This milestone was deleted at the source.".into(),
+            ..milestone(MilestoneState::Open, None)
+        })
+    };
+    forgejo(&replay).write(vec![kept]).await.remove(0).unwrap();
+    let mut body: serde_json::Value = serde_json::from_slice(replay.request(0).body()).unwrap();
+    // Forgejo takes a field sent as null for one not sent.
+    body.as_object_mut()
+        .unwrap()
+        .retain(|_, sent| !sent.is_null());
+    assert_eq!(
+        body,
+        serde_json::json!({ "description": "This milestone was deleted at the source." })
+    );
+}

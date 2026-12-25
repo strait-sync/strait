@@ -602,6 +602,7 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::DeleteRepository(repository),
         Route::RepositoryById("17"),
         Route::ReplaceTopics(repository),
+        Route::Issues(repository),
         Route::CreateIssue(repository),
         Route::Issue(repository, 4),
         Route::EditIssue(repository, 4),
@@ -613,13 +614,17 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::DeleteComment(repository, 1300),
         Route::ReplaceIssueLabels(repository, 4),
         Route::CreateIssueAttachment(repository, 4),
+        Route::DeleteIssueAttachment(repository, 4, 61),
         Route::CreateCommentAttachment(repository, 1300),
+        Route::DeleteCommentAttachment(repository, 1300, 61),
         Route::CreateLabel(repository),
         Route::Label(repository, 11),
         Route::EditLabel(repository, 11),
+        Route::DeleteLabel(repository, 11),
         Route::CreateMilestone(repository),
         Route::Milestone(repository, 21),
         Route::EditMilestone(repository, 21),
+        Route::DeleteMilestone(repository, 21),
         Route::CreateRelease(repository),
         Route::Release(repository, 51),
         Route::LatestRelease(repository),
@@ -685,7 +690,8 @@ fn a_request_off_the_route_list_matches_nothing() {
         ("POST", "/orgs/replicas/repos/extra"),
         ("DELETE", "/repos/replicas/widgets/issues/4"),
         ("GET", "/repos/replicas/widgets/issues/4/comments"),
-        ("GET", "/repos/replicas/widgets/issues"),
+        ("DELETE", "/repos/replicas/widgets/issues/4/comments"),
+        ("GET", "/repos/replicas/widgets/pulls"),
     ] {
         assert_eq!(route_of(method, path), None, "{method} {path}");
     }
@@ -994,6 +1000,7 @@ async fn a_token_the_forge_refuses_fails_the_probe() {
 
 mod attachments;
 mod capabilities;
+mod carriers;
 mod comments;
 mod issues;
 mod labels;

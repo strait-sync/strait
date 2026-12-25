@@ -151,3 +151,40 @@ async fn an_attachment_no_object_holds_is_never_sent() {
         );
     }
 }
+
+/// FJ-30: an attachment is deleted from the list of the issue or the comment that holds it, by
+/// its own id, never by its name.
+#[tokio::test]
+async fn an_attachment_is_deleted_from_its_own_object_s_list() {
+    for (held_by, path) in [
+        (ObjectKind::Issue, "4/assets/61"),
+        (ObjectKind::Comment, "comments/1300/assets/61"),
+    ] {
+        let BlobUpload {
+            replica, parent, ..
+        } = arguments(Some(held_by));
+        let delete = || WriteItem {
+            action: Action::Delete,
+            replica: Some(replica.clone()),
+            copy: Some(CopyKey {
+                key: "61".into(),
+                number: None,
+            }),
+            parent: parent.clone(),
+            object: ReplicaObject::Attachment(ReplicaAttachment {
+                name: String::new(),
+                held_by: Some(held_by),
+            }),
+            mask: Vec::new(),
+        };
+        let replay = Replay::new([
+            respond(StatusCode::NO_CONTENT, serde_json::Value::Null),
+            respond(StatusCode::NOT_FOUND, serde_json::json!({})),
+        ]);
+        let written = forgejo(&replay).write(vec![delete()]).await.remove(0);
+        assert_eq!(written.unwrap().copy, None);
+        assert_eq!(sent(&replay, 0), format!("DELETE {ISSUES}/{path}"));
+        let again = forgejo(&replay).write(vec![delete()]).await.remove(0);
+        assert_eq!(again, Err(Outcome::NotFound));
+    }
+}

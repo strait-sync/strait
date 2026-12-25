@@ -146,7 +146,7 @@ fn copy_id(copy: &CopyKey, kind: &str) -> Result<u64, Outcome> {
 /// What a copy's `404` means once the replica is checked (FJ-36): `not_found` while the
 /// replica answers, `no_access` when it answers `404` too, and the check's own outcome
 /// otherwise.
-async fn not_found_or_no_access(
+pub(crate) async fn not_found_or_no_access(
     transport: &HttpService,
     endpoints: &Endpoints,
     replica: &ReplicaKey,
