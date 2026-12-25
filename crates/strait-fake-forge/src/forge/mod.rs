@@ -10,11 +10,11 @@
 //! with the engine, so the forge's dates and the engine's intervals are on one clock.
 //!
 //! Each object kind has its own module, with what a test does to it and its API routes:
-//! [`repositories`], [`issues`], [`comments`], [`labels`] and [`milestones`]; [`git`]
+//! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`] and [`milestones`]; [`git`]
 //! serves Git's smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`]
 //! holds the writes a test has it refuse.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -29,6 +29,7 @@ use axum::routing::{get, put};
 use base64::Engine as _;
 use bytes::Bytes;
 use jiff::Timestamp;
+use strait_sdk::model::RelationKind;
 use strait_sdk::protocol::NamespaceKind;
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use tower::ServiceExt;
@@ -45,6 +46,7 @@ mod labels;
 mod lfs;
 mod milestones;
 mod refusals;
+mod relations;
 mod repositories;
 
 /// The forge's URL when it is reached in process: nothing ever resolves it.
@@ -132,6 +134,10 @@ struct ForgeState {
     /// Each repository's labels and milestones, by repository id and their own.
     labels: BTreeMap<u64, BTreeMap<u64, api::Label>>,
     milestones: BTreeMap<u64, BTreeMap<u64, api::Milestone>>,
+    /// The relations between issues, by kind and the ids of the issue each goes from and to.
+    relations: BTreeSet<(RelationKind, u64, u64)>,
+    /// The relation changes recorded on each repository, by its id, oldest first.
+    relation_changes: BTreeMap<u64, Vec<api::RelationChange>>,
     /// Issues a listing serves per page.
     issue_page_size: usize,
     /// The number each repository's next issue takes: a deleted issue's is never reused.
@@ -218,6 +224,8 @@ impl Forge {
                     comments: BTreeMap::new(),
                     labels: BTreeMap::new(),
                     milestones: BTreeMap::new(),
+                    relations: BTreeSet::new(),
+                    relation_changes: BTreeMap::new(),
                     issue_page_size: 100,
                     next_numbers: BTreeMap::new(),
                     cut_off_listings: BTreeMap::new(),
@@ -518,6 +526,14 @@ impl Forge {
             .route(
                 "/api/repositories/{owner}/{name}/comments/{id}",
                 get(comments::get_comment).patch(comments::edit_comment),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/relations",
+                get(relations::list_relations),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/relation-changes",
+                get(relations::list_changes),
             )
             .route(
                 "/api/repositories/{owner}/{name}/labels",

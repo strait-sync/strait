@@ -55,7 +55,7 @@
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
-use strait_sdk::model::{IssueState, MilestoneState, ObjectFormat, Visibility};
+use strait_sdk::model::{IssueState, MilestoneState, ObjectFormat, RelationKind, Visibility};
 use strait_sdk::protocol::NamespaceKind;
 
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
@@ -333,6 +333,9 @@ pub struct Repository {
     pub milestone_count: u64,
     #[serde(default)]
     pub milestones_updated_at: Option<Timestamp>,
+    /// The newest change of a relation of one of its issues, 0 before the first.
+    #[serde(default)]
+    pub relation_change: u64,
 }
 
 /// The repositories a namespace owns, with the namespace they were listed for.
@@ -423,6 +426,41 @@ pub struct Issue {
     /// Whether the forge ran a line of the body last written as a command, and stripped it.
     #[serde(default)]
     pub ran_command: bool,
+    /// Its relations, from its side, as the forge serves them: none in what it stores.
+    #[serde(default)]
+    pub relations: Vec<IssueRelation>,
+}
+
+/// One relation of an issue, from its side, with where the issue at the other end is: its
+/// parent, the original it duplicates, what it relates to, or for `blocks` what blocks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRelation {
+    pub kind: RelationKind,
+    /// The id of the issue at the other end.
+    pub issue: u64,
+    pub number: u64,
+    /// Its repository's id, owner and name.
+    pub repository: u64,
+    pub owner: String,
+    pub name: String,
+}
+
+/// One issue's relations, answered on their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRelations {
+    /// The issue's id.
+    pub issue: u64,
+    /// None for an issue a test made unreadable.
+    pub relations: Option<Vec<IssueRelation>>,
+}
+
+/// One change of a relation, recorded on the repository of each end: no issue's update date
+/// shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationChange {
+    pub id: u64,
+    /// The id of the issue at that end.
+    pub issue: u64,
 }
 
 /// One label of a repository.

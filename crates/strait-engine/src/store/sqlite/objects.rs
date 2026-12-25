@@ -10,6 +10,7 @@ use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Cursor, KnownCount};
 
 use super::references::{self, CURRENT};
+use super::relations::{self, SHOWS_OTHERWISE};
 use super::{Sqlite, count, stored, time};
 use crate::store::{
     CopyRecord, DestinationId, ObjectRecord, ObjectStore, Queued, RecordedCopy, Result,
@@ -169,7 +170,7 @@ impl ObjectStore for Sqlite {
         let mut statement = self.connection.prepare(&format!(
             "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
                     c.written_fingerprint, o.parent, c.field_mask, c.rejection_stub,
-                    o.kind = 'issue' AND g.issue IS NOT NULL, NOT {BEHIND}
+                    o.kind = 'issue' AND g.issue IS NOT NULL, NOT {behind}
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?3 AND c.destination = ?4
@@ -179,9 +180,10 @@ impl ObjectStore for Sqlite {
                                         WHEN 'comment' THEN o.parent END
              WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?6
                AND o.fingerprint IS NOT NULL AND (o.number IS NOT NULL OR o.kind = 'label')
-               AND ({BEHIND} OR {renders_otherwise})
+               AND ({behind} OR {renders_otherwise})
                AND g.deleted IS NOT 1
              ORDER BY o.number, o.created_at, o.rowid",
+            behind = behind(),
             renders_otherwise = renders_otherwise()
         ))?;
         statement
@@ -254,7 +256,8 @@ impl ObjectStore for Sqlite {
                        ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
                       AND c.sync = ?3 AND c.destination = ?4
                      WHERE o.instance = ?1 AND o.repository = ?2 AND o.fingerprint IS NOT NULL
-                       AND NOT {BEHIND} AND {renders_otherwise})",
+                       AND NOT {behind} AND {renders_otherwise})",
+                behind = behind(),
                 renders_otherwise = renders_otherwise()
             ),
             params![
@@ -394,6 +397,7 @@ impl ObjectStore for Sqlite {
         )?;
         references::replace(&transaction, origin, destination, record.uses)?;
         if origin.kind == ObjectKind::Issue {
+            relations::replace_copies(&transaction, origin, destination, &record.uses.relations)?;
             transaction.execute(
                 "DELETE FROM issue_gaps
                  WHERE instance = ?1 AND issue = ?2 AND sync = ?3 AND destination = ?4",
@@ -430,9 +434,14 @@ impl ObjectStore for Sqlite {
 }
 
 /// Whether the copy `c` of the object `o` is missing, or doesn't hold what the source does:
-/// written from another source fingerprint, unfinished, or a stub in its place.
-const BEHIND: &str = "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
-                       OR c.written_fingerprint IS NULL OR c.rejection_stub)";
+/// written from another source fingerprint, unfinished, a stub in its place, or an issue's that
+/// shows other relations than the source has (ENG-52).
+fn behind() -> String {
+    format!(
+        "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
+          OR c.written_fingerprint IS NULL OR c.rejection_stub OR {SHOWS_OTHERWISE})"
+    )
+}
 
 /// Whether the copy `c` of the object `o`, which the source still has, would render otherwise
 /// now: rendered by another version than `?5`, under another name of its repository, `?2` on `?1`, or from something that came to

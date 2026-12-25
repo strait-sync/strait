@@ -231,6 +231,20 @@
       "additionalProperties": false,
       "description": "One repository whose objects of one kind changed since the cursor.",
       "properties": {
+        "issues": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For the kind `relation`: the issues whose relations changed, each by a reference the connector chose and the engine passes back as is to `list` (GH-16)."
+        },
         "kind": {
           "$ref": "#/$defs/ObjectKind"
         },
@@ -818,6 +832,46 @@
       ],
       "type": "object"
     },
+    "IssueRelations": {
+      "additionalProperties": false,
+      "description": "The relations read from one issue's side, whole: its `parent` and `duplicate_of` as their `from` end, its `blocks` as their `to` end, and its `relates_to` as either. One the sync state holds on that side and this leaves out is gone (GH-19, ADR 0008).",
+      "properties": {
+        "ends": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/RelationEnd"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the issue at the other end of each relation is, which a copy renders for one the engine doesn't know (ENG-49)."
+        },
+        "issue": {
+          "$ref": "#/$defs/Origin"
+        },
+        "relations": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Relation"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "issue"
+      ],
+      "type": "object"
+    },
     "IssueState": {
       "description": "Whether an issue is open.",
       "enum": [
@@ -873,6 +927,10 @@
             }
           ],
           "description": "Object counts per repository and kind."
+        },
+        "relations_due": {
+          "description": "Whether the relation-probe cadence is due this cycle: each repository is asked for the relation changes that move nothing else (ENG-10, GH-16). Absent is false.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -939,6 +997,20 @@
           "$ref": "#/$defs/Cursor",
           "description": "The cursor the last `list` of this repository and kind returned; absent for a full read."
         },
+        "issues": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For the kind `relation`: the issues to read the relations of, by the references `detect` gave them. Such a list reads those issues alone and takes no cursor (GH-16)."
+        },
         "kind": {
           "$ref": "#/$defs/ObjectKind"
         },
@@ -978,6 +1050,20 @@
             }
           ],
           "description": "The objects it couldn't read whole: never propagated, and no cursor moves past them (GH-36, ENG-18)."
+        },
+        "relations": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/IssueRelations"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The relations of each issue it read, whole: every issue read reads them again, since no relation change moves an issue's update time (GH-19)."
         },
         "snapshots": {
           "anyOf": [
@@ -1236,7 +1322,8 @@
         "issue",
         "milestone",
         "comment",
-        "label"
+        "label",
+        "relation"
       ],
       "type": "string"
     },
@@ -1747,6 +1834,10 @@
             "namespace": {
               "$ref": "#/$defs/Namespace"
             },
+            "relations_due": {
+              "description": "Whether the relation-probe cadence is due, as `detect` will be told (ENG-10). Absent is false.",
+              "type": "boolean"
+            },
             "repositories": {
               "description": "How many repositories the namespace owned at the last sweep the engine knows of: 0 before the first.",
               "minimum": 0,
@@ -2174,6 +2265,23 @@
       ],
       "type": "object"
     },
+    "ReadObject": {
+      "additionalProperties": false,
+      "description": "What a source `read` found: the object, and for an issue its relations.",
+      "properties": {
+        "relations": {
+          "$ref": "#/$defs/IssueRelations",
+          "description": "For an issue, its relations, read with it (GH-19). Absent for every other kind."
+        },
+        "snapshot": {
+          "$ref": "#/$defs/Snapshot"
+        }
+      },
+      "required": [
+        "snapshot"
+      ],
+      "type": "object"
+    },
     "Readable": {
       "additionalProperties": false,
       "description": "The fields of one object kind a source reads.",
@@ -2199,6 +2307,65 @@
         "kind"
       ],
       "type": "object"
+    },
+    "Relation": {
+      "additionalProperties": false,
+      "description": "A link between two issues, an object of its own, keyed by its kind and ends and never held on an issue (ADR 0004). Each kind has one direction and its reverse view is computed: `parent` goes from the child to the parent, `blocks` from the blocker to the blocked, `duplicate_of` from the duplicate to the original, and `relates_to` from the issue whose origin sorts first.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Origin"
+        },
+        "kind": {
+          "$ref": "#/$defs/RelationKind"
+        },
+        "to": {
+          "$ref": "#/$defs/Origin"
+        }
+      },
+      "required": [
+        "kind",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "RelationEnd": {
+      "additionalProperties": false,
+      "description": "Where an issue a relation names is on the source.",
+      "properties": {
+        "number": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "path": {
+          "$ref": "#/$defs/RepositoryPath",
+          "description": "Its repository's path on the source."
+        },
+        "repository": {
+          "$ref": "#/$defs/Origin",
+          "description": "The origin of its repository."
+        }
+      },
+      "required": [
+        "origin",
+        "repository",
+        "path",
+        "number"
+      ],
+      "type": "object"
+    },
+    "RelationKind": {
+      "description": "The kinds of relation between two issues (SCOPE-19).",
+      "enum": [
+        "parent",
+        "blocks",
+        "relates_to",
+        "duplicate_of"
+      ],
+      "type": "string"
     },
     "Rendering": {
       "description": "What a resolved span becomes on the destination, which the destination connector formats in its dialect.",

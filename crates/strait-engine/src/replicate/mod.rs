@@ -32,6 +32,7 @@ mod pass;
 mod queues;
 pub(crate) mod references;
 mod rejections;
+mod relations;
 mod report;
 pub(crate) mod repositories;
 mod rereads;

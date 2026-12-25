@@ -1,0 +1,49 @@
+{
+  "type": "ReadObject",
+  "about": "relations with no object",
+  "value": {
+    "relations": {
+      "issue": {
+        "instance": "github",
+        "kind": "issue",
+        "key": "900001"
+      },
+      "relations": [
+        {
+          "kind": "parent",
+          "from": {
+            "instance": "github",
+            "kind": "issue",
+            "key": "900001"
+          },
+          "to": {
+            "instance": "github",
+            "kind": "issue",
+            "key": "900002"
+          }
+        }
+      ],
+      "ends": [
+        {
+          "origin": {
+            "instance": "github",
+            "kind": "issue",
+            "key": "900002"
+          },
+          "repository": {
+            "instance": "github",
+            "kind": "repository",
+            "key": "4242"
+          },
+          "path": {
+            "owner": "acme",
+            "name": "widgets"
+          },
+          "number": 7
+        }
+      ]
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

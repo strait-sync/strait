@@ -9,7 +9,7 @@
 //! so no change that reaches the state can be missed, whichever step made it and whatever
 //! cut that step short.
 
-use strait_sdk::model::Origin;
+use strait_sdk::model::{Origin, Relation};
 
 use super::{DestinationId, Result};
 use crate::address::Repository;
@@ -27,6 +27,9 @@ pub(crate) enum Dependency {
     /// An object's copy on the copy's destination: for an issue, the number it holds, or that
     /// the source deleted the issue; for any other, its key.
     Copy { origin: Origin },
+    /// Where an issue a relation names is on the source, its repository's full name and its
+    /// number: a link form holds both (ENG-49).
+    Place { issue: Origin },
 }
 
 /// What one rendering used: recorded with the copy it made.
@@ -37,6 +40,8 @@ pub(crate) struct Uses {
     pub(crate) source_name: Option<String>,
     /// Each dependency, with what it came to. One recorded twice counts once.
     pub(crate) dependencies: Vec<(Dependency, Option<String>)>,
+    /// The relations an issue's copy shows, which are the copies of those relations (ST-9).
+    pub(crate) relations: Vec<Relation>,
 }
 
 /// What a dependency on an issue comes to once the source deleted it and no copy of it is on

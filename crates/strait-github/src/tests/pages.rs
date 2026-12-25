@@ -159,9 +159,9 @@ async fn a_page_of_one_that_times_out_is_the_sweeps_outcome() {
 fn the_page_grows_only_while_calls_stay_well_under_the_aim() {
     use std::time::Duration;
 
-    use crate::sweep::PageSize;
+    use crate::page::PageSize;
 
-    let mut size = PageSize::default();
+    let mut size = PageSize::full(25);
     assert_eq!(size.get(), 25);
     size.timed_out();
     assert_eq!(size.get(), 12);
@@ -178,8 +178,8 @@ fn the_page_grows_only_while_calls_stay_well_under_the_aim() {
     }
     assert_eq!(size.get(), 1);
     // A page a cursor kept is within 1 to 25.
-    assert_eq!(PageSize::new(0).get(), 1);
-    assert_eq!(PageSize::new(100).get(), 25);
+    assert_eq!(PageSize::resumed(0, 25).get(), 1);
+    assert_eq!(PageSize::resumed(100, 25).get(), 25);
 }
 
 /// An answer the engine's pacing held back first, as long as `millis`.

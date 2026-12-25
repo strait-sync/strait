@@ -1,0 +1,23 @@
+{
+  "type": "RelationEnd",
+  "about": "where the issue at the other end is",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900002"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "number": 7
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

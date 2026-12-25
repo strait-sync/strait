@@ -68,6 +68,7 @@ impl World {
             repository: self.widgets(),
             path: path(),
             cursor: None,
+            issues: Vec::new(),
         }
     }
 

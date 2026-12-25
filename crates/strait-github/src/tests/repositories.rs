@@ -74,6 +74,7 @@ async fn read_with(
 ) -> (Result<Snapshot, Outcome>, Vec<String>) {
     let replay = Replay::new(responses);
     let read = connector(&replay, "https://github.com").read(read()).await;
+    let read = read.map(|read| read.snapshot);
     (read, asked(&replay))
 }
 

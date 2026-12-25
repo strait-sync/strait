@@ -15,6 +15,8 @@ use strait_sdk::protocol::{Compose, ObjectPath, RepositoryPath};
 use super::*;
 use crate::replicate::references::fixture::{State, forgejo, github, gitlab};
 
+mod relations;
+
 fn person(login: &str, id: u64, kind: ActorKind) -> Actor {
     Actor {
         instance: "github".into(),
@@ -73,9 +75,20 @@ fn render(issue: &Issue, limit: Option<u64>) -> (String, String) {
 }
 
 fn render_for(destination: &dyn Connector, issue: &Issue, limit: Option<u64>) -> (String, String) {
+    render_from(&State::empty(), destination, issue, limit)
+}
+
+/// The same, from what `state` holds.
+fn render_from(
+    state: &State,
+    destination: &dyn Connector,
+    issue: &Issue,
+    limit: Option<u64>,
+) -> (String, String) {
     let github = github();
     let texts = parse_texts(issue);
-    let (resolved, _) = State::empty()
+    let (relations, _) = state.shown(&*github, destination, &widgets(), &issue.origin);
+    let (resolved, _) = state
         .resolve(&*github, destination, &widgets(), texts)
         .now_or_never()
         .expect("no commit to look for");
@@ -89,7 +102,7 @@ fn render_for(destination: &dyn Connector, issue: &Issue, limit: Option<u64>) ->
         forge: "GitHub",
         url: &url,
     };
-    let [title, body] = compose_issue(issue, &source, &resolved, limit, |texts| {
+    let [title, body] = compose_issue(issue, &source, (&resolved, &relations), limit, |texts| {
         let composed = destination.compose(Compose {
             texts: vec![texts.title, texts.body],
             external_tracker: None,

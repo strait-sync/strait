@@ -20,13 +20,21 @@ const PER_PAGE: u64 = 100;
 /// actuals. Labels and milestones are listed whole, a REST page per 100. Issues read in full
 /// take the request that dates their cursor, a page per 100 and a call per issue for its
 /// comments; read since a cursor, a page and a changed issue's comments, about 2 requests a
-/// changed object (ADR 0008).
+/// changed object. Either way their relations are read with them, 2 GraphQL points per 100
+/// issues, as are those of the issues a relation probe named (ADR 0008).
 pub(crate) fn estimate(pass: &Pass) -> Estimate {
     let costs = match pass {
+        // The relation probes are conditional requests, and a `304` is free: one that finds an
+        // event costs a request, corrected from actuals.
         Pass::Sweep { repositories, .. } => {
             let calls = repositories.div_ceil(PER_CALL).max(1);
             vec![(GRAPHQL.0, 2 * calls)]
         }
+        Pass::List {
+            object_kind: ObjectKind::Relation,
+            known,
+            ..
+        } => vec![(GRAPHQL.0, relation_points(*known))],
         Pass::List {
             object_kind,
             known,
@@ -34,13 +42,15 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
             ..
         } => {
             let pages = known.div_ceil(PER_PAGE).max(1);
-            let requests = match object_kind {
-                ObjectKind::Issue if full.unwrap_or(false) => 1 + pages + known,
-                ObjectKind::Issue => 2,
+            match object_kind {
+                ObjectKind::Issue if full.unwrap_or(false) => vec![
+                    (REST.0, 1 + pages + known),
+                    (GRAPHQL.0, relation_points(*known)),
+                ],
+                ObjectKind::Issue => vec![(REST.0, 2), (GRAPHQL.0, relation_points(1))],
                 // Labels and milestones are listed whole, every time.
-                _ => pages,
-            };
-            vec![(REST.0, requests)]
+                _ => vec![(REST.0, pages)],
+            }
         }
     };
     Estimate {
@@ -52,6 +62,11 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
             })
             .collect(),
     }
+}
+
+/// What reading the relations of `issues` issues costs: 2 points a call of 100 (ADR 0008).
+fn relation_points(issues: u64) -> u64 {
+    2 * issues.div_ceil(PER_PAGE).max(1)
 }
 
 #[cfg(test)]
@@ -91,6 +106,7 @@ mod tests {
             },
             repositories,
             collections_due: None,
+            relations_due: None,
         };
         assert_eq!(costs(sweep(0)), [("graphql".to_string(), 2)]);
         assert_eq!(costs(sweep(25)), [("graphql".to_string(), 2)]);
@@ -100,11 +116,26 @@ mod tests {
     #[test]
     fn a_read_costs_rest_requests_by_page_and_by_issue() {
         let rest = |requests| vec![("rest".to_string(), requests)];
-        // Since a cursor: a page, and a changed issue's comments.
-        assert_eq!(costs(list(ObjectKind::Issue, 1_000, false)), rest(2));
-        // In full: the cursor's request, a page per 100 issues, a call per issue.
-        assert_eq!(costs(list(ObjectKind::Issue, 250, true)), rest(1 + 3 + 250));
-        assert_eq!(costs(list(ObjectKind::Issue, 0, true)), rest(2));
+        let issues = |requests, points| {
+            vec![
+                ("rest".to_string(), requests),
+                ("graphql".to_string(), points),
+            ]
+        };
+        // Since a cursor: a page, a changed issue's comments, and its relations.
+        assert_eq!(costs(list(ObjectKind::Issue, 1_000, false)), issues(2, 2));
+        // In full: the cursor's request, a page per 100 issues, a call per issue, and the
+        // relations of 100 issues at a time.
+        assert_eq!(
+            costs(list(ObjectKind::Issue, 250, true)),
+            issues(1 + 3 + 250, 6)
+        );
+        assert_eq!(costs(list(ObjectKind::Issue, 0, true)), issues(2, 2));
+        // The relations of the issues a probe named.
+        assert_eq!(
+            costs(list(ObjectKind::Relation, 101, false)),
+            [("graphql".to_string(), 4)]
+        );
         // Labels and milestones are listed whole, a page per 100.
         assert_eq!(costs(list(ObjectKind::Label, 250, false)), rest(3));
         assert_eq!(costs(list(ObjectKind::Label, 250, true)), rest(3));

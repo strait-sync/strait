@@ -89,6 +89,7 @@ async fn detect_with(
     let known = Known {
         counts: Vec::new(),
         collections_due: Some(due),
+        relations_due: None,
     };
     let detection = connector(&replay, "https://github.com")
         .detect(&org("acme"), cursor, &known)
@@ -102,7 +103,11 @@ fn flagged(detection: &Detection) -> Vec<ObjectKind> {
     detection
         .changed
         .iter()
-        .filter(|Changed { repository, kind }| repository == "4242" && *kind != ObjectKind::Issue)
+        .filter(
+            |Changed {
+                 repository, kind, ..
+             }| repository == "4242" && *kind != ObjectKind::Issue,
+        )
         .map(|changed| changed.kind)
         .collect()
 }
@@ -333,6 +338,7 @@ fn list_of(kind: ObjectKind) -> List {
             name: "widgets".into(),
         },
         cursor: None,
+        issues: Vec::new(),
     }
 }
 

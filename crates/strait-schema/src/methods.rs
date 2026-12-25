@@ -3,8 +3,8 @@
 
 //! Hand-written methods on generated types.
 
-use crate::model::{ObjectFormat, ObjectKind};
-use crate::protocol::{CredentialKind, Manifest, NamespaceKind, Outcome, Unreadable};
+use crate::model::{ObjectFormat, ObjectKind, Origin, Relation, RelationKind, Snapshot};
+use crate::protocol::{CredentialKind, Manifest, NamespaceKind, Outcome, ReadObject, Unreadable};
 
 impl ObjectKind {
     /// The kind's name, as it is written in the sync state and in origin markers.
@@ -15,6 +15,7 @@ impl ObjectKind {
             ObjectKind::Milestone => "milestone",
             ObjectKind::Comment => "comment",
             ObjectKind::Label => "label",
+            ObjectKind::Relation => "relation",
         }
     }
 
@@ -26,7 +27,56 @@ impl ObjectKind {
             "milestone" => Some(ObjectKind::Milestone),
             "comment" => Some(ObjectKind::Comment),
             "label" => Some(ObjectKind::Label),
+            "relation" => Some(ObjectKind::Relation),
             _ => None,
+        }
+    }
+}
+
+impl RelationKind {
+    /// The kind's name, as it is written in the sync state.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RelationKind::Parent => "parent",
+            RelationKind::Blocks => "blocks",
+            RelationKind::RelatesTo => "relates_to",
+            RelationKind::DuplicateOf => "duplicate_of",
+        }
+    }
+
+    /// The kind a name written by [`RelationKind::as_str`] stands for.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "parent" => Some(RelationKind::Parent),
+            "blocks" => Some(RelationKind::Blocks),
+            "relates_to" => Some(RelationKind::RelatesTo),
+            "duplicate_of" => Some(RelationKind::DuplicateOf),
+            _ => None,
+        }
+    }
+}
+
+impl Relation {
+    /// The one relation of `kind` between two issues. `relates_to` has no direction of its
+    /// own, so whichever end it was read from, it goes from the issue whose origin sorts
+    /// first (ADR 0004).
+    pub fn between(kind: RelationKind, from: Origin, to: Origin) -> Self {
+        let sorted = |origin: &Origin| (origin.instance.clone(), origin.key.clone());
+        let (from, to) = if kind == RelationKind::RelatesTo && sorted(&to) < sorted(&from) {
+            (to, from)
+        } else {
+            (from, to)
+        };
+        Relation { kind, from, to }
+    }
+}
+
+impl From<Snapshot> for ReadObject {
+    /// An object read with no relation to report.
+    fn from(snapshot: Snapshot) -> Self {
+        ReadObject {
+            snapshot,
+            relations: None,
         }
     }
 }
@@ -94,11 +144,48 @@ mod tests {
             ObjectKind::Milestone,
             ObjectKind::Comment,
             ObjectKind::Label,
+            ObjectKind::Relation,
         ] {
             assert_eq!(kind.as_str(), kind.to_string());
             assert_eq!(ObjectKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(ObjectKind::parse("release"), None);
+    }
+
+    #[test]
+    fn a_relation_kind_s_name_is_its_schema_value() {
+        for kind in [
+            RelationKind::Parent,
+            RelationKind::Blocks,
+            RelationKind::RelatesTo,
+            RelationKind::DuplicateOf,
+        ] {
+            assert_eq!(kind.as_str(), kind.to_string());
+            assert_eq!(RelationKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(RelationKind::parse("blocked_by"), None);
+    }
+
+    #[test]
+    fn only_relates_to_is_the_same_relation_from_either_end() {
+        let issue = |key: &str| Origin {
+            instance: "github".into(),
+            kind: ObjectKind::Issue,
+            key: key.into(),
+        };
+        let between = |kind, from, to| Relation::between(kind, issue(from), issue(to));
+        assert_eq!(
+            between(RelationKind::RelatesTo, "2", "1"),
+            between(RelationKind::RelatesTo, "1", "2")
+        );
+        assert_eq!(between(RelationKind::RelatesTo, "2", "1").from, issue("1"));
+        for kind in [
+            RelationKind::Parent,
+            RelationKind::Blocks,
+            RelationKind::DuplicateOf,
+        ] {
+            assert_eq!(between(kind, "2", "1").from, issue("2"));
+        }
     }
 
     #[test]

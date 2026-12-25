@@ -143,7 +143,8 @@ impl Run<'_> {
             parent: None,
         };
         let answered = source.connector.read(read).await;
-        Ok(match self.settle(source, answered)? {
+        let answered = self.settle(source, answered)?;
+        Ok(match answered.map(|read| read.snapshot) {
             Ok(Snapshot::Repository(found))
                 if found.owner.eq_ignore_ascii_case(&namespace.login) =>
             {

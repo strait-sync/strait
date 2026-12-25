@@ -35,6 +35,7 @@ pub(crate) async fn list(
     let listing: rest::Listing<RestMilestone> =
         rest::all_pages(client, url.as_str(), "milestones").await?;
     let mut listed = Listed {
+        relations: Vec::new(),
         snapshots: Vec::new(),
         incomplete: Vec::new(),
         cursor: Cursor(crate::WHOLE_LISTING.to_string()),

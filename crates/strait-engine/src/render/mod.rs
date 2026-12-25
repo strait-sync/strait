@@ -17,6 +17,7 @@
 
 mod layout;
 pub(crate) mod marker;
+mod relations;
 
 use jiff::Timestamp;
 use strait_sdk::model::{
@@ -28,6 +29,7 @@ use strait_sdk::protocol::{
 use url::Url;
 
 use layout::{After, Layout, Part, fixed, text_span};
+pub(crate) use relations::{Shown, ShownRelation};
 
 /// The rendering version: a copy rendered by another is queued again (ST-6). Version 2
 /// locks every copy, and fingerprints the fields of its mask alone (ENG-68, ENG-26).
@@ -38,6 +40,10 @@ use layout::{After, Layout, Part, fixed, text_span};
 /// Version 7 resolves references to their copies, rewrites the URLs of what a replica holds
 /// and links mentions to the source (ENG-43, ENG-44), and records what each rendering used
 /// (ST-10).
+///
+/// The relations line (ENG-49) needs none: no state holds a relation before the release that
+/// renders it, and a copy that shows other relations than its issue has is behind by that
+/// alone.
 pub(crate) const RENDERING_VERSION: u64 = 7;
 
 /// What the attribution line names of the source.
@@ -64,13 +70,19 @@ pub(crate) struct Texts {
 
 /// Lays an issue out for `compose`: its title, and its body behind the header block, each
 /// with the resolved spans of its source text. `resolved` holds the title's then the body's,
-/// as [`parse_texts`] asks for them. `cut` puts the full title on the
-/// fields line, for a title the destination will hold cut (ENG-48).
-pub(crate) fn issue(issue: &Issue, source: &Source<'_>, resolved: &[Resolved], cut: bool) -> Texts {
+/// as [`parse_texts`] asks for them, and `relations` those the issue shows. `cut` puts the
+/// full title on the fields line, for a title the destination will hold cut (ENG-48).
+pub(crate) fn issue(
+    issue: &Issue,
+    source: &Source<'_>,
+    (resolved, relations): (&[Resolved], &[ShownRelation]),
+    cut: bool,
+) -> Texts {
     let mut body = Layout::open(&marker::comment(&issue.origin));
     attribution(&mut body, &issue.author, issue.created_at, source);
     people(&mut body, issue);
     fields(&mut body, issue, cut);
+    body.line(relations::items(relations));
     let laid_out = body.finish(After {
         text: issue.body.as_ref().map_or("", |body| body.text.as_str()),
         resolved: resolved.get(1),
@@ -186,14 +198,14 @@ pub(crate) fn comment_parse_texts(comment: &Comment) -> Vec<SourceText> {
 pub(crate) fn compose_issue<E>(
     issue: &Issue,
     source: &Source<'_>,
-    resolved: &[Resolved],
+    refers: (&[Resolved], &[ShownRelation]),
     limit: Option<u64>,
     compose: impl Fn(Texts) -> Result<[Composed; 2], E>,
 ) -> Result<[Composed; 2], E> {
     let cut = too_long(&issue.title, limit);
-    let [mut title, mut body] = compose(self::issue(issue, source, resolved, cut))?;
+    let [mut title, mut body] = compose(self::issue(issue, source, refers, cut))?;
     if !cut && too_long(&title.text, limit) {
-        [title, body] = compose(self::issue(issue, source, resolved, true))?;
+        [title, body] = compose(self::issue(issue, source, refers, true))?;
     }
     let whole = title.text.clone();
     for keep in (1..=limit.unwrap_or(0)).rev() {

@@ -1,0 +1,7 @@
+{
+  "type": "ObjectKind",
+  "about": "a relation, an object of its own",
+  "value": "relation",
+  "validator": "accept",
+  "serde": "accept"
+}

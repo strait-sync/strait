@@ -6,12 +6,11 @@
 use async_trait::async_trait;
 use url::Url;
 
-use crate::model::Snapshot;
 use crate::protocol::{
     Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote,
     Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
-    ProbeContainer, ProbedContainer, Read, ReadCopy, ReplicaObject, RepositoryPath, Side,
-    WriteItem, Written,
+    ProbeContainer, ProbedContainer, Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath,
+    Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -75,7 +74,8 @@ pub trait Connector: Send + Sync {
     /// Source: a repository's objects of one kind that changed since the cursor, or all of
     /// them without one, as canonical snapshots, and the next cursor (ADR 0011, GH-18). An
     /// object it couldn't read whole is listed as incomplete, never as an empty value
-    /// (GH-36).
+    /// (GH-36). Issues are listed with the relations of each; relations are listed on their
+    /// own for the issues a `detect` named (GH-16, GH-19).
     async fn list(&self, arguments: List) -> Result<Listed, Outcome> {
         let _ = arguments;
         Err(not_in_role("list"))
@@ -89,8 +89,9 @@ pub trait Connector: Send + Sync {
         Err(not_in_role("cursor_now"))
     }
 
-    /// Source: one object, as a canonical snapshot (ADR 0011).
-    async fn read(&self, arguments: Read) -> Result<Snapshot, Outcome> {
+    /// Source: one object, as a canonical snapshot (ADR 0011), an issue with its relations
+    /// (GH-19).
+    async fn read(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         let _ = arguments;
         Err(not_in_role("read"))
     }

@@ -391,6 +391,13 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Changed {
+        ///For the kind `relation`: the issues whose relations changed, each by a reference the connector chose and the engine passes back as is to `list` (GH-16).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub issues: ::std::vec::Vec<::std::string::String>,
         pub kind: ObjectKind,
         ///The repository's native key.
         pub repository: ::std::string::String,
@@ -869,6 +876,25 @@ pub mod types {
         pub title: ::std::string::String,
         pub updated_at: ::jiff::Timestamp,
     }
+    ///The relations read from one issue's side, whole: its `parent` and `duplicate_of` as their `from` end, its `blocks` as their `to` end, and its `relates_to` as either. One the sync state holds on that side and this leaves out is gone (GH-19, ADR 0008).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct IssueRelations {
+        ///Where the issue at the other end of each relation is, which a copy renders for one the engine doesn't know (ENG-49).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub ends: ::std::vec::Vec<RelationEnd>,
+        pub issue: Origin,
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub relations: ::std::vec::Vec<Relation>,
+    }
     ///Whether an issue is open.
     #[derive(
         ::serde::Deserialize,
@@ -958,6 +984,9 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub counts: ::std::vec::Vec<KnownCount>,
+        ///Whether the relation-probe cadence is due this cycle: each repository is asked for the relation changes that move nothing else (ENG-10, GH-16). Absent is false.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub relations_due: ::std::option::Option<bool>,
     }
     ///How many objects of one kind the engine knows in one repository.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -989,6 +1018,13 @@ pub mod types {
         ///The cursor the last `list` of this repository and kind returned; absent for a full read.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub cursor: ::std::option::Option<Cursor>,
+        ///For the kind `relation`: the issues to read the relations of, by the references `detect` gave them. Such a list reads those issues alone and takes no cursor (GH-16).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub issues: ::std::vec::Vec<::std::string::String>,
         pub kind: ObjectKind,
         ///The repository's path on the source, as the last sweep read it.
         pub path: RepositoryPath,
@@ -1007,6 +1043,13 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub incomplete: ::std::vec::Vec<IncompleteObject>,
+        ///The relations of each issue it read, whole: every issue read reads them again, since no relation change moves an issue's update time (GH-19).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub relations: ::std::vec::Vec<IssueRelations>,
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -1351,6 +1394,8 @@ pub mod types {
         Comment,
         #[serde(rename = "label")]
         Label,
+        #[serde(rename = "relation")]
+        Relation,
     }
     impl ::std::fmt::Display for ObjectKind {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -1360,6 +1405,7 @@ pub mod types {
                 Self::Milestone => f.write_str("milestone"),
                 Self::Comment => f.write_str("comment"),
                 Self::Label => f.write_str("label"),
+                Self::Relation => f.write_str("relation"),
             }
         }
     }
@@ -1374,6 +1420,7 @@ pub mod types {
                 "milestone" => Ok(Self::Milestone),
                 "comment" => Ok(Self::Comment),
                 "label" => Ok(Self::Label),
+                "relation" => Ok(Self::Relation),
                 _ => Err("invalid value".into()),
             }
         }
@@ -1542,6 +1589,9 @@ pub mod types {
             #[serde(skip_serializing_if = "::std::option::Option::is_none")]
             collections_due: ::std::option::Option<bool>,
             namespace: Namespace,
+            ///Whether the relation-probe cadence is due, as `detect` will be told (ENG-10). Absent is false.
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            relations_due: ::std::option::Option<bool>,
             ///How many repositories the namespace owned at the last sweep the engine knows of: 0 before the first.
             repositories: u64,
         },
@@ -1758,6 +1808,15 @@ pub mod types {
         pub kind: ObjectKind,
         pub replica: ReplicaKey,
     }
+    ///What a source `read` found: the object, and for an issue its relations.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReadObject {
+        ///For an issue, its relations, read with it (GH-19). Absent for every other kind.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub relations: ::std::option::Option<IssueRelations>,
+        pub snapshot: Snapshot,
+    }
     ///The fields of one object kind a source reads.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1769,6 +1828,88 @@ pub mod types {
         )]
         pub fields: ::std::vec::Vec<::std::string::String>,
         pub kind: ObjectKind,
+    }
+    ///A link between two issues, an object of its own, keyed by its kind and ends and never held on an issue (ADR 0004). Each kind has one direction and its reverse view is computed: `parent` goes from the child to the parent, `blocks` from the blocker to the blocked, `duplicate_of` from the duplicate to the original, and `relates_to` from the issue whose origin sorts first.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Relation {
+        pub from: Origin,
+        pub kind: RelationKind,
+        pub to: Origin,
+    }
+    ///Where an issue a relation names is on the source.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct RelationEnd {
+        pub number: u64,
+        pub origin: Origin,
+        ///Its repository's path on the source.
+        pub path: RepositoryPath,
+        ///The origin of its repository.
+        pub repository: Origin,
+    }
+    ///The kinds of relation between two issues (SCOPE-19).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum RelationKind {
+        #[serde(rename = "parent")]
+        Parent,
+        #[serde(rename = "blocks")]
+        Blocks,
+        #[serde(rename = "relates_to")]
+        RelatesTo,
+        #[serde(rename = "duplicate_of")]
+        DuplicateOf,
+    }
+    impl ::std::fmt::Display for RelationKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Parent => f.write_str("parent"),
+                Self::Blocks => f.write_str("blocks"),
+                Self::RelatesTo => f.write_str("relates_to"),
+                Self::DuplicateOf => f.write_str("duplicate_of"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for RelationKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "parent" => Ok(Self::Parent),
+                "blocks" => Ok(Self::Blocks),
+                "relates_to" => Ok(Self::RelatesTo),
+                "duplicate_of" => Ok(Self::DuplicateOf),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for RelationKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for RelationKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
     }
     ///What a resolved span becomes on the destination, which the destination connector formats in its dialect.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2773,13 +2914,14 @@ pub mod model {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 5,
+        minor: 6,
         patch: 0,
     };
     pub use super::types::{
         Actor, ActorKind, CloseReason, Comment, Dialect, Features, Issue, IssueState,
         Label, LockReason, Markdown, Milestone, MilestoneReference, MilestoneState,
-        ObjectFormat, ObjectKind, Origin, Reaction, Repository, Snapshot, Visibility,
+        ObjectFormat, ObjectKind, Origin, Reaction, Relation, RelationKind, Repository,
+        Snapshot, Visibility,
     };
 }
 /// Strait's connector protocol
@@ -2789,7 +2931,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 20,
+        minor: 21,
         patch: 0,
     };
     pub use super::types::{
@@ -2798,14 +2940,14 @@ pub mod protocol {
         CapabilityScopeKind, Changed, Compose, ComposeText, Composed, CopyKey,
         CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate,
         Fallback, FeatureAccess, FeatureAccessLevel, GitRemote, IncompleteObject,
-        KindFields, Known, KnownCount, List, Listed, LowerCapability, Manifest,
-        Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation,
-        Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
-        Readable, Rendering, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
-        ReplicaMilestone, ReplicaObject, ReplicaRepository, ReplicaSettings,
-        RepositoryEvent, RepositoryEventKind, RepositoryPath, ResolvedSpan, RevisionKind,
-        Role, Side, SourceText, Span, Swept, Syntax, Target, Technique, TextKind,
-        Unreadable, WriteItem, Written,
+        IssueRelations, KindFields, Known, KnownCount, List, Listed, LowerCapability,
+        Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
+        Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
+        ReadCopy, ReadObject, Readable, RelationEnd, Rendering, ReplicaComment,
+        ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject,
+        ReplicaRepository, ReplicaSettings, RepositoryEvent, RepositoryEventKind,
+        RepositoryPath, ResolvedSpan, RevisionKind, Role, Side, SourceText, Span, Swept,
+        Syntax, Target, Technique, TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -2871,6 +3013,7 @@ pub fn round_trip(
             "GitRemote" => through::<types::GitRemote>(value),
             "IncompleteObject" => through::<types::IncompleteObject>(value),
             "Issue" => through::<types::Issue>(value),
+            "IssueRelations" => through::<types::IssueRelations>(value),
             "IssueState" => through::<types::IssueState>(value),
             "KindFields" => through::<types::KindFields>(value),
             "Known" => through::<types::Known>(value),
@@ -2903,7 +3046,11 @@ pub fn round_trip(
             "Reaction" => through::<types::Reaction>(value),
             "Read" => through::<types::Read>(value),
             "ReadCopy" => through::<types::ReadCopy>(value),
+            "ReadObject" => through::<types::ReadObject>(value),
             "Readable" => through::<types::Readable>(value),
+            "Relation" => through::<types::Relation>(value),
+            "RelationEnd" => through::<types::RelationEnd>(value),
+            "RelationKind" => through::<types::RelationKind>(value),
             "Rendering" => through::<types::Rendering>(value),
             "ReplicaComment" => through::<types::ReplicaComment>(value),
             "ReplicaIssue" => through::<types::ReplicaIssue>(value),

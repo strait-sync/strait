@@ -1954,6 +1954,57 @@ async fn one_sync_replicates_to_a_forgejo_and_a_gitlab_destination() {
     assert_eq!(lab.protected("widgets"), [("feature".to_string(), true)]);
 }
 
+/// Relations read from GitHub reach both destinations as the header block's relations line, on
+/// both ends, a target with a copy as a native reference (ticket #35: SCOPE-19, ENG-49, GH-19).
+#[tokio::test]
+async fn relations_reach_a_forgejo_and_a_gitlab_destination_as_text() {
+    let lab = GitLab::serve().await;
+    let world = world_with(&lab).await;
+    for (number, title) in [(1, "Epic"), (2, "Task"), (3, "Copy")] {
+        world.open_issue(number, title, "Text.", "2026-12-02T09:00:00Z");
+    }
+    let id = |number: u64| {
+        world.github.issues.lock().unwrap()["acme/widgets"]
+            .iter()
+            .find(|issue| issue["number"] == number)
+            .unwrap()["id"]
+            .clone()
+    };
+    let (epic, task) = (id(1), id(2));
+    world.edit_issue(2, |issue| {
+        issue["listed_relations"] = serde_json::json!({ "parent": epic, "relatesTo": [epic] });
+    });
+    world.edit_issue(3, |issue| {
+        issue["listed_relations"] = serde_json::json!({
+            "duplicateOf": task,
+            "blockedBy": [epic, task],
+        });
+    });
+    assert_success(&world.run_once().await);
+
+    let on_forgejo: Vec<String> = world.copies().into_iter().map(|copy| copy.3).collect();
+    let on_gitlab: Vec<String> = lab
+        .issues("widgets")
+        .iter()
+        .map(|copy| copy["description"].as_str().unwrap().to_string())
+        .collect();
+    for bodies in [on_forgejo, on_gitlab] {
+        let lines = [
+            "Sub-issues: #2 · Blocks #3 · Relates to #2",
+            "Sub-issue of #1 · Blocks #3 · Relates to #1",
+            "Blocked by #1, #2 · Duplicate of #2",
+        ];
+        assert_eq!(bodies.len(), 3);
+        for line in lines {
+            let shown = format!("\n{line}\n<!-- /strait -->");
+            assert!(
+                bodies.iter().any(|body| body.contains(&shown)),
+                "{line}: {bodies:#?}"
+            );
+        }
+    }
+}
+
 /// The role of Strait's account decides whether a GitLab group is a destination at all: below
 /// Maintainer it is refused, and a Maintainer that isn't Owner is refused under a ceiling
 /// above private, each naming the role, with nothing written and the other destination

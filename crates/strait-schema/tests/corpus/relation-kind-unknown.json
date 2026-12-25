@@ -1,0 +1,7 @@
+{
+  "type": "RelationKind",
+  "about": "a reverse view, which is computed and never a kind",
+  "value": "blocked_by",
+  "validator": "reject",
+  "serde": "reject"
+}

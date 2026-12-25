@@ -1,0 +1,15 @@
+{
+  "type": "Pass",
+  "about": "a sweep with the relation probes",
+  "value": {
+    "kind": "sweep",
+    "namespace": {
+      "kind": "organization",
+      "login": "acme"
+    },
+    "repositories": 3,
+    "relations_due": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

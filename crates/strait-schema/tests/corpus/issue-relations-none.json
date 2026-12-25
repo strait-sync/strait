@@ -1,0 +1,13 @@
+{
+  "type": "IssueRelations",
+  "about": "an issue with no relation, read whole",
+  "value": {
+    "issue": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900001"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

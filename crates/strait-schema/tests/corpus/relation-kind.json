@@ -1,0 +1,7 @@
+{
+  "type": "RelationKind",
+  "about": "one of the four kinds of relation",
+  "value": "duplicate_of",
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -262,6 +262,12 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
                 github_collections(&mock, &body["variables"]["ids"]),
             );
         }
+        if query.starts_with("query Relations") {
+            return json(
+                StatusCode::OK,
+                github_relations(&mock, &body["variables"]["ids"]),
+            );
+        }
         let login = body["variables"]["login"].as_str().unwrap();
         let answer = if query.starts_with("query Probe") {
             github_probe(&mock, &viewer, &account, login)
@@ -310,7 +316,14 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
                 .cloned()
                 .collect();
             listed.sort_by_key(|issue| issue["updated_at"].as_str().unwrap().to_string());
+            for issue in &mut listed {
+                issue["node_id"] = node_id(issue).into();
+            }
             json(StatusCode::OK, serde_json::Value::Array(listed))
+        }
+        // The relation probe: a repository whose issues had no event.
+        (&Method::GET, ["repos", _, _, "issues", "events"]) => {
+            json(StatusCode::OK, serde_json::json!([]))
         }
         (&Method::GET, ["repos", owner, name, kind @ ("labels" | "milestones")]) => {
             let collection = if *kind == "labels" {
@@ -334,6 +347,7 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
             .map_or(status(StatusCode::NOT_FOUND), |issue| {
                 let mut issue = issue.clone();
                 issue["closed_by"] = serde_json::Value::Null;
+                issue["node_id"] = node_id(&issue).into();
                 json(StatusCode::OK, issue)
             }),
         (&Method::GET, ["repos", owner, name, "issues", number, "comments"]) => issues
@@ -346,6 +360,66 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
             }),
         _ => status(StatusCode::NOT_FOUND),
     }
+}
+
+/// An issue's node id: its id's own.
+fn node_id(issue: &serde_json::Value) -> String {
+    format!("I_{}", issue["id"])
+}
+
+/// `nodes(ids:)` over issues: each one's relations, which a test leaves in its
+/// `listed_relations` by GitHub's field names, `parent` and `duplicateOf` naming an issue and
+/// `blockedBy` and `relatesTo` several, each by its id.
+fn github_relations(mock: &Mock, ids: &serde_json::Value) -> serde_json::Value {
+    let issues = mock.issues.lock().unwrap();
+    let repositories = mock.repositories.lock().unwrap();
+    let find = |wanted: &dyn Fn(&serde_json::Value) -> bool| {
+        issues.iter().find_map(|(full_name, issues)| {
+            let issue = issues.iter().find(|issue| wanted(issue))?;
+            Some((full_name.clone(), issue.clone()))
+        })
+    };
+    let end = |id: &serde_json::Value| {
+        let (full_name, issue) = find(&|issue| issue["id"] == *id)?;
+        let (owner, name) = full_name.split_once('/').unwrap();
+        let repository = repositories
+            .values()
+            .flatten()
+            .find(|node| node["owner"]["login"] == owner && node["name"] == name)?;
+        Some(serde_json::json!({
+            "fullDatabaseId": id.to_string(),
+            "number": issue["number"],
+            "repository": {
+                "databaseId": repository["databaseId"],
+                "name": name,
+                "owner": { "login": owner },
+            },
+        }))
+    };
+    let nodes: Vec<_> = ids
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| {
+            let (_, issue) = find(&|issue| node_id(issue) == *id)?;
+            let related = &issue["listed_relations"];
+            let several = |field: &str| {
+                let ends: Vec<_> = related[field].as_array().into_iter().flatten().collect();
+                serde_json::json!({
+                    "pageInfo": { "hasNextPage": false, "endCursor": null },
+                    "nodes": ends.into_iter().map(end).collect::<Vec<_>>(),
+                })
+            };
+            Some(serde_json::json!({
+                "fullDatabaseId": issue["id"].to_string(),
+                "parent": end(&related["parent"]),
+                "duplicateOf": end(&related["duplicateOf"]),
+                "blockedBy": several("blockedBy"),
+                "relatesTo": several("relatesTo"),
+            }))
+        })
+        .collect();
+    serde_json::json!({ "data": { "nodes": nodes } })
 }
 
 /// `viewer` and `repositoryOwner(login:)`, which answers `null` for an unknown login.

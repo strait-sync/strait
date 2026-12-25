@@ -16,6 +16,7 @@ mod pacing;
 mod references;
 mod refs;
 mod rejections;
+mod relations;
 mod repositories;
 mod schedule;
 mod selection;
@@ -34,6 +35,7 @@ pub(crate) use pacing::PacingStore;
 pub(crate) use references::{DELETED, Dependency, ReferenceStore, Uses};
 pub(crate) use refs::{Intent, RefStore, RefusedRef, SourceRefs};
 pub(crate) use rejections::{Keys, Rejection, RejectionStore};
+pub(crate) use relations::{Place, RelationStore};
 pub(crate) use repositories::{Authority, Lookup, Replica, RepositoryStore, StopReason};
 pub(crate) use schedule::ScheduleStore;
 pub(crate) use selection::SelectionStore;
@@ -60,6 +62,7 @@ pub(crate) trait Store:
     + ObjectStore
     + GapStore
     + ReferenceStore
+    + RelationStore
     + PacingStore
     + ScheduleStore
     + SelectionStore
@@ -78,6 +81,7 @@ impl<T> Store for T where
         + ObjectStore
         + GapStore
         + ReferenceStore
+        + RelationStore
         + PacingStore
         + ScheduleStore
         + SelectionStore

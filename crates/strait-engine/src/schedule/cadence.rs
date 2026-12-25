@@ -24,10 +24,11 @@ pub(crate) const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours
 /// A cadence and the scope it runs over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Slot {
-    /// The relation probe, per source namespace.
+    /// The relation probe, per source namespace, which the sweep carries out when told it is
+    /// due.
     RelationProbe,
     /// Collection listings past their first 100 items, per source namespace, which the
-    /// sweep carries out when told they are due.
+    /// sweep carries out alike.
     CollectionListing,
     /// Actor checks, per source instance, at a quarter of the attribution bound.
     ActorCheck,

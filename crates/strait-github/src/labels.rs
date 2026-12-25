@@ -28,6 +28,7 @@ pub(crate) async fn list(
     let url = with_query(labels_url(endpoints, &arguments.path), "per_page", "100");
     let listing: rest::Listing<RestLabel> = rest::all_pages(client, url.as_str(), "labels").await?;
     let mut listed = Listed {
+        relations: Vec::new(),
         snapshots: Vec::new(),
         incomplete: Vec::new(),
         cursor: Cursor(WHOLE_LISTING.to_string()),

@@ -36,6 +36,9 @@ pub(crate) struct Marks {
     labels: BTreeMap<u64, Collection>,
     #[serde(default)]
     milestones: BTreeMap<u64, Collection>,
+    /// The newest relation change read of each repository.
+    #[serde(default)]
+    relations: BTreeMap<u64, u64>,
     /// Each repository's standing, which a repository event is reported against. Marks
     /// written before it was kept report no rename, archiving or visibility change.
     #[serde(default)]
@@ -74,6 +77,7 @@ impl Default for Marks {
             issue_counts: BTreeMap::new(),
             labels: BTreeMap::new(),
             milestones: BTreeMap::new(),
+            relations: BTreeMap::new(),
             standing: BTreeMap::new(),
         }
     }
@@ -145,6 +149,15 @@ impl Marks {
     ) {
         self.labels.insert(id, labels);
         self.milestones.insert(id, milestones);
+    }
+
+    /// The newest relation change read of a repository, if these marks know it.
+    pub(crate) fn relations(&self, id: u64) -> Option<u64> {
+        self.relations.get(&id).copied()
+    }
+
+    pub(crate) fn record_relations(&mut self, id: u64, newest: u64) {
+        self.relations.insert(id, newest);
     }
 
     /// The events a repository's standing reports against these marks: created when they

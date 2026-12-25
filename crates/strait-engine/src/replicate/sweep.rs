@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Detection, Known, Outcome, Pass, Side, Swept};
 
-use super::backlog::{Listing, Pending, Reads, Until, Work, spent_since};
+use super::backlog::{CadenceRun, Pending, Reads, Until, Work, spent_since};
 use super::connect::Reach;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
@@ -30,8 +30,9 @@ pub(super) struct Sweep {
     pub(super) scope: String,
     pub(super) destinations: Vec<Destination>,
     pub(super) detection: Detection,
-    /// The collection listing the sweep carried, if it was due (ENG-10).
-    pub(super) listing: Option<Listing>,
+    /// The collection listing and the relation probe the sweep carried, where due (ENG-10).
+    pub(super) listing: Option<CadenceRun>,
+    pub(super) probing: Option<CadenceRun>,
     /// What the sweep costs, as the ledger corrects its estimate: what each budget holds
     /// back for the sweeps to come (ENG-9).
     pub(super) keep: Costs,
@@ -67,7 +68,7 @@ impl Run<'_> {
         &mut self,
         key: &str,
         pending: &mut Pending,
-        listed: &mut BTreeSet<(String, String)>,
+        carried: &mut BTreeSet<(String, String)>,
         (busy, front): (&BTreeSet<QueueKey>, Option<Timestamp>),
     ) -> Result<Sweep, Error> {
         let sync = &self.config.syncs[key];
@@ -102,24 +103,31 @@ impl Run<'_> {
                 .store
                 .cursor(&source.instance, scope, ObjectKind::Repository)?,
         };
-        // Collections past their first 100 items are listed at their own cadence, by one
-        // sweep of the namespace, and not again while what a listing found waits (ENG-10).
-        let started = self.clock.now();
-        let due = self
-            .store
-            .due(&source.instance, scope, &Slot::CollectionListing.name())?;
-        let collections_due = due.is_none_or(|due| due <= started)
-            && pending.listing.is_none()
-            && listed.insert((source.instance.clone(), scope.clone()));
+        // Collections past their first 100 items are listed, and relation changes probed for,
+        // each at its own cadence, and not again while what the last one found waits (ENG-10).
+        // One sweep of the namespace lists the collections. Every sync probes: what one finds
+        // in a repository only another selects would be lost, its cursor past it.
+        let listing = match pending.listing {
+            Some(_) => None,
+            None => self
+                .due_run(&source, Slot::CollectionListing, scope)?
+                .filter(|_| carried.insert((source.instance.clone(), scope.clone()))),
+        };
+        let probing = match pending.probing {
+            Some(_) => None,
+            None => self.due_run(&source, Slot::RelationProbe, scope)?,
+        };
         let known = Known {
             counts: self.store.known(&source.instance)?,
-            collections_due: Some(collections_due),
+            collections_due: Some(listing.is_some()),
+            relations_due: Some(probing.is_some()),
         };
         // Each pass is estimated before it runs, and its actual cost recorded (ENG-6).
         let sweep = Pass::Sweep {
             namespace: namespace.clone(),
             repositories: pending.repositories,
-            collections_due: Some(collections_due),
+            collections_due: Some(listing.is_some()),
+            relations_due: Some(probing.is_some()),
         };
         let estimated = self.estimate(&source, sweep).await;
         let before = self.spent(&source);
@@ -186,7 +194,7 @@ impl Run<'_> {
         // Queue what the sweep found and what fell due, then work the backlog: the
         // source's refs, the objects detection reported changed, for exactly the pairs it
         // reported (ENG-16), and the cadences' work.
-        self.queue(&source, scope, pending, &detection, &selected, swept_at)?;
+        self.queue(&source, pending, &detection, &selected, swept_at)?;
         pending.detected(swept_at, detection.cursor.clone());
         let reads = Reads {
             issues: IssuesRead::new(
@@ -202,7 +210,8 @@ impl Run<'_> {
             scope: scope.clone(),
             destinations,
             detection,
-            listing: collections_due.then_some(Listing { due, started }),
+            listing,
+            probing,
             keep,
             reads,
             catch_up: selected.catch_up,
@@ -211,6 +220,34 @@ impl Run<'_> {
             reads_waiting: BTreeSet::new(),
             budget_waits: false,
         })
+    }
+
+    /// The run of a cadence the sweep of `scope` would carry, if it is due.
+    fn due_run(
+        &self,
+        source: &Connected,
+        slot: Slot,
+        scope: &str,
+    ) -> Result<Option<CadenceRun>, Error> {
+        let started = self.clock.now();
+        let due = self.store.due(&source.instance, scope, &slot.name())?;
+        let is_due = due.is_none_or(|due| due <= started);
+        Ok(is_due.then_some(CadenceRun { due, started }))
+    }
+
+    /// Records that a cadence a sweep carried ran, once what it found is read; once only, when
+    /// another sync of the namespace moved it on meanwhile.
+    fn landed(
+        &mut self,
+        source: &Connected,
+        slot: Slot,
+        scope: &str,
+        run: CadenceRun,
+    ) -> Result<(), Error> {
+        if self.store.due(&source.instance, scope, &slot.name())? == run.due {
+            self.ran(source, slot, scope, run.started)?;
+        }
+        Ok(())
     }
 
     /// Works a sync's backlog as far as `until` lets it go, past what `keep` holds back on
@@ -260,25 +297,24 @@ impl Run<'_> {
         }
 
         // The state's detection cursor advances to the newest one whose changes were all
-        // read (ENG-19). A collection listing falls due an interval on once the reads it
-        // found landed: until then the state keeps it due, so that a restart lists again
-        // what the backlog lost; and once only, when another sync of the namespace moved it
-        // on meanwhile (ENG-10).
+        // read (ENG-19). A collection listing or a relation probe falls due an interval on
+        // once the reads it found landed: until then the state keeps it due, so that a restart
+        // finds again what the backlog lost (ENG-10).
         if let Some(cursor) = pending.settled() {
             self.store
                 .set_cursor(&source.instance, scope, ObjectKind::Repository, &cursor)?;
         }
-        if let Some(listing) = sweep.listing.take() {
-            pending.listing = Some(listing);
-        }
-        if let Some(listing) = pending.listing
-            && !pending.collections_wait()
+        pending.listing = sweep.listing.take().or(pending.listing);
+        pending.probing = sweep.probing.take().or(pending.probing);
+        if !pending.collections_wait()
+            && let Some(listing) = pending.listing.take()
         {
-            pending.listing = None;
-            let name = Slot::CollectionListing.name();
-            if self.store.due(&source.instance, scope, &name)? == listing.due {
-                self.ran(source, Slot::CollectionListing, scope, listing.started)?;
-            }
+            self.landed(source, Slot::CollectionListing, scope, listing)?;
+        }
+        if !pending.relations_wait()
+            && let Some(probing) = pending.probing.take()
+        {
+            self.landed(source, Slot::RelationProbe, scope, probing)?;
         }
         // A repository whose issues still wait to be read gets no new copies before
         // them, so that copies keep the source's order (FJ-20).

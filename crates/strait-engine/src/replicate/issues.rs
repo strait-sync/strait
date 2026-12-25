@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Read, ReplicaIssue, ReplicaObject,
-    RepositoryPath, Swept,
+    Compose, Cursor, CursorNow, List, ObjectPath, Outcome, Read, ReadObject, ReplicaIssue,
+    ReplicaObject, RepositoryPath, Swept,
 };
 
 use super::capabilities::MILESTONE;
@@ -23,9 +23,10 @@ use super::labels::LabelsRead;
 use super::references::Resolver;
 use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
-use crate::render::{self, Resolved};
+use crate::render::{self, Resolved, ShownRelation};
 use crate::store::{
-    Gap, GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore, Uses,
+    Gap, GapStore, ObjectRecord, ObjectStore, Queued, RecordedCopy, RelationStore, Replica,
+    RepositoryStore, Uses,
 };
 use crate::{ConnectorOperation, Error};
 
@@ -99,13 +100,13 @@ impl Run<'_> {
     /// advances only then (ENG-19).
     pub(super) async fn read_issues(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         read: &mut IssuesRead,
         labels: &LabelsRead,
     ) -> bool {
         let repository = &swept.repository.origin.key;
-        match self.list_issues(source, swept, labels).await {
+        match self.list_issues((sync, source), swept, labels).await {
             Ok((issues, comments, complete)) => {
                 if !complete {
                     read.held.insert(repository.clone());
@@ -138,7 +139,7 @@ impl Run<'_> {
     /// the replica is provisioned is read afterwards (GIT-28, GH-27).
     async fn list_issues(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         labels: &LabelsRead,
     ) -> Result<(BTreeMap<String, Issue>, BTreeMap<String, Comment>, bool), Error> {
@@ -157,6 +158,7 @@ impl Run<'_> {
                 repository: repository.clone(),
                 path: path_of(&swept.repository),
                 cursor,
+                issues: Vec::new(),
             })
             .await;
         let listed = self
@@ -187,6 +189,10 @@ impl Run<'_> {
                 Snapshot::Label(label) => self.read_label(label, labels)?,
                 _ => {}
             }
+        }
+        // After the issues themselves: a relation is recorded for an issue the state holds.
+        for relations in &listed.relations {
+            self.record_relations(ConnectorOperation::List, sync, relations)?;
         }
         // A comment is recorded with its issue's number, from the same listing, in the
         // order the source created them (ST-6).
@@ -329,7 +335,7 @@ impl Run<'_> {
             let fetched = match read.issues.get(&queued.origin.key) {
                 Some(issue) => Fetched::Found(issue.clone()),
                 None => {
-                    let reading = self.read_issue(source, swept, &queued);
+                    let reading = self.read_issue((&destination.id.sync, source), swept, &queued);
                     read.reread
                         .take(&destination.id.destination, &queued.origin.key, reading)
                         .await?
@@ -342,6 +348,7 @@ impl Run<'_> {
                 {
                     // Gone before any copy: its number stays free, and nothing waits there
                     // for it (ENG-92).
+                    self.store.drop_relations(&queued.origin)?;
                     self.store
                         .leave_gap(&queued.origin, &destination.id, Gap::Deleted)?;
                     self.clear_rejection(&destination.id, &queued.origin, None)?;
@@ -350,6 +357,7 @@ impl Run<'_> {
                 Fetched::Gone if copy.is_none() => {
                     // Gone before any copy: a stub takes its number, and the creates after
                     // it go on (ENG-92).
+                    self.store.drop_relations(&queued.origin)?;
                     let place = (repository, &replica, None);
                     let stub = (&queued, Stub::Deleted);
                     let stub = self.write_stub(destination, place, stub, &mut progress);
@@ -360,8 +368,11 @@ impl Run<'_> {
                 }
                 Fetched::Gone | Fetched::Unread => {
                     if matches!(fetched, Fetched::Gone) {
-                        // A copy stays as it is until deletions are confirmed (#38).
+                        // A copy stays as it is until deletions are confirmed (#38); the
+                        // issues at the other end stop showing their relation to it
+                        // (ENG-21).
                         self.store.mark_gone(&queued.origin)?;
+                        self.store.drop_relations(&queued.origin)?;
                     }
                     progress.creating &= copy.is_some();
                     progress.complete = false;
@@ -501,12 +512,13 @@ impl Run<'_> {
         Ok(true)
     }
 
-    /// Reads one queued issue that this pass's listing didn't cover. One the source can't
-    /// read whole, or reports not found while a copy of it exists, keeps its copy where it
-    /// was: deletions and transfers are confirmed apart (#38).
+    /// Reads one queued issue that this pass's listing didn't cover, with its relations, which
+    /// are recorded (GH-19). One the source can't read whole, or reports not found while a copy
+    /// of it exists, keeps its copy where it was: deletions and transfers are confirmed apart
+    /// (#38).
     async fn read_issue(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         swept: &Swept,
         queued: &Queued,
     ) -> Result<Fetched<Issue>, Error> {
@@ -521,7 +533,15 @@ impl Run<'_> {
             })
             .await;
         match self.settle(source, read)? {
-            Ok(Snapshot::Issue(issue)) => Ok(Fetched::Found(issue)),
+            Ok(ReadObject {
+                snapshot: Snapshot::Issue(issue),
+                relations,
+            }) => {
+                if let Some(relations) = &relations {
+                    self.record_relations(ConnectorOperation::Read, sync, relations)?;
+                }
+                Ok(Fetched::Found(issue))
+            }
             Ok(_) => Err(outcome_error(
                 ConnectorOperation::Read,
                 Outcome::ProtocolError {
@@ -573,7 +593,7 @@ impl Run<'_> {
         let [title, body] = render::compose_issue(
             issue,
             &render::Source { forge, url: &url },
-            &resolved.texts,
+            (&resolved.texts, &resolved.relations),
             destination.title_limit,
             |texts| {
                 let composed = destination
@@ -624,14 +644,16 @@ impl Run<'_> {
 struct ResolvedIssue {
     /// Its title's spans, then its body's.
     texts: Vec<Resolved>,
+    /// The relations it is an end of, each target as the destination gets it (ENG-49).
+    relations: Vec<ShownRelation>,
     /// The keys of its labels' copies, sorted, and of its milestone's: those with no copy yet
     /// are left out (FJ-23), and the issue is rendered again once they have one (ENG-54).
     labels: Vec<String>,
     milestone: Option<String>,
 }
 
-/// Resolves what an issue refers to: one `parse` on the source (ENG-42), and its labels and
-/// milestone. No milestone where `milestones` says the replica keeps none (ENG-37).
+/// Resolves what an issue refers to: one `parse` on the source (ENG-42), its relations, and its
+/// labels and milestone. No milestone where `milestones` says the replica keeps none (ENG-37).
 async fn resolve_issue(
     resolver: &mut Resolver<'_>,
     issue: &Issue,
@@ -650,6 +672,7 @@ async fn resolve_issue(
         None => None,
     };
     Ok(ResolvedIssue {
+        relations: resolver.relations(&issue.origin)?,
         texts: resolver.texts(render::parse_texts(issue)).await?,
         labels,
         milestone: milestone.filter(|_| milestones),

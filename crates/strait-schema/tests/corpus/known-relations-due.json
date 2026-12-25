@@ -1,0 +1,9 @@
+{
+  "type": "Known",
+  "about": "the relation-probe cadence due",
+  "value": {
+    "relations_due": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

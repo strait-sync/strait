@@ -331,6 +331,7 @@ impl Forge {
             labels_updated_at: None,
             milestone_count: 0,
             milestones_updated_at: None,
+            relation_change: 0,
         };
         state.redirects.remove(&key);
         state.repositories.insert(key, repository.clone());
@@ -359,6 +360,7 @@ impl ForgeState {
             issue_count: issues.map_or(0, |issues| issues.len() as u64),
             issues_updated_at: issues
                 .and_then(|issues| issues.values().map(|issue| issue.updated_at).max()),
+            relation_change: self.newest_relation_change(repository.id),
             ..repository.clone()
         }
     }

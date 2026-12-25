@@ -64,7 +64,12 @@ pub(crate) struct Pending {
     detections: Vec<(Timestamp, Cursor)>,
     /// A collection listing whose reads still wait: it isn't run again meanwhile, and its
     /// cadence moves on once they landed (ENG-10).
-    pub(super) listing: Option<Listing>,
+    pub(super) listing: Option<CadenceRun>,
+    /// A relation probe whose reads still wait, alike.
+    pub(super) probing: Option<CadenceRun>,
+    /// Per repository, the issues whose relations wait to be read, by the references detection
+    /// gave them.
+    relations: BTreeMap<String, BTreeSet<String>>,
     /// Where each destination's drain resumes: the repository the last cycle's end left
     /// undrained, so that each gets its turn.
     pub(super) drain_from: BTreeMap<String, String>,
@@ -74,9 +79,9 @@ pub(crate) struct Pending {
     pub(super) catching_up: BTreeSet<String>,
 }
 
-/// A collection listing a sweep carried.
+/// A run of a cadence a sweep carries: a collection listing or a relation probe.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Listing {
+pub(super) struct CadenceRun {
     /// The next-due time that let the sweep carry it.
     pub(super) due: Option<Timestamp>,
     /// When the sweep started.
@@ -117,6 +122,21 @@ impl Pending {
                 Work::Read(_, ObjectKind::Label | ObjectKind::Milestone)
             )
         })
+    }
+
+    /// Whether a read of relations waits: what a relation probe found.
+    pub(super) fn relations_wait(&self) -> bool {
+        let relations = |work: &Work| matches!(work, Work::Read(_, ObjectKind::Relation));
+        self.backlog.keys().any(relations)
+    }
+
+    /// Forgets a task that isn't to run.
+    fn forget(&mut self, work: &Work) {
+        self.backlog.remove(work);
+        self.estimates.remove(work);
+        if let Work::Read(repository, ObjectKind::Relation) = work {
+            self.relations.remove(repository);
+        }
     }
 
     /// The repositories whose source refs a sweep saw move and that aren't read yet: their
@@ -160,6 +180,12 @@ impl Pending {
             Work::Refs(waiting) | Work::Read(waiting, _) => waiting == repository,
             Work::Slot(..) => false,
         })
+    }
+
+    /// The issues of a repository whose relations wait to be read.
+    fn relations_of(&self, repository: &str) -> &BTreeSet<String> {
+        const NONE: &BTreeSet<String> = &BTreeSet::new();
+        self.relations.get(repository).unwrap_or(NONE)
     }
 
     /// How many tasks wait.
@@ -267,7 +293,6 @@ impl Run<'_> {
     pub(super) fn queue(
         &mut self,
         source: &Connected,
-        scope: &str,
         pending: &mut Pending,
         detection: &Detection,
         selected: &Selected,
@@ -288,8 +313,7 @@ impl Run<'_> {
             .cloned()
             .collect();
         for work in gone {
-            pending.backlog.remove(&work);
-            pending.estimates.remove(&work);
+            pending.forget(&work);
         }
         pending
             .catching_up
@@ -336,18 +360,28 @@ impl Run<'_> {
             if !selected.read.contains(&changed.repository) {
                 continue;
             }
+            if changed.kind == ObjectKind::Relation {
+                if changed.issues.is_empty() {
+                    continue;
+                }
+                pending
+                    .relations
+                    .entry(changed.repository.clone())
+                    .or_default()
+                    .extend(changed.issues.iter().cloned());
+            }
             if matches!(
                 changed.kind,
-                ObjectKind::Issue | ObjectKind::Label | ObjectKind::Milestone
+                ObjectKind::Issue
+                    | ObjectKind::Label
+                    | ObjectKind::Milestone
+                    | ObjectKind::Relation
             ) {
                 let work = Work::Read(changed.repository.clone(), changed.kind);
                 pending.backlog.push(work, Class::SourceChange, now, None);
             }
         }
-        let mut slots = vec![
-            (Slot::RelationProbe, scope.to_string()),
-            (Slot::ActorCheck, String::new()),
-        ];
+        let mut slots = vec![(Slot::ActorCheck, String::new())];
         let reconciled = Slot::Reconciliation(ObjectKind::Issue);
         slots.extend(
             swept
@@ -434,7 +468,7 @@ impl Run<'_> {
                 .repository()
                 .and_then(|key| repositories.get(key).copied());
             let Some(swept) = swept else {
-                pending.backlog.remove(&work);
+                pending.forget(&work);
                 continue;
             };
             // A daily check another sync of the source ran meanwhile isn't due any more.
@@ -457,10 +491,14 @@ impl Run<'_> {
                     let pass = Pass::List {
                         object_kind: *object_kind,
                         repository: swept.repository.origin.clone(),
-                        known: known
-                            .get(&(key.clone(), *object_kind))
-                            .copied()
-                            .unwrap_or(0),
+                        known: match object_kind {
+                            // The issues it names, and no other.
+                            ObjectKind::Relation => pending.relations_of(key).len() as u64,
+                            _ => known
+                                .get(&(key.clone(), *object_kind))
+                                .copied()
+                                .unwrap_or(0),
+                        },
                         full: Some(full),
                     };
                     self.estimate(source, pass).await
@@ -495,7 +533,8 @@ impl Run<'_> {
             let done = match &work {
                 Work::Read(_, ObjectKind::Issue) => {
                     let (issues, labels) = (&mut reads.issues, &reads.labels);
-                    self.read_issues(source, swept, issues, labels).await
+                    self.read_issues((sync, source), swept, issues, labels)
+                        .await
                 }
                 Work::Read(_, ObjectKind::Label) => {
                     self.read_labels(source, swept, &reads.labels).await
@@ -503,6 +542,14 @@ impl Run<'_> {
                 Work::Read(_, ObjectKind::Milestone) => {
                     let milestones = &reads.milestones;
                     self.read_milestones(source, swept, milestones).await
+                }
+                Work::Read(key, ObjectKind::Relation) => {
+                    let issues = pending.relations_of(key);
+                    let read = self.read_relations((sync, source), swept, issues).await;
+                    if read {
+                        pending.relations.remove(key);
+                    }
+                    read
                 }
                 Work::Read(..) | Work::Slot(..) => true,
                 Work::Refs(_) => {
@@ -540,9 +587,9 @@ impl Run<'_> {
         Ok(spent_on_work)
     }
 
-    /// A cadence's work, which falls due again an interval on (ENG-10). The relation
-    /// probe, Actor checks and the reconciliation pass have no work of their own yet: their
-    /// slots keep their cadence for the work later releases plug in. A slot another sync
+    /// A cadence's work, which falls due again an interval on (ENG-10). Actor checks and the
+    /// reconciliation pass have no work of their own yet: their slots keep their cadence for
+    /// the work later releases plug in. A slot another sync
     /// on the instance ran meanwhile isn't due any more.
     fn fire(&mut self, source: &Connected, slot: Slot, scope: &str) -> Result<(), Error> {
         let now = self.clock.now();

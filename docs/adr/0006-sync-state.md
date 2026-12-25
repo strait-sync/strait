@@ -41,7 +41,7 @@ Copies and origins are addressed the same way, by (forge instance, object kind, 
 
 ### Relations and attachments
 
-- **Relations** are rows keyed by (kind, from, to) (ADR 0004), with copies like any other object.
+- **Relations** are rows keyed by (kind, from, to) (ADR 0004), with copies like any other object. _Amended after [the milestone spec](../spec/README.md): and by the sync that read them, since a sync's replicas show only what its own token can read. Another sync's token may see more, and a relation it read would name a private repository to people this one never could._
 - **Attachments** are rows keyed by (forge instance, upload token) (ADR 0004), with copies in each destination's upload store, and their **referrers**: the ids of the objects whose bodies embed them, computed from the bodies at render time.
 
 ### Render dependencies

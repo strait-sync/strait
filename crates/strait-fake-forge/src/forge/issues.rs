@@ -96,8 +96,8 @@ impl Forge {
         }
     }
 
-    /// Deletes the issue `number` of `owner/name` with its comments; its number is never
-    /// given again.
+    /// Deletes the issue `number` of `owner/name` with its comments and relations; its number is
+    /// never given again.
     pub fn delete_issue(&self, owner: &str, name: &str, number: u64) {
         let mut state = self.state();
         let repository = state.repository_id(owner, name);
@@ -105,7 +105,8 @@ impl Forge {
             .issues
             .get_mut(&repository)
             .and_then(|issues| issues.remove(&number));
-        assert!(removed.is_some(), "no issue {owner}/{name}#{number}");
+        let removed = removed.unwrap_or_else(|| panic!("no issue {owner}/{name}#{number}"));
+        state.drop_relations(removed.id);
         if let Some(comments) = state.comments.get_mut(&repository) {
             comments.retain(|_, comment| comment.issue != number);
         }
@@ -139,6 +140,7 @@ impl ForgeState {
             .and_then(|id| self.milestones.get(&repository)?.get(&id));
         served.milestone = milestone.map(|milestone| milestone.id);
         served.milestone_title = milestone.map(|milestone| milestone.title.clone());
+        served.relations = self.relations_of(issue.id);
         served.comments = self.comments_on(repository, issue.number).len() as u64;
         if self.unreadable_issues.contains(&(repository, issue.number)) {
             served.author = None;
@@ -180,6 +182,7 @@ impl ForgeState {
             milestone: create.milestone,
             milestone_title: None,
             ran_command,
+            relations: Vec::new(),
         };
         issues.insert(number, issue.clone());
         self.next_numbers.insert(repository, next.max(number + 1));

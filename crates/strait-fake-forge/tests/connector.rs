@@ -676,6 +676,7 @@ fn known_issues(world: &World, count: u64) -> Known {
             count,
         }],
         collections_due: None,
+        relations_due: None,
     }
 }
 
@@ -749,6 +750,7 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
         repository: widgets_origin(&world),
         path: widgets_path(),
         cursor,
+        issues: Vec::new(),
     };
     let listed = connector.list(list(None)).await.unwrap();
     let titles: Vec<_> = listed
@@ -810,7 +812,8 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
         })
         .await
         .unwrap();
-    assert_eq!(read, listed.snapshots[0]);
+    assert_eq!(read.snapshot, listed.snapshots[0]);
+    assert_eq!(read.relations.unwrap(), listed.relations[0]);
     let another = connector
         .read(strait_sdk::protocol::Read {
             origin: one.origin.clone(),
@@ -1095,6 +1098,7 @@ fn list_widgets(world: &World, cursor: Option<Cursor>) -> strait_sdk::protocol::
         repository: widgets_origin(world),
         path: widgets_path(),
         cursor,
+        issues: Vec::new(),
     }
 }
 
@@ -1272,6 +1276,7 @@ async fn an_issues_comments_follow_it_in_a_listing_and_read_alone() {
             repository: widgets_origin(&world),
             path: widgets_path(),
             cursor: None,
+            issues: Vec::new(),
         })
         .await
         .unwrap();
@@ -1317,7 +1322,7 @@ async fn an_issues_comments_follow_it_in_a_listing_and_read_alone() {
         })
         .await
         .unwrap();
-    assert_eq!(read, listed.snapshots[1]);
+    assert_eq!(read.snapshot, listed.snapshots[1]);
 }
 
 #[tokio::test]
