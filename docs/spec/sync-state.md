@@ -16,7 +16,7 @@ The sync state is what Strait keeps so that a sync can continue. In the mileston
   - the source fingerprint, a hash of the canonical snapshot as last read with times truncated to seconds, and its detection time;
   - the source number for issues and milestones, indexed by (repository, number);
   - the Actor ids it credits (`author`, `assignees`, `closed_by`), indexed;
-  - tombstone status: deleted, or moved with its successor's origin. A tombstone keeps only its origin, source number and successor, drops its Actor ids, and is kept indefinitely.
+  - tombstone status: deleted, or moved with its successor's origin. A tombstone keeps only its origin, source number and successor, with where that is (its repository's origin and full name, its number), which the link form needs, drops its Actor ids, and is kept indefinitely.
 
   [ADR 0006](../adr/0006-sync-state.md#objects) [ADR 0016](../adr/0016-observability.md#amendments-to-earlier-adrs)
 - **ST-7. Copies,** one row per object and destination:
