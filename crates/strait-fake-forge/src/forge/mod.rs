@@ -82,6 +82,8 @@ pub enum Answer {
     RateLimited { retry_after: u64 },
     /// A `5xx` status.
     Unavailable(u16),
+    /// A `4xx` status, for a read, which [`Forge::refuse_writes`] leaves alone.
+    Refused(u16),
     /// `404 Not Found`, as Forgejo answers for an object in a repository the token lost.
     NotFound,
     /// Never answered, nor served: stands for a client that stopped, a crash, before the
@@ -186,6 +188,9 @@ struct ForgeState {
     on_api_request: Option<Hook>,
     /// The writes a test has the forge refuse, until it takes them again.
     refusals: Vec<refusals::Refusal>,
+    /// Whether a label or a milestone may have the name of another of its repository, which
+    /// GitLab refuses.
+    unique_names: bool,
     /// Every request answers `503`, API and Git alike.
     down: bool,
     /// Repositories, by owner and name, whose API answers `401`: the token lost them.
@@ -269,6 +274,7 @@ impl Forge {
                     refuse_visibility: false,
                     on_api_request: None,
                     refusals: Vec::new(),
+                    unique_names: false,
                     down: false,
                     revoked: Default::default(),
                     owners: Default::default(),

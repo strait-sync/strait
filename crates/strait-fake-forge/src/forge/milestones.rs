@@ -143,7 +143,12 @@ pub(super) async fn create_milestone(
         Err(response) => return response,
     };
     let now = forge.now();
-    let milestone = forge.state().create_milestone(repository, create, now);
+    let mut state = forge.state();
+    let held = state.milestones.entry(repository).or_default();
+    if held.values().any(|held| held.title == create.title) && state.unique_names {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let milestone = state.create_milestone(repository, create, now);
     (StatusCode::CREATED, Json(milestone)).into_response()
 }
 

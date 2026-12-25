@@ -37,6 +37,12 @@ impl Forge {
         });
     }
 
+    /// Refuses with `409`, from now on, to create a label or a milestone under the name of
+    /// another of its repository, as GitLab does and Forgejo doesn't.
+    pub fn refuse_taken_names(&self) {
+        self.state().unique_names = true;
+    }
+
     /// Takes every write again.
     pub fn accept_writes(&self) {
         self.state().refusals.clear();

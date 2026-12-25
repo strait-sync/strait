@@ -111,6 +111,10 @@ pub(super) async fn create_label(
     };
     let now = forge.now();
     let mut state = forge.state();
+    let held = state.labels.entry(repository).or_default();
+    if held.values().any(|label| label.name == create.name) && state.unique_names {
+        return StatusCode::CONFLICT.into_response();
+    }
     let id = state.next_id();
     let label = api::Label {
         id,

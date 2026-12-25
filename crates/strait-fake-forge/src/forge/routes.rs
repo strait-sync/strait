@@ -229,7 +229,7 @@ pub(super) async fn record(State(forge): State<Forge>, request: Request, next: N
         )
             .into_response(),
         Some(Answer::NotFound) => StatusCode::NOT_FOUND.into_response(),
-        Some(Answer::Unavailable(status)) => StatusCode::from_u16(status)
+        Some(Answer::Unavailable(status) | Answer::Refused(status)) => StatusCode::from_u16(status)
             .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
             .into_response(),
     };
