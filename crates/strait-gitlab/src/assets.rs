@@ -32,6 +32,13 @@ use crate::written::{unfinished, written};
 /// The longest path GitLab takes for a link under its release, in characters.
 const DIRECT_PATH_LIMIT: usize = 128;
 
+/// The copies a call about an asset names: its release's, under which GitLab finds it, and its
+/// own.
+pub(crate) struct AssetCopies {
+    pub(crate) release: Option<CopyKey>,
+    pub(crate) asset: Option<CopyKey>,
+}
+
 /// A release link, as GitLab answers one.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Link {
@@ -107,14 +114,14 @@ pub(crate) async fn create(
 pub(crate) async fn update(
     client: &Client,
     replica: ReplicaKey,
-    (release, copy): (Option<CopyKey>, Option<CopyKey>),
+    copies: AssetCopies,
     asset: ReplicaAsset,
     mask: FieldMask<'_>,
 ) -> Result<Written, Outcome> {
     let project = id_of(&replica)?;
-    let release = release.ok_or_else(unnamed)?;
+    let release = copies.release.ok_or_else(unnamed)?;
     let tag = tag_of(&release)?;
-    let (copy, id) = identified(copy, "release asset")?;
+    let (copy, id) = identified(copies.asset, "release asset")?;
     let edit = |name| {
         let mut edit = UpdateReleaseLink::builder();
         edit.project(project).tag_name(tag).link_id(id).name(name);
@@ -136,14 +143,14 @@ pub(crate) async fn update(
 pub(crate) async fn delete(
     client: &Client,
     replica: ReplicaKey,
-    (release, copy): (Option<CopyKey>, Option<CopyKey>),
+    copies: AssetCopies,
 ) -> Result<Written, Outcome> {
     let project = id_of(&replica)?;
-    let (copy, id) = identified(copy, "release asset")?;
+    let (copy, id) = identified(copies.asset, "release asset")?;
     if let Some(upload) = copy.number {
         uploads::delete(client, project, upload).await?;
     }
-    if let Some(release) = release {
+    if let Some(release) = copies.release {
         let delete = DeleteReleaseLink::builder()
             .project(project)
             .tag_name(tag_of(&release)?)
@@ -158,9 +165,10 @@ pub(crate) async fn delete(
 pub(crate) async fn read(
     client: &Client,
     replica: &ReplicaKey,
-    (release, copy): (Option<CopyKey>, CopyKey),
+    copies: AssetCopies,
 ) -> Result<ReplicaAsset, Outcome> {
-    let release = release.ok_or_else(unnamed)?;
+    let release = copies.release.ok_or_else(unnamed)?;
+    let (copy, _) = identified(copies.asset, "release asset")?;
     stored(client, replica, (&release, &copy)).await
 }
 

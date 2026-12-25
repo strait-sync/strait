@@ -47,6 +47,7 @@ use strait_sdk::transport::Bucket;
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
+use assets::AssetCopies;
 use client::Client;
 use probe::Groups;
 
@@ -237,11 +238,18 @@ impl GitLab {
                 assets::create(&self.client, replica, item.parent, asset, mask).await
             }
             (Action::Update, ReplicaObject::Asset(asset), Some(replica)) => {
-                let copies = (item.parent, item.copy);
+                let copies = AssetCopies {
+                    release: item.parent,
+                    asset: item.copy,
+                };
                 assets::update(&self.client, replica, copies, asset, mask).await
             }
             (Action::Delete, ReplicaObject::Asset(_), Some(replica)) => {
-                assets::delete(&self.client, replica, (item.parent, item.copy)).await
+                let copies = AssetCopies {
+                    release: item.parent,
+                    asset: item.copy,
+                };
+                assets::delete(&self.client, replica, copies).await
             }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the GitLab connector doesn't take".into(),

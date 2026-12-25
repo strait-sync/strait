@@ -12,10 +12,11 @@
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Outcome, ReadCopy, ReplicaKey, ReplicaObject, ReplicaRepository};
 
+use crate::assets::{self, AssetCopies};
 use crate::client::Client;
 use crate::projects::id_of;
 use crate::repositories::get;
-use crate::{assets, comments, issues, labels, milestones, releases};
+use crate::{comments, issues, labels, milestones, releases};
 
 pub(crate) async fn copy(client: &Client, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
     let replica = &arguments.replica;
@@ -40,7 +41,10 @@ pub(crate) async fn copy(client: &Client, arguments: ReadCopy) -> Result<Replica
             .await
             .map(ReplicaObject::Release),
         (ObjectKind::Asset, Some(copy)) => {
-            let copies = (arguments.parent, copy);
+            let copies = AssetCopies {
+                release: arguments.parent,
+                asset: Some(copy),
+            };
             let asset = assets::read(client, replica, copies).await;
             asset.map(ReplicaObject::Asset)
         }

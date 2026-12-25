@@ -56,9 +56,9 @@
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository or one the account has no push to |
 //!
 //! Every other write under `/api/repositories/{owner}/{name}/…`, to an issue, a comment, a
-//! label, a milestone or a release, answers `423 Locked` while the repository is archived, as Forgejo
-//! answers it, and `403` with a [`Refusal`] naming [`MISSING_SCOPE`] while the token lacks
-//! a scope. Without `push` on a repository, every write inside it answers `403`; without
+//! label, a milestone or a release, answers `423 Locked` while the repository is archived, as
+//! Forgejo answers it, and `403` with a [`Refusal`] naming [`MISSING_SCOPE`] while the token
+//! lacks a scope. Without `push` on a repository, every write inside it answers `403`; without
 //! `admin`, every change to the repository itself.
 //! | `/{owner}/{name}` | a repository's page, never served |
 

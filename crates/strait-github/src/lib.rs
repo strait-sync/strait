@@ -8,6 +8,7 @@
 //! and counts every request; the connector builds requests and reads responses.
 
 mod actor;
+mod assets;
 mod client;
 mod collections;
 mod comments;
@@ -179,7 +180,7 @@ impl Connector for GitHub {
     }
 
     async fn blob_source(&self, arguments: BlobSource) -> Result<BlobRequest, Outcome> {
-        releases::download(&self.endpoints, &arguments)
+        assets::download(&self.endpoints, &arguments)
     }
 
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {

@@ -7,6 +7,7 @@
 //! keeps its endpoints private: the endpoint layer here builds each request from a closed
 //! list of routes (FJ-41) and the engine's transport sends it (FJ-1).
 
+mod assets;
 mod comments;
 mod compose;
 mod endpoints;
@@ -133,7 +134,7 @@ impl Connector for Forgejo {
 
     /// Adds an asset to a release's copy, its bytes the engine's (FJ-29, PROTO-24).
     async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
-        releases::upload(&self.transport, &self.endpoints, arguments).await
+        assets::upload(&self.transport, &self.endpoints, arguments).await
     }
 
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {

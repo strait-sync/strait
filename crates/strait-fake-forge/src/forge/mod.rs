@@ -10,9 +10,10 @@
 //! with the engine, so the forge's dates and the engine's intervals are on one clock.
 //!
 //! Each object kind has its own module, with what a test does to it and its API routes:
-//! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`], [`milestones`] and
-//! [`releases`], with the storage their assets are downloaded from; [`git`] serves Git's smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`]
-//! holds the writes a test has it refuse.
+//! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`], [`milestones`],
+//! [`releases`] and [`assets`], with the storage they are downloaded from; [`git`] serves Git's
+//! smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`] holds the writes a
+//! test has it refuse.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -32,6 +33,7 @@ use url::Url;
 
 use crate::api;
 
+mod assets;
 mod capabilities;
 mod comments;
 mod git;
@@ -49,7 +51,7 @@ use routes::{authenticated, token, under_repository};
 
 /// The forge's URL when it is reached in process: nothing ever resolves it.
 const IN_PROCESS: &str = "http://fake-forge.invalid/";
-/// The URL of its storage then, another origin (see [`releases`]).
+/// The URL of its storage then, another origin (see [`assets`]).
 const IN_PROCESS_STORAGE: &str = "http://storage.fake-forge.invalid/";
 
 /// Where the forge reads the time: a test passes one that reads the engine's clock.
@@ -141,7 +143,7 @@ struct ForgeState {
     releases: BTreeMap<u64, BTreeMap<u64, api::Release>>,
     latest_releases: BTreeMap<u64, u64>,
     asset_contents: BTreeMap<u64, Bytes>,
-    refused_asset_types: releases::RefusedTypes,
+    refused_asset_types: assets::RefusedTypes,
     /// The bytes a test holds for an upload in process, by their handle's id.
     held_blobs: BTreeMap<String, Bytes>,
     /// The relations between issues, by kind and the ids of the issue each goes from and to.
@@ -476,7 +478,7 @@ impl Forge {
     }
 
     /// Whether a request writes inside an archived repository, to one of its issues,
-    /// comments, labels or milestones, which Forgejo answers `423`.
+    /// comments, labels, milestones or releases, which Forgejo answers `423`.
     fn writes_archived(&self, method: &Method, path: &str) -> bool {
         let Some((owner, name, true)) = under_repository(path) else {
             return false;

@@ -178,9 +178,10 @@ impl GitHubCursor {
     /// (GH-13, GH-41), unless the cursor's count, which a complete read explained, is the
     /// sweep's. Pull requests count on neither side. The issues a relation probe named are
     /// reported as they are (GH-16). Milestones, labels and releases are flagged by
-    /// [`milestones_changed`], [`labels_changed`] and [`releases_changed`]. Against a cursor, a repository it
-    /// doesn't know was created, one it knows that the sweep didn't find vanished, and one
-    /// whose name, archived flag or visibility moved reports that event (GH-12).
+    /// [`milestones_changed`], [`labels_changed`] and [`releases_changed`]. Against a cursor,
+    /// a repository it doesn't know was created, one it knows that the sweep didn't find
+    /// vanished, and one whose name, archived flag or visibility moved reports that event
+    /// (GH-12).
     pub(crate) fn detection(
         &self,
         swept: SweptNamespace,

@@ -18,8 +18,9 @@ use strait_sdk::protocol::{
 };
 use strait_sdk::transport::HttpService;
 
+use crate::assets::AssetCopies;
 use crate::endpoints::{Endpoints, Route};
-use crate::{call, comments, decode, labels, milestones, missing, releases, repositories};
+use crate::{assets, call, comments, decode, labels, milestones, missing, releases, repositories};
 
 pub(crate) async fn item(
     transport: &HttpService,
@@ -141,11 +142,18 @@ pub(crate) async fn item(
         }
         (Action::Update, ReplicaObject::Asset(asset), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
-            let named = (item.parent, item.copy);
-            releases::update_asset(transport, endpoints, replica, named, asset, mask).await
+            let copies = AssetCopies {
+                release: item.parent,
+                asset: item.copy,
+            };
+            assets::update(transport, endpoints, replica, copies, asset, mask).await
         }
         (Action::Delete, ReplicaObject::Asset(_), Some(replica)) => {
-            releases::delete_asset(transport, endpoints, replica, (item.parent, item.copy)).await
+            let copies = AssetCopies {
+                release: item.parent,
+                asset: item.copy,
+            };
+            assets::delete(transport, endpoints, replica, copies).await
         }
         _ => Err(Outcome::ProtocolError {
             detail: "a write item the Forgejo connector doesn't take".into(),

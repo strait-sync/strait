@@ -16,6 +16,7 @@
 //! interface (see [`api`]).
 
 pub mod api;
+mod assets;
 mod comments;
 mod cursor;
 #[cfg(feature = "forge")]

@@ -1,29 +1,23 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Reading releases and their assets (GH-15, GH-21, GH-28, GH-33, GH-34, GH-38).
+//! Reading releases (GH-15, GH-21, GH-28, GH-33).
 //!
 //! A flagged repository's releases are listed whole through REST, since GraphQL has no
 //! asset `label`: `GET /repos/{o}/{r}/releases`, every page, each release with all its
 //! assets, drafts among them where the token has push access. The one GitHub shows as the
 //! latest is `GET /repos/{o}/{r}/releases/latest`, which the listing doesn't say. A
-//! release's origin is its `id` and so is an asset's: one replaced under the same name is
-//! another asset. An asset's bytes are never read here: [`download`] describes the request
-//! the engine sends for them.
+//! release's origin is its `id`. What is an asset's own is in [`crate::assets`].
 
 use jiff::Timestamp;
 use serde::Deserialize;
-use strait_sdk::model::{
-    Asset, AssetKind, Dialect, Markdown, ObjectKind, Origin, Release, Snapshot,
-};
-use strait_sdk::protocol::{
-    BlobRequest, BlobSource, Cursor, HttpHeader, IncompleteObject, List, Listed, Outcome,
-    RepositoryPath,
-};
+use strait_sdk::model::{Dialect, Markdown, ObjectKind, Origin, Release, Snapshot};
+use strait_sdk::protocol::{Cursor, IncompleteObject, List, Listed, Outcome, RepositoryPath};
 use strait_sdk::request::{url_with_segments, with_query};
 
 use crate::actor::RestUser;
-use crate::client::{Client, REST};
+use crate::assets::RestAsset;
+use crate::client::Client;
 use crate::endpoints::Endpoints;
 use crate::{WHOLE_LISTING, rest};
 
@@ -85,35 +79,12 @@ async fn latest(
     }
 }
 
-/// The download of an asset's bytes (GH-38). GitHub answers it with a redirect to signed
-/// storage, on another origin, which gets no credential: the engine strips it (PROTO-23).
-pub(crate) fn download(
-    endpoints: &Endpoints,
-    arguments: &BlobSource,
-) -> Result<BlobRequest, Outcome> {
-    if arguments.origin.kind != ObjectKind::Asset {
-        return Err(Outcome::refused(format!(
-            "a download of a {}'s bytes",
-            arguments.origin.kind
-        )));
-    }
-    let url = releases_url(
-        endpoints,
-        &arguments.path,
-        &["assets", &arguments.origin.key],
-    );
-    Ok(BlobRequest {
-        url: url.to_string(),
-        headers: vec![HttpHeader {
-            name: "accept".into(),
-            value: "application/octet-stream".into(),
-        }],
-        bucket: REST.0.to_string(),
-    })
-}
-
 /// `/repos/{o}/{r}/releases`, or `under` it.
-fn releases_url(endpoints: &Endpoints, path: &RepositoryPath, under: &[&str]) -> url::Url {
+pub(crate) fn releases_url(
+    endpoints: &Endpoints,
+    path: &RepositoryPath,
+    under: &[&str],
+) -> url::Url {
     let releases = ["repos", path.owner.as_str(), &path.name, "releases"];
     url_with_segments(
         &endpoints.api,
@@ -134,18 +105,6 @@ struct RestRelease {
     author: Option<RestUser>,
     #[serde(default)]
     assets: Vec<RestAsset>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct RestAsset {
-    id: u64,
-    name: String,
-    label: Option<String>,
-    state: String,
-    content_type: Option<String>,
-    size: u64,
-    digest: Option<String>,
-    created_at: Timestamp,
 }
 
 impl RestRelease {
@@ -203,56 +162,5 @@ impl RestRelease {
                 .collect(),
             origin,
         })
-    }
-}
-
-impl RestAsset {
-    /// Whether its bytes are there: one whose upload failed or goes on has none to copy, and
-    /// GitHub shows it to nobody. Its upload's end moves its release's update time.
-    fn is_uploaded(&self) -> bool {
-        self.state == "uploaded"
-    }
-
-    fn into_asset(self, instance: &str) -> Asset {
-        Asset {
-            origin: Origin {
-                instance: instance.to_string(),
-                kind: ObjectKind::Asset,
-                key: self.id.to_string(),
-            },
-            kind: AssetKind::File,
-            name: self.name,
-            label: self.label.filter(|label| !label.is_empty()),
-            content_type: self.content_type.filter(|value| !value.is_empty()),
-            size: Some(self.size),
-            digest: self.digest.as_deref().and_then(sha256),
-            created_at: self.created_at,
-            url: None,
-        }
-    }
-}
-
-/// A digest as the model holds it, the SHA-256 in lowercase hexadecimal: GitHub writes its
-/// algorithm before it, and an asset uploaded before it kept digests has none.
-fn sha256(digest: &str) -> Option<String> {
-    let digits = digest.strip_prefix("sha256:")?;
-    (digits.len() == 64 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| digits.to_ascii_lowercase())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_digest_is_its_sha256_in_lowercase_hex() {
-        let digits = "26A34E75D326C6E0466DC6680784AB787A509E70BB8B2C7B5C48C2A9C6CEBB30";
-        assert_eq!(
-            sha256(&format!("sha256:{digits}")),
-            Some(digits.to_ascii_lowercase())
-        );
-        for other in ["", digits, "sha512:26a34e", "sha256:26a34e", "sha256:"] {
-            assert_eq!(sha256(other), None, "{other:?}");
-        }
     }
 }
