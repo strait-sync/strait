@@ -9,13 +9,13 @@ use axum::extract::{DefaultBodyLimit, Path as Segments, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 
 use super::{
-    Answer, Forge, Recorded, assets, attachments, capabilities, comments, git, issues, labels,
-    milestones, relations, releases, repositories,
+    Answer, Forge, Recorded, assets, attachments, capabilities, carriers, comments, git, issues,
+    labels, milestones, relations, releases, repositories,
 };
 use crate::api;
 
@@ -82,7 +82,13 @@ impl Forge {
             )
             .route(
                 "/api/repositories/{owner}/{name}/labels/{id}",
-                get(labels::get_label).patch(labels::edit_label),
+                get(labels::get_label)
+                    .patch(labels::edit_label)
+                    .delete(labels::delete_label),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/labels/{id}/carriers",
+                get(carriers::of_label),
             )
             .route(
                 "/api/repositories/{owner}/{name}/milestones",
@@ -90,7 +96,13 @@ impl Forge {
             )
             .route(
                 "/api/repositories/{owner}/{name}/milestones/{id}",
-                get(milestones::get_milestone).patch(milestones::edit_milestone),
+                get(milestones::get_milestone)
+                    .patch(milestones::edit_milestone)
+                    .delete(milestones::delete_milestone),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/milestones/{id}/carriers",
+                get(carriers::of_milestone),
             )
             .route(
                 "/api/repositories/{owner}/{name}/releases",
@@ -121,12 +133,16 @@ impl Forge {
                 post(attachments::create_on_repository).layer(DefaultBodyLimit::disable()),
             )
             .route(
+                "/api/repositories/{owner}/{name}/attachments/{id}",
+                delete(attachments::delete_from_repository),
+            )
+            .route(
                 "/api/repositories/{owner}/{name}/issues/{number}/attachments",
                 post(attachments::create_on_issue).layer(DefaultBodyLimit::disable()),
             )
             .route(
                 "/api/repositories/{owner}/{name}/issues/{number}/attachments/{id}",
-                get(attachments::embedded_in_issue),
+                get(attachments::embedded_in_issue).delete(attachments::delete_from_issue),
             )
             .route(
                 "/api/repositories/{owner}/{name}/comments/{id}/attachments",
@@ -134,7 +150,7 @@ impl Forge {
             )
             .route(
                 "/api/repositories/{owner}/{name}/comments/{comment}/attachments/{id}",
-                get(attachments::embedded_in_comment),
+                get(attachments::embedded_in_comment).delete(attachments::delete_from_comment),
             )
             .fallback(git::git)
             .layer(middleware::from_fn_with_state(self.clone(), record))

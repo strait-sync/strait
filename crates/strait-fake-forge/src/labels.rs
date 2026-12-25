@@ -13,6 +13,7 @@ use strait_sdk::protocol::{
 use url::Url;
 
 use crate::issues::id;
+use crate::releases::{deleted, named};
 use crate::{FakeForge, api};
 
 impl FakeForge {
@@ -81,6 +82,17 @@ impl FakeForge {
         let url = self.labels_url(&replica.path, Some(label_id));
         let _: api::Label = self.call(Method::PATCH, url, Some(&edit)).await?;
         self.reread_label(replica, label_id, &label, mask).await
+    }
+
+    /// Deletes a label by its copy's id; the forge takes it off what carries it.
+    pub(crate) async fn delete_label(
+        &self,
+        replica: ReplicaKey,
+        copy: Option<CopyKey>,
+    ) -> Result<Written, Outcome> {
+        let url = self.labels_url(&replica.path, Some(named(copy.as_ref())?));
+        self.send(Method::DELETE, url, None::<&()>).await?;
+        Ok(deleted(replica))
     }
 
     /// A label's copy as the forge stores it, by its id.

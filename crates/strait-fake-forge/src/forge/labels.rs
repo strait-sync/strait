@@ -8,8 +8,8 @@ use axum::extract::{Path as Segments, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use super::Forge;
 use super::issues::issues_of;
+use super::{Forge, ForgeState};
 use crate::api;
 
 impl Forge {
@@ -49,6 +49,16 @@ impl Forge {
         label.updated_at = now;
     }
 
+    /// Deletes the label `id` of `owner/name`, which moves no issue's date.
+    pub fn delete_label(&self, owner: &str, name: &str, id: u64) {
+        let mut state = self.state();
+        let repository = state.repository_id(owner, name);
+        assert!(
+            state.delete_label(repository, id),
+            "no label {id} on {owner}/{name}"
+        );
+    }
+
     /// The labels of `owner/name`, by id.
     pub fn labels(&self, owner: &str, name: &str) -> Vec<api::Label> {
         let state = self.state();
@@ -58,6 +68,16 @@ impl Forge {
             .get(&repository)
             .map(|labels| labels.values().cloned().collect())
             .unwrap_or_default()
+    }
+}
+
+impl ForgeState {
+    /// Deletes a label, off everything that carries it, and says whether there was one.
+    fn delete_label(&mut self, repository: u64, id: u64) -> bool {
+        let labels = self.labels.entry(repository).or_default();
+        let deleted = labels.remove(&id).is_some();
+        self.strip_label(repository, id);
+        deleted
     }
 }
 
@@ -157,4 +177,18 @@ pub(super) async fn edit_label(
     }
     label.updated_at = now;
     Json(label.clone()).into_response()
+}
+
+pub(super) async fn delete_label(
+    State(forge): State<Forge>,
+    Segments((owner, name, id)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) if forge.state().delete_label(repository, id) => {
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(response) => response,
+    }
 }

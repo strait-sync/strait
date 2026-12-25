@@ -29,7 +29,7 @@ pub(super) struct Held {
 }
 
 /// The list an attachment is in.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum List {
     /// None but the forge's, or its repository's.
     Own,
@@ -209,6 +209,66 @@ fn create_in(
     }
     let attachment = state.hold(Some(repository), &create.name, list, content);
     (StatusCode::CREATED, Json(attachment)).into_response()
+}
+
+pub(super) async fn delete_from_repository(
+    State(forge): State<Forge>,
+    Segments((owner, name, id)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => delete_from(&forge, repository, List::Own, id),
+        Err(response) => response,
+    }
+}
+
+pub(super) async fn delete_from_issue(
+    State(forge): State<Forge>,
+    Segments((owner, name, number, id)): Segments<(String, String, u64, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => delete_from(&forge, repository, List::Issue(number), id),
+        Err(response) => response,
+    }
+}
+
+pub(super) async fn delete_from_comment(
+    State(forge): State<Forge>,
+    Segments((owner, name, comment, id)): Segments<(String, String, u64, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => delete_from(&forge, repository, List::Comment(comment), id),
+        Err(response) => response,
+    }
+}
+
+/// Deletes the attachment `id` and its bytes, if it is in this list of this repository. One
+/// a comment held outlives the comment, as on Forgejo: only its deletion takes it, through a
+/// comment that still is.
+fn delete_from(forge: &Forge, repository: u64, list: List, id: u64) -> Response {
+    let holder = match list {
+        List::Comment(comment) => forge.comment_body(repository, comment).is_some(),
+        List::Issue(number) => forge.issue_body(repository, number).is_some(),
+        List::Own => true,
+    };
+    let mut state = forge.state();
+    let held = state.attachments.get(&id);
+    let held = held.is_some_and(|held| {
+        let attachment = &held.attachment;
+        let of = match (attachment.issue, attachment.comment) {
+            (Some(number), _) => List::Issue(number),
+            (None, Some(comment)) => List::Comment(comment),
+            (None, None) => List::Own,
+        };
+        held.repository == Some(repository) && of == list
+    });
+    if !(holder && held) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    state.attachments.remove(&id);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 pub(super) async fn embedded_in_issue(

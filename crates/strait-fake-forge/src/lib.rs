@@ -18,6 +18,7 @@
 pub mod api;
 mod assets;
 mod attachments;
+mod carriers;
 mod comments;
 mod cursor;
 #[cfg(feature = "forge")]
@@ -42,12 +43,12 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, Action, AttachmentLimits, BlobRequest, BlobSource, BlobUpload,
-    BucketCost, CapabilityLevel, CapabilityReason, Compose, Composed, Cursor, CursorNow,
-    DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound, KindFields, Known,
-    List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse,
-    Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
-    ReadCopy, ReadObject, Readable, ReplicaObject, RepositoryPath, Side, Unreadable, WriteItem,
-    Written,
+    BucketCost, CapabilityLevel, CapabilityReason, Carriers, CarriersFound, Compose, Composed,
+    Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound,
+    KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
+    ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer,
+    ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject, RepositoryPath, Side,
+    Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -222,6 +223,9 @@ impl FakeForge {
                 self.update_label(replica, item.copy, label, FieldMask::new(&item.mask))
                     .await
             }
+            (Action::Delete, ReplicaObject::Label(_), Some(replica)) => {
+                self.delete_label(replica, item.copy).await
+            }
             (Action::Create, ReplicaObject::Milestone(milestone), Some(replica)) => {
                 self.create_milestone(replica, milestone, FieldMask::new(&item.mask))
                     .await
@@ -229,6 +233,9 @@ impl FakeForge {
             (Action::Update, ReplicaObject::Milestone(milestone), Some(replica)) => {
                 self.update_milestone(replica, item.copy, milestone, FieldMask::new(&item.mask))
                     .await
+            }
+            (Action::Delete, ReplicaObject::Milestone(_), Some(replica)) => {
+                self.delete_milestone(replica, item.copy).await
             }
             (Action::Create, ReplicaObject::Release(release), Some(replica)) => {
                 self.create_release(replica, release, FieldMask::new(&item.mask))
@@ -252,6 +259,10 @@ impl FakeForge {
             }
             (Action::Delete, ReplicaObject::Asset(_), Some(replica)) => {
                 self.delete_asset(replica, item.parent, item.copy).await
+            }
+            (Action::Delete, ReplicaObject::Attachment(attachment), Some(replica)) => {
+                self.delete_attachment(replica, item.parent, item.copy, attachment)
+                    .await
             }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the example connector doesn't take".into(),
@@ -551,8 +562,9 @@ impl Connector for FakeForge {
     }
 
     /// One copy as the forge stores it, an issue by its number and a comment by its id; with
-    /// no copy, the replica itself, another repository at its path being `not_found`. The forge answers `401` for a repository the token
-    /// lost and `404` for a missing one, so a `404` is `not_found` as it stands.
+    /// no copy, the replica itself, another repository at its path being `not_found`. The forge
+    /// answers `401` for a repository the token lost and `404` for a missing one, so a `404` is
+    /// `not_found` as it stands.
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         let replica = &arguments.replica;
         match (arguments.kind, &arguments.copy) {
@@ -586,6 +598,10 @@ impl Connector for FakeForge {
                 .map(ReplicaObject::Asset),
             (kind, Some(_)) => Err(Outcome::refused(format!("a read of a {kind} copy"))),
         }
+    }
+
+    async fn carriers(&self, arguments: Carriers) -> Result<CarriersFound, Outcome> {
+        self.list_carriers(arguments).await
     }
 
     async fn blob_source(&self, arguments: BlobSource) -> Result<BlobRequest, Outcome> {
@@ -728,9 +744,9 @@ pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
 }
 
 /// The outcome a non-2xx status stands for. The engine assigns a `5xx` `unavailable` before
-/// a connector sees it, but for one the connector pinned as an answer about the item. A `429` is `rate_limited`, the engine waiting for its
-/// `Retry-After` itself. A `403` for a missing token scope names the scopes, each from the
-/// forge's closed list, never anything else of its answer.
+/// a connector sees it, but for one the connector pinned as an answer about the item. A `429` is
+/// `rate_limited`, the engine waiting for its `Retry-After` itself. A `403` for a missing token
+/// scope names the scopes, each from the forge's closed list, never anything else of its answer.
 pub(crate) fn outcome_of(status: StatusCode, headers: &http::HeaderMap, body: &[u8]) -> Outcome {
     match status {
         StatusCode::UNAUTHORIZED => Outcome::NoAccess,

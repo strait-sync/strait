@@ -52,15 +52,14 @@ impl Forge {
         milestone.updated_at = now;
     }
 
-    /// Deletes the milestone `id` of `owner/name`.
+    /// Deletes the milestone `id` of `owner/name`, which moves no issue's date.
     pub fn delete_milestone(&self, owner: &str, name: &str, id: u64) {
         let mut state = self.state();
         let repository = state.repository_id(owner, name);
-        let removed = state
-            .milestones
-            .get_mut(&repository)
-            .and_then(|milestones| milestones.remove(&id));
-        assert!(removed.is_some(), "no milestone {id} on {owner}/{name}");
+        assert!(
+            state.delete_milestone(repository, id),
+            "no milestone {id} on {owner}/{name}"
+        );
     }
 
     /// The milestones of `owner/name`, by id.
@@ -76,6 +75,14 @@ impl Forge {
 }
 
 impl ForgeState {
+    /// Deletes a milestone, off everything that carries it, and says whether there was one.
+    fn delete_milestone(&mut self, repository: u64, id: u64) -> bool {
+        let milestones = self.milestones.entry(repository).or_default();
+        let deleted = milestones.remove(&id).is_some();
+        self.strip_milestone(repository, id);
+        deleted
+    }
+
     fn create_milestone(
         &mut self,
         repository: u64,
@@ -198,4 +205,18 @@ pub(super) async fn edit_milestone(
     }
     milestone.updated_at = now;
     Json(milestone.clone()).into_response()
+}
+
+pub(super) async fn delete_milestone(
+    State(forge): State<Forge>,
+    Segments((owner, name, id)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) if forge.state().delete_milestone(repository, id) => {
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(response) => response,
+    }
 }

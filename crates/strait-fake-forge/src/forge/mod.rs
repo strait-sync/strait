@@ -36,6 +36,7 @@ use crate::api;
 mod assets;
 mod attachments;
 mod capabilities;
+mod carriers;
 mod comments;
 mod git;
 mod issues;
@@ -132,6 +133,8 @@ struct ForgeState {
     redirects: BTreeMap<(String, String), u64>,
     /// Each repository's issues, by repository id and number.
     issues: BTreeMap<u64, BTreeMap<u64, api::Issue>>,
+    /// Each repository's merge or pull requests, by repository id and number.
+    change_requests: BTreeMap<u64, BTreeMap<u64, api::ChangeRequest>>,
     /// Each repository's comments, by repository id and comment id, which orders them as
     /// they were created.
     comments: BTreeMap<u64, BTreeMap<u64, api::Comment>>,
@@ -239,6 +242,7 @@ impl Forge {
                     deleted: BTreeMap::new(),
                     redirects: BTreeMap::new(),
                     issues: BTreeMap::new(),
+                    change_requests: BTreeMap::new(),
                     comments: BTreeMap::new(),
                     labels: BTreeMap::new(),
                     milestones: BTreeMap::new(),

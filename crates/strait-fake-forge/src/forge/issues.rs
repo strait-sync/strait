@@ -207,6 +207,15 @@ impl ForgeState {
         ))
     }
 
+    /// The number a repository's next issue or change request takes. An issue created with its
+    /// number leaves a gap before it, which no later one fills, as on GitLab.
+    pub(super) fn next_number(&self, repository: u64) -> u64 {
+        let next = self.next_numbers.get(&repository).copied().unwrap_or(1);
+        let issues = self.issues.get(&repository);
+        let last = issues.and_then(|issues| issues.keys().next_back());
+        last.map_or(1, |last| last + 1).max(next)
+    }
+
     fn create_issue(
         &mut self,
         repository: u64,
@@ -216,12 +225,8 @@ impl ForgeState {
     ) -> api::Issue {
         let id = self.next_id();
         let (body, ran_command) = self.capabilities.after_commands(create.body);
-        let next_number = self.next_numbers.get(&repository).copied().unwrap_or(1);
+        let next = self.next_number(repository);
         let issues = self.issues.entry(repository).or_default();
-        let after_last = issues.keys().next_back().map_or(1, |last| last + 1);
-        // One created with its number leaves a gap before it, which no later issue fills, as on
-        // GitLab.
-        let next = after_last.max(next_number);
         let number = create.number.unwrap_or(next);
         let issue = api::Issue {
             id,

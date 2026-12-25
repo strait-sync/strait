@@ -14,6 +14,7 @@ use strait_sdk::protocol::{
 use url::Url;
 
 use crate::issues::id;
+use crate::releases::{deleted, named};
 use crate::{FakeForge, api};
 
 impl FakeForge {
@@ -103,6 +104,17 @@ impl FakeForge {
         let _: api::Milestone = self.call(Method::PATCH, url, Some(&edit)).await?;
         self.reread_milestone(replica, milestone_id, &milestone, mask)
             .await
+    }
+
+    /// Deletes a milestone by its copy's id; the forge takes it off what carries it.
+    pub(crate) async fn delete_milestone(
+        &self,
+        replica: ReplicaKey,
+        copy: Option<CopyKey>,
+    ) -> Result<Written, Outcome> {
+        let url = self.milestones_url(&replica.path, Some(named(copy.as_ref())?));
+        self.send(Method::DELETE, url, None::<&()>).await?;
+        Ok(deleted(replica))
     }
 
     /// A milestone's copy as the forge stores it, by its id.
