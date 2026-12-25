@@ -195,7 +195,7 @@ async fn a_milestone_a_native_change_request_belongs_to_is_kept() {
         panic!("one entry");
     };
     assert_eq!(found.field.as_deref(), Some("milestone"));
-    let users = format!("change request {number}");
+    let users = format!("merge or pull request {number}");
     assert_eq!(found.before.as_deref(), Some(users.as_str()));
 }
 

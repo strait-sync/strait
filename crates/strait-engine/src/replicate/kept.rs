@@ -83,7 +83,7 @@ impl Run<'_> {
             match settled {
                 Withdrawal::Gone => self.report.count_removed(kind),
                 Withdrawal::Waits => done = false,
-                Withdrawal::SetAside => {}
+                Withdrawal::Stays => {}
                 Withdrawal::ReplicaLost => return Ok(None),
             }
         }
@@ -128,7 +128,7 @@ impl Run<'_> {
         let (destination, origin) = (at.destination, &withdrawn.origin);
         let removing = (origin, at.repository, at.replica);
         if withdrawn.kept.is_none() && self.removal_set_aside(destination, removing)? {
-            return Ok(Withdrawal::SetAside);
+            return Ok(Withdrawal::Stays);
         }
         let forge = self.answers(&destination.connected);
         let listed = destination
@@ -168,8 +168,8 @@ impl Run<'_> {
         self.describe(at, withdrawn).await
     }
 
-    /// Whether what carries a copy is a copy of Strait's too. No change request is, as long as
-    /// none is synced (SCOPE-23).
+    /// Whether what carries a copy is a copy of Strait's too. No merge or pull request is, as long
+    /// as none is synced (SCOPE-23).
     fn is_a_copy(&self, destination: &Destination, carrier: &Carrier) -> Result<bool, Error> {
         let instance = &destination.connected.instance;
         Ok(match carrier.kind {
@@ -191,9 +191,8 @@ impl Run<'_> {
     ) -> Result<Result<(), Withdrawal>, Error> {
         let (destination, origin) = (at.destination, &withdrawn.origin);
         let name = match self.read_kept(at, withdrawn).await? {
-            Ok(ReplicaObject::Label(label)) => label.name,
-            Ok(ReplicaObject::Milestone(milestone)) => milestone.title,
-            Ok(_) => String::new(),
+            Ok(Stored::Label(label)) => label.name,
+            Ok(Stored::Milestone(milestone)) => milestone.title,
             Err(failed) => return Ok(Err(failed)),
         };
         let entry = Entry {
@@ -214,11 +213,7 @@ impl Run<'_> {
         );
         let (name, now) = (fingerprint::of(&name), self.clock.now());
         self.store.keep(origin, &destination.id, &name, now)?;
-        *if origin.kind == ObjectKind::Label {
-            &mut self.report.labels_kept
-        } else {
-            &mut self.report.milestones_kept
-        } += 1;
+        self.report.count_kept(origin.kind);
         Ok(Ok(()))
     }
 
@@ -227,7 +222,7 @@ impl Run<'_> {
         &mut self,
         at: At<'_>,
         withdrawn: &Withdrawn,
-    ) -> Result<Result<ReplicaObject, Withdrawal>, Error> {
+    ) -> Result<Result<Stored, Withdrawal>, Error> {
         let (destination, kind) = (at.destination, withdrawn.origin.kind);
         let forge = self.answers(&destination.connected);
         let read = destination
@@ -241,8 +236,9 @@ impl Run<'_> {
             })
             .await;
         let outcome = match self.settle(&destination.connected, read)? {
-            Ok(stored @ (ReplicaObject::Label(_) | ReplicaObject::Milestone(_))) => {
-                return Ok(Ok(stored));
+            Ok(ReplicaObject::Label(label)) => return Ok(Ok(Stored::Label(label))),
+            Ok(ReplicaObject::Milestone(milestone)) => {
+                return Ok(Ok(Stored::Milestone(milestone)));
             }
             Ok(_) => Outcome::ProtocolError {
                 detail: format!("a {kind}'s read answered another kind"),
@@ -257,17 +253,15 @@ impl Run<'_> {
     /// Has the description of a kept copy say that its object was deleted at the source, unless
     /// it does already, or the destination refused it and nothing changed since.
     async fn describe(&mut self, at: At<'_>, withdrawn: &Withdrawn) -> Result<Withdrawal, Error> {
-        // Nothing is left to do for it, though it stays.
-        const DONE: Withdrawal = Withdrawal::SetAside;
         let (destination, origin) = (at.destination, &withdrawn.origin);
         let copy = self.store.copy(origin, &destination.id)?;
         let Some(copy) = copy.filter(|copy| copy.written_fingerprint.is_none()) else {
-            return Ok(DONE);
+            return Ok(Withdrawal::Stays);
         };
         if let Some(rejection) = self.store.rejection(origin, &destination.id)? {
             let (repository, replica) = (at.repository, at.replica);
             if !self.retried(destination, repository, replica, &rejection, KEPT)? {
-                return Ok(DONE);
+                return Ok(Withdrawal::Stays);
             }
         }
         // Its name goes with the write, for the case where someone deletes it in between.
@@ -277,7 +271,7 @@ impl Run<'_> {
         };
         let description = deleted_description(origin.kind);
         let wrote = match stored {
-            ReplicaObject::Label(label) => {
+            Stored::Label(label) => {
                 let label = ReplicaLabel {
                     description,
                     ..label
@@ -285,7 +279,7 @@ impl Run<'_> {
                 let write = kept_write(at, origin, &copy, &label, ReplicaObject::Label);
                 self.write_copy(destination, write).await?
             }
-            ReplicaObject::Milestone(milestone) => {
+            Stored::Milestone(milestone) => {
                 let milestone = ReplicaMilestone {
                     description,
                     ..milestone
@@ -293,14 +287,19 @@ impl Run<'_> {
                 let write = kept_write(at, origin, &copy, &milestone, ReplicaObject::Milestone);
                 self.write_copy(destination, write).await?
             }
-            _ => return Ok(DONE),
         };
         Ok(match wrote {
             Wrote::Failed => Withdrawal::Waits,
             Wrote::Halted { .. } | Wrote::ReplicaLost => Withdrawal::ReplicaLost,
-            _ => DONE,
+            _ => Withdrawal::Stays,
         })
     }
+}
+
+/// A label or a milestone kept, as the destination has it.
+enum Stored {
+    Label(ReplicaLabel),
+    Milestone(ReplicaMilestone),
 }
 
 /// The write of a kept copy's description, and of nothing else.
@@ -337,7 +336,7 @@ fn kept_write<'a, T>(
 fn named(carrier: &Carrier) -> String {
     let kind = match carrier.kind {
         CarrierKind::Issue => "issue",
-        CarrierKind::ChangeRequest => "change request",
+        CarrierKind::ChangeRequest => "merge or pull request",
     };
     match carrier.object.number {
         Some(number) => format!("{kind} {number}"),

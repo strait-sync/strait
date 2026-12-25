@@ -25,7 +25,6 @@ pub(crate) mod capabilities;
 mod comments;
 mod connect;
 mod copies;
-mod deletions;
 mod downloads;
 mod drain;
 mod drift;

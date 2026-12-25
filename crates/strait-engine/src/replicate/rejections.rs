@@ -18,7 +18,7 @@ use super::attachments::logged;
 use super::capabilities::Why;
 use super::drain::Work;
 use super::drift::Access;
-use super::removals::of_withdrawn;
+use super::removals::{WITHDRAWN, of_withdrawn};
 use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
@@ -87,6 +87,13 @@ pub(super) struct Subject<'a> {
     pub(super) capability: &'a str,
     /// Whether it is the stub standing in for a rejected issue (ENG-81).
     pub(super) stands_in: bool,
+}
+
+impl Subject<'_> {
+    /// Whether the call is a removal, not a write.
+    fn removes(&self) -> bool {
+        self.source_fingerprint == WITHDRAWN
+    }
 }
 
 /// What a drain writes of one kind to one replica: its queue, but for the rejected copies
@@ -323,12 +330,17 @@ impl Run<'_> {
                 }
             }
         }
+        let done = if write.removes() {
+            "removed"
+        } else {
+            "written"
+        };
         tracing::warn!(
             object = logged(write.origin),
             kind = %write.origin.kind,
             repository = %write.repository.key,
             destination = %destination.id.destination,
-            "the copy wasn't written, and is tried again next cycle: {outcome}"
+            "the copy wasn't {done}, and is tried again next cycle: {outcome}"
         );
         self.failure();
         Ok(Sorted::Waits)

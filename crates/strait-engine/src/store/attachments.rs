@@ -4,7 +4,7 @@
 //! The copies of attachments in each destination's upload store (SCOPE-20, ST-9). A copy is
 //! held by the copy of the object that embeds it, or by the replica, as the destination keeps
 //! them (FJ-30, GL-32): one file may have several on one destination. It goes with its holder's
-//! copy. What embeds an attachment is what a rendering used, among the other render
+//! copy, or once nothing there embeds it (ENG-73). What embeds an attachment is what a rendering used, among the other render
 //! dependencies.
 
 use strait_sdk::model::Origin;

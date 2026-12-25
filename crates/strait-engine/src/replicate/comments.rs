@@ -4,7 +4,7 @@
 //! Comments: read with their issue's delta read, recorded by their source fingerprint, and
 //! rendered and written to each replica under their issue's copy, in the order the source
 //! created them (GH-18, ENG-17, ENG-22, FJ-24). A comment whose issue has no copy yet waits
-//! for it (ENG-80).
+//! for it (ENG-80). The copy of one the source no longer has is deleted (ENG-73).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,14 +15,15 @@ use strait_sdk::protocol::{
     RepositoryPath, Swept,
 };
 
-use super::attachments::Embedding;
+use super::attachments::{Embedding, Left};
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
 use super::drain::Work;
 use super::issues::IssuesRead;
+use super::removals::{Removal, Withdrawal};
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, Resolved};
 use crate::store::{
-    DeletionStore, ObjectRecord, ObjectStore, Queued, RejectionStore, RepositoryStore,
+    DeletionStore, ObjectRecord, ObjectStore, Queued, RejectionStore, Replica, RepositoryStore,
 };
 use crate::{ConnectorOperation, Error};
 
@@ -54,6 +55,57 @@ impl Run<'_> {
         self.store.record_object(&record, self.clock.now())?;
         self.report.comments_read += 1;
         Ok(fingerprint)
+    }
+
+    /// Removes the copies of a repository's comments that their source no longer has: deleted
+    /// there, or gone with their issue, whatever became of the issue's own copy; native comments
+    /// stay (ENG-69, ENG-71, ENG-73). Returns whether each is gone, or set aside, and none once
+    /// the replica takes no more writes.
+    pub(super) async fn remove_withdrawn_comments(
+        &mut self,
+        destination: &Destination,
+        repository: &Origin,
+        replica: &Replica,
+    ) -> Result<Option<bool>, Error> {
+        let mut done = true;
+        let kind = ObjectKind::Comment;
+        for withdrawn in self.store.withdrawn(repository, kind, &destination.id)? {
+            if self.stopping() {
+                return Ok(Some(false));
+            }
+            let (origin, copy) = (&withdrawn.origin, &withdrawn.copy);
+            if self.removal_set_aside(destination, (origin, repository, replica))? {
+                continue;
+            }
+            // While its copy is there to name them by: a forge that keeps them on it would leave
+            // them behind (FJ-30).
+            let held = self.store.attachments_held(origin, &destination.id)?;
+            let within = (repository, replica);
+            match self.remove_attachments(destination, within, held).await? {
+                Some(Left::Gone) => {}
+                Some(Left::Waits) => {
+                    done = false;
+                    continue;
+                }
+                Some(Left::SetAside) => continue,
+                None => return Ok(None),
+            }
+            let removal = Removal {
+                origin,
+                repository,
+                replica,
+                copy,
+                parent: None,
+                holder: None,
+            };
+            match self.remove_withdrawn(destination, removal).await? {
+                Withdrawal::Gone => self.report.count_removed(kind),
+                Withdrawal::Waits => done = false,
+                Withdrawal::Stays => {}
+                Withdrawal::ReplicaLost => return Ok(None),
+            }
+        }
+        Ok(Some(done))
     }
 
     /// Withdraws the comments the state holds on each of `issues`, just listed, that weren't

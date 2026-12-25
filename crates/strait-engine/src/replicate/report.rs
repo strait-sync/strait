@@ -175,6 +175,15 @@ impl Report {
         } += 1;
     }
 
+    /// Counts a copy of a label or of a milestone kept for native objects (ENG-74).
+    pub(super) fn count_kept(&mut self, kind: ObjectKind) {
+        *match kind {
+            ObjectKind::Label => &mut self.labels_kept,
+            ObjectKind::Milestone => &mut self.milestones_kept,
+            _ => return,
+        } += 1;
+    }
+
     /// Adds what another run did beside this one, a destination's queue (ENG-23).
     pub(super) fn add(&mut self, other: Report) {
         let Report {

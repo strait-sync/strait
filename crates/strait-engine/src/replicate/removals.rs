@@ -8,6 +8,8 @@
 //! then, as a refused write is, and stays `pending-delete` until what the refusal depended on
 //! changes or a person asks again (ENG-78, ADR 0015).
 
+use std::collections::BTreeSet;
+
 use strait_sdk::model::{MilestoneState, ObjectKind, Origin};
 use strait_sdk::protocol::{
     Action, CopyKey, Outcome, ReplicaAsset, ReplicaAttachment, ReplicaComment, ReplicaLabel,
@@ -19,7 +21,7 @@ use super::drift::Access;
 use super::rejections::{Class, Sorted, Subject, class};
 use super::{Destination, Run, write_one};
 use crate::Error;
-use crate::store::{ObjectStore, Rejection, RejectionStore, Replica};
+use crate::store::{DeletionStore, ObjectStore, Rejection, RejectionStore, Replica};
 
 /// A copy to remove, inside a replica.
 pub(super) struct Removal<'a> {
@@ -71,15 +73,16 @@ pub(super) enum Withdrawal {
     Gone,
     /// It is tried again next cycle.
     Waits,
-    /// The destination refused it: it is set aside, and nothing waits for it.
-    SetAside,
+    /// It stays, and nothing waits for it: the destination refused to remove it, which is set
+    /// aside, or takes no write of its kind, or it is kept for native objects (ENG-74).
+    Stays,
     /// Its replica is `disconnected` or `missing` now.
     ReplicaLost,
 }
 
 /// What a refused removal has for a source fingerprint in its record (ST-8): its object has
 /// none any more.
-const WITHDRAWN: &str = "withdrawn";
+pub(super) const WITHDRAWN: &str = "withdrawn";
 
 /// The same for a refused write to the copy of such an object that is kept instead (ENG-74).
 pub(super) const KEPT: &str = "kept";
@@ -90,6 +93,27 @@ pub(super) fn of_withdrawn(rejection: &Rejection) -> bool {
 }
 
 impl Run<'_> {
+    /// Withdraws the objects of `kind` the state holds of a repository whose listing, read
+    /// whole, has the keys `listed` alone, those it couldn't read among them: the source no
+    /// longer has the others (ENG-73, ENG-74).
+    pub(super) fn withdraw_unlisted(
+        &mut self,
+        repository: &Origin,
+        kind: ObjectKind,
+        listed: &BTreeSet<String>,
+    ) -> Result<(), Error> {
+        let withdrawn = self.store.withdraw_unlisted(repository, kind, listed)?;
+        if withdrawn > 0 {
+            tracing::info!(
+                repository = %repository.key,
+                kind = %kind,
+                withdrawn,
+                "the source no longer has these objects: their copies are to go"
+            );
+        }
+        Ok(())
+    }
+
     /// Removes one copy from its replica, and forgets it once it is gone. What a refusal comes to
     /// is the caller's to say.
     pub(super) async fn remove(
@@ -146,14 +170,14 @@ impl Run<'_> {
             ..
         } = removal;
         if self.removal_set_aside(destination, (origin, repository, replica))? {
-            return Ok(Withdrawal::SetAside);
+            return Ok(Withdrawal::Stays);
         }
         // A kind the destination refused waits, unasked, until a probe or `strait retry` lifts
         // that (ENG-37, ENG-38).
         if self.lowered(destination, Some(&replica.key.key), origin.kind.as_str())? {
             // Nor does anything wait for an attachment to be written there (GL-32).
             return Ok(match origin.kind {
-                ObjectKind::Attachment => Withdrawal::SetAside,
+                ObjectKind::Attachment => Withdrawal::Stays,
                 _ => Withdrawal::Waits,
             });
         }
@@ -207,7 +231,7 @@ impl Run<'_> {
         let sorted = self.sort(destination, &subject, &outcome, forge).await?;
         Ok(match sorted {
             Sorted::Waits => Withdrawal::Waits,
-            Sorted::Rejected => Withdrawal::SetAside,
+            Sorted::Rejected => Withdrawal::Stays,
             Sorted::ReplicaLost => Withdrawal::ReplicaLost,
         })
     }

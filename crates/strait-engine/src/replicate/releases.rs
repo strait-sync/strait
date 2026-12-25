@@ -445,7 +445,7 @@ impl Run<'_> {
                         Withdrawal::Gone => Removed::Gone,
                         Withdrawal::Waits => Removed::Waits,
                         Withdrawal::ReplicaLost => Removed::ReplicaLost,
-                        Withdrawal::SetAside => {
+                        Withdrawal::Stays => {
                             if origin.kind == ObjectKind::Release {
                                 set_aside.insert(release.clone());
                             }
