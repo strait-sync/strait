@@ -135,7 +135,6 @@ impl Endpoint for EditMilestone<'_> {
 }
 
 /// `DELETE /projects/:id/milestones/:milestone_id`.
-#[cfg_attr(not(test), expect(dead_code, reason = "#39 deletes milestones"))]
 #[derive(Debug)]
 pub(crate) struct DeleteMilestone {
     pub(crate) project: u64,
@@ -257,6 +256,18 @@ pub(crate) async fn update(
     reread(client, replica, &copy, &milestone, mask).await
 }
 
+/// Deletes the milestone, once the engine looked at what belongs to it (GL-38).
+pub(crate) async fn delete(
+    client: &Client,
+    replica: ReplicaKey,
+    copy: Option<CopyKey>,
+) -> Result<Written, Outcome> {
+    let project = id_of(&replica)?;
+    let (_, milestone) = identified(copy, "milestone")?;
+    client.call(&DeleteMilestone { project, milestone }).await?;
+    Ok(written(replica, Vec::new(), Vec::new()))
+}
+
 async fn set_state(
     client: &Client,
     project: u64,
@@ -281,10 +292,17 @@ pub(crate) async fn read(
     replica: &ReplicaKey,
     copy: CopyKey,
 ) -> Result<ReplicaMilestone, Outcome> {
-    let (_, milestone) = identified(Some(copy), "milestone")?;
-    let project = id_of(replica)?;
-    let stored: Milestone = client.get(&GetMilestone { project, milestone }).await?;
-    Ok(stored.copy())
+    let (_, id) = identified(Some(copy), "milestone")?;
+    Ok(find(client, id_of(replica)?, id).await?.copy())
+}
+
+/// The project's own milestone `id`.
+pub(crate) async fn find(client: &Client, project: u64, id: u64) -> Result<Milestone, Outcome> {
+    let get = GetMilestone {
+        project,
+        milestone: id,
+    };
+    Ok(client.get(&get).await?)
 }
 
 /// The written result from a re-read, never the write's answer (GL-40).

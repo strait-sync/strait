@@ -24,6 +24,7 @@ use super::*;
 mod api;
 mod assets;
 mod attachments;
+mod carriers;
 mod comments;
 mod compose;
 mod issues;

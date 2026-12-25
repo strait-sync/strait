@@ -306,3 +306,25 @@ async fn a_label_item_that_misses_what_it_needs_sends_nothing() {
     assert!(matches!(outcome, Err(Outcome::ProtocolError { .. })));
     assert!(replay.sent().is_empty());
 }
+
+/// ENG-74, GL-38: a label nothing native carries is deleted by its copy's id, once it is known
+/// for the copy: GitLab would delete another by its title.
+#[tokio::test]
+async fn a_label_is_deleted_by_the_copys_id() {
+    let delete = || WriteItem {
+        action: Action::Delete,
+        ..update(label("bug"), &[])
+    };
+    let replay = Replay::new([stored(200, json!({})), no_content()]);
+    let written = write_one(&replay, delete()).await.unwrap();
+    assert_eq!(replay.sent(), [GET, "DELETE /projects/17/labels/12"]);
+    assert_eq!(written.copy, None);
+
+    let another = json!({ "id": 99, "name": "12" });
+    let promoted = json!({ "is_project_label": false });
+    for answer in [stored(200, another), stored(200, promoted), not_found()] {
+        let replay = Replay::new([answer, project(json!({}))]);
+        assert_eq!(write_one(&replay, delete()).await, Err(Outcome::NotFound));
+        assert_eq!(replay.sent(), [GET, "GET /projects/17"]);
+    }
+}

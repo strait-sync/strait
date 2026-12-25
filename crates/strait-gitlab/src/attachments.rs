@@ -9,7 +9,7 @@
 //! says or lists it, by which the bytes are deleted (GL-33).
 
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::protocol::{BlobUpload, CopyKey, Outcome, ReplicaObject, Written};
+use strait_sdk::protocol::{BlobUpload, CopyKey, Outcome, ReplicaKey, ReplicaObject, Written};
 
 use crate::client::Client;
 use crate::projects::id_of;
@@ -44,4 +44,21 @@ pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Wri
         fingerprint: Some(FieldMask::new(&mask).fingerprint(&attachment)),
         ..written(replica, Vec::new(), Vec::new())
     })
+}
+
+/// Deletes an attachment's upload by its id. One whose id an older GitLab never gave stays
+/// there, which nothing deletes (GL-33).
+pub(crate) async fn delete(
+    client: &Client,
+    replica: ReplicaKey,
+    copy: Option<CopyKey>,
+) -> Result<Written, Outcome> {
+    let project = id_of(&replica)?;
+    let copy = copy.ok_or_else(|| Outcome::ProtocolError {
+        detail: "an attachment's deletion names no copy".into(),
+    })?;
+    if let Some(upload) = copy.number {
+        uploads::delete(client, project, upload).await?;
+    }
+    Ok(written(replica, Vec::new(), Vec::new()))
 }
