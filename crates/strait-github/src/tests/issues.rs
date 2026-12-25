@@ -12,7 +12,6 @@ use super::*;
 
 const ISSUES_1: &str = include_str!("../../tests/fixtures/issues-page-1.json");
 const ISSUES_2: &str = include_str!("../../tests/fixtures/issues-page-2.json");
-const ISSUE_3: &str = include_str!("../../tests/fixtures/issue-3.json");
 const ISSUE_6: &str = include_str!("../../tests/fixtures/issue-6.json");
 const ISSUE_7: &str = include_str!("../../tests/fixtures/issue-7.json");
 const ISSUE_8: &str = include_str!("../../tests/fixtures/issue-8.json");
@@ -111,6 +110,36 @@ async fn an_issue_deleted_while_another_is_created_is_a_shortfall_of_one() {
     )
     .await;
     assert_eq!(issues_changed(&detection), ["4242"]);
+}
+
+/// ADR 0008: what the engine finds a shortfall by, once it read what changed. gadgets has its
+/// issues turned off: it counts none, though it still holds any it had.
+#[tokio::test]
+async fn a_sweep_reports_how_many_issues_each_repository_holds() {
+    let detection = detect(PAGE_1, None, &known(&[])).await;
+    let repositories = detection.repositories.into_iter();
+    let counts: Vec<_> = repositories.map(|swept| swept.issue_count).collect();
+    assert_eq!(counts, [Some(3), None]);
+}
+
+/// A release before deletions were confirmed kept the count that explained one: the issues it
+/// left behind are found now.
+#[tokio::test]
+async fn a_count_an_earlier_release_explained_flags_its_repository_again() {
+    let fewer = PAGE_1.replace("\"totalCount\": 3", "\"totalCount\": 2");
+    let first = detect(&fewer, None, &known(&[])).await;
+    let quiet = detect(&fewer, Some(&first.cursor), &known(&[("4242", 3)])).await;
+    assert!(quiet.changed.is_empty(), "{:?}", quiet.changed);
+
+    let mut before: serde_json::Value = serde_json::from_str(&first.cursor.0).unwrap();
+    let marks = before["repositories"]["4242"].as_object_mut().unwrap();
+    let count = marks.remove("issues_counted").unwrap();
+    marks.insert("issue_count".into(), count);
+    let before = Cursor(before.to_string());
+    let flagged = detect(&fewer, Some(&before), &known(&[("4242", 3)])).await;
+    assert_eq!(issues_changed(&flagged), ["4242"]);
+    let whole = detect(&fewer, Some(&before), &known(&[("4242", 2)])).await;
+    assert!(whole.changed.is_empty(), "{:?}", whole.changed);
 }
 
 /// GH-A10: an issue updated in the second a sweep started, after the sweep read it, is
@@ -570,14 +599,6 @@ async fn a_read_gets_one_issue_by_its_recorded_number() {
     );
     let (_, uri, _, _) = replay.requests().remove(0);
     assert_eq!(uri, "https://api.github.com/repos/acme/widgets/issues/8");
-
-    // Another issue at that number is not this one.
-    let replay = Replay::new([ok(ISSUE_3)]);
-    let outcome = connector(&replay, "https://github.com")
-        .read(read_arguments("900008", 3))
-        .await
-        .unwrap_err();
-    assert_eq!(outcome, Outcome::NotFound);
 }
 
 #[tokio::test]

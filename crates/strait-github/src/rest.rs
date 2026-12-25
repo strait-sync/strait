@@ -10,6 +10,8 @@ use http_body_util::BodyExt;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use strait_sdk::protocol::{Outcome, Unreadable};
+use strait_sdk::transport::Redirected;
+use url::Url;
 
 use crate::client::{self, Client, REST};
 use crate::outcome;
@@ -20,6 +22,9 @@ pub(crate) struct Answer {
     pub(crate) body: Bytes,
     pub(crate) next: Option<String>,
     pub(crate) date: Option<Timestamp>,
+    /// Where a redirect led, whether the transport followed it, and this is the answer there,
+    /// or left it to the connector (GH-22).
+    pub(crate) led_to: Option<Url>,
 }
 
 /// Every page of a listing, and the server's time when it answered the first (GH-41).
@@ -92,6 +97,10 @@ async fn send_with(
         .await
         .map_err(client::outcome_of)?;
     let (parts, body) = response.into_parts();
+    let led_to = match parts.extensions.get::<Redirected>() {
+        Some(Redirected(url)) => Some(url.clone()),
+        None => redirect(uri, &parts.headers),
+    };
     let body = body
         .collect()
         .await
@@ -101,8 +110,15 @@ async fn send_with(
         body,
         next: next_page(&parts.headers),
         date: strait_sdk::date::server_date(&parts.headers),
+        led_to,
     };
     Ok((parts.status, parts.headers, answer))
+}
+
+/// Where a redirect from `uri` that the transport didn't follow leads.
+fn redirect(uri: &str, headers: &HeaderMap) -> Option<Url> {
+    let location = headers.get(http::header::LOCATION)?.to_str().ok()?;
+    Url::parse(uri).ok()?.join(location).ok()
 }
 
 /// The server's time an answer gave, which a cursor keeps in place of the local clock
