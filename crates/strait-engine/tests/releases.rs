@@ -366,6 +366,44 @@ async fn the_assets_of_a_release_wait_for_its_tag_with_it() {
     assert_eq!(names, ["widgets-2.bin"]);
 }
 
+/// GIT-14: with the source's refs seen moved and not read yet, no tag Strait knows is known to
+/// be the source's still: a release waits for the read, and changes with its tag.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_waits_for_the_read_of_the_refs_that_moved() {
+    let world = World::new().await;
+    let id = release_v1(&world);
+    world.run_once().await;
+    let before = copies(&world);
+    let tag = |world: &World| refs(&world.replica())["refs/tags/v1"].clone();
+    let old = tag(&world);
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let git = world.source.path("acme", "widgets");
+    world.push(&format!(
+        "git checkout -q --detach main
+         echo again >> f && git commit -qam again && git tag -f v1
+         git push -q -f {} v1
+         git checkout -q main",
+        git.display()
+    ));
+    world.source.edit_release("acme", "widgets", id, |release| {
+        release.body = Some("The second widgets.".into());
+        release.assets.clear();
+    });
+    let away = git.with_extension("away");
+    std::fs::rename(&git, &away).unwrap();
+    let report = next(&world).await;
+    assert_eq!(report.releases_read, 1, "{report:?}");
+    assert_eq!(written(&report), NOTHING, "{report:?}");
+    assert_eq!((copies(&world), tag(&world)), (before, old.clone()));
+
+    std::fs::rename(&away, &git).unwrap();
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(written(&report), [(0, 1, 0), (0, 0, 1)], "{report:?}");
+    assert_ne!(tag(&world), old);
+}
+
 /// GIT-28, GIT-14: a release the source deletes while its tag waits is owed no more: it holds
 /// back neither the end of provisioning nor the widening.
 #[tokio::test(flavor = "multi_thread")]
@@ -452,6 +490,40 @@ async fn releases_that_trade_their_tags_are_both_created_anew() {
     let report = next(&world).await;
     assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
     assert_eq!(on(&world), [pair("v1", "two"), pair("v2", "one")]);
+}
+
+/// The same for a release the source moved to the tag of one it deleted: its copy stays where
+/// it is until the tag is free.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_moved_to_a_held_tag_follows_once_its_copy_is_gone() {
+    let world = World::new().await;
+    let moved = release_v1(&world);
+    world.clock.advance(SignedDuration::from_mins(1));
+    let deleted = world.source.create_release("acme", "widgets", "ada", "v2");
+    world.run_once().await;
+    let held = copies(&world);
+    assert_eq!(held.len(), 2);
+
+    world.source.delete_release("acme", "widgets", deleted);
+    world.clock.advance(SignedDuration::from_mins(5));
+    world
+        .source
+        .edit_release("acme", "widgets", moved, |release| {
+            release.tag = "v2".into();
+        });
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+    assert_eq!(copies(&world), held);
+
+    let holder = held.iter().find(|copy| copy.tag == "v2").unwrap().id;
+    world
+        .destination
+        .delete_release("replicas", "widgets", holder);
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+    let copies = copies(&world);
+    assert_eq!(copies.len(), 1, "{report:?}");
+    assert_eq!((&copies[0].tag[..], copies[0].assets.len()), ("v2", 1));
 }
 
 /// GIT-14, FJ-26: a release is never created on a tag someone deleted on the replica, which a
@@ -603,6 +675,27 @@ async fn bytes_that_arent_those_the_source_says_are_never_uploaded() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(kept, ["alpha"]);
+}
+
+/// ENG-14: a storage that throttles says nothing of the asset it was asked for: however often
+/// it does, the asset is tried again each cycle.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_asset_a_throttled_storage_holds_back_is_never_set_aside() {
+    let world = World::new().await;
+    release_v1(&world);
+    world.source.throttle_storage(true);
+    for _ in 0..4 {
+        let report = next(&world).await;
+        assert_eq!(
+            (report.failures, report.assets_degraded),
+            (1, 0),
+            "{report:?}"
+        );
+    }
+    world.source.throttle_storage(false);
+    let report = next(&world).await;
+    assert_eq!(report.assets_created, 1, "{report:?}");
+    assert_eq!(copies(&world)[0].assets.len(), 1);
 }
 
 /// FJ-27: the destination chooses its latest release itself: a loss where it differs, logged

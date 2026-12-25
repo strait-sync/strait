@@ -80,6 +80,7 @@ impl Run<'_> {
             path,
             replica,
             read,
+            ..
         } = into;
         let Some(release) = &queued.parent else {
             return Ok(Some(true));
@@ -290,6 +291,7 @@ impl Run<'_> {
                     {
                         return Ok(Ok(destination.connected.transport.hold(file, size)));
                     }
+                    Ok(Ok(Downloaded::Throttled)) => Outcome::RateLimited { retry_after: None },
                     Ok(Ok(refused)) => {
                         tracing::warn!(
                             asset = %asset.origin.key,
@@ -307,7 +309,8 @@ impl Run<'_> {
             destination = %destination.id.destination,
             "the asset's bytes weren't downloaded: {failed}"
         );
-        // A request that wasn't sent, or a source that is down, says nothing of the asset.
+        // A request that wasn't sent, a source that is down, or one that asks to wait, says
+        // nothing of the asset.
         let its_own = answered && !matches!(failed, Outcome::RateLimited { .. });
         if its_own && self.poisonous(destination, subject)? {
             self.reject(destination, subject, &Outcome::Unavailable)?;

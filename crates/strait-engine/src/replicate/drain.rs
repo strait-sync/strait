@@ -268,10 +268,12 @@ impl Run<'_> {
             done &= self.drained("comments", destination, swept, drained);
         }
         if self.takes(destination, ObjectKind::Release)? {
+            let refs_current = !sweep.refs_waiting.contains(&swept.repository.origin.key);
+            let swept = (swept, refs_current);
             let drained = self
                 .drain_releases(source, destination, swept, &reads.releases, work)
                 .await;
-            done &= self.drained("releases", destination, swept, drained);
+            done &= self.drained("releases", destination, swept.0, drained);
         }
         Ok(done)
     }

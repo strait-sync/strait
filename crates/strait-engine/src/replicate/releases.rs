@@ -67,6 +67,8 @@ pub(super) struct ReleaseDrain<'a> {
     pub(super) repository: &'a Origin,
     pub(super) path: &'a RepositoryPath,
     pub(super) replica: &'a Replica,
+    /// Whether the source's refs are read as the sweep last saw them move.
+    pub(super) refs_current: bool,
     pub(super) read: &'a ReleasesRead,
 }
 
@@ -191,13 +193,15 @@ impl Run<'_> {
     /// were published, once the replica holds its tag (GIT-14), created published (FJ-26),
     /// then each asset in its release's copy (FJ-29, GL-30). Only once the replica exists.
     ///
+    /// Without `refs_current`, the source's refs moved and aren't read yet: any tag may have.
+    ///
     /// Returns whether every release's copy and every asset's is up to date, or set aside,
     /// itself or its tag: provisioning completes only then (GIT-28).
     pub(super) async fn drain_releases(
         &mut self,
         source: &Connected,
         destination: &Destination,
-        swept: &Swept,
+        (swept, refs_current): (&Swept, bool),
         read: &ReleasesRead,
         work: Work,
     ) -> Result<bool, Error> {
@@ -216,6 +220,7 @@ impl Run<'_> {
             repository,
             path: &path,
             replica: &replica,
+            refs_current,
             read,
         };
         if work == Work::Changes && !self.look_for_holders(into).await? {
@@ -290,7 +295,7 @@ impl Run<'_> {
         if queued.is_empty() {
             return Ok((queued, complete));
         }
-        let tags = self.tags(repository, destination)?;
+        let tags = self.tags(into)?;
         let due = queued
             .into_iter()
             .filter(|queued| !staying.contains(&queued.origin.key))
@@ -322,7 +327,7 @@ impl Run<'_> {
         if queued.is_empty() {
             return Ok((due, complete));
         }
-        let tags = self.tags(into.repository, destination)?;
+        let tags = self.tags(into)?;
         // Whether each release has a copy, looked up once.
         let mut copied: BTreeMap<String, bool> = BTreeMap::new();
         for queued in queued {
@@ -365,12 +370,7 @@ impl Run<'_> {
         if copies.is_empty() {
             return Ok(Some(staying));
         }
-        let leaving = copies
-            .iter()
-            .filter(|leaving| leaving.origin.kind == ObjectKind::Release)
-            .map(|leaving| leaving.origin.key.as_str())
-            .collect();
-        let tags = self.tags(into.repository, destination)?.freed_by(&leaving);
+        let tags = self.tags(into)?.freed_by(&copies);
         for leaving in copies {
             let origin = &leaving.origin;
             let (release, parent) = match &leaving.release {
@@ -453,6 +453,7 @@ impl Run<'_> {
             path,
             replica,
             read,
+            ..
         } = into;
         let release = match read.releases.find(&repository.key, &queued.origin.key) {
             // Another queue's listing found it changed since this one looked: next cycle.

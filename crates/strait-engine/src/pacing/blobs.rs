@@ -206,6 +206,8 @@ mod tests {
                     "/asset" => AxumBody::from(content()).into_response(),
                     "/down" => StatusCode::BAD_GATEWAY.into_response(),
                     "/gone" => StatusCode::NOT_FOUND.into_response(),
+                    "/throttled" => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                    "/later" => (StatusCode::FORBIDDEN, [("retry-after", "60")]).into_response(),
                     _ => StatusCode::CREATED.into_response(),
                 }
             }
@@ -301,6 +303,26 @@ mod tests {
         let (downloaded, _) = download(&transport, url.join("gone").unwrap(), None).await;
         let refused = Downloaded::Refused(StatusCode::NOT_FOUND);
         assert_eq!(downloaded.unwrap(), refused);
+    }
+
+    /// A request asked to come later isn't one refused, whichever status asks (GH-38, ENG-14).
+    #[tokio::test]
+    async fn a_download_asked_to_come_later_is_throttled() {
+        let (url, _) = server().await;
+        let (storage, _) = server().await;
+        for path in ["throttled", "later"] {
+            let (transport, pacing) = transport(&url);
+            let to = storage.join(path).unwrap();
+            let from = url.join(&format!("redirect?{to}")).unwrap();
+            let (downloaded, _) = download(&transport, from, None).await;
+            assert_eq!(downloaded.unwrap(), Downloaded::Throttled, "{path}");
+            // The storage's own limit, not the forge's.
+            let origin = url.origin().ascii_serialization();
+            assert_eq!(pacing.backoff().until(&origin), None, "{path}");
+
+            let (downloaded, _) = download(&transport, url.join(path).unwrap(), None).await;
+            assert_eq!(downloaded.unwrap(), Downloaded::Throttled, "{path}");
+        }
     }
 
     /// A storage that is down says nothing of the forge that redirected to it: only a

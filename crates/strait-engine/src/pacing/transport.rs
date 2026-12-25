@@ -118,6 +118,8 @@ pub(crate) enum Downloaded {
     Whole { size: u64, sha256: String },
     /// It passed the size it was to have, and the rest wasn't read.
     TooLong,
+    /// The forge, or where it redirected, asked to be asked again later.
+    Throttled,
     /// The forge, or where it redirected, answered this status instead.
     Refused(StatusCode),
 }
@@ -127,6 +129,7 @@ impl std::fmt::Display for Downloaded {
         match self {
             Downloaded::Whole { size, sha256 } => write!(f, "{size} bytes, SHA-256 {sha256}"),
             Downloaded::TooLong => f.write_str("more bytes than that"),
+            Downloaded::Throttled => f.write_str("throttled"),
             Downloaded::Refused(status) => write!(f, "{status}"),
         }
     }
@@ -458,8 +461,14 @@ impl Transport {
         // The bucket is the forge's API's, which takes other requests while its storage
         // answers.
         let _ticket = (!elsewhere).then_some(ticket);
-        if !response.status().is_success() {
-            return Ok(Ok(Downloaded::Refused(response.status())));
+        let status = response.status();
+        if !status.is_success() {
+            let throttled = status == StatusCode::TOO_MANY_REQUESTS
+                || response.headers().contains_key(http::header::RETRY_AFTER);
+            return Ok(Ok(match throttled {
+                true => Downloaded::Throttled,
+                false => Downloaded::Refused(status),
+            }));
         }
         let mut digest = Sha256::new();
         let mut written = 0;

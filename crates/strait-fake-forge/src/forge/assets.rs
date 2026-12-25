@@ -64,6 +64,11 @@ impl Forge {
         self.state().limits.asset_links_only = links_only;
     }
 
+    /// Makes the storage answer each download of an asset with `429`, or serve them again.
+    pub fn throttle_storage(&self, throttled: bool) {
+        self.state().limits.storage_throttled = throttled;
+    }
+
     /// Refuses the assets whose file name ends in each of these, and no other: no endpoint
     /// tells which.
     pub fn refuse_asset_types(&self, endings: &[&str]) {
@@ -297,6 +302,9 @@ pub(super) async fn download_asset(
 
 /// The storage's one route, `/assets/{id}?signature=…`.
 async fn stored(State(forge): State<Forge>, request: Request) -> Response {
+    if forge.state().limits.storage_throttled {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     if request.headers().contains_key(http::header::AUTHORIZATION) {
         return StatusCode::BAD_REQUEST.into_response();
     }

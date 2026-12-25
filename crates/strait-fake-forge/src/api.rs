@@ -203,6 +203,9 @@ pub struct Limits {
     /// URLs a rename breaks (SCOPE-11).
     #[serde(default)]
     pub asset_links_only: bool,
+    /// Whether the storage answers each download of an asset with `429`.
+    #[serde(skip)]
+    pub storage_throttled: bool,
     /// The forge's version, if it reports one. It is served with the limits, so that a
     /// probe costs no request more for it.
     #[serde(default)]

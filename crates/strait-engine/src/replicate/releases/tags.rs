@@ -11,9 +11,8 @@ use strait_sdk::protocol::{Outcome, ReadCopy};
 
 use super::{ReleaseDrain, Run};
 use crate::Error;
-use crate::replicate::Destination;
 use crate::replicate::drift::Access;
-use crate::store::{ObjectStore, Queued, RefStore, Refs, RefusedRef, ReleaseStore};
+use crate::store::{Leaving, ObjectStore, Queued, RefStore, Refs, RefusedRef, ReleaseStore};
 
 /// What a full ref name of a tag starts with.
 const TAGS: &str = "refs/tags/";
@@ -42,6 +41,8 @@ pub(super) enum Tag {
 
 /// A repository's tags on its source and on one replica.
 pub(super) struct Tags {
+    /// Whether the source's are read as the sweep last saw them move.
+    current: bool,
     source: Refs,
     pushed: Refs,
     refused: BTreeMap<String, RefusedRef>,
@@ -52,7 +53,9 @@ pub(super) struct Tags {
 impl Tags {
     /// Where the tag of the release `release` stands.
     pub(super) fn standing(&self, tag: Option<&str>, release: &str) -> Tag {
-        let Some(tag) = tag else { return Tag::Waits };
+        let Some(tag) = tag.filter(|_| self.current) else {
+            return Tag::Waits;
+        };
         if self.refused.contains_key(tag) || self.holder(tag, release).is_some() {
             return Tag::Blocked;
         }
@@ -62,11 +65,17 @@ impl Tags {
         }
     }
 
-    /// Leaves out the copies of `leaving`, by their release's key: about to go, they keep none
-    /// waiting, or two releases that trade their tags would wait for each other.
-    pub(super) fn freed_by(mut self, leaving: &BTreeSet<&str>) -> Self {
+    /// Leaves out the copies that are `leaving`: about to go, they keep none waiting, or two
+    /// releases that trade their tags would wait for each other.
+    pub(super) fn freed_by(mut self, leaving: &[Leaving]) -> Self {
+        let releases = leaving
+            .iter()
+            .filter(|leaving| leaving.origin.kind == ObjectKind::Release);
+        let releases: BTreeSet<&str> = releases
+            .map(|leaving| leaving.origin.key.as_str())
+            .collect();
         self.holders
-            .retain(|_, holder| !leaving.contains(holder.as_str()));
+            .retain(|_, holder| !releases.contains(holder.as_str()));
         self
     }
 
@@ -77,13 +86,11 @@ impl Tags {
 }
 
 impl Run<'_> {
-    pub(super) fn tags(
-        &self,
-        repository: &Origin,
-        destination: &Destination,
-    ) -> Result<Tags, Error> {
+    pub(super) fn tags(&self, into: ReleaseDrain<'_>) -> Result<Tags, Error> {
+        let (repository, destination) = (into.repository, into.destination);
         let source = self.store.source_refs(repository)?;
         Ok(Tags {
+            current: into.refs_current,
             source: source.map(|source| source.refs).unwrap_or_default(),
             pushed: self.store.pushed_refs(repository, &destination.id)?,
             refused: self.store.refused_refs(repository, &destination.id)?,
@@ -91,12 +98,13 @@ impl Run<'_> {
         })
     }
 
-    /// Looks whether the copy a release waits for is still on its tag: one made anew at the
-    /// source on the tag of a release deleted there waits until that one's copy goes, which a
-    /// person may have deleted. Whether the replica still takes what is written to it.
+    /// Looks whether the copy a release waits for is still on its tag: one made at the source
+    /// on the tag of a release deleted there, or moved to it, waits until that one's copy goes,
+    /// which a person may have deleted. Whether the replica still takes what is written to it.
     pub(super) async fn look_for_holders(&mut self, into: ReleaseDrain<'_>) -> Result<bool, Error> {
         let (destination, repository) = (into.destination, into.repository);
-        let tags = self.tags(repository, destination)?;
+        let leaving = self.store.leaving(repository, &destination.id)?;
+        let tags = self.tags(into)?.freed_by(&leaving);
         if tags.holders.is_empty() {
             return Ok(true);
         }
@@ -107,8 +115,8 @@ impl Run<'_> {
             &destination.id,
             crate::render::RENDERING_VERSION,
         )?;
-        let waiting = queued.iter().filter(|queued| queued.copy.is_none());
-        let holders: BTreeSet<&String> = waiting
+        let holders: BTreeSet<&String> = queued
+            .iter()
             .filter_map(|queued| tags.holder(queued.tag.as_deref()?, &queued.origin.key))
             .collect();
         for holder in holders {
@@ -203,7 +211,8 @@ mod tests {
             first: jiff::Timestamp::UNIX_EPOCH,
             last: jiff::Timestamp::UNIX_EPOCH,
         };
-        let tags = Tags {
+        let mut tags = Tags {
+            current: true,
             source: refs(&[("v1", "a"), ("v2", "b"), ("v3", "c"), ("v4", "d")]),
             pushed: refs(&[("v1", "a"), ("v2", "old"), ("v5", "e")]),
             refused: BTreeMap::from([(full_name("v3"), refused)]),
@@ -222,5 +231,12 @@ mod tests {
         }
         // Another release's copy is on it.
         assert_eq!(tags.standing(Some(&full_name("v1")), "52"), Tag::Blocked);
+
+        // The source's refs moved, and which ones isn't known yet.
+        tags.current = false;
+        for tag in ["v1", "v3"] {
+            let name = full_name(tag);
+            assert_eq!(tags.standing(Some(&name), "51"), Tag::Waits, "{tag}");
+        }
     }
 }
