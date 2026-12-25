@@ -36,6 +36,9 @@ pub(crate) enum Work {
     Refs(String),
     /// A repository's objects of one kind, read since its cursor (ENG-16).
     Read(String, ObjectKind),
+    /// A repository's issues the state knows and its source no longer counts, each to be
+    /// found and confirmed (ENG-20).
+    Missing(String),
     /// A cadence that fell due for its scope (ENG-10).
     Slot(Slot, String),
 }
@@ -45,6 +48,7 @@ impl Work {
         match self {
             Work::Refs(repository)
             | Work::Read(repository, _)
+            | Work::Missing(repository)
             | Work::Slot(Slot::Reconciliation(_), repository) => Some(repository),
             Work::Slot(..) => None,
         }
@@ -164,7 +168,7 @@ impl Pending {
             .keys()
             .filter_map(|work| match work {
                 Work::Refs(waiting) | Work::Read(waiting, _) => Some(waiting.clone()),
-                Work::Slot(..) => None,
+                Work::Missing(_) | Work::Slot(..) => None,
             })
             .collect()
     }
@@ -182,7 +186,7 @@ impl Pending {
     pub(super) fn waits_for(&self, repository: &str) -> bool {
         self.backlog.keys().any(|work| match work {
             Work::Refs(waiting) | Work::Read(waiting, _) => waiting == repository,
-            Work::Slot(..) => false,
+            Work::Missing(_) | Work::Slot(..) => false,
         })
     }
 
@@ -392,6 +396,12 @@ impl Run<'_> {
                 pending.backlog.push(work, Class::SourceChange, now, None);
             }
         }
+        // An issue gone is found again after a restart, which lost what the backlog held.
+        for swept in &detection.repositories {
+            if selected.read.contains(&swept.repository.origin.key) {
+                self.queue_missing(pending, swept, now)?;
+            }
+        }
         let mut slots = vec![(Slot::ActorCheck, String::new())];
         let reconciled = Slot::Reconciliation(ObjectKind::Issue);
         slots.extend(
@@ -515,6 +525,10 @@ impl Run<'_> {
                     };
                     self.estimate(source, pass).await
                 }
+                Work::Missing(_) => {
+                    let pass = self.missing_pass(swept)?;
+                    self.estimate(source, pass).await
+                }
                 _ => self.refs_estimate(source, swept)?,
             };
             let corrected = self.ledger.corrected(&source.instance, kind, &estimated);
@@ -545,8 +559,14 @@ impl Run<'_> {
             let done = match &work {
                 Work::Read(_, ObjectKind::Issue) => {
                     let (issues, labels) = (&mut reads.issues, &reads.labels);
-                    self.read_issues((sync, source), swept, issues, labels)
-                        .await
+                    let read = self
+                        .read_issues((sync, source), swept, issues, labels)
+                        .await;
+                    // What it read explains how many the source counts, but for those gone.
+                    if read && self.queue_missing(pending, swept, self.clock.now())? {
+                        order.push_back(Work::Missing(swept.repository.origin.key.clone()));
+                    }
+                    read
                 }
                 Work::Read(_, ObjectKind::Label) => {
                     self.read_labels(source, swept, &reads.labels).await
@@ -567,6 +587,7 @@ impl Run<'_> {
                     }
                     read
                 }
+                Work::Missing(_) => self.confirm_missing((sync, source), swept).await,
                 Work::Read(..) | Work::Slot(..) => true,
                 Work::Refs(_) => {
                     let now = self.clock.now();
@@ -715,6 +736,7 @@ fn pass_kind(work: &Work) -> Option<PassKind> {
     match work {
         Work::Refs(_) => Some(PassKind::Refs),
         Work::Read(_, kind) => Some(PassKind::List(*kind)),
+        Work::Missing(_) => Some(PassKind::Keys(ObjectKind::Issue)),
         Work::Slot(..) => None,
     }
 }

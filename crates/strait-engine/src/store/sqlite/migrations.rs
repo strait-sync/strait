@@ -5,9 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 23] = [
+pub(super) const MIGRATIONS: [&str; 24] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23,
+    V22, V23, V24,
 ];
 
 pub(super) const V1: &str = "
@@ -595,6 +595,53 @@ CREATE TRIGGER replaced_holder AFTER UPDATE OF copy_key ON copies
      WHERE instance = old.instance AND holder_kind = old.kind AND holder = old.key
        AND sync = old.sync AND destination = old.destination;
 END;
+";
+
+/// Tombstones (ST-6): what became of an object its source no longer has, and where the
+/// successor of a transferred issue was found. `issue_places` says where a successor the state
+/// holds nothing else of is. Nothing yet of a state an earlier release wrote: an issue it knew
+/// was gone counts as one the source should have, and is confirmed as any other missing one.
+pub(super) const V24: &str = "
+CREATE TABLE tombstones (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    successor TEXT,
+    repository TEXT,
+    name TEXT,
+    number INTEGER,
+    PRIMARY KEY (instance, kind, key)
+) WITHOUT ROWID;
+CREATE INDEX tombstones_successor ON tombstones (instance, successor)
+ WHERE successor IS NOT NULL;
+DROP VIEW issue_places;
+CREATE VIEW issue_places AS
+SELECT o.instance, o.key AS issue, o.repository, r.name, o.number
+  FROM objects o JOIN objects r
+    ON r.instance = o.instance AND r.kind = 'repository' AND r.key = o.repository
+ WHERE o.kind = 'issue' AND o.number IS NOT NULL AND r.name IS NOT NULL
+UNION ALL
+SELECT e.instance, e.issue, e.repository, coalesce(r.name, e.name), e.number
+  FROM relation_ends e LEFT JOIN objects r
+    ON r.instance = e.instance AND r.kind = 'repository' AND r.key = e.repository
+ WHERE NOT EXISTS (SELECT 1 FROM objects o JOIN objects held
+                       ON held.instance = o.instance AND held.kind = 'repository'
+                      AND held.key = o.repository
+                    WHERE o.instance = e.instance AND o.kind = 'issue' AND o.key = e.issue
+                      AND o.number IS NOT NULL AND held.name IS NOT NULL)
+UNION ALL
+SELECT t.instance, t.successor, t.repository, coalesce(r.name, t.name), t.number
+  FROM tombstones t LEFT JOIN objects r
+    ON r.instance = t.instance AND r.kind = 'repository' AND r.key = t.repository
+ WHERE t.successor IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM relation_ends e
+                    WHERE e.instance = t.instance AND e.issue = t.successor)
+   AND NOT EXISTS (SELECT 1 FROM objects o JOIN objects held
+                       ON held.instance = o.instance AND held.kind = 'repository'
+                      AND held.key = o.repository
+                    WHERE o.instance = t.instance AND o.kind = 'issue' AND o.key = t.successor
+                      AND o.number IS NOT NULL AND held.name IS NOT NULL);
 ";
 
 #[cfg(test)]

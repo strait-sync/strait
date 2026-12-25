@@ -22,6 +22,7 @@ mod releases;
 mod repositories;
 mod schedule;
 mod selection;
+mod tombstones;
 
 use std::path::Path;
 

@@ -11,6 +11,7 @@ use strait_sdk::protocol::{CopyKey, Cursor, KnownCount};
 
 use super::references::{self, CURRENT};
 use super::relations::{self, SHOWS_OTHERWISE};
+use super::tombstones::LIVE;
 use super::{Sqlite, count, stored, time};
 use crate::store::{
     CopyRecord, DestinationId, ObjectRecord, ObjectStore, Queued, RecordedCopy, Result,
@@ -53,11 +54,11 @@ impl ObjectStore for Sqlite {
     }
 
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>> {
-        let mut statement = self.connection.prepare(
-            "SELECT repository, kind, count(*) FROM objects
-             WHERE instance = ?1 AND repository IS NOT NULL
-             GROUP BY repository, kind ORDER BY repository, kind",
-        )?;
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT o.repository, o.kind, count(*) FROM objects o
+             WHERE o.instance = ?1 AND o.repository IS NOT NULL AND {LIVE}
+             GROUP BY o.repository, o.kind ORDER BY o.repository, o.kind"
+        ))?;
         let rows = statement.query_map(params![instance], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -124,6 +125,10 @@ impl ObjectStore for Sqlite {
                 record.created_at.map(|created_at| created_at.as_second()),
                 record.tag
             ],
+        )?;
+        transaction.execute(
+            "DELETE FROM tombstones WHERE instance = ?1 AND kind = ?2 AND key = ?3",
+            params![origin.instance, origin.kind.as_str(), origin.key],
         )?;
         transaction.execute(
             "DELETE FROM object_actors WHERE instance = ?1 AND kind = ?2 AND key = ?3",

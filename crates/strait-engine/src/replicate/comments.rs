@@ -65,6 +65,8 @@ impl Run<'_> {
     /// set aside, and they go on. A comment whose issue has no copy, or a stub in its place,
     /// waits for it (ENG-80). Updates go on either way.
     ///
+    /// The copies of the comments whose issue the source no longer has are removed first.
+    ///
     /// Returns whether every comment's copy is up to date, or set aside, itself or its
     /// issue: provisioning completes only then (GIT-28).
     pub(super) async fn drain_comments(
@@ -83,6 +85,15 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
+        let creating = !read.held.contains(&repository.key);
+        let mut complete = creating;
+        if work == Work::Changes {
+            let removing = self.remove_withdrawn_comments(destination, repository, &replica);
+            match removing.await? {
+                Some(removed) => complete &= removed,
+                None => return Ok(false),
+            }
+        }
         let due = self.due(
             destination,
             repository,
@@ -90,8 +101,6 @@ impl Run<'_> {
             (ObjectKind::Comment, work),
         )?;
         let mask = comment_mask(&read.comment_readable);
-        let creating = !read.held.contains(&repository.key);
-        let mut complete = creating;
         // The issues whose comment creates stopped, so that copies keep the source's order.
         let mut stopped: BTreeSet<String> = BTreeSet::new();
         // Each issue's copy, looked up once.
@@ -238,7 +247,7 @@ impl Run<'_> {
 
     /// Reads one queued comment that this pass's listing didn't cover, on the issue the state
     /// records it on. One the source can't read whole, or reports not found while a copy of
-    /// it exists, keeps its copy where it was: deletions are confirmed apart (#38).
+    /// it exists, keeps its copy where it was: deletions are confirmed apart (#39).
     async fn read_comment(
         &mut self,
         source: &Connected,

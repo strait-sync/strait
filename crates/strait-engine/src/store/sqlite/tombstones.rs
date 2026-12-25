@@ -1,0 +1,403 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! `tombstones` (ST-6, ENG-20).
+
+use jiff::Timestamp;
+use rusqlite::{OptionalExtension, params};
+use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::protocol::CopyKey;
+
+use super::{Sqlite, count, relations, stored, time};
+use crate::store::{DestinationId, RelationStore, Result, Tombstone, TombstoneStore};
+
+impl TombstoneStore for Sqlite {
+    fn record_tombstone(
+        &mut self,
+        issue: &Origin,
+        tombstone: &Tombstone,
+        at: Timestamp,
+    ) -> Result<bool> {
+        let transaction = self.connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE objects SET fingerprint = ?3, fingerprint_at = ?4, gone = 0
+             WHERE instance = ?1 AND kind = 'issue' AND key = ?2 AND fingerprint IS NOT ?3",
+            params![issue.instance, issue.key, tombstone.fingerprint(), time(at)],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        let (successor, place) = match tombstone {
+            Tombstone::Deleted => (None, None),
+            Tombstone::Moved(successor, place) => (Some(successor), Some(place)),
+        };
+        transaction.execute(
+            "INSERT INTO tombstones (instance, kind, key, recorded_at, successor, repository,
+                                     name, number)
+             VALUES (?1, 'issue', ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (instance, kind, key) DO UPDATE SET
+                 recorded_at = excluded.recorded_at, successor = excluded.successor,
+                 repository = excluded.repository, name = excluded.name,
+                 number = excluded.number",
+            params![
+                issue.instance,
+                issue.key,
+                time(at),
+                successor.map(|successor| &successor.key),
+                place.map(|place| &place.repository.key),
+                place.map(|place| format!("{}/{}", place.path.owner, place.path.name)),
+                place.map(|place| stored(place.number)),
+            ],
+        )?;
+        match tombstone {
+            Tombstone::Deleted => relations::drop_relations(&transaction, issue)?,
+            Tombstone::Moved(successor, place) => {
+                relations::pass_relations(&transaction, issue, (successor, place))?;
+            }
+        }
+        transaction.execute(
+            "DELETE FROM object_actors
+             WHERE instance = ?1
+               AND (kind = 'issue' AND key = ?2
+                    OR kind = 'comment' AND key IN (SELECT key FROM objects
+                                                     WHERE instance = ?1 AND kind = 'comment'
+                                                       AND parent = ?2))",
+            params![issue.instance, issue.key],
+        )?;
+        transaction.execute(
+            "DELETE FROM actors WHERE instance = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM object_actors credit
+                 WHERE credit.instance = actors.instance AND credit.actor = actors.id)",
+            params![issue.instance],
+        )?;
+        transaction.execute(
+            "UPDATE objects SET withdrawn = 1, fingerprint = NULL
+             WHERE instance = ?1 AND kind = 'comment' AND parent = ?2",
+            params![issue.instance, issue.key],
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    fn tombstone(&self, issue: &Origin) -> Result<Option<Tombstone>> {
+        let found: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT successor FROM tombstones
+                 WHERE instance = ?1 AND kind = 'issue' AND key = ?2",
+                params![issue.instance, issue.key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(Some(key)) = found else {
+            return Ok(found.map(|_| Tombstone::Deleted));
+        };
+        let successor = Origin {
+            key,
+            ..issue.clone()
+        };
+        let place = self.place(&successor)?;
+        Ok(place.map(|place| Tombstone::Moved(successor, place)))
+    }
+
+    fn live_issue_count(&self, repository: &Origin) -> Result<u64> {
+        let live: i64 = self
+            .connection
+            .prepare_cached(&format!(
+                "SELECT count(*) FROM objects o
+                 WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'issue'
+                   AND o.number IS NOT NULL AND {LIVE}"
+            ))?
+            .query_row(params![repository.instance, repository.key], |row| {
+                row.get(0)
+            })?;
+        Ok(count(live))
+    }
+
+    fn live_issues(&self, repository: &Origin) -> Result<Vec<(Origin, u64)>> {
+        self.connection
+            .prepare_cached(&format!(
+                "SELECT o.key, o.number FROM objects o
+                 WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'issue'
+                   AND o.number IS NOT NULL AND {LIVE}
+                 ORDER BY o.number"
+            ))?
+            .query_map(params![repository.instance, repository.key], |row| {
+                let origin = Origin {
+                    instance: repository.instance.clone(),
+                    kind: ObjectKind::Issue,
+                    key: row.get(0)?,
+                };
+                Ok((origin, count(row.get(1)?)))
+            })?
+            .collect()
+    }
+
+    fn withdrawn_comments(
+        &self,
+        repository: &Origin,
+        destination: &DestinationId,
+    ) -> Result<Vec<(Origin, CopyKey)>> {
+        self.connection
+            .prepare_cached(
+                "SELECT o.key, c.copy_key FROM objects o JOIN copies c
+                   ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
+                 WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'comment'
+                   AND o.withdrawn AND c.sync = ?3 AND c.destination = ?4
+                 ORDER BY o.number, o.created_at, o.rowid",
+            )?
+            .query_map(
+                params![
+                    repository.instance,
+                    repository.key,
+                    destination.sync,
+                    destination.destination
+                ],
+                |row| {
+                    let origin = Origin {
+                        instance: repository.instance.clone(),
+                        kind: ObjectKind::Comment,
+                        key: row.get(0)?,
+                    };
+                    let copy = CopyKey {
+                        key: row.get(1)?,
+                        number: None,
+                    };
+                    Ok((origin, copy))
+                },
+            )?
+            .collect()
+    }
+}
+
+/// Whether the object `o` is still its source's, as far as the state knows.
+pub(super) const LIVE: &str = "NOT EXISTS (SELECT 1 FROM tombstones gone
+     WHERE gone.instance = o.instance AND gone.kind = o.kind AND gone.key = o.key)";
+
+#[cfg(test)]
+mod tests {
+    use strait_sdk::model::{Relation, RelationKind, Visibility};
+    use strait_sdk::protocol::{IssueRelations, ReplicaKey, RepositoryPath};
+
+    use super::*;
+    use crate::store::sqlite::fixtures::*;
+    use crate::store::{
+        CopyRecord, ObjectRecord, ObjectStore, Place, Queued, RepositoryStore, Uses,
+    };
+
+    const AT: Timestamp = Timestamp::UNIX_EPOCH;
+
+    /// Acme's widgets, with the issues 1 to 3 by the keys `1` to `3`, each ada's, and bea's
+    /// comment `11` on the first.
+    fn widgets(dir: &tempfile::TempDir) -> Sqlite {
+        let mut store = open(dir);
+        let public = Visibility::Public;
+        store
+            .record_repository(&repository(), "acme/widgets", public, AT)
+            .unwrap();
+        for (key, number) in [("1", 1), ("2", 2), ("3", 3)] {
+            record(
+                &mut store,
+                key,
+                number,
+                "f",
+                &[(&actor(1, "ada"), "author")],
+            );
+        }
+        let (on, bea) = (issue("1"), actor(2, "bea"));
+        let record = ObjectRecord {
+            origin: &comment(),
+            repository: &repository(),
+            number: Some(1),
+            parent: Some(&on),
+            tag: None,
+            created_at: Some(AT),
+            fingerprint: "c",
+            actors: vec![(&bea, "author")],
+        };
+        store.record_object(&record, AT).unwrap();
+        store
+    }
+
+    fn comment() -> Origin {
+        Origin {
+            instance: "github".into(),
+            kind: ObjectKind::Comment,
+            key: "11".into(),
+        }
+    }
+
+    /// The issue `9`, number 7 of gadgets, which the state doesn't hold.
+    fn moved() -> Tombstone {
+        let place = Place {
+            repository: Origin {
+                key: "4343".into(),
+                ..repository()
+            },
+            path: RepositoryPath {
+                owner: "acme".into(),
+                name: "gadgets".into(),
+            },
+            number: 7,
+        };
+        Tombstone::Moved(issue("9"), place)
+    }
+
+    /// Records a copy written from the source fingerprint `from`.
+    fn copied(store: &mut Sqlite, of: &Origin, from: &str) {
+        let replica = ReplicaKey {
+            key: "17".into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: "widgets".into(),
+            },
+        };
+        let copy = CopyRecord {
+            instance: "home",
+            replica: &replica,
+            copy: &CopyKey {
+                key: format!("copy-{}", of.key),
+                number: (of.kind == ObjectKind::Issue).then_some(1),
+            },
+            written_fingerprint: Some("w"),
+            field_mask: "body".into(),
+            source_fingerprint: from,
+            rendering_version: 1,
+            rejection_stub: false,
+            uses: &Uses::default(),
+        };
+        store.record_copy(of, &destination(), &copy).unwrap();
+    }
+
+    fn queue(store: &Sqlite, kind: ObjectKind) -> Vec<Queued> {
+        store.queue(&repository(), kind, &destination(), 1).unwrap()
+    }
+
+    #[test]
+    fn a_tombstone_keeps_the_number_alone_and_leaves_the_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = widgets(&dir);
+        assert_eq!(store.tombstone(&issue("1")).unwrap(), None);
+        let deleted = Tombstone::Deleted;
+        assert!(store.record_tombstone(&issue("1"), &deleted, AT).unwrap());
+        assert_eq!(store.tombstone(&issue("1")).unwrap(), Some(deleted.clone()));
+        assert!(!store.record_tombstone(&issue("1"), &deleted, AT).unwrap());
+
+        assert_eq!(store.live_issue_count(&repository()).unwrap(), 2);
+        let live = store.live_issues(&repository()).unwrap();
+        assert_eq!(live, [(issue("2"), 2), (issue("3"), 3)]);
+        let known = store.known("github").unwrap();
+        let issues = known.iter().find(|known| known.kind == ObjectKind::Issue);
+        assert_eq!(issues.unwrap().count, 2);
+        // The issue credits ada no more, and nothing credits bea.
+        assert_eq!(
+            store.credited("github", 1).unwrap(),
+            [issue("2"), issue("3")]
+        );
+        assert_eq!(store.credited("github", 2).unwrap(), []);
+        // One the state doesn't hold is nothing to it.
+        assert!(!store.record_tombstone(&issue("77"), &deleted, AT).unwrap());
+        assert_eq!(store.tombstone(&issue("77")).unwrap(), None);
+    }
+
+    #[test]
+    fn a_tombstones_copy_is_behind_until_its_stub_and_its_comments_copies_are_to_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = widgets(&dir);
+        for key in ["1", "2", "3"] {
+            copied(&mut store, &issue(key), "f");
+        }
+        copied(&mut store, &comment(), "c");
+        assert_eq!(queue(&store, ObjectKind::Issue), []);
+        let leaving = |store: &Sqlite| {
+            let copies = store.withdrawn_comments(&repository(), &destination());
+            let keys = copies.unwrap().into_iter().map(|(_, copy)| copy.key);
+            keys.collect::<Vec<_>>()
+        };
+        assert!(leaving(&store).is_empty());
+
+        store
+            .record_tombstone(&issue("1"), &Tombstone::Deleted, AT)
+            .unwrap();
+        let queued = queue(&store, ObjectKind::Issue);
+        assert_eq!(queued.len(), 1);
+        assert_eq!((queued[0].number, queued[0].gradual), (Some(1), false));
+        copied(&mut store, &issue("1"), &queued[0].fingerprint);
+        assert_eq!(queue(&store, ObjectKind::Issue), []);
+
+        assert_eq!(leaving(&store), ["copy-11"]);
+        assert_eq!(queue(&store, ObjectKind::Comment), []);
+        store.forget_copy(&comment(), &destination()).unwrap();
+        assert!(leaving(&store).is_empty());
+        assert_eq!(
+            queue(&store, ObjectKind::Comment),
+            [],
+            "never created again"
+        );
+    }
+
+    #[test]
+    fn an_issue_found_again_is_no_tombstone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = widgets(&dir);
+        store.record_tombstone(&issue("1"), &moved(), AT).unwrap();
+        record(&mut store, "1", 1, "f", &[]);
+        assert_eq!(store.tombstone(&issue("1")).unwrap(), None);
+        assert_eq!(store.live_issues(&repository()).unwrap().len(), 3);
+    }
+
+    /// ST-6: the successor is where the state last knows it, under its repository's name now.
+    #[test]
+    fn a_transferred_issue_names_its_successor_where_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = widgets(&dir);
+        store.record_tombstone(&issue("1"), &moved(), AT).unwrap();
+        assert_eq!(store.tombstone(&issue("1")).unwrap(), Some(moved()));
+
+        let Tombstone::Moved(_, mut place) = moved() else {
+            unreachable!()
+        };
+        let public = Visibility::Public;
+        store
+            .record_repository(&place.repository, "acme/gizmos", public, AT)
+            .unwrap();
+        place.path.name = "gizmos".into();
+        let renamed = Tombstone::Moved(issue("9"), place);
+        assert_eq!(store.tombstone(&issue("1")).unwrap(), Some(renamed));
+    }
+
+    #[test]
+    fn a_deleted_issues_relations_go_and_a_transferred_ones_pass_to_its_successor() {
+        let relation = |kind, from: &str, to: &str| Relation::between(kind, issue(from), issue(to));
+        for (tombstone, left) in [
+            (Tombstone::Deleted, vec![]),
+            (
+                moved(),
+                vec![
+                    relation(RelationKind::Blocks, "3", "9"),
+                    relation(RelationKind::Parent, "2", "9"),
+                ],
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = widgets(&dir);
+            for (of, held) in [
+                ("2", relation(RelationKind::Parent, "2", "1")),
+                ("1", relation(RelationKind::Blocks, "3", "1")),
+                ("3", relation(RelationKind::RelatesTo, "3", "2")),
+            ] {
+                let read = IssueRelations {
+                    issue: issue(of),
+                    relations: vec![held],
+                    ends: Vec::new(),
+                };
+                store.record_relations("main", &read).unwrap();
+            }
+            store.record_tombstone(&issue("1"), &tombstone, AT).unwrap();
+            let shown = |of| store.relations_shown("main", &issue(of)).unwrap();
+            assert_eq!(shown("1"), []);
+            assert_eq!(shown("9"), left);
+            assert_eq!(shown("3").len(), 1 + left.len() / 2, "its own stays");
+        }
+    }
+}

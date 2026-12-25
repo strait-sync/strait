@@ -31,6 +31,7 @@ mod halts;
 mod issues;
 mod labels;
 mod milestones;
+mod missing;
 mod namespaces;
 mod pass;
 mod queues;
@@ -42,6 +43,7 @@ mod removals;
 mod report;
 pub(crate) mod repositories;
 mod rereads;
+mod stubs;
 mod sweep;
 
 pub(crate) use backlog::{Pending, Until};

@@ -23,6 +23,7 @@ mod repositories;
 mod schedule;
 mod selection;
 mod sqlite;
+mod tombstones;
 
 use std::collections::BTreeMap;
 
@@ -35,7 +36,7 @@ pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvis
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
 pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
 pub(crate) use pacing::PacingStore;
-pub(crate) use references::{DELETED, Dependency, ReferenceStore, Uses, WAITING};
+pub(crate) use references::{DELETED, Dependency, MOVED, ReferenceStore, Uses, WAITING};
 pub(crate) use refs::{Intent, RefStore, RefusedRef, SourceRefs};
 pub(crate) use rejections::{Keys, Rejection, RejectionStore};
 pub(crate) use relations::{Place, RelationStore};
@@ -44,6 +45,7 @@ pub(crate) use repositories::{Authority, Lookup, Replica, RepositoryStore, StopR
 pub(crate) use schedule::ScheduleStore;
 pub(crate) use selection::SelectionStore;
 pub(crate) use sqlite::Sqlite;
+pub(crate) use tombstones::{Tombstone, TombstoneStore};
 
 pub(crate) type Result<T> = std::result::Result<T, rusqlite::Error>;
 
@@ -76,6 +78,7 @@ pub(crate) trait Store:
     + RejectionStore
     + NotProvisionedStore
     + LfsStore
+    + TombstoneStore
 {
 }
 
@@ -97,5 +100,6 @@ impl<T> Store for T where
         + RejectionStore
         + NotProvisionedStore
         + LfsStore
+        + TombstoneStore
 {
 }

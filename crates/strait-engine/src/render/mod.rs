@@ -125,7 +125,8 @@ pub(crate) fn comment(
     (laid_out.body, laid_out.fenced)
 }
 
-/// The title of a stub in place of an issue deleted at the source (ENG-71).
+/// The title of a stub in place of an issue deleted or transferred at the source (ENG-71,
+/// ADR 0013).
 pub(crate) const DELETED_TITLE: &str = "Deleted at the source";
 
 /// The title of a stub in place of an issue the source still has and the destination
@@ -144,6 +145,29 @@ pub(crate) fn deleted_issue_stub(origin: &Origin) -> ReplicaIssue {
     )
 }
 
+/// The body of the stub written in place of an issue transferred at the source, laid out for
+/// `compose`: a deleted issue's, but for its text, which points at the issue's successor
+/// (ENG-69, ADR 0013).
+pub(crate) fn moved_issue_text(origin: &Origin, successor: Rendering) -> ComposeText {
+    const TEXT: &str = "This issue was moved to x.";
+    let at = TEXT.len() - "x.".len();
+    let successor = Resolved {
+        closed: true,
+        spans: vec![ResolvedSpan {
+            start: at as u64,
+            end: at as u64 + 1,
+            rendering: successor,
+        }],
+    };
+    stub_text(origin, TEXT, Some(&successor))
+}
+
+/// The stub written in place of an issue transferred at the source, with its body as the
+/// destination's `compose` made it of [`moved_issue_text`].
+pub(crate) fn moved_issue_stub(body: Composed) -> ReplicaIssue {
+    stub(DELETED_TITLE, body.text)
+}
+
 /// The stub written in place of an issue the destination refused, which keeps its number
 /// until a retry writes the issue over it (ENG-81, ADR 0015): like a deleted issue's, with
 /// nothing of the source, which the destination refused.
@@ -156,17 +180,26 @@ pub(crate) fn rejected_issue_stub(origin: &Origin) -> ReplicaIssue {
 }
 
 fn issue_stub(origin: &Origin, title: &str, text: &str) -> ReplicaIssue {
+    stub(title, stub_text(origin, text, None).text)
+}
+
+/// A stub's body: its text after a header block that holds the origin marker alone.
+fn stub_text(origin: &Origin, text: &str, resolved: Option<&Resolved>) -> ComposeText {
     let laid_out = Layout::open(&marker::comment(origin)).finish(After {
         text,
-        resolved: None,
+        resolved,
         minimized: None,
         reactions: &[],
     });
+    laid_out.body
+}
+
+fn stub(title: &str, body: String) -> ReplicaIssue {
     ReplicaIssue {
         labels: Vec::new(),
         milestone: None,
         title: title.to_string(),
-        body: laid_out.body.text,
+        body,
         state: IssueState::Closed,
         locked: true,
         lock_reason: None,

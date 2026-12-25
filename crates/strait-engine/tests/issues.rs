@@ -383,8 +383,7 @@ async fn the_state_holds_no_text_and_finds_objects_by_actor() {
 }
 
 /// An issue deleted on the source flags its repository once: after a complete read, the
-/// cursor holds the count that read explained, and the next cycles read nothing. The copy
-/// stays until deletions are reconciled (#38).
+/// cursor holds the count that read explained, and the next cycles read nothing (GH-13).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_issue_flags_its_repository_once() {
     let world = World::new().await;
@@ -408,7 +407,7 @@ async fn a_deleted_issue_flags_its_repository_once() {
         assert_eq!(report.failures, 0, "{report:?}");
         assert_eq!(issue_reads(&world, "widgets", &mut seen), Vec::new());
     }
-    assert_eq!(copies(&world), numbered(&["One", "Two"]));
+    assert_eq!(copies(&world), numbered(&["Deleted at the source", "Two"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

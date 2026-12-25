@@ -209,16 +209,6 @@ async fn a_deleted_issue_s_relations_leave_the_state_and_the_other_ends() {
     assert_eq!(rows(&world, "relations"), 3);
 
     source.delete_issue("acme", "widgets", 2);
-    // Its copy is asked for again by any change to what it shows: deletions are confirmed on
-    // their own later (#38).
-    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
-        .unwrap()
-        .execute(
-            "UPDATE copies SET rendering_version = 0 WHERE copy_number = 2",
-            [],
-        )
-        .unwrap();
-    after(&world, CYCLE).await;
     after(&world, CYCLE).await;
     assert_eq!(rows(&world, "relations"), 1);
     assert_eq!(
@@ -228,6 +218,32 @@ async fn a_deleted_issue_s_relations_leave_the_state_and_the_other_ends() {
     assert_eq!(
         line(&world, "widgets", "Other").as_deref(),
         Some("Relates to #1")
+    );
+}
+
+/// ENG-21, ENG-49: the issue at the other end isn't read again for it, and shows the successor.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transferred_issue_s_relations_are_its_successor_s() {
+    let world = with_issues(&["Epic", "Task"]).await;
+    let source = &world.source;
+    source.repository("acme", "gadgets");
+    source.relate(RelationKind::Parent, widgets(2), widgets(1));
+    after(&world, CYCLE).await;
+    assert_eq!(
+        line(&world, "widgets", "Epic").as_deref(),
+        Some("Sub-issues: #2")
+    );
+    source.transfer_issue("acme", "widgets", 2, "gadgets");
+    after(&world, CYCLE).await;
+    after(&world, CYCLE).await;
+    assert_eq!(rows(&world, "relations"), 1);
+    assert_eq!(
+        line(&world, "widgets", "Epic").as_deref(),
+        Some("Sub-issues: replicas/gadgets#1")
+    );
+    assert_eq!(
+        line(&world, "gadgets", "Task").as_deref(),
+        Some("Sub-issue of replicas/widgets#1")
     );
 }
 

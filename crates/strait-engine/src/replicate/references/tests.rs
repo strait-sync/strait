@@ -16,8 +16,9 @@ const SHA: &str = "8740309adacd88249d5c2b4a7f37f6857eefebb8";
 /// What the source and a destination whose namespace is `namespace` hold:
 ///
 /// - `acme/widgets`, the texts' own, at `widgets`: issue 4 is copied as 14; 5 isn't; 6 was
-///   deleted before any copy; 8 was deleted since, and its stub is 18. Comment 1300001 on
-///   issue 4 is copied as 77.
+///   deleted before any copy; 8 was deleted since, and its stub is 18. 7 was transferred to
+///   be 15 of `acme/gadgets`, 9 to be 2 of `acme/secrets`, and 10 to be 7 before that. Comment
+///   1300001 on issue 4 is copied as 77.
 ///   Its release on `v1` is copied; the one on `v2` isn't.
 /// - `acme/gadgets`, at `gizmos`: issue 15 is copied as 115.
 /// - Both hold the commit [`SHA`].
@@ -39,6 +40,13 @@ fn state(namespace: &str) -> State {
     state.copy(&issue("904"), "2004", Some(14));
     state.copy(&issue("908"), "2008", Some(18));
     state.deleted("906");
+    state.deleted("908");
+    state.issue("4242", "907", 7);
+    state.moved("907", "915", ("77", "gadgets", 15));
+    state.issue("4242", "909", 9);
+    state.moved("909", "922", ("88", "secrets", 2));
+    state.issue("4242", "910", 10);
+    state.moved("910", "907", ("4242", "widgets", 7));
     state.copy(&origin(ObjectKind::Comment, "1300001"), "77", None);
     state.release("4242", "701", "refs/tags/v1");
     state.copy(&origin(ObjectKind::Release, "701"), "51", None);
@@ -166,6 +174,20 @@ async fn an_issue_deleted_before_any_copy_is_text_with_no_link() {
     golden(
         TextKind::Body,
         &[("#6", "`acme/widgets#6`", "`acme/widgets#6`")],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_transferred_issue_is_its_successor() {
+    let secrets = "[acme/secrets#2](https://github.com/acme/secrets/issues/2)";
+    golden(
+        TextKind::Body,
+        &[
+            ("#7", "replicas/gizmos#115", "acme/replicas/gizmos#115"),
+            ("#10", "replicas/gizmos#115", "acme/replicas/gizmos#115"),
+            ("#9", secrets, secrets),
+        ],
     )
     .await;
 }
@@ -405,6 +427,17 @@ async fn a_rendering_records_what_it_used() {
     assert_eq!(
         used(&state, "#6").await,
         [(issue("906"), Some("deleted".into()))]
+    );
+    let place = Dependency::Place {
+        issue: origin(ObjectKind::Issue, "922"),
+    };
+    assert_eq!(
+        used(&state, "#9").await,
+        [
+            (issue("909"), Some("moved".into())),
+            (issue("922"), None),
+            (place, Some("acme/secrets#2".into()))
+        ]
     );
     assert_eq!(
         used(&state, "#99").await,

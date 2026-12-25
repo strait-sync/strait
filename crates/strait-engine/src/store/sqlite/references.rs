@@ -48,13 +48,15 @@ pub(super) const CURRENT: &str = "
                                       WHERE o.instance = d.instance AND o.kind = d.kind
                                         AND o.key = d.key))) LIMIT 1)
     ELSE coalesce(
+        (SELECT 'moved' FROM tombstones m
+          WHERE m.instance = d.target_instance AND m.kind = d.target AND m.key = d.target_key
+            AND m.successor IS NOT NULL),
         (SELECT CASE t.kind WHEN 'issue' THEN CAST(t.copy_number AS TEXT) ELSE t.copy_key END
            FROM copies t
           WHERE t.instance = d.target_instance AND t.kind = d.target AND t.key = d.target_key
             AND t.sync = d.sync AND t.destination = d.destination),
-        (SELECT 'deleted' FROM issue_gaps g
-          WHERE d.target = 'issue' AND g.instance = d.target_instance
-            AND g.issue = d.target_key AND g.deleted LIMIT 1))
+        (SELECT 'deleted' FROM tombstones m
+          WHERE m.instance = d.target_instance AND m.kind = d.target AND m.key = d.target_key))
     END";
 
 /// A dependency as `render_dependencies` holds it: its target, the target's instance and key,
@@ -211,7 +213,7 @@ mod tests {
     use super::*;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        CopyRecord, Gap, GapStore, ObjectStore, OrphanStore, Queued, RepositoryStore,
+        CopyRecord, ObjectStore, OrphanStore, Queued, RepositoryStore, Tombstone, TombstoneStore,
     };
 
     fn origin(kind: ObjectKind, key: &str) -> Origin {
@@ -367,8 +369,10 @@ mod tests {
                 origin: target.clone(),
             },
         );
+        record(&mut store, "900002", 2, "f", &[]);
+        assert!(stale(&store).is_empty());
         store
-            .leave_gap(&target, &destination(), Gap::Deleted)
+            .record_tombstone(&target, &Tombstone::Deleted, Timestamp::UNIX_EPOCH)
             .unwrap();
         assert_eq!(stale(&store), [1]);
     }

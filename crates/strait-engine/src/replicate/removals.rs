@@ -6,7 +6,8 @@
 
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
-    Action, CopyKey, Outcome, ReplicaAsset, ReplicaObject, ReplicaRelease, WriteItem,
+    Action, CopyKey, Outcome, ReplicaAsset, ReplicaComment, ReplicaObject, ReplicaRelease,
+    WriteItem,
 };
 
 use super::drift::Access;
@@ -105,6 +106,10 @@ impl Run<'_> {
 /// The object a delete names, of which it says the kind alone.
 fn nothing_of(kind: ObjectKind) -> ReplicaObject {
     match kind {
+        ObjectKind::Comment => ReplicaObject::Comment(ReplicaComment {
+            body: String::new(),
+            created_at: None,
+        }),
         ObjectKind::Asset => ReplicaObject::Asset(ReplicaAsset {
             name: String::new(),
             label: None,

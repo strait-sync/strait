@@ -20,7 +20,7 @@ use super::*;
 use crate::git::Git;
 use crate::render::ShownRelation;
 use crate::replicate::cache_of;
-use crate::store::{CopyRecord, Gap, GapStore, ObjectRecord, RelationStore};
+use crate::store::{CopyRecord, ObjectRecord, Place, RelationStore, Tombstone, TombstoneStore};
 
 /// `parse`, `compose` and `url_of` send nothing: a transport that answers nothing proves it.
 fn context(instance: &str, url: &str) -> ConnectorContext {
@@ -189,12 +189,37 @@ impl State {
         self.store.record_copy(of, &self.id, &record).unwrap();
     }
 
-    /// The source deleted the issue before any copy of it.
+    /// The source deleted the issue.
     pub(crate) fn deleted(&mut self, issue: &str) {
+        self.tombstone(issue, &Tombstone::Deleted);
+    }
+
+    /// The source transferred the issue: it is `successor` now, `number` of the repository
+    /// `key`, at `acme/<name>`.
+    pub(crate) fn moved(
+        &mut self,
+        issue: &str,
+        successor: &str,
+        (key, name, number): (&str, &str, u64),
+    ) {
+        let place = Place {
+            repository: origin(ObjectKind::Repository, key),
+            path: RepositoryPath {
+                owner: "acme".into(),
+                name: name.into(),
+            },
+            number,
+        };
+        let successor = origin(ObjectKind::Issue, successor);
+        self.tombstone(issue, &Tombstone::Moved(successor, place));
+    }
+
+    fn tombstone(&mut self, issue: &str, tombstone: &Tombstone) {
         let issue = origin(ObjectKind::Issue, issue);
-        self.store
-            .leave_gap(&issue, &self.id, Gap::Deleted)
-            .unwrap();
+        let recorded = self
+            .store
+            .record_tombstone(&issue, tombstone, Timestamp::UNIX_EPOCH);
+        assert!(recorded.unwrap());
     }
 
     /// `issue` was read with `relations`, and where the issues at their other ends are.

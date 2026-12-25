@@ -15,7 +15,10 @@ use crate::store::{DestinationId, Place, RelationStore, Result};
 /// Whether the copy `c` of the object `o`, an issue the source still has, shows other
 /// relations than its sync read for it.
 pub(super) const SHOWS_OTHERWISE: &str = "
-    (o.kind = 'issue' AND NOT o.gone AND (
+    (o.kind = 'issue' AND NOT o.gone
+     AND NOT EXISTS (SELECT 1 FROM tombstones t
+                      WHERE t.instance = o.instance AND t.kind = o.kind AND t.key = o.key)
+     AND (
         EXISTS (SELECT 1 FROM shown_relations s
                  WHERE s.instance = o.instance AND s.issue = o.key AND s.sync = c.sync
                    AND NOT EXISTS (SELECT 1 FROM relation_copies r
@@ -149,8 +152,63 @@ pub(super) fn forget_repository(
     Ok(())
 }
 
+/// Gives every relation an issue is an end of, whichever sync read it, to its successor, which
+/// is at `place`: the issue at the other end isn't read again for it.
+pub(super) fn pass_relations(
+    transaction: &Transaction<'_>,
+    issue: &Origin,
+    (successor, place): (&Origin, &Place),
+) -> Result<()> {
+    let held: Vec<(String, String, String, String)> = transaction
+        .prepare_cached(
+            "SELECT sync, kind, from_key, to_key FROM relations
+             WHERE instance = ?1 AND (from_key = ?2 OR to_key = ?2)",
+        )?
+        .query_map(params![issue.instance, issue.key], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_>>()?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    transaction.execute(
+        "INSERT INTO relation_ends (instance, issue, repository, name, number)
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+        params![
+            successor.instance,
+            successor.key,
+            place.repository.key,
+            format!("{}/{}", place.path.owner, place.path.name),
+            stored(place.number)
+        ],
+    )?;
+    let now = |key: String| Origin {
+        key: if key == issue.key {
+            successor.key.clone()
+        } else {
+            key
+        },
+        ..issue.clone()
+    };
+    for (sync, kind, from, to) in held {
+        let Some(kind) = RelationKind::parse(&kind) else {
+            continue;
+        };
+        let Relation { kind, from, to } = Relation::between(kind, now(from), now(to));
+        if from == to {
+            continue;
+        }
+        transaction.execute(
+            "INSERT INTO relations (instance, sync, kind, from_key, to_key)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+            params![issue.instance, sync, kind.as_str(), from.key, to.key],
+        )?;
+    }
+    drop_relations(transaction, issue)
+}
+
 /// Drops every relation an issue is an end of, whichever sync read it.
-fn drop_relations(transaction: &Transaction<'_>, issue: &Origin) -> Result<()> {
+pub(super) fn drop_relations(transaction: &Transaction<'_>, issue: &Origin) -> Result<()> {
     let named = delete(transaction, None, issue, "from_key = ?2 OR to_key = ?2")?;
     forget_ends(transaction, &issue.instance, &named)
 }
@@ -194,12 +252,6 @@ impl RelationStore for Sqlite {
             )?;
         }
         forget_ends(&transaction, &issue.instance, &named)?;
-        transaction.commit()
-    }
-
-    fn drop_relations(&mut self, issue: &Origin) -> Result<()> {
-        let transaction = self.connection.transaction()?;
-        drop_relations(&transaction, issue)?;
         transaction.commit()
     }
 
@@ -270,7 +322,8 @@ mod tests {
     use super::*;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        CopyRecord, Dependency, ObjectStore, ReferenceStore, RepositoryStore, Uses,
+        CopyRecord, Dependency, ObjectStore, ReferenceStore, RepositoryStore, Tombstone,
+        TombstoneStore, Uses,
     };
 
     fn relation(kind: RelationKind, from: &str, to: &str) -> Relation {
@@ -307,6 +360,11 @@ mod tests {
 
     /// Records a copy of an issue that shows what the state holds for it.
     fn copied(store: &mut Sqlite, key: &str) {
+        copied_from(store, key, "f");
+    }
+
+    /// Records a copy written from the source fingerprint `from`, or from what stands for it.
+    fn copied_from(store: &mut Sqlite, key: &str, from: &str) {
         let replica = ReplicaKey {
             key: "17".into(),
             path: RepositoryPath {
@@ -327,7 +385,7 @@ mod tests {
             },
             written_fingerprint: Some("w"),
             field_mask: "body".into(),
-            source_fingerprint: "f",
+            source_fingerprint: from,
             rendering_version: 1,
             rejection_stub: false,
             uses: &uses,
@@ -335,6 +393,12 @@ mod tests {
         store
             .record_copy(&issue(key), &destination(), &record)
             .unwrap();
+    }
+
+    fn deleted(store: &mut Sqlite, key: &str) {
+        let at = Timestamp::UNIX_EPOCH;
+        let recorded = store.record_tombstone(&issue(key), &Tombstone::Deleted, at);
+        assert!(recorded.unwrap());
     }
 
     /// The numbers of the issues queued, each as a change of the source.
@@ -452,11 +516,12 @@ mod tests {
         assert_eq!(shown(&store, "1"), [blocks]);
 
         // A deletion is one for both.
-        store.drop_relations(&issue("2")).unwrap();
+        deleted(&mut store, "2");
         assert_eq!(shown(&store, "1"), []);
     }
 
-    /// ENG-A5: the other ends stop showing them, and the deleted issue's own copy stays.
+    /// ENG-A5: the other ends stop showing them, and the stub in the deleted issue's place shows
+    /// none, whatever a read of another issue still says.
     #[test]
     fn a_deleted_issue_s_relations_leave_the_state() {
         let dir = tempfile::tempdir().unwrap();
@@ -474,11 +539,14 @@ mod tests {
         for key in ["1", "2", "3", "4"] {
             copied(&mut store, key);
         }
-        store.drop_relations(&issue("2")).unwrap();
-        store.mark_gone(&issue("2")).unwrap();
+        deleted(&mut store, "2");
         assert_eq!(shown(&store, "2"), []);
         assert_eq!(shown(&store, "1"), []);
         assert_eq!(shown(&store, "3"), [kept]);
+        assert_eq!(queued(&store), [1, 2, 3]);
+        copied_from(&mut store, "2", "deleted");
+        assert_eq!(queued(&store), [1, 3]);
+        read(&mut store, "1", &[relation(RelationKind::Parent, "1", "2")]);
         assert_eq!(queued(&store), [1, 3]);
     }
 

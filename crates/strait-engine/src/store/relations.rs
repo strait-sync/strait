@@ -27,9 +27,6 @@ pub(crate) trait RelationStore {
     /// that may see more or less, is that sync's.
     fn record_relations(&mut self, sync: &str, read: &IssueRelations) -> Result<()>;
 
-    /// Drops every relation a deleted issue is an end of, for every sync (ENG-21).
-    fn drop_relations(&mut self, issue: &Origin) -> Result<()>;
-
     /// The relations an issue shows on the destinations of `sync`, by kind, then by their ends'
     /// keys: each one that sync read and it is an end of, but that another issue is a duplicate
     /// of it (ENG-49).

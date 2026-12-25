@@ -25,7 +25,7 @@ pub(crate) enum Dependency {
     /// The issue at a number of a repository, where the state knows none.
     Number { repository: Origin, number: u64 },
     /// An object's copy on the copy's destination: for an issue, the number it holds, or that
-    /// the source deleted the issue; for any other, its key.
+    /// the source transferred it, or deleted it with no copy there; for any other, its key.
     Copy { origin: Origin },
     /// The copy, on the copy's destination, of the release a repository has on a tag, given by
     /// its full ref name: its key.
@@ -57,6 +57,10 @@ pub(crate) const WAITING: &str = "waiting";
 /// What a dependency on an issue comes to once the source deleted it and no copy of it is on
 /// the destination.
 pub(crate) const DELETED: &str = "deleted";
+
+/// What a dependency on an issue comes to once the source transferred it: its successor stands
+/// for it, a dependency of its own.
+pub(crate) const MOVED: &str = "moved";
 
 pub(crate) trait ReferenceStore {
     /// What a dependency of the copy of `object` on `destination` comes to now, as [`Uses`]
