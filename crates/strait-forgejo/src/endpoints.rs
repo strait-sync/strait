@@ -56,6 +56,10 @@ const COMMENT: Template = template("GET", "/repos/{owner}/{repo}/issues/comments
 const EDIT_COMMENT: Template = template("PATCH", "/repos/{owner}/{repo}/issues/comments/{id}");
 const REPLACE_ISSUE_LABELS: Template =
     template("PUT", "/repos/{owner}/{repo}/issues/{index}/labels");
+const CREATE_ISSUE_ATTACHMENT: Template =
+    template("POST", "/repos/{owner}/{repo}/issues/{index}/assets");
+const CREATE_COMMENT_ATTACHMENT: Template =
+    template("POST", "/repos/{owner}/{repo}/issues/comments/{id}/assets");
 const CREATE_LABEL: Template = template("POST", "/repos/{owner}/{repo}/labels");
 const LABEL: Template = template("GET", "/repos/{owner}/{repo}/labels/{id}");
 const EDIT_LABEL: Template = template("PATCH", "/repos/{owner}/{repo}/labels/{id}");
@@ -83,7 +87,7 @@ const DELETE_ASSET: Template = template(
 );
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 38] = [
+pub const ROUTES: [Template; 40] = [
     CURRENT_USER,
     REPOSITORY_SETTINGS,
     ATTACHMENT_SETTINGS,
@@ -107,6 +111,8 @@ pub const ROUTES: [Template; 38] = [
     COMMENT,
     EDIT_COMMENT,
     REPLACE_ISSUE_LABELS,
+    CREATE_ISSUE_ATTACHMENT,
+    CREATE_COMMENT_ATTACHMENT,
     CREATE_LABEL,
     LABEL,
     EDIT_LABEL,
@@ -200,6 +206,11 @@ pub(crate) enum Route<'a> {
     /// `PUT /repos/{owner}/{repo}/issues/{index}/labels`: an issue's labels, all of them,
     /// by id (FJ-23).
     ReplaceIssueLabels(&'a RepositoryPath, u64),
+    /// `POST /repos/{owner}/{repo}/issues/{index}/assets`: one file its body embeds (FJ-30).
+    CreateIssueAttachment(&'a RepositoryPath, u64),
+    /// `POST /repos/{owner}/{repo}/issues/comments/{id}/assets`: the same, for a comment
+    /// (FJ-30).
+    CreateCommentAttachment(&'a RepositoryPath, u64),
     /// `POST /repos/{owner}/{repo}/labels`.
     CreateLabel(&'a RepositoryPath),
     /// `GET /repos/{owner}/{repo}/labels/{id}`: the read before a write and the re-read after
@@ -269,6 +280,8 @@ impl Route<'_> {
             Route::Comment(..) => COMMENT,
             Route::EditComment(..) => EDIT_COMMENT,
             Route::ReplaceIssueLabels(..) => REPLACE_ISSUE_LABELS,
+            Route::CreateIssueAttachment(..) => CREATE_ISSUE_ATTACHMENT,
+            Route::CreateCommentAttachment(..) => CREATE_COMMENT_ATTACHMENT,
             Route::CreateLabel(_) => CREATE_LABEL,
             Route::Label(..) => LABEL,
             Route::EditLabel(..) => EDIT_LABEL,
@@ -346,6 +359,17 @@ impl Route<'_> {
             Route::ReplaceIssueLabels(path, index) => {
                 let mut segments = repository(path);
                 segments.extend(["issues".to_string(), index.to_string(), "labels".into()]);
+                segments
+            }
+            Route::CreateIssueAttachment(path, index) => {
+                let mut segments = repository(path);
+                segments.extend(["issues".to_string(), index.to_string(), "assets".into()]);
+                segments
+            }
+            Route::CreateCommentAttachment(path, id) => {
+                let mut segments = repository(path);
+                segments.extend(["issues".to_string(), "comments".into(), id.to_string()]);
+                segments.push("assets".into());
                 segments
             }
             Route::CreateLabel(path) => {
@@ -445,6 +469,12 @@ impl Endpoints {
     /// A repository's page.
     pub(crate) fn page(&self, owner: &str, name: &str) -> Url {
         url_with_segments(&self.web, [owner, name])
+    }
+
+    /// An attachment by its uuid, on the instance's configured origin: what the forge answers
+    /// is built on its `ROOT_URL`, which may be another (FJ-30).
+    pub(crate) fn attachment(&self, uuid: &str) -> Url {
+        url_with_segments(&self.web, ["attachments", uuid])
     }
 
     pub(crate) fn git_remote(&self, repository: &RepositoryPath) -> Url {

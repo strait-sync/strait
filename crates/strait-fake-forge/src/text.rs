@@ -8,17 +8,25 @@ use strait_sdk::protocol::{
     Compose, Composed, Fallback, Outcome, Parse, Parsed, Rendering, RepositoryPath, Span, Syntax,
     Target, Technique, TextKind,
 };
+use url::Url;
 
-/// The fake forge links an issue's `#N` and `owner/name#N`, wherever a text holds one, and
-/// nothing else. Every text is closed.
-pub(crate) fn parse(arguments: &Parse) -> Vec<Parsed> {
+use crate::attachments;
+
+/// The fake forge links an issue's `#N` and `owner/name#N`, and embeds an attachment by its URL
+/// on `web`, wherever a text holds one, and nothing else. Every text is closed.
+pub(crate) fn parse(arguments: &Parse, web: &Url) -> Vec<Parsed> {
     let here = &arguments.repository;
     arguments
         .texts
         .iter()
         .map(|text| Parsed {
             closed: true,
-            spans: references(&text.text, here),
+            spans: {
+                let mut spans = references(&text.text, here);
+                spans.extend(embedded(&text.text, web));
+                spans.sort_by_key(|span| span.start);
+                spans
+            },
         })
         .collect()
 }
@@ -122,6 +130,26 @@ fn references(text: &str, here: &RepositoryPath) -> Vec<Span> {
             })
         })
         .collect()
+}
+
+/// The attachments a text embeds, each by its URL up to what isn't part of its id.
+fn embedded(text: &str, web: &Url) -> Vec<Span> {
+    let starts = text.match_indices(web.as_str()).map(|(at, _)| at);
+    let found = starts.filter_map(|at| {
+        let after = &text[at + web.as_str().len()..];
+        let rest = after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '/');
+        let end = text.len() - rest.len();
+        let url = &text[at..end];
+        Some(Span {
+            start: at as u64,
+            end: end as u64,
+            target: Target::Attachment {
+                key: attachments::key(url, web)?.to_string(),
+                url: url.to_string(),
+            },
+        })
+    });
+    found.collect()
 }
 
 /// Whether `word` is an external tracker's `ABC-N`.

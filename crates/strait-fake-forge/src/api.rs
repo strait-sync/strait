@@ -53,6 +53,9 @@
 //! | `PATCH /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | [`EditAsset`] → `200` [`Asset`] |
 //! | `DELETE /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | `204` |
 //! | `GET /api/repositories/{owner}/{name}/assets/{asset}` | `302` to the asset's bytes on the storage, another origin, at a signed URL: a request there that carries an `Authorization` is `400`, as S3 answers one |
+//! | `POST /api/repositories/{owner}/{name}/attachments?name=…`, or under `…/issues/{number}/` or `…/comments/{id}/`, whose list then holds it | the file's bytes → `201` [`Attachment`]; `413` over [`Limits::attachment_size`], `422` with a [`Refusal`] naming [`ATTACHMENT_TYPE`] a type it refuses, or any file to a forge that takes none |
+//! | `GET /api/repositories/{owner}/{name}/issues/{number}/attachments/{id}`, or `…/comments/{id}/…` | the [`SignedAttachment`] of a file that issue's or comment's body embeds, or `404`: its bytes on the storage, as an asset's are |
+//! | `/attachments/{id}` | an attachment, as a body embeds it: never served here |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository or one the account has no push to |
 //!
 //! Every other write under `/api/repositories/{owner}/{name}/…`, to an issue, a comment, a
@@ -67,6 +70,14 @@ use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use strait_sdk::model::{IssueState, MilestoneState, ObjectFormat, RelationKind, Visibility};
 use strait_sdk::protocol::NamespaceKind;
+
+mod attachments;
+mod limits;
+
+pub use attachments::{Attachment, CreateAttachment, SignedAttachment};
+pub use limits::{
+    ASSET_TYPE, ATTACHMENT_TYPE, Limits, MISSING_SCOPE, NAMESPACE_FULL, Refusal, TOKEN_SCOPES,
+};
 
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
 /// repository keeps none.
@@ -161,83 +172,6 @@ impl Default for Permissions {
         }
     }
 }
-
-/// The limits the forge enforces, or would.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Limits {
-    /// The largest repository it takes, in bytes, if it has a limit.
-    pub repository_size: Option<u64>,
-    /// The longest issue title it takes, in characters, if it has a limit. A longer one is
-    /// refused with `422`.
-    #[serde(default)]
-    pub title: Option<u64>,
-    /// The largest push it takes, in bytes, if it has a limit: a bigger one is refused with
-    /// Git's `pack exceeds maximum allowed size`, as GitLab refuses it.
-    #[serde(default)]
-    pub push_size: Option<u64>,
-    /// Whether its probe leaves the push limit out, as GitHub's leaves its own: a push is
-    /// then found too big only from its refusal.
-    #[serde(default)]
-    pub push_size_hidden: bool,
-    /// Whether it creates SHA-1 repositories only, as GitLab without its SHA-256 feature
-    /// flag: a SHA-256 create is refused with `422`.
-    #[serde(default)]
-    pub sha1_only: bool,
-    /// The most repositories a namespace holds, if it has a limit, as Codeberg's 100: a
-    /// create past it is refused with `403` and a [`Refusal`] naming [`NAMESPACE_FULL`].
-    #[serde(default)]
-    pub repositories: Option<u64>,
-    /// Whether it runs no Git LFS server, as Forgejo with `LFS_START_SERVER` off: every LFS
-    /// request is then `404`, and its probe says so (GIT-24, FJ-10).
-    #[serde(default)]
-    pub lfs_disabled: bool,
-    /// The largest release asset it takes, in bytes, if it has a limit: a bigger one is
-    /// refused with `413`.
-    #[serde(default)]
-    pub asset_size: Option<u64>,
-    /// Whether its probe leaves the asset limit out: an asset is then found too big only from
-    /// its refusal.
-    #[serde(default)]
-    pub asset_size_hidden: bool,
-    /// Whether it takes no asset's bytes, only links, as Strait treats a GitLab whose uploads'
-    /// URLs a rename breaks (SCOPE-11).
-    #[serde(default)]
-    pub asset_links_only: bool,
-    /// Whether the storage answers each download of an asset with `429`.
-    #[serde(skip)]
-    pub storage_throttled: bool,
-    /// The forge's version, if it reports one. It is served with the limits, so that a
-    /// probe costs no request more for it.
-    #[serde(default)]
-    pub version: Option<String>,
-}
-
-/// Why the forge refused a request, where its status alone doesn't say.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Refusal {
-    pub reason: String,
-    /// For [`MISSING_SCOPE`], the scopes of which the token lacks at least one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scopes: Vec<String>,
-}
-
-/// The reason a write the token lacks a scope for is refused with, `403`.
-pub const MISSING_SCOPE: &str = "missing_scope";
-
-/// The forge's token scopes, its closed list: a refusal names only these.
-pub const TOKEN_SCOPES: [&str; 4] = [
-    "read:repository",
-    "write:repository",
-    "read:issue",
-    "write:issue",
-];
-
-/// The reason a create past [`Limits::repositories`] is refused with.
-pub const NAMESPACE_FULL: &str = "namespace_full";
-
-/// The reason an asset of a type the forge refuses is refused with, as Forgejo's
-/// `[repository.release] ALLOWED_TYPES`, which no endpoint tells.
-pub const ASSET_TYPE: &str = "asset_type";
 
 /// The fields of each object the forge serves, by their names in the canonical model: what
 /// the connector declares it reads. A field left out stands for one a source can't read.

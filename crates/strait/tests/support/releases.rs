@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Releases on the mock forges: GitHub's, listed with their assets, whose bytes it redirects
+//! Releases and attachments on the mock forges: GitHub's, listed with their assets, whose bytes it redirects
 //! to a signed storage on another origin; Forgejo's, with their assets uploaded into them; and
 //! GitLab's, with their links and the project's uploads. A destination takes a release only on
-//! a tag its repository holds.
+//! a tag its repository holds. An attachment's bytes are on GitHub's storage too, which takes
+//! no token, and go into a Forgejo issue's list or among a GitLab project's uploads.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -50,6 +51,19 @@ impl Files {
 pub struct Storage {
     pub files: Files,
     pub requests: Mutex<Vec<Recorded>>,
+}
+
+impl Storage {
+    /// Serves an attachment, by the id its file name starts with, or its own segment.
+    pub async fn attachment(&self, request: Request) -> Response {
+        let recorded = record_in(&self.requests, request).await;
+        let path = recorded.path.split('?').next().unwrap();
+        let mut ids = path.split(['/', '-']).filter_map(|part| part.parse().ok());
+        match ids.find_map(|id| self.files.get(id)) {
+            Some(bytes) => Response::new(Body::from(bytes)),
+            None => status(StatusCode::NOT_FOUND),
+        }
+    }
 }
 
 /// Serves a storage on its own port, and returns its base URL.
@@ -216,6 +230,28 @@ pub fn forgejo(
         }
         _ => status(StatusCode::NOT_FOUND),
     }
+}
+
+/// Forgejo's `/repos/{o}/{r}/issues/{n}/assets`: a file taken into an issue's list, of a type
+/// the instance allows. Its URL is on the `ROOT_URL` the instance was given, which isn't where
+/// it answers.
+pub fn forgejo_attachment(files: &Files, request: &Recorded) -> Response {
+    let (name, bytes) = file_part(request);
+    if !name.ends_with(".png") {
+        return status(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let id = 61 + files.0.lock().unwrap().len() as u64;
+    let uuid = format!("0000{id}00-6f0b-4c53-9d7e-1a2b3c4d5e6f");
+    let attachment = json!({
+        "id": id,
+        "name": name,
+        "size": bytes.len(),
+        "uuid": uuid,
+        "browser_download_url": format!("https://forgejo.example/attachments/{uuid}"),
+        "type": "attachment",
+    });
+    files.put(id, bytes);
+    answer(StatusCode::CREATED, attachment)
 }
 
 /// GitLab's `/projects/{id}/releases`, `rest` under it, over the project's `releases`, the

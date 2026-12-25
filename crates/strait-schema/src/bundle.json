@@ -142,6 +142,14 @@
       ],
       "type": "string"
     },
+    "AttachmentHolder": {
+      "description": "What keeps an attachment's copy on a destination: the `object` whose body embeds it, an issue or a comment, which has to be there first and takes a copy of its own (FJ-30), or its `repository`, whose bodies all link to one copy, uploaded before any of them (GL-32).",
+      "enum": [
+        "object",
+        "repository"
+      ],
+      "type": "string"
+    },
     "AttachmentLimits": {
       "additionalProperties": false,
       "description": "What a destination takes as issue and comment attachments: whether it takes any, the largest, and the types it allows (FJ-10).",
@@ -198,6 +206,10 @@
       "additionalProperties": false,
       "description": "A download, as `blob_source` describes it: a `GET` the engine sends itself, with the credential for the instance's own origins alone, and none past a redirect to another (PROTO-23, PROTO-24). Its bytes never reach the connector.",
       "properties": {
+        "anonymous": {
+          "description": "Whether it goes without the credential to the instance's own origins too: its URL is its own authorization, or is one that a text its author wrote names (GH-37). Absent, it doesn't.",
+          "type": "boolean"
+        },
         "bucket": {
           "description": "The bucket of the manifest it draws on.",
           "type": "string"
@@ -215,6 +227,10 @@
             }
           ]
         },
+        "name": {
+          "description": "For an attachment, its file name, which its copy takes.",
+          "type": "string"
+        },
         "url": {
           "format": "uri",
           "type": "string"
@@ -228,8 +244,12 @@
     },
     "BlobSource": {
       "additionalProperties": false,
-      "description": "The arguments of `blob_source`: the object whose bytes the engine is about to download, and where its repository is (GH-38, PROTO-24).",
+      "description": "The arguments of `blob_source`: the object whose bytes the engine is about to download, and where its repository is (GH-37, GH-38, PROTO-24).",
       "properties": {
+        "embedded_in": {
+          "$ref": "#/$defs/EmbeddedIn",
+          "description": "For an attachment, the object whose body embeds it."
+        },
         "origin": {
           "$ref": "#/$defs/Origin"
         },
@@ -245,7 +265,7 @@
     },
     "BlobUpload": {
       "additionalProperties": false,
-      "description": "The arguments of `blob_upload`: an object to create with its bytes inside another's copy, a release's asset. The connector builds the upload around the handle, and whatever else makes the copy, and answers as for a write item (PROTO-24, FJ-29, GL-30). A file the destination refuses for its size or its type is `validation`, its `field` `size` or `content_type` where the forge says which.",
+      "description": "The arguments of `blob_upload`: an object to create with its bytes, a release's asset inside its copy, or an attachment. The connector builds the upload around the handle, and whatever else makes the copy, and answers as for a write item (PROTO-24, FJ-29, FJ-30, GL-30, GL-32). A file the destination refuses for its size or its type is `validation`, its `field` `size` or `content_type` where the forge says which.",
       "properties": {
         "blob": {
           "$ref": "#/$defs/Blob"
@@ -268,7 +288,8 @@
           "$ref": "#/$defs/ReplicaObject"
         },
         "parent": {
-          "$ref": "#/$defs/CopyKey"
+          "$ref": "#/$defs/CopyKey",
+          "description": "The copy it goes into: an asset's release, or the issue or the comment that holds an attachment. Absent for an attachment its repository holds."
         },
         "replica": {
           "$ref": "#/$defs/ReplicaKey"
@@ -276,7 +297,6 @@
       },
       "required": [
         "replica",
-        "parent",
         "object",
         "blob"
       ],
@@ -749,6 +769,25 @@
         "forgejo"
       ],
       "type": "string"
+    },
+    "EmbeddedIn": {
+      "additionalProperties": false,
+      "description": "An object whose body embeds an attachment, an issue or a comment: what its forge reads the attachment's URL from (GH-37).",
+      "properties": {
+        "number": {
+          "description": "The issue's number on the source; for a comment, its issue's.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        }
+      },
+      "required": [
+        "origin",
+        "number"
+      ],
+      "type": "object"
     },
     "Estimate": {
       "additionalProperties": false,
@@ -1300,6 +1339,10 @@
       "additionalProperties": false,
       "description": "What a connector declares it can ever do (PROTO-30). Static.",
       "properties": {
+        "attachments": {
+          "$ref": "#/$defs/AttachmentHolder",
+          "description": "On a destination, what keeps the files its bodies embed (FJ-30, GL-32). Absent, it takes none, and each keeps its source link."
+        },
         "buckets": {
           "anyOf": [
             {
@@ -1506,7 +1549,8 @@
         "label",
         "relation",
         "release",
-        "asset"
+        "asset",
+        "attachment"
       ],
       "type": "string"
     },
@@ -2808,6 +2852,24 @@
       ],
       "type": "object"
     },
+    "ReplicaAttachment": {
+      "additionalProperties": false,
+      "description": "A file a body embeds, as the engine uploads it to one destination, through `blob_upload` alone (FJ-30, GL-32).",
+      "properties": {
+        "held_by": {
+          "$ref": "#/$defs/ObjectKind",
+          "description": "The kind of the object whose copy holds it, `issue` or `comment`; absent where its repository does."
+        },
+        "name": {
+          "description": "Its file name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "ReplicaComment": {
       "additionalProperties": false,
       "description": "A comment as the engine writes it to one destination: its body already rendered for it, with the header block, the collapse when it is minimized and the reactions footer (ENG-41, ENG-45, FJ-24).",
@@ -3078,6 +3140,22 @@
             },
             "tag": {
               "const": "asset"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ReplicaAttachment"
+            },
+            "tag": {
+              "const": "attachment"
             }
           },
           "required": [
@@ -3683,6 +3761,29 @@
             "team"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A file the forge keeps for the texts that embed it, wherever Markdown names its URL: an image, a link's destination or a URL of its own.",
+          "properties": {
+            "key": {
+              "description": "Its origin's key: GitHub's `user-attachments` uuid, or the path of an older form (GH-28).",
+              "type": "string"
+            },
+            "kind": {
+              "const": "attachment"
+            },
+            "url": {
+              "description": "As the text writes it, which is what stays where it has no copy.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "url"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3896,6 +3997,11 @@
         "unfinished": {
           "$ref": "#/$defs/Outcome",
           "description": "For an object the item created, or one it updated with a command run in its text (`failed_escapes`), the outcome of a later call of the same item that failed, such as its lock or its re-read: the copy exists, as `copy` names it, and is never created again; the engine records it with no written fingerprint, and the next pass writes it as an update (ENG-83)."
+        },
+        "url": {
+          "description": "For an attachment, the URL a body links it by: on the instance's configured origin, whatever host the forge's answer names, and one a rename of the replica keeps (FJ-30, GL-32).",
+          "format": "uri",
+          "type": "string"
         }
       },
       "required": [

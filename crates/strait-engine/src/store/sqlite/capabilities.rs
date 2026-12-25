@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
+use super::attachments::KEEPS_A_LINK;
 use super::{Sqlite, count, parse_time, stored, time};
 use crate::store::capabilities::{Lowered, Probed, Row, Scope, Source};
 use crate::store::{CapabilityStore, DestinationId, Result};
@@ -245,8 +246,14 @@ impl CapabilityStore for Sqlite {
     }
 
     fn requeue(&mut self, scope: &Scope, kind: ObjectKind) -> Result<usize> {
-        let copies = "UPDATE copies SET rendering_version = NULL
-                       WHERE copy_instance = ?1 AND kind = ?2";
+        // An attachment has no copy of its own to render: the texts that embed it do.
+        let of_kind = match kind {
+            ObjectKind::Attachment => format!("(kind = ?2 OR {KEEPS_A_LINK})"),
+            _ => "kind = ?2".to_string(),
+        };
+        let copies = &format!(
+            "UPDATE copies SET rendering_version = NULL WHERE copy_instance = ?1 AND {of_kind}"
+        );
         match scope {
             Scope::Instance { instance } => self
                 .connection

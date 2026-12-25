@@ -89,7 +89,7 @@ async fn upload(replay: &Replay, asset: ReplicaAsset) -> Result<Written, Outcome
     gitlab(replay)
         .blob_upload(BlobUpload {
             replica: widgets(),
-            parent: release(),
+            parent: Some(release()),
             object: ReplicaObject::Asset(asset),
             mask: NAMES.map(str::to_string).to_vec(),
             blob: Blob {
@@ -316,7 +316,7 @@ async fn an_instance_under_a_path_links_its_uploads_there() {
     let gitlab = gitlab_at("https://forge.example/gitlab/", &replay);
     let upload = gitlab.blob_upload(BlobUpload {
         replica: widgets(),
-        parent: release(),
+        parent: Some(release()),
         object: ReplicaObject::Asset(asset("app.zip", None)),
         mask: Vec::new(),
         blob: Blob {

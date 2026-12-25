@@ -310,6 +310,7 @@ async fn an_asset_s_download_is_described_never_sent() {
             key: key.into(),
         },
         path: path(),
+        embedded_in: None,
     };
     let request = github
         .blob_source(source(ObjectKind::Asset, "9001"))

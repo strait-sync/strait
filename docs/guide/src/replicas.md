@@ -6,11 +6,12 @@ A replica is a repository Strait created on a destination from a GitHub reposito
 - **Git LFS objects**, on Forgejo's LFS server, uploaded before the branches and tags that need them, within [the LFS allowance](#git-lfs).
 - **Issues and their comments.** Strait creates issues in the order of their GitHub numbers. Forgejo numbers them itself, so a number differs from GitHub's where a pull request took a number there.
 - **Labels and milestones**, set on each issue natively.
+- **The attachments of issues and comments**, the images, videos and files in their texts, as [below](#attachments).
 - **Published releases and their assets**, as [below](#releases).
 - **Relations between issues**, sub-issues and blockers among them, as [text in each issue's header](#relations-between-issues).
 - **The repository's description, topics and default branch**, and whether it is archived, as [below](#following-the-source-repository).
 
-It doesn't hold pull requests, the attachments of issues or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
+It doesn't hold pull requests or the wiki in the preview: see [the limits](limits.md#what-isnt-copied-yet).
 
 ## The settings Strait sets
 
@@ -116,6 +117,19 @@ Strait copies each published release once the replica holds its tag: its name, o
 
 Strait downloads an asset once per destination, into a temporary file beside its Git cache, checks its size and its digest, and uploads it. Leave room there for your largest asset. These downloads don't count against the LFS allowance.
 
+## Attachments
+
+An image or a file dropped into an issue or a comment on GitHub is an *attachment*: GitHub stores it, and the text links to it. Strait copies each to the destination and makes the link lead to the copy, so a replica shows its images without GitHub. On Forgejo, an attachment is in the list of the issue or comment whose text holds it.
+
+- **On Forgejo, a new issue or comment first links to GitHub.** Forgejo takes an attachment only for an issue or a comment that exists: Strait writes the text, uploads the attachments, then writes the text again with their links there, [once every change on GitHub is written](#references-mentions-and-links).
+- **An image in raw HTML isn't copied.** Strait never changes HTML in a text, so `<img src="https://github.com/user-attachments/…">` keeps leading to GitHub, where an image of a private repository shows only to someone signed in who can see it. GitHub's editor writes such a tag, with the image's width and height, for many images pasted into it. A Markdown image, `![](…)`, a link and a URL on its own are copied.
+- **An attachment the destination can't take, or Strait can't download, keeps its link to GitHub,** and the issue or comment is copied all the same. Such are a file over the size Forgejo takes, one of a type it refuses, any file where the instance has attachments turned off, and one GitHub's storage no longer serves. Each is a `degraded` entry in the sync log and one more in the `attachments_degraded` count, and Strait tries it again when it would [a rejected object](#what-forgejo-refuses). One it couldn't download is also tried again when the text that holds it changes, or when another text holds it.
+- **A private repository's files aren't copied, only its images and videos.** GitHub gives a token no access to an attachment of a private repository, and lets Strait download only what it shows in the text itself. Any other file, such as a PDF, a log or a ZIP archive, and an image that a text links to without showing it, keeps its link to GitHub, as above. A public repository's files are copied like its images.
+- **One that only a release's text holds isn't copied,** and keeps its link to GitHub.
+- **One taken out of a text stays on the replica:** Strait [doesn't copy deletions yet](limits.md#what-isnt-copied-yet). One you delete by hand on a replica isn't uploaded again.
+
+Strait downloads an attachment as it does an [asset](#releases), into a temporary file beside its Git cache, once per destination, and on Forgejo once for each issue or comment that holds it. GitHub's storage gets no token.
+
 ## Following the source repository
 
 - **Archiving.** A repository archived on GitHub is archived on its replica, once Strait has written what it still owed it. One unarchived on GitHub is unarchived first, then copied as before. Forgejo refuses pushes and issue writes on an archived repository, so a write Strait still owes an archived replica unarchives it, writes, and archives it again, once for the whole batch of that repository's writes. If Strait stops in between, the next cycle archives it again first. When Forgejo refuses to archive the replica, the run counts one failure and Strait goes on copying to it, unarchived: it archives it once its daily check finds its rights there changed, or after [`strait retry`](running.md#after-fixing-a-refusal). The end of a run counts these as `archived` and `unarchived`.
@@ -162,7 +176,7 @@ Both also work before the 90 days are up. **Keeping the replica of a deleted rep
 
 ## On GitLab
 
-A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. It holds the source's issues, comments and releases too, written [as below](#how-a-copy-reads), with their labels, milestones and assets. What differs:
+A replica on GitLab is a project in the destination group. It holds the source's branches, tags, Git LFS objects, description, topics and default branch, and follows its archiving, its renames and its visibility as on Forgejo. It holds the source's issues, comments and releases too, written [as below](#how-a-copy-reads), with their labels, milestones, attachments and assets. What differs:
 
 - **Issue numbers and dates.** Where Strait's account is Owner, an issue keeps its GitHub number and the date it was opened, and a comment keeps its date. A number a pull request took on GitHub stays free, and so does that of an issue GitLab [refuses](#what-forgejo-refuses): it gets no stub, and takes its number once GitLab takes it. If Strait's account is no longer Owner by then, the issue waits until it is again, rather than take another number. When someone opened an issue of their own on the replica and it holds the number, the copy takes the next free one, and a warning in the log names both. With another role, GitLab numbers the issues itself, as Forgejo does, and dates each copy the day it is made: the header has the source's date.
 - **Issues are locked,** so that only the project's members can comment. GitLab reopens no locked issue: to reopen a copy, Strait unlocks it, reopens it and locks it again, and its history shows both.
@@ -176,6 +190,7 @@ A replica on GitLab is a project in the destination group. It holds the source's
 - **A token can't download an asset from a private replica.** GitLab serves an upload of a private project only to a person signed in who can see the project. A script that fetches assets with a token needs GitHub, or a replica open to all.
 - **Assets on an older GitLab.** Before 17.1, GitLab gives an upload no address that outlasts a rename: the release links to each asset on GitHub instead, and Strait uploads them once GitLab is upgraded. Before 17.2, an asset removed from a release leaves its file among the project's uploads, where Strait can't delete it. On 17.2 itself, when GitLab takes a file and then fails to list it, Strait uploads the file again with the asset, and the first one stays among the uploads, with no link to it.
 - **Deleting a release by hand leaves its files.** GitLab removes the release and its links, and keeps the uploads they led to: anyone who may see the project and has the address can still download them. Delete them as well, with [GitLab's uploads API](https://docs.gitlab.com/api/project_markdown_uploads/), which needs Maintainer and GitLab 17.2 or later.
+- **An attachment is a file among the project's uploads,** one for all the texts that hold it, and is there before them: a new issue or comment links to it at once. The link goes by the project's id, so it outlasts a rename. Like an asset's, it opens on a private replica only for a person signed in, and a file over 100 MiB is left out. Before GitLab 17.1, attachments aren't copied: each link keeps leading to GitHub, the sync log says so once for the whole instance, and Strait uploads them once GitLab is upgraded. On 17.2, one GitLab takes and then fails to list is uploaded twice, as an asset is.
 - **Features off.** Its CI/CD, Pages, packages, container registry, wiki and merge requests are off from the moment it is created. A person who is Maintainer of the group can turn CI/CD back on, and the replica then runs the source's pipelines on Strait's next push: keep Maintainer and Owner to Strait's account, and give people Reporter at most. So is forking, unless [`protections.forking_off`](configuration.md#destinations) is off, so that nobody opens a merge request from a fork.
 - **The default branch is protected,** as GitLab protects one, so that nobody below Maintainer pushes to it. Strait opens that protection to force pushes, so that a branch rewritten on GitHub is rewritten on the replica, and moves it when the default branch changes. With [`protections.branch_protection`](configuration.md#destinations) off, Strait doesn't touch GitLab's own protection, which refuses a force push: a default branch rewritten on GitHub then stays behind, counted in `refs_refused`.
 - **Signposting is the issue tracker link.** A GitLab project has no website field. Strait sets the project's *Custom issue tracker* integration to the source's issues, so the project's menu links there.
@@ -251,12 +266,13 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 | the URL of an issue or a comment copied to one of these replicas | the copy's URL |
 | the URL of a commit, a file or a folder on a branch or tag such a replica holds | its URL there |
 | the URL of a release copied to one of these replicas | the copy's URL |
+| the URL of an [attachment](#attachments), wherever Markdown takes one | its copy's URL |
 | any other URL, such as a pull request's, a release asset's or that of a commit only a pull request holds | unchanged |
 | `@octocat`, `@acme/team` | a link to the profile or the team on GitHub, which notifies nobody |
 
-A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to: only a URL written as such is rewritten. A title takes no link: what would be one is written there as text that links nowhere.
+A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to but an attachment: any other URL is rewritten only where it is written as such. A title takes no link: what would be one is written there as text that links nowhere.
 
-**Copies follow what they refer to.** When an issue or a release gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose issue, comment or release is gone from GitHub stays as it is.
+**Copies follow what they refer to.** When an issue, a release or an attachment gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles. A copy whose issue, comment or release is gone from GitHub stays as it is.
 
 ## Edits on a replica
 

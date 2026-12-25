@@ -737,3 +737,16 @@ fn no_line_of_a_restored_text_starts_with_a_slash() {
         assert_eq!(restored(source), expected, "{source:?}");
     }
 }
+
+/// ENG-43, GL-32: an attachment's URL is written alone where its source's was, a link's, an
+/// image's or a definition's destination, and what is around it is left as it is.
+#[test]
+fn an_attachment_s_url_is_written_at_its_destination() {
+    let url = "https://gitlab.example/-/project/17/uploads/0123/a_shot.png";
+    let written = |url: &str| {
+        format!("![a *shot*]({url} \"t\") [![x](<{url}>)]({url})\n\n{url}\n\n[r]: {url}")
+    };
+    let renderings = vec![Rendering::Url { url: url.into() }; 5];
+    let composed = compose(marked(TextKind::Body, &written("⟦u⟧"), renderings));
+    assert_eq!(composed.text, written(url));
+}

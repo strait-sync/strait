@@ -18,6 +18,7 @@ impl ObjectKind {
             ObjectKind::Relation => "relation",
             ObjectKind::Release => "release",
             ObjectKind::Asset => "asset",
+            ObjectKind::Attachment => "attachment",
         }
     }
 
@@ -32,6 +33,7 @@ impl ObjectKind {
             "relation" => Some(ObjectKind::Relation),
             "release" => Some(ObjectKind::Release),
             "asset" => Some(ObjectKind::Asset),
+            "attachment" => Some(ObjectKind::Attachment),
             _ => None,
         }
     }

@@ -45,6 +45,7 @@ pub(crate) async fn item(
                 key: replica,
                 degraded: Vec::new(),
                 copy: None,
+                url: None,
                 fingerprint: None,
                 failed_escapes: Vec::new(),
             })
@@ -310,6 +311,7 @@ async fn reread_issue(
         key: replica,
         degraded: mask.differing(sent, &written),
         copy: Some(copy),
+        url: None,
         fingerprint: Some(mask.fingerprint(&written)),
         failed_escapes: Vec::new(),
     })
@@ -364,6 +366,7 @@ pub(crate) fn unfinished(replica: ReplicaKey, copy: CopyKey, outcome: Outcome) -
         key: replica,
         copy: Some(copy),
         degraded: Vec::new(),
+        url: None,
         fingerprint: None,
         unfinished: Some(outcome),
         failed_escapes: Vec::new(),

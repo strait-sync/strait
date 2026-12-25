@@ -14,6 +14,7 @@ pub(crate) fn written(key: ReplicaKey, dropped: Vec<String>, degraded: Vec<Strin
         degraded,
         unfinished: None,
         copy: None,
+        url: None,
         fingerprint: None,
         failed_escapes: Vec::new(),
     }

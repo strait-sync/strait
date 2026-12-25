@@ -73,19 +73,8 @@ pub(crate) fn url_of(endpoints: &Endpoints, object: &ObjectPath) -> Url {
 /// page, a pull request's included, which no replica holds, and an asset's download, whose
 /// URL stays as it is (ENG-43).
 pub(crate) fn object(url: &Url, web: &Url) -> Option<ObjectPath> {
-    fn host(url: &Url) -> Option<&str> {
-        let host = url.host_str()?;
-        Some(host.strip_prefix("www.").unwrap_or(host))
-    }
-    if !matches!(url.scheme(), "http" | "https")
-        || host(url) != host(web)
-        || url.port() != web.port()
-    {
-        return None;
-    }
-    let segments = path_segments(url);
-    let under = segments.strip_prefix(path_segments(web).as_slice())?;
-    let [owner, name, page, rest @ ..] = under else {
+    let segments = segments_under(url, web)?;
+    let [owner, name, page, rest @ ..] = segments.as_slice() else {
         return None;
     };
     let repository = RepositoryPath {
@@ -137,8 +126,25 @@ pub(crate) fn object(url: &Url, web: &Url) -> Option<ObjectPath> {
     }
 }
 
+/// The segments of `url`'s path under `root`, each decoded; none for a URL that isn't there.
+pub(crate) fn segments_under(url: &Url, root: &Url) -> Option<Vec<String>> {
+    fn host(url: &Url) -> Option<&str> {
+        let host = url.host_str()?;
+        Some(host.strip_prefix("www.").unwrap_or(host))
+    }
+    if !matches!(url.scheme(), "http" | "https")
+        || host(url) != host(root)
+        || url.port() != root.port()
+    {
+        return None;
+    }
+    let under = path_segments(url);
+    let under = under.strip_prefix(path_segments(root).as_slice())?;
+    Some(under.to_vec())
+}
+
 /// A number written in digits alone.
-fn digits(text: &str) -> Option<u64> {
+pub(crate) fn digits(text: &str) -> Option<u64> {
     let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     digits.then(|| text.parse().ok()).flatten()
 }

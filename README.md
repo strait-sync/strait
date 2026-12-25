@@ -31,7 +31,7 @@ Adding support for a new forge means writing one connector, not a translation fo
 
 ## The preview
 
-Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, releases, issues, comments, labels and milestones, to a Forgejo organization or user or to a GitLab group, and keeps them up to date. Its limits:
+Strait 0.0.x is a preview of the first milestone, published so you can try it. It copies the repositories of a GitHub organization or user, with their branches, tags, releases, issues, comments, attachments, labels and milestones, to a Forgejo organization or user or to a GitLab group, and keeps them up to date. Its limits:
 
 - **Experimental.** Expect bugs, and changes to the configuration and the data directory between previews.
 - **GitLab isn't a source yet,** nor Forgejo: only GitHub is.

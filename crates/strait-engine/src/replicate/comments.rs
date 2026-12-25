@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
+    EmbeddedIn, ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
 };
 
+use super::attachments::Embedding;
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
 use super::drain::Work;
 use super::issues::IssuesRead;
@@ -161,10 +162,25 @@ impl Run<'_> {
             };
             let source_fingerprint = self.record_comment(&comment, number)?;
             let path = path_of(&swept.repository);
-            let mut resolver = self.resolver(source, destination, (repository, &path));
-            let resolved = resolver
-                .texts(render::comment_parse_texts(&comment))
-                .await?;
+            let texts = render::comment_parse_texts(&comment);
+            let object = EmbeddedIn {
+                origin: comment.origin.clone(),
+                number,
+            };
+            let embedding = Embedding {
+                source,
+                destination,
+                repository,
+                path: &path,
+                replica: &replica,
+                object: &object,
+                copy,
+            };
+            let Some(attached) = self.attach(embedding, texts).await? else {
+                return Ok(false);
+            };
+            let (copy, mut resolver) = (attached.copy, attached.resolver);
+            let resolved = resolver.texts(attached.parsed).await?;
             let uses = resolver.uses;
             let render = |run: &Run<'_>, command_ran| {
                 let read = (&comment, number, &*resolved);
@@ -179,7 +195,7 @@ impl Run<'_> {
                         repository,
                         replica: &replica,
                         number: None,
-                        copy,
+                        copy: copy.as_ref(),
                         parent: Some(&issue_copy.key),
                         rendered: &rendered.object,
                         object: ReplicaObject::Comment,
@@ -189,7 +205,7 @@ impl Run<'_> {
                         render_restore: Some(&|run| render(run, true)),
                         uses,
                         stands_in: false,
-                        bytes: None,
+                        file: None,
                     },
                 )
                 .await?;

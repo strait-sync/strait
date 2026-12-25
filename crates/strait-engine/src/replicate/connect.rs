@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use jiff::SignedDuration;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    Compose, ComposeText, Composed, Namespace, Outcome, RepositoryPath, Side,
+    AttachmentLimits, Compose, ComposeText, Composed, Namespace, Outcome, RepositoryPath, Side,
 };
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
@@ -173,6 +173,9 @@ pub(crate) struct Destination {
     pub(crate) rendered: BTreeSet<(ObjectKind, String)>,
     /// The largest release asset it takes, in bytes, as its probe read it (FJ-29, GL-31).
     pub(crate) asset_limit: Option<u64>,
+    /// What it takes as the attachments of issues and comments, as its probe read it (FJ-10,
+    /// GL-10).
+    pub(super) attachments: Option<AttachmentLimits>,
     /// The repositories it selects (ENG-58), and whether a new one joins unasked.
     pub(crate) selection: Selection,
     pub(crate) auto_join: bool,
@@ -236,6 +239,7 @@ impl Destination {
         self.degraded = declared.degraded;
         self.rendered = declared.rendered;
         self.asset_limit = declared.asset;
+        self.attachments = declared.attachments;
         self.visibilities = declared.visibilities;
         self.lfs_server = declared.lfs_server;
     }
@@ -321,6 +325,7 @@ impl Run<'_> {
             degraded: BTreeSet::new(),
             rendered: BTreeSet::new(),
             asset_limit: None,
+            attachments: None,
             selection: destination.selection(codeberg),
             auto_join: destination.auto_join,
             ceiling: destination.ceiling(),

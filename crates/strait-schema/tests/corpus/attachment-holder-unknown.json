@@ -1,0 +1,7 @@
+{
+  "type": "AttachmentHolder",
+  "about": "an unknown holder",
+  "value": "instance",
+  "validator": "reject",
+  "serde": "reject"
+}

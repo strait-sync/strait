@@ -1,0 +1,14 @@
+{
+  "type": "EmbeddedIn",
+  "about": "an issue whose body embeds an attachment",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900003"
+    },
+    "number": 3
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

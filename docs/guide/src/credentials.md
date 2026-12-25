@@ -19,7 +19,7 @@ A **fine-grained personal access token** of a GitHub user who is a member of the
 5. **Repository access:** *All repositories*. Strait copies every repository the organization owns, and *All repositories* includes those created later.
 6. **Permissions**, under *Repository permissions*, all **read-only**:
    - *Contents*: branches and tags, through Git, and releases with their assets;
-   - *Issues*: issues, comments, labels, milestones and reactions;
+   - *Issues*: issues, comments and their attachments, labels, milestones and reactions;
    - *Metadata*: the repositories themselves. GitHub adds it for you.
 
    Nothing under *Organization permissions* or *Account permissions*.
@@ -60,7 +60,7 @@ An **access token of the dedicated Forgejo user** that is Owner of the destinati
    | --- | --- | --- |
    | organization | Read and write | Create repositories in the organization |
    | repository | Read and write | Push branches and tags; releases and their assets; set each replica's settings; delete a replica with `strait replica delete` |
-   | issue | Read and write | Issues, comments, labels, milestones; lock issues |
+   | issue | Read and write | Issues, comments and their attachments, labels, milestones; lock issues |
    | user | Read | Read the token's own account |
 
    Everything else: *No access*.
@@ -89,7 +89,7 @@ Create it as for [an organization](#a-forgejo-organization), signed in as yourse
 | --- | --- | --- |
 | user | Read and write | Create repositories in your namespace; read your account |
 | repository | Read and write | Push branches and tags; releases and their assets; set each replica's settings |
-| issue | Read and write | Issues, comments, labels, milestones; lock issues |
+| issue | Read and write | Issues, comments and their attachments, labels, milestones; lock issues |
 
 Everything else, *organization* included: *No access*. Strait recognises your namespace from the token's own account, so it needs nothing more. Its kind is `token`.
 

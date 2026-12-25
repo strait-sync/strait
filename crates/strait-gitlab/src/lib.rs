@@ -13,6 +13,7 @@
 //! milestones, and releases with their assets.
 
 mod assets;
+mod attachments;
 mod client;
 mod comments;
 mod compose;
@@ -38,10 +39,10 @@ use async_trait::async_trait;
 use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
-    Action, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Compose, Composed,
-    CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome,
-    Presentation, Probe, ProbeContainer, ProbedContainer, ReadCopy, ReplicaKey, ReplicaObject,
-    RepositoryPath, Role, Side, WriteItem, Written,
+    Action, AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Compose,
+    Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath,
+    Outcome, Presentation, Probe, ProbeContainer, ProbedContainer, ReadCopy, ReplicaKey,
+    ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
 };
 use strait_sdk::transport::Bucket;
 use strait_sdk::{Connector, ConnectorContext};
@@ -83,6 +84,7 @@ pub fn manifest() -> Manifest {
             .map(|bucket| bucket.0.to_string())
             .to_vec(),
         capabilities: capabilities(),
+        attachments: Some(AttachmentHolder::Repository),
     }
 }
 
@@ -294,7 +296,10 @@ impl Connector for GitLab {
     /// them (GL-30, PROTO-24).
     async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
         let replica = arguments.replica.clone();
-        let result = assets::upload(&self.client, arguments).await;
+        let result = match arguments.object {
+            ReplicaObject::Attachment(_) => attachments::upload(&self.client, arguments).await,
+            _ => assets::upload(&self.client, arguments).await,
+        };
         self.copy_written(result, &replica).await
     }
 

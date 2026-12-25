@@ -85,6 +85,6 @@ If the run finds fewer private repositories than you expected, check the GitHub 
 
 ## 5. Look at the replicas, then run again
 
-Your Forgejo account now holds one private repository per repository you own on GitHub, forks aside, under the same name, with its branches, tags, releases, issues, comments, labels and milestones ([What a replica holds](../replicas.md)). Change something on GitHub, run the same command again, and the change is carried.
+Your Forgejo account now holds one private repository per repository you own on GitHub, forks aside, under the same name, with its branches, tags, releases, issues, comments, attachments, labels and milestones ([What a replica holds](../replicas.md)). Change something on GitHub, run the same command again, and the change is carried.
 
 Next: [keep it running](../running.md). To stop syncing, or before deleting your GitHub account, read [Stopping a sync](../stopping.md).

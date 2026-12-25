@@ -203,6 +203,7 @@ async fn reread(
         key: replica,
         degraded: mask.differing(sent, &written),
         copy: Some(copy),
+        url: None,
         fingerprint: Some(mask.fingerprint(&written)),
         failed_escapes: Vec::new(),
     })

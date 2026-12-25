@@ -7,22 +7,17 @@
 //! An asset is a release attachment under its file name, so that its download keeps GitHub's
 //! URL shape. Its label has no field, and goes on its release's fields line.
 
-use bytes::Bytes;
 use forgejo_api::structs::{Attachment, AttachmentType, EditAttachmentOptions};
-use http::{Request, StatusCode};
-use strait_sdk::blob::BlobBody;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
-    Blob, BlobUpload, CopyKey, Outcome, ReplicaAsset, ReplicaKey, ReplicaObject, RepositoryPath,
-    Written,
+    BlobUpload, CopyKey, Outcome, ReplicaAsset, ReplicaKey, ReplicaObject, Written,
 };
-use strait_sdk::request::with_query;
-use strait_sdk::transport::{HttpService, send};
+use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
 use crate::releases::{answer, key, named};
 use crate::write::{index, json_request, unfinished};
-use crate::{call, decode, missing, outcome};
+use crate::{call, decode, missing, uploads};
 
 /// The copies a call about an asset names: its release's, under which the forge finds it, and
 /// its own.
@@ -50,39 +45,18 @@ pub(crate) async fn upload(
         });
     };
     let mask = FieldMask::new(&mask);
-    let release = named(Some(&parent))?;
-    let request = upload_request(endpoints, &replica.path, release, &asset.name, blob)?;
-    let response = send(transport, request).await?;
-    let created: Attachment = match response.status() {
-        status if status.is_success() => decode(response.into_body())?,
-        // A proxy's limit under the one Forgejo states, or an account's quota.
-        StatusCode::PAYLOAD_TOO_LARGE => {
-            return Err(Outcome::Validation {
-                field: Some("size".into()),
-            });
-        }
-        // Its type isn't one of `[repository.release] ALLOWED_TYPES`, which no endpoint tells
-        // (FJ-10): the request itself is always whole.
-        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
-            return Err(Outcome::Validation {
-                field: Some("content_type".into()),
-            });
-        }
-        // Its release is gone, or the instance takes no attachment at all (FJ-10): then no
-        // file is ever taken, and the asset is left out rather than uploaded again.
-        StatusCode::NOT_FOUND => {
-            let release = Route::Release(&replica.path, release);
-            call(transport, endpoints.request(&release, None)).await?;
-            return Err(Outcome::Validation { field: None });
-        }
-        status => {
-            return Err(outcome::from_response(
-                status,
-                response.headers(),
-                response.body(),
-            ));
-        }
-    };
+    let release = named(parent.as_ref())?;
+    let created = uploads::file(
+        transport,
+        endpoints,
+        (
+            Route::CreateAsset(&replica.path, release),
+            Route::Release(&replica.path, release),
+        ),
+        &asset.name,
+        blob,
+    )
+    .await?;
     let id = index(created.id, "id")?;
     let reread = reread(
         transport,
@@ -151,30 +125,6 @@ pub(crate) async fn read(
     let request = endpoints.request(&Route::Asset(&replica.path, release, id), None);
     let (_, asset) = stored(decode(call(transport, request).await?)?)?;
     Ok(asset)
-}
-
-/// An asset's upload: one file part, `attachment`, around the engine's bytes. Its name is in
-/// the query too, which the API takes as the asset's.
-fn upload_request(
-    endpoints: &Endpoints,
-    replica: &RepositoryPath,
-    release: u64,
-    name: &str,
-    blob: Blob,
-) -> Result<Request<Bytes>, Outcome> {
-    let route = Route::CreateAsset(replica, release);
-    let url = with_query(endpoints.url(&route), "name", name);
-    let mut request = endpoints.request(&route, None);
-    *request.uri_mut() = url.as_str().parse().map_err(|_| Outcome::Validation {
-        field: Some("name".into()),
-    })?;
-    let (content_type, body) =
-        BlobBody::multipart("attachment", name, "application/octet-stream", blob);
-    request
-        .headers_mut()
-        .insert(http::header::CONTENT_TYPE, content_type);
-    request.extensions_mut().insert(body);
-    Ok(request)
 }
 
 async fn reread(

@@ -105,7 +105,7 @@ async fn upload(replay: &Replay) -> Result<Written, Outcome> {
     forgejo(replay)
         .blob_upload(BlobUpload {
             replica: replica(),
-            parent: copy("51"),
+            parent: Some(copy("51")),
             object: ReplicaObject::Asset(asset()),
             mask: mask(&["name"]),
             blob: Blob {

@@ -23,6 +23,7 @@ use super::*;
 
 mod api;
 mod assets;
+mod attachments;
 mod comments;
 mod compose;
 mod issues;

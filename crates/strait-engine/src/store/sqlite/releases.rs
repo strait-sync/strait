@@ -381,7 +381,9 @@ mod tests {
                 repository: repository(),
                 tag: tag.into(),
             };
-            store.current(&dependency, &destination()).unwrap()
+            store
+                .current(&dependency, &release("1"), &destination())
+                .unwrap()
         };
         assert_eq!(on("refs/tags/v2").as_deref(), Some("101"));
         assert_eq!(on(V1), None);

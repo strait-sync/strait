@@ -64,7 +64,7 @@ impl Forge {
         self.state().limits.asset_links_only = links_only;
     }
 
-    /// Makes the storage answer each download of an asset with `429`, or serve them again.
+    /// Makes the storage answer each download with `429`, or serve them again.
     pub fn throttle_storage(&self, throttled: bool) {
         self.state().limits.storage_throttled = throttled;
     }
@@ -156,7 +156,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn refusal(status: StatusCode, reason: &str) -> Response {
+pub(super) fn refusal(status: StatusCode, reason: &str) -> Response {
     let refusal = api::Refusal {
         reason: reason.into(),
         scopes: Vec::new(),
@@ -292,15 +292,16 @@ pub(super) async fn download_asset(
     if !held {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let signed = format!(
-        "{}assets/{asset}?signature={}",
-        forge.shared.storage,
-        signature(asset)
-    );
+    let signed = signed(forge.storage_url(), "assets", asset);
     (StatusCode::FOUND, [(http::header::LOCATION, signed)]).into_response()
 }
 
-/// The storage's one route, `/assets/{id}?signature=…`.
+/// The URL of a file on the storage, which is its own authorization.
+pub(super) fn signed(storage: &Url, kind: &str, id: u64) -> String {
+    format!("{storage}{kind}/{id}?signature={}", signature(kind, id))
+}
+
+/// The storage's routes, `/assets/{id}?signature=…` and `/attachments/{id}?signature=…`.
 async fn stored(State(forge): State<Forge>, request: Request) -> Response {
     if forge.state().limits.storage_throttled {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
@@ -308,23 +309,26 @@ async fn stored(State(forge): State<Forge>, request: Request) -> Response {
     if request.headers().contains_key(http::header::AUTHORIZATION) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let asset = request
-        .uri()
-        .path()
-        .strip_prefix("/assets/")
-        .and_then(|id| id.parse::<u64>().ok());
-    let Some(asset) = asset else {
+    let path = request.uri().path().trim_start_matches('/');
+    let file = path.split_once('/');
+    let file = file.and_then(|(kind, id)| Some((kind, id.parse::<u64>().ok()?)));
+    let Some((kind, id)) = file else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if request.uri().query() != Some(&format!("signature={}", signature(asset))) {
+    if request.uri().query() != Some(&format!("signature={}", signature(kind, id))) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match forge.asset_content(asset) {
+    let content = match kind {
+        "assets" => forge.asset_content(id),
+        "attachments" => forge.attachment_content(id),
+        _ => None,
+    };
+    match content {
         Some(content) => content.into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
-fn signature(asset: u64) -> String {
-    hex(&Sha256::digest(format!("fake-forge-asset-{asset}")))
+fn signature(kind: &str, id: u64) -> String {
+    hex(&Sha256::digest(format!("fake-forge-{kind}-{id}")))
 }

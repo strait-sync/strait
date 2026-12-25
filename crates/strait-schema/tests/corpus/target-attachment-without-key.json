@@ -1,0 +1,10 @@
+{
+  "type": "Target",
+  "about": "an attachment with no key",
+  "value": {
+    "kind": "attachment",
+    "url": "https://github.com/user-attachments/assets/1f0c8a1e-6f0b-4c53-9d7e-1a2b3c4d5e6f"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

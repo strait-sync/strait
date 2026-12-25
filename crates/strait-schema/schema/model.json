@@ -16,7 +16,7 @@
     "ObjectKind": {
       "description": "The kinds of objects Strait syncs.",
       "type": "string",
-      "enum": ["repository", "issue", "milestone", "comment", "label", "relation", "release", "asset"]
+      "enum": ["repository", "issue", "milestone", "comment", "label", "relation", "release", "asset", "attachment"]
     },
     "Origin": {
       "description": "The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).",

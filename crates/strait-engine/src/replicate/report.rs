@@ -87,6 +87,11 @@ pub struct Report {
     /// Assets a destination can't take, or that couldn't be downloaded, each logged once as
     /// degraded: their releases sync without them (ENG-39).
     pub assets_degraded: usize,
+    /// Attachments copied to a destination, each once for each copy that holds it; and those a
+    /// destination can't take, or that couldn't be downloaded, each logged once as degraded: the
+    /// bodies that embed them sync with the source's link (ENG-39).
+    pub attachments_copied: usize,
+    pub attachments_degraded: usize,
     /// Repositories a destination's rules leave out, with no replica there, and new ones
     /// waiting under `auto_join = false`, counted per destination (ENG-58).
     pub not_selected: usize,
@@ -196,6 +201,8 @@ impl Report {
             assets_updated,
             assets_removed,
             assets_degraded,
+            attachments_copied,
+            attachments_degraded,
             not_selected,
             waiting,
             capped,
@@ -251,6 +258,8 @@ impl Report {
         self.assets_updated += assets_updated;
         self.assets_removed += assets_removed;
         self.assets_degraded += assets_degraded;
+        self.attachments_copied += attachments_copied;
+        self.attachments_degraded += attachments_degraded;
         self.not_selected += not_selected;
         self.waiting += waiting;
         self.capped += capped;

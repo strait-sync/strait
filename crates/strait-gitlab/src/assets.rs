@@ -65,12 +65,11 @@ pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Wri
         });
     };
     let project = id_of(&replica)?;
+    let parent = parent.ok_or_else(unnamed)?;
     tag_of(&parent)?;
     let uploaded = uploads::upload(client, project, &asset.name, blob).await?;
     let linked = async {
-        let url = uploaded.url.ok_or_else(|| Outcome::ProtocolError {
-            detail: "a GitLab upload answered no path by its project's id".into(),
-        })?;
+        let url = uploaded.url()?;
         link(client, project, &parent, &url, &asset).await
     };
     match linked.await {

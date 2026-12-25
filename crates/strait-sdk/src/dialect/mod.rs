@@ -130,11 +130,13 @@ impl Run {
     }
 }
 
-/// A link's destination, where it is written: in the link, or in the definition it takes.
+/// A link's or an image's destination, where it is written: in the link, or in the definition
+/// it takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkDestination {
-    /// The byte it starts at, inside its `<` when it has one.
+    /// The bytes it starts and ends at, inside its `<` and `>` when it has them.
     pub start: usize,
+    pub end: usize,
     /// What it reads as, its escapes and entities decoded.
     pub url: String,
 }
@@ -153,9 +155,11 @@ pub struct Scan {
     /// The URLs of `<…>` autolinks, inside their brackets: links already, so no run holds
     /// them.
     pub autolinks: Vec<Range<usize>>,
-    /// The destinations of Markdown's links, in text order, each definition's once. Those of
-    /// images aren't among them.
+    /// The destinations of Markdown's links, in text order, each definition's once, which an
+    /// image may take too.
     pub destinations: Vec<LinkDestination>,
+    /// The destinations written in Markdown's images, in text order.
+    pub images: Vec<LinkDestination>,
 }
 
 impl Scan {
@@ -293,21 +297,28 @@ impl<'a> Scanner<'a> {
         for (_, definition) in parser.reference_definitions().iter() {
             let written = &self.source[definition.span.clone()];
             let label = label_end(written).map(|end| definition.span.start + end);
-            self.destination(label, ":", &definition.dest);
+            let found = self.destination(label, ":", &definition.dest);
+            self.scan.destinations.extend(found);
         }
         let mut destinations = Vec::new();
         for (event, range) in parser.into_offset_iter() {
+            // One with no text ends its text where it opens: after `[`, or `![`.
             let read = match event {
+                Event::Start(Tag::Image { .. }) => range.start + "![".len(),
                 Event::Start(_) => range.start + 1,
                 _ => range.end,
             };
-            if let Event::Start(Tag::Link { dest_url, .. }) = &event {
+            if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = &event {
                 destinations.push(dest_url.to_string());
             }
-            if event == Event::End(TagEnd::Link)
+            if let Event::End(end @ (TagEnd::Link | TagEnd::Image)) = &event
                 && let Some(url) = destinations.pop()
             {
-                self.destination(Some(self.read), "(", &url);
+                let found = self.destination(Some(self.read), "(", &url);
+                match end {
+                    TagEnd::Image => self.scan.images.extend(found),
+                    _ => self.scan.destinations.extend(found),
+                }
             }
             self.read = read;
             match event {
@@ -385,15 +396,24 @@ impl<'a> Scanner<'a> {
         }
         self.flush();
         self.scan.destinations.sort_by_key(|found| found.start);
+        self.scan.images.sort_by_key(|found| found.start);
         self.scan
     }
 
-    /// Records the destination written after the `]` at `closing` and `sign`, if one is.
-    fn destination(&mut self, closing: Option<usize>, sign: &str, url: &str) {
-        let written = closing.and_then(|at| self.source[at..].strip_prefix(']'));
-        let Some(mut rest) = written.and_then(|rest| rest.strip_prefix(sign)) else {
-            return;
-        };
+    /// The destination written after the `]` at `closing` and `sign`, if one is.
+    fn destination(
+        &self,
+        closing: Option<usize>,
+        sign: &str,
+        url: &str,
+    ) -> Option<LinkDestination> {
+        // A text that ends with its line has the marks of the quotes it is in before the `]`.
+        let (text, mut rest) = self.source.split_at(closing?);
+        if text.ends_with('\n') {
+            rest = rest.trim_start_matches([' ', '\t', '>']);
+        }
+        let written = rest.strip_prefix(']')?;
+        let mut rest = written.strip_prefix(sign)?;
         loop {
             rest = rest.trim_start_matches([' ', '\t', '\r']);
             // On the next line, it is after the marks of the quotes it is in.
@@ -402,11 +422,14 @@ impl<'a> Scanner<'a> {
                 None => break,
             }
         }
-        let rest = rest.strip_prefix('<').unwrap_or(rest);
-        self.scan.destinations.push(LinkDestination {
-            start: self.source.len() - rest.len(),
+        let bracketed = rest.strip_prefix('<');
+        let rest = bracketed.unwrap_or(rest);
+        let start = self.source.len() - rest.len();
+        Some(LinkDestination {
+            start,
+            end: start + destination_length(rest, bracketed.is_some()),
             url: url.to_string(),
-        });
+        })
     }
 
     /// Whether the forge autolinks in text here, which isn't in Markdown's own code.
@@ -503,6 +526,29 @@ impl<'a> Scanner<'a> {
             Autolinked::Maybe | Autolinked::No => self.scan.others.push(run),
         }
     }
+}
+
+/// How long the destination that starts `text` is: up to its `>` when it is `bracketed`, and up
+/// to a space or the `)` that closes no `(` of its own otherwise.
+fn destination_length(text: &str, bracketed: bool) -> usize {
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let ends = text.bytes().position(|byte| {
+        if std::mem::take(&mut escaped) && byte.is_ascii_punctuation() {
+            return false;
+        }
+        match byte {
+            b'\\' => escaped = true,
+            b'>' if bracketed => return true,
+            _ if bracketed => {}
+            b'(' => depth += 1,
+            b')' if depth == 0 => return true,
+            b')' => depth -= 1,
+            byte => return byte.is_ascii_whitespace() || byte.is_ascii_control(),
+        }
+        false
+    });
+    ends.unwrap_or(text.len())
 }
 
 /// Where the label that starts a definition ends, at its `]`.

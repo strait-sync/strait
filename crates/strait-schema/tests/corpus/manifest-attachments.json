@@ -1,0 +1,20 @@
+{
+  "type": "Manifest",
+  "about": "a destination whose repositories hold attachments",
+  "value": {
+    "id": "gitlab",
+    "version": "0.1.0",
+    "roles": [
+      "destination"
+    ],
+    "credential_kinds": [],
+    "buckets": [
+      "api",
+      "uploads"
+    ],
+    "capabilities": [],
+    "attachments": "repository"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

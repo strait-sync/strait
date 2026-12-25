@@ -95,8 +95,17 @@
             { "type": "array", "items": { "$ref": "protocol.json#/$defs/CapabilityDeclaration" } },
             { "type": "null" }
           ]
+        },
+        "attachments": {
+          "description": "On a destination, what keeps the files its bodies embed (FJ-30, GL-32). Absent, it takes none, and each keeps its source link.",
+          "$ref": "protocol.json#/$defs/AttachmentHolder"
         }
       }
+    },
+    "AttachmentHolder": {
+      "description": "What keeps an attachment's copy on a destination: the `object` whose body embeds it, an issue or a comment, which has to be there first and takes a copy of its own (FJ-30), or its `repository`, whose bodies all link to one copy, uploaded before any of them (GL-32).",
+      "type": "string",
+      "enum": ["object", "repository"]
     },
     "CapabilityScopeKind": {
       "description": "The container a capability varies at (ADR 0014): a forge instance, a namespace (a Forgejo organization or personal namespace, a GitLab top-level group), or a repository.",
@@ -1236,6 +1245,22 @@
         }
       }
     },
+    "ReplicaAttachment": {
+      "description": "A file a body embeds, as the engine uploads it to one destination, through `blob_upload` alone (FJ-30, GL-32).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "description": "Its file name.",
+          "type": "string"
+        },
+        "held_by": {
+          "description": "The kind of the object whose copy holds it, `issue` or `comment`; absent where its repository does.",
+          "$ref": "model.json#/$defs/ObjectKind"
+        }
+      }
+    },
     "HttpHeader": {
       "description": "One header of a request a connector describes.",
       "type": "object",
@@ -1247,13 +1272,31 @@
       }
     },
     "BlobSource": {
-      "description": "The arguments of `blob_source`: the object whose bytes the engine is about to download, and where its repository is (GH-38, PROTO-24).",
+      "description": "The arguments of `blob_source`: the object whose bytes the engine is about to download, and where its repository is (GH-37, GH-38, PROTO-24).",
       "type": "object",
       "additionalProperties": false,
       "required": ["origin", "path"],
       "properties": {
         "origin": { "$ref": "model.json#/$defs/Origin" },
-        "path": { "$ref": "protocol.json#/$defs/RepositoryPath" }
+        "path": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+        "embedded_in": {
+          "description": "For an attachment, the object whose body embeds it.",
+          "$ref": "protocol.json#/$defs/EmbeddedIn"
+        }
+      }
+    },
+    "EmbeddedIn": {
+      "description": "An object whose body embeds an attachment, an issue or a comment: what its forge reads the attachment's URL from (GH-37).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "number"],
+      "properties": {
+        "origin": { "$ref": "model.json#/$defs/Origin" },
+        "number": {
+          "description": "The issue's number on the source; for a comment, its issue's.",
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "BlobRequest": {
@@ -1271,6 +1314,14 @@
         },
         "bucket": {
           "description": "The bucket of the manifest it draws on.",
+          "type": "string"
+        },
+        "anonymous": {
+          "description": "Whether it goes without the credential to the instance's own origins too: its URL is its own authorization, or is one that a text its author wrote names (GH-37). Absent, it doesn't.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "For an attachment, its file name, which its copy takes.",
           "type": "string"
         }
       }
@@ -1293,13 +1344,16 @@
       }
     },
     "BlobUpload": {
-      "description": "The arguments of `blob_upload`: an object to create with its bytes inside another's copy, a release's asset. The connector builds the upload around the handle, and whatever else makes the copy, and answers as for a write item (PROTO-24, FJ-29, GL-30). A file the destination refuses for its size or its type is `validation`, its `field` `size` or `content_type` where the forge says which.",
+      "description": "The arguments of `blob_upload`: an object to create with its bytes, a release's asset inside its copy, or an attachment. The connector builds the upload around the handle, and whatever else makes the copy, and answers as for a write item (PROTO-24, FJ-29, FJ-30, GL-30, GL-32). A file the destination refuses for its size or its type is `validation`, its `field` `size` or `content_type` where the forge says which.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["replica", "parent", "object", "blob"],
+      "required": ["replica", "object", "blob"],
       "properties": {
         "replica": { "$ref": "protocol.json#/$defs/ReplicaKey" },
-        "parent": { "$ref": "protocol.json#/$defs/CopyKey" },
+        "parent": {
+          "description": "The copy it goes into: an asset's release, or the issue or the comment that holds an attachment. Absent for an attachment its repository holds.",
+          "$ref": "protocol.json#/$defs/CopyKey"
+        },
         "object": { "$ref": "protocol.json#/$defs/ReplicaObject" },
         "mask": {
           "description": "As a write item's.",
@@ -1385,6 +1439,15 @@
             "tag": { "const": "asset" },
             "data": { "$ref": "protocol.json#/$defs/ReplicaAsset" }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "attachment" },
+            "data": { "$ref": "protocol.json#/$defs/ReplicaAttachment" }
+          }
         }
       ]
     },
@@ -1447,6 +1510,11 @@
         "copy": {
           "description": "For an object inside the replica, its copy as the destination now holds it.",
           "$ref": "protocol.json#/$defs/CopyKey"
+        },
+        "url": {
+          "description": "For an attachment, the URL a body links it by: on the instance's configured origin, whatever host the forge's answer names, and one a rename of the replica keeps (FJ-30, GL-32).",
+          "type": "string",
+          "format": "uri"
         },
         "fingerprint": {
           "description": "For an object inside the replica, the written fingerprint: a hash of the object as a re-read after the write found it, over the fields the write set but `number` and `created_at`, which no later write can set, normalised by the connector, never the object's text (ST-7, PROTO-29, FJ-35). Absent when the item is `unfinished`.",
@@ -1759,6 +1827,23 @@
             "kind": { "const": "team" },
             "organization": { "type": "string" },
             "team": { "type": "string" }
+          }
+        },
+        {
+          "description": "A file the forge keeps for the texts that embed it, wherever Markdown names its URL: an image, a link's destination or a URL of its own.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "key", "url"],
+          "properties": {
+            "kind": { "const": "attachment" },
+            "key": {
+              "description": "Its origin's key: GitHub's `user-attachments` uuid, or the path of an older form (GH-28).",
+              "type": "string"
+            },
+            "url": {
+              "description": "As the text writes it, which is what stays where it has no copy.",
+              "type": "string"
+            }
           }
         }
       ]

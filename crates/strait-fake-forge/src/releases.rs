@@ -211,6 +211,7 @@ pub(crate) fn written<T: serde::Serialize>(
             key: copy.to_string(),
             number: None,
         }),
+        url: None,
         fingerprint: Some(mask.fingerprint(stored)),
         failed_escapes: Vec::new(),
     }
@@ -223,6 +224,7 @@ pub(crate) fn deleted(replica: ReplicaKey) -> Written {
         key: replica,
         degraded: Vec::new(),
         copy: None,
+        url: None,
         fingerprint: None,
         failed_escapes: Vec::new(),
     }

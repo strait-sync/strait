@@ -1,0 +1,13 @@
+{
+  "type": "EmbeddedIn",
+  "about": "a comment on an unknown issue",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "comment",
+      "key": "7001"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

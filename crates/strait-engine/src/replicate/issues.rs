@@ -12,10 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Cursor, CursorNow, List, ObjectPath, Outcome, Read, ReadObject, ReplicaIssue, ReplicaObject,
-    RepositoryPath, Swept,
+    Cursor, CursorNow, EmbeddedIn, List, ObjectPath, Outcome, Parsed, Read, ReadObject,
+    ReplicaIssue, ReplicaObject, RepositoryPath, Swept,
 };
 
+use super::attachments::Embedding;
 use super::capabilities::MILESTONE;
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
 use super::drain::Work;
@@ -385,8 +386,26 @@ impl Run<'_> {
             // from the issue after the write that found it dropped.
             let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
             let path = path_of(&swept.repository);
-            let mut resolver = self.resolver(source, destination, (repository, &path));
-            let resolved = resolve_issue(&mut resolver, &issue, milestones).await?;
+            let object = EmbeddedIn {
+                origin: issue.origin.clone(),
+                number: issue.number,
+            };
+            let embedding = Embedding {
+                source,
+                destination,
+                repository,
+                path: &path,
+                replica: &replica,
+                object: &object,
+                copy,
+            };
+            let texts = render::parse_texts(&issue);
+            let Some(attached) = self.attach(embedding, texts).await? else {
+                return Ok(false);
+            };
+            let (copy, mut resolver) = (attached.copy, attached.resolver);
+            let read = (&issue, attached.parsed);
+            let resolved = resolve_issue(&mut resolver, read, milestones).await?;
             let uses = resolver.uses;
             let render = |run: &Run<'_>, command_ran| {
                 run.render_issue(source, destination, &path, (&issue, &resolved), command_ran)
@@ -400,7 +419,7 @@ impl Run<'_> {
                         repository,
                         replica: &replica,
                         number: Some(issue.number),
-                        copy,
+                        copy: copy.as_ref(),
                         parent: None,
                         rendered: &rendered.object,
                         object: ReplicaObject::Issue,
@@ -410,7 +429,7 @@ impl Run<'_> {
                         render_restore: Some(&|run| render(run, true)),
                         uses,
                         stands_in: false,
-                        bytes: None,
+                        file: None,
                     },
                 )
                 .await?;
@@ -485,7 +504,7 @@ impl Run<'_> {
                     render_restore: None,
                     uses: Uses::default(),
                     stands_in: stub == Stub::Rejected,
-                    bytes: None,
+                    file: None,
                 },
             )
             .await?;
@@ -637,11 +656,11 @@ struct ResolvedIssue {
     milestone: Option<String>,
 }
 
-/// Resolves what an issue refers to: one `parse` on the source (ENG-42), its relations, and its
+/// Resolves what an issue refers to: what its texts name, as `parsed`, its relations, and its
 /// labels and milestone. No milestone where `milestones` says the replica keeps none (ENG-37).
 async fn resolve_issue(
     resolver: &mut Resolver<'_>,
-    issue: &Issue,
+    (issue, parsed): (&Issue, Vec<Parsed>),
     milestones: bool,
 ) -> Result<ResolvedIssue, Error> {
     let mut labels = Vec::new();
@@ -658,7 +677,7 @@ async fn resolve_issue(
     };
     Ok(ResolvedIssue {
         relations: resolver.relations(&issue.origin)?,
-        texts: resolver.texts(render::parse_texts(issue)).await?,
+        texts: resolver.texts(parsed).await?,
         labels,
         milestone: milestone.filter(|_| milestones),
     })

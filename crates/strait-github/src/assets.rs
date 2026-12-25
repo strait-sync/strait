@@ -39,6 +39,8 @@ pub(crate) fn download(
             value: "application/octet-stream".into(),
         }],
         bucket: REST.0.to_string(),
+        anonymous: None,
+        name: None,
     })
 }
 

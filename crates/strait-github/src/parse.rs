@@ -10,28 +10,40 @@
 //! exists; offline, every form is a span, and the engine resolves it (ENG-43). A bare SHA is
 //! 7 to 40 lowercase hexadecimal digits with at least one digit and one letter, so a word
 //! such as `defaced` or a number such as `2024123` isn't one.
+//!
+//! An attachment is a span too, its URL alone, wherever Markdown names it: also as the
+//! destination of a link or of an image. What a raw HTML attribute names is none: those are
+//! never rewritten (ADR 0007, ENG-41).
 
 use std::ops::Range;
 
-use strait_sdk::dialect::{self, Run};
+use strait_sdk::dialect::{self, Run, Scan};
 use strait_sdk::protocol::{Parsed, RepositoryPath, SourceText, Span, Target, TextKind};
 use url::Url;
 
-use crate::pages;
+use crate::endpoints::Endpoints;
+use crate::{attachments, pages};
 
-/// What `parse` reports for one text of an object in `repository`.
-/// `web` is the forge's web root, whose URLs may be the page of an object.
-pub(crate) fn parse(text: &SourceText, repository: &RepositoryPath, web: &Url) -> Parsed {
+/// What `parse` reports for one text of an object in `repository`. `endpoints` tell the URLs
+/// that are the page of an object, or an attachment.
+pub(crate) fn parse(
+    text: &SourceText,
+    repository: &RepositoryPath,
+    endpoints: &Endpoints,
+) -> Parsed {
     let scan = dialect::scan(&text.text, text.kind);
     let mut spans: Vec<Span> = scan
         .runs
         .iter()
-        .flat_map(|run| run_spans(run, repository, web))
+        .flat_map(|run| run_spans(run, repository, &endpoints.web))
         .collect();
     for autolink in &scan.autolinks {
         if let Ok(url) = Url::parse(&text.text[autolink.clone()]) {
-            spans.push(span(autolink.clone(), page(url, web)));
+            spans.push(span(autolink.clone(), page(url, &endpoints.web)));
         }
+    }
+    if text.kind == TextKind::Body {
+        attached(&mut spans, &scan, &text.text, endpoints);
     }
     spans.sort_by_key(|span| span.start);
     Parsed {
@@ -48,6 +60,33 @@ fn span(range: Range<usize>, target: Target) -> Span {
         start: range.start as u64,
         end: range.end as u64,
         target,
+    }
+}
+
+/// Adds the attachments that links and images name, and tells those `spans` already holds as
+/// URLs of their own.
+fn attached(spans: &mut Vec<Span>, scan: &Scan, text: &str, endpoints: &Endpoints) {
+    let attachment = |url: &Url, range: Range<usize>| {
+        attachments::key(url, endpoints).map(|key| Target::Attachment {
+            key,
+            url: text[range].to_string(),
+        })
+    };
+    for span in spans.iter_mut() {
+        if let Target::Url { url, object: None } = &span.target
+            && let Ok(url) = Url::parse(url)
+            && let Some(target) = attachment(&url, span.start as usize..span.end as usize)
+        {
+            span.target = target;
+        }
+    }
+    for found in scan.destinations.iter().chain(&scan.images) {
+        let range = found.start..found.end;
+        if let Ok(url) = Url::parse(&found.url)
+            && let Some(target) = attachment(&url, range.clone())
+        {
+            spans.push(span(range, target));
+        }
     }
 }
 

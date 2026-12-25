@@ -536,7 +536,7 @@ mod tests {
             Some((place.repository.key, name, place.number))
         };
         let on = Dependency::Place { issue: issue("77") };
-        let current = |store: &Sqlite| store.current(&on, &destination()).unwrap();
+        let current = |store: &Sqlite| store.current(&on, &issue("1"), &destination()).unwrap();
         assert_eq!(
             place(&store, "2"),
             Some(("4242".into(), "acme/widgets".into(), 2))

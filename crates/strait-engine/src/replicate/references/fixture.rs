@@ -216,7 +216,7 @@ impl State {
         issue: &Origin,
     ) -> (Vec<ShownRelation>, Uses) {
         let repository = origin(ObjectKind::Repository, "4242");
-        let mut resolver = self.resolver(source, destination, (&repository, path));
+        let mut resolver = self.resolver(source, destination, issue, (&repository, path));
         let relations = resolver.relations(issue).unwrap();
         (relations, resolver.uses)
     }
@@ -225,6 +225,7 @@ impl State {
         &'a self,
         source: &'a dyn Connector,
         destination: &'a dyn Connector,
+        object: &'a Origin,
         (repository, path): (&'a Origin, &'a RepositoryPath),
     ) -> Resolver<'a> {
         Resolver {
@@ -234,6 +235,8 @@ impl State {
             source,
             destination,
             id: &self.id,
+            object,
+            waiting: Default::default(),
             repository,
             path,
             uses: Uses::default(),
@@ -249,8 +252,11 @@ impl State {
         texts: Vec<SourceText>,
     ) -> (Vec<Resolved>, Uses) {
         let repository = origin(ObjectKind::Repository, "4242");
-        let mut resolver = self.resolver(source, destination, (&repository, path));
-        let resolved = resolver.texts(texts).await.unwrap();
+        // An object the state doesn't know, and which nothing here depends on.
+        let object = origin(ObjectKind::Issue, "embedding");
+        let mut resolver = self.resolver(source, destination, &object, (&repository, path));
+        let parsed = parse(source, path, texts).unwrap();
+        let resolved = resolver.texts(parsed).await.unwrap();
         (resolved, resolver.uses)
     }
 }

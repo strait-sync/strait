@@ -68,6 +68,7 @@ impl FakeForge {
             },
             degraded: Vec::new(),
             copy: None,
+            url: None,
             fingerprint: None,
             failed_escapes: Vec::new(),
         })
@@ -149,6 +150,7 @@ impl FakeForge {
             },
             degraded,
             copy: None,
+            url: None,
             fingerprint: None,
             failed_escapes: Vec::new(),
         })
@@ -435,6 +437,7 @@ impl FakeForge {
             },
             degraded: Vec::new(),
             copy: None,
+            url: None,
             fingerprint: None,
             failed_escapes: Vec::new(),
         })

@@ -239,11 +239,21 @@ mod tests {
         (transport, pacing)
     }
 
-    /// What a download of `path` gives, and what it left in the file.
+    /// What a download of `url` gives, and what it left in the file.
     async fn download(
         transport: &Transport,
         url: Url,
         size: Option<u64>,
+    ) -> (Result<Downloaded, TransportError>, Vec<u8>) {
+        download_as(transport, url, size, false).await
+    }
+
+    /// The same, with no credential where `anonymous` says so.
+    async fn download_as(
+        transport: &Transport,
+        url: Url,
+        size: Option<u64>,
+        anonymous: bool,
     ) -> (Result<Downloaded, TransportError>, Vec<u8>) {
         let request = BlobRequest {
             url: url.to_string(),
@@ -252,6 +262,8 @@ mod tests {
                 value: "application/octet-stream".into(),
             }],
             bucket: "api".into(),
+            anonymous: anonymous.then_some(true),
+            name: None,
         };
         let mut kept = tempfile::tempfile().unwrap();
         let mut file = tokio::fs::File::from_std(kept.try_clone().unwrap());
@@ -290,6 +302,34 @@ mod tests {
         assert!(!headers.contains_key("authorization"));
         assert_eq!(headers["accept"], "application/octet-stream");
         assert_eq!(pacing.requests_sent("home", "api"), 1);
+    }
+
+    /// GH-37, GH-A12 (part): an attachment's download carries no credential, to the instance's
+    /// own origins either, and what its storage answers says nothing of the forge.
+    #[tokio::test]
+    async fn an_anonymous_download_carries_no_credential_anywhere() {
+        let (url, seen) = server().await;
+        let (transport, pacing) = transport(&url);
+        let origin = url.origin().ascii_serialization();
+        for (path, expected) in [
+            ("asset", None),
+            ("gone", Some(Ok(Downloaded::Refused(StatusCode::NOT_FOUND)))),
+            ("throttled", Some(Ok(Downloaded::Throttled))),
+            ("down", Some(Err(TransportError::Unavailable))),
+        ] {
+            let from = url.join(path).unwrap();
+            let (downloaded, held) = download_as(&transport, from, None, true).await;
+            match expected {
+                Some(expected) => assert_eq!(downloaded, expected, "{path}"),
+                None => assert_eq!(held, content()),
+            }
+            assert_eq!(pacing.backoff().until(&origin), None, "{path}");
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        for (path, headers, _) in &*seen {
+            assert!(!headers.contains_key("authorization"), "{path}");
+        }
     }
 
     #[tokio::test]

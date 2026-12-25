@@ -5,7 +5,7 @@
 //! (GH-1). The engine's transport resolves a relative one against the API root.
 
 use bytes::Bytes;
-use http::{HeaderMap, Method, Request, StatusCode};
+use http::{HeaderMap, HeaderName, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
@@ -37,6 +37,16 @@ pub(crate) async fn get(client: &Client, uri: &str) -> Result<Answer, Outcome> {
     Ok(answer)
 }
 
+/// [`get`], answered in the media type `accept`.
+pub(crate) async fn get_as(client: &Client, uri: &str, accept: &str) -> Result<Answer, Outcome> {
+    let accept = Some((http::header::ACCEPT, accept));
+    let (status, headers, answer) = send_with(client, uri, accept).await?;
+    if !status.is_success() {
+        return Err(outcome::from_response(status, &headers, &answer.body));
+    }
+    Ok(answer)
+}
+
 /// Sends a GET in the REST bucket and returns its answer whatever its status, with its
 /// status and headers, for a caller that reads a `3xx` itself (GH-23).
 pub(crate) async fn send(
@@ -52,9 +62,23 @@ pub(crate) async fn send_unless(
     uri: &str,
     etag: Option<&str>,
 ) -> Result<(StatusCode, HeaderMap, Answer), Outcome> {
+    send_with(
+        client,
+        uri,
+        etag.map(|etag| (http::header::IF_NONE_MATCH, etag)),
+    )
+    .await
+}
+
+/// [`send`], with one more header.
+async fn send_with(
+    client: &Client,
+    uri: &str,
+    header: Option<(HeaderName, &str)>,
+) -> Result<(StatusCode, HeaderMap, Answer), Outcome> {
     let mut request = Request::builder().method(Method::GET).uri(uri);
-    if let Some(etag) = etag {
-        request = request.header(http::header::IF_NONE_MATCH, etag);
+    if let Some((name, value)) = header {
+        request = request.header(name, value);
     }
     let mut request = request
         .body(Bytes::new())
