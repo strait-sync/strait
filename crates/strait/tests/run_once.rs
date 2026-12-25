@@ -1852,6 +1852,87 @@ async fn releases_and_their_assets_reach_forgejo_and_gitlab() {
     }
 }
 
+/// GH-A12, FJ-A6, GL-A5 (parts), SCOPE-20: the attachments an issue's body embeds reach both
+/// destinations, their bytes taken with no token from the URL GitHub signs for each in the
+/// body's HTML, or from the one it is linked by. Forgejo gets them in the issue's own list and
+/// GitLab as project uploads, and each copy links to its own by the URL that lasts. One of a
+/// type Forgejo refuses keeps GitHub's link there, and is told once.
+#[tokio::test(flavor = "multi_thread")]
+async fn attachments_reach_forgejo_and_gitlab() {
+    const UUID: &str = "0c5cf0f3-6f0b-4c53-9d7e-1a2b3c4d5e6f";
+    let lab = GitLab::serve().await;
+    let world = world_with(&lab).await;
+    let shot = format!("{}user-attachments/assets/{UUID}", world.github_url);
+    let report = format!("{}user-attachments/files/5002/report.pdf", world.github_url);
+    let body = format!("Look: ![a shot]({shot})\n\nAnd the [report]({report}).");
+    world.open_issue(1, "Widgets break", &body, "2026-12-02T09:00:00Z");
+    let signed = format!(
+        "{}private-user-images/583231/5001-{UUID}.png?jwt=SENTINEL-signed&X=1",
+        world.github_url
+    );
+    world.edit_issue(1, |issue| {
+        let html = format!(
+            "<p>Look: <img src=\"{}\"></p>",
+            signed.replace('&', "&amp;")
+        );
+        issue["body_html"] = html.into();
+    });
+    let bytes = [&[0, 159, 146, 150][..], b"\r\n--strait-\r\n\xff"].concat();
+    let (_, storage) = &world.github.storage;
+    storage.files.put(5001, bytes.clone());
+    storage.files.put(5002, "%PDF");
+
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_no_token_logged(&output);
+    assert_requests_clean(&world);
+    assert!(!logs(&output).contains("SENTINEL"), "{}", logs(&output));
+    let asked = storage.requests.lock().unwrap().clone();
+    assert_eq!(asked.len(), 4, "each once for each destination");
+    for request in &asked {
+        assert_eq!(request.headers.get("authorization"), None);
+    }
+
+    let (_, _, _, copy) = world.copies().remove(0);
+    let uuid = "00006100-6f0b-4c53-9d7e-1a2b3c4d5e6f";
+    let held = format!("![a shot]({}attachments/{uuid})", world.forgejo_url);
+    assert!(copy.contains(&held), "{copy}");
+    assert!(copy.contains(&format!("[report]({report})")), "{copy}");
+    assert_eq!(world.forgejo.files.get(61).unwrap(), bytes);
+
+    let copy = lab.issues("widgets").remove(0);
+    let copy = copy["description"].as_str().unwrap();
+    for link in [
+        format!("5ec2e7902/{UUID}.png"),
+        "5ec2e7901/report.pdf".to_string(),
+    ] {
+        let link = format!("]({}-/project/71/uploads/{link})", lab.url);
+        assert!(copy.contains(&link), "{copy}");
+    }
+    assert_eq!(lab.files().get(902).unwrap(), bytes);
+
+    let log = SyncLog::open(&world.dir.join("data/log.sqlite")).unwrap();
+    let degraded = log.entries().unwrap().into_iter().filter(|logged| {
+        logged.entry.kind == Kind::Degraded && logged.entry.field.as_deref() == Some("content_type")
+    });
+    let told: Vec<_> = degraded
+        .map(|logged| {
+            let copy = logged.entry.copy.unwrap();
+            (logged.entry.origin.unwrap().key, copy.destination)
+        })
+        .collect();
+    let key = "/user-attachments/files/5002/report.pdf".to_string();
+    assert_eq!(told, [(key, "home".to_string())]);
+
+    // Nothing changed: nothing is written, or downloaded, again.
+    world.forgejo.clear();
+    lab.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    assert_eq!(lab.writes(), Vec::<String>::new());
+    assert_eq!(storage.requests.lock().unwrap().len(), 4);
+}
+
 /// NEU-A6, ENG-A15: a quick action GitLab ran, told by the line an issue's answer lacks or by
 /// a comment's `commands_changes`, fails the run and halts the repository there: its copy is
 /// restored once where it has one, and nothing else is written, then or on the next run.

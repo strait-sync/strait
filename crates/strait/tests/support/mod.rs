@@ -110,7 +110,7 @@ pub struct Mock {
     pub milestones: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
     /// Each repository's releases, by `owner/name`, as the forge's REST API serves them.
     pub releases: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
-    /// Forgejo: the bytes of each release asset uploaded, by its id.
+    /// Forgejo: the bytes of each release asset and attachment uploaded, by its id.
     pub files: Files,
     /// GitHub: the storage its assets' bytes are on, and its URL.
     pub storage: (String, Arc<Storage>),
@@ -264,6 +264,14 @@ async fn github_handler(State(mock): State<Arc<Mock>>, request: Request) -> Resp
 }
 
 async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
+    // GitHub's storage takes no token, and isn't its API.
+    let path = request.uri().path();
+    if ["/private-user-images/", "/user-attachments/"]
+        .iter()
+        .any(|root| path.starts_with(root))
+    {
+        return mock.storage.1.attachment(request).await;
+    }
     let recorded = record(&mock, request).await;
     let Some((viewer, account)) = mock.account(&recorded) else {
         return status(StatusCode::UNAUTHORIZED);
@@ -292,16 +300,19 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
         return json(StatusCode::OK, answer);
     }
     if let Some(rest) = recorded.path.strip_prefix("/api/v3/") {
-        return github_rest(&mock, &recorded.method, rest);
+        let answered = recorded.headers.get("accept");
+        let full = answered.is_some_and(|kind| kind == "application/vnd.github.full+json");
+        return github_rest(&mock, &recorded.method, rest, full);
     }
     git_http_backend(&mock.root, &recorded).await
 }
 
 /// A repository's issues, every state, updated at or after `since`, oldest update first,
-/// on one page; one issue by its number, with `closed_by`, and its comments, which a test
-/// leaves in its `listed_comments`; an owner; and the rate limit,
-/// which `cursor_now` asks for the server's time.
-fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
+/// on one page; one issue by its number, with `closed_by`, and with the `body_html` a test
+/// leaves in it where `full` asks for it; its comments, which a test leaves in its
+/// `listed_comments`; an owner; and the rate limit, which `cursor_now` asks for the server's
+/// time.
+fn github_rest(mock: &Mock, method: &Method, rest: &str, full: bool) -> Response {
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let segments: Vec<&str> = path.split('/').collect();
     let issues = mock.issues.lock().unwrap();
@@ -333,6 +344,7 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
             listed.sort_by_key(|issue| issue["updated_at"].as_str().unwrap().to_string());
             for issue in &mut listed {
                 issue["node_id"] = node_id(issue).into();
+                issue.as_object_mut().unwrap().remove("body_html");
             }
             json(StatusCode::OK, serde_json::Value::Array(listed))
         }
@@ -369,6 +381,9 @@ fn github_rest(mock: &Mock, method: &Method, rest: &str) -> Response {
                 let mut issue = issue.clone();
                 issue["closed_by"] = serde_json::Value::Null;
                 issue["node_id"] = node_id(&issue).into();
+                if !full {
+                    issue.as_object_mut().unwrap().remove("body_html");
+                }
                 json(StatusCode::OK, issue)
             }),
         (&Method::GET, ["repos", owner, name, "issues", number, "comments"]) => issues
@@ -733,6 +748,9 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             .map_or(status(StatusCode::NOT_FOUND), |issue| {
                 json(StatusCode::OK, issue.clone())
             }),
+        (&Method::POST, ["api", "v1", "repos", _, _, "issues", _, "assets"]) => {
+            releases::forgejo_attachment(&mock.files, &recorded)
+        }
         (&Method::PATCH, ["api", "v1", "repos", owner, name, "issues", number]) => {
             forgejo_edit_issue(&mock, &format!("{owner}/{name}"), number, &recorded.body)
         }
