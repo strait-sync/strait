@@ -325,10 +325,10 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
 }
 
 /// A repository's issues, every state, updated at or after `since`, oldest update first,
-/// on one page; a repository; one issue by its number, with `closed_by`, and with the `body_html` a test
-/// leaves in it where `full` asks for it; its comments, which a test leaves in its
-/// `listed_comments`; an owner; and the rate limit, which `cursor_now` asks for the server's
-/// time.
+/// on one page; a repository; one issue by its number, with `closed_by`, and with the
+/// `body_html` a test leaves in it where `full` asks for it; its comments, which a test leaves
+/// in its `listed_comments`; an owner; and the rate limit, which `cursor_now` asks for the
+/// server's time.
 fn github_rest(mock: &Mock, method: &Method, rest: &str, full: bool) -> Response {
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let segments: Vec<&str> = path.split('/').collect();
