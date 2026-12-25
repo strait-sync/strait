@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What became of an issue that no longer answers at its old URL (GH-22, ADR 0008).
+//! What became of an issue, or of a comment, that no longer answers at its old URL (GH-22, ADR
+//! 0008).
 //!
 //! GitHub redirects the URL of an issue transferred to another repository to its successor,
 //! and that of one converted to a discussion to the discussion, which Strait doesn't sync. It
@@ -53,8 +54,8 @@ pub(crate) async fn moved(client: &Client, (id, number): (u64, u64), repository:
     }
 }
 
-/// `not_found` for an issue gone from `repository`, last known at `path`, once the repository
-/// reads there with its issues on; `no_access` otherwise, which is no deletion.
+/// `not_found` for an issue or a comment gone from `repository`, last known at `path`, once the
+/// repository reads there with its issues on; `no_access` otherwise, which is no deletion.
 pub(crate) async fn gone(
     client: &Client,
     endpoints: &Endpoints,
