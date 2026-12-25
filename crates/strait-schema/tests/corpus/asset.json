@@ -1,0 +1,20 @@
+{
+  "type": "Asset",
+  "about": "a file with a label and a digest",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "asset",
+      "key": "9001"
+    },
+    "kind": "file",
+    "name": "app-linux.tar.gz",
+    "label": "Linux build",
+    "content_type": "application/gzip",
+    "size": 1048576,
+    "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "created_at": "2026-12-01T09:00:00Z"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

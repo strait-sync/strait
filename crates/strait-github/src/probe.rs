@@ -116,6 +116,7 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
             },
         ],
         degraded: Vec::new(),
+        rendered: Vec::new(),
     })
 }
 

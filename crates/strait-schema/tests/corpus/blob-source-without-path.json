@@ -1,0 +1,13 @@
+{
+  "type": "BlobSource",
+  "about": "an asset of no repository",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "asset",
+      "key": "9001"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

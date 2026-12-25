@@ -156,6 +156,7 @@ async fn clearing_a_due_date_writes_9999_12_31_and_reads_back_as_cleared() {
             kind: ObjectKind::Milestone,
             replica: replica(),
             copy: Some(copy()),
+            parent: None,
         })
         .await;
     assert_eq!(read, Ok(ReplicaObject::Milestone(cleared)));

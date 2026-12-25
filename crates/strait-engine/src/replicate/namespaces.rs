@@ -170,6 +170,7 @@ mod tests {
             visibilities: Vec::new(),
             readable: Vec::new(),
             degraded: Vec::new(),
+            rendered: Vec::new(),
         }
     }
 

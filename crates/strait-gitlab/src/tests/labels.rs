@@ -72,6 +72,7 @@ async fn read(replay: &Replay) -> Result<ReplicaObject, Outcome> {
         kind: ObjectKind::Label,
         replica: widgets(),
         copy: Some(copy()),
+        parent: None,
     };
     gitlab(replay).read_copy(copy).await
 }

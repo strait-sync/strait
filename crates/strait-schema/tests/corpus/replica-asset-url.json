@@ -1,0 +1,10 @@
+{
+  "type": "ReplicaAsset",
+  "about": "an asset linked at its source",
+  "value": {
+    "name": "app-linux.tar.gz",
+    "url": "https://github.com/acme/widgets/releases/download/v1.0/app-linux.tar.gz"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

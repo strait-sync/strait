@@ -7,10 +7,10 @@ use async_trait::async_trait;
 use url::Url;
 
 use crate::protocol::{
-    Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote,
-    Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
-    ProbeContainer, ProbedContainer, Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath,
-    Side, WriteItem, Written,
+    BlobRequest, BlobSource, BlobUpload, Compose, Composed, Cursor, CursorNow, DerivePath,
+    DerivedPath, Detection, Estimate, GitRemote, Known, List, Listed, Manifest, Namespace,
+    ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer, ProbedContainer, Read,
+    ReadCopy, ReadObject, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -111,6 +111,21 @@ pub trait Connector: Send + Sync {
     /// replica by its old path: [`crate::batch::Moves`] writes it at the new one.
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         batch.iter().map(|_| Err(not_in_role("write"))).collect()
+    }
+
+    /// Source: the download of one object's bytes, a release's asset (GH-38), which the
+    /// engine sends itself: they never reach the connector (PROTO-24).
+    async fn blob_source(&self, arguments: BlobSource) -> Result<BlobRequest, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("blob_source"))
+    }
+
+    /// Destination: creates an object with its bytes inside another's copy, a release's asset,
+    /// from the engine's handle to them, and answers as for a write item (PROTO-24, FJ-29,
+    /// GL-30). The upload's body is a [`crate::blob::BlobBody`].
+    async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("blob_upload"))
     }
 
     /// Destination: a replica path for a source repository's name, by a deterministic rule:

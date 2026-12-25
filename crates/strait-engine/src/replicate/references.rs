@@ -263,7 +263,9 @@ impl Resolver<'_> {
                     revision: Some(revision),
                 }),
             // An account isn't Strait's to copy, and a repository's own URL stays as it is.
-            ObjectPath::Repository { .. }
+            ObjectPath::Release { .. }
+            | ObjectPath::Asset { .. }
+            | ObjectPath::Repository { .. }
             | ObjectPath::Account { .. }
             | ObjectPath::Team { .. } => None,
         })

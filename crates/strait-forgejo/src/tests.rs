@@ -435,6 +435,13 @@ fn each_object_a_replica_holds_has_its_page() {
             "issues/4#issuecomment-88",
         ),
         (
+            ObjectPath::Release {
+                repository: repository(),
+                tag: "release/1.1 #2".into(),
+            },
+            "releases/tag/release/1.1%20%232",
+        ),
+        (
             ObjectPath::Commit {
                 repository: repository(),
                 sha: sha.into(),
@@ -470,6 +477,11 @@ fn each_object_a_replica_holds_has_its_page() {
         );
     }
     for object in [
+        ObjectPath::Asset {
+            repository: repository(),
+            tag: "v1".into(),
+            name: "a.zip".into(),
+        },
         ObjectPath::Account {
             login: "octocat".into(),
         },

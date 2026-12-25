@@ -16,7 +16,7 @@
     "ObjectKind": {
       "description": "The kinds of objects Strait syncs.",
       "type": "string",
-      "enum": ["repository", "issue", "milestone", "comment", "label", "relation"]
+      "enum": ["repository", "issue", "milestone", "comment", "label", "relation", "release", "asset"]
     },
     "Origin": {
       "description": "The home of one object: the forge instance it belongs to and its native key there, the most stable id the forge has, never a number or a path (ADR 0004, GH-28).",
@@ -360,6 +360,103 @@
         }
       }
     },
+    "AssetKind": {
+      "description": "What a release asset is: a file whose bytes the forge holds, or a link to a URL elsewhere, GitLab's release link (ADR 0004).",
+      "type": "string",
+      "enum": ["file", "link"]
+    },
+    "Asset": {
+      "description": "One asset of a release, a part of its snapshot (ADR 0004, GH-34). Its bytes are never in the model: the engine copies them (PROTO-24).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "kind", "name", "created_at"],
+      "properties": {
+        "origin": {
+          "description": "An asset replaced at the source is another one, with another key (GH-28, ADR 0008).",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "kind": { "$ref": "model.json#/$defs/AssetKind" },
+        "name": {
+          "description": "Its file name, unique in its release.",
+          "type": "string"
+        },
+        "label": {
+          "description": "The text shown in place of its file name; absent when it has none.",
+          "type": "string"
+        },
+        "content_type": { "type": "string" },
+        "size": {
+          "description": "In bytes; absent for a link.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "digest": {
+          "description": "The SHA-256 of its bytes, in lowercase hexadecimal; absent when the source states none.",
+          "type": "string"
+        },
+        "created_at": { "$ref": "model.json#/$defs/Timestamp" },
+        "url": {
+          "description": "For a link, what it points at.",
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "Release": {
+      "description": "A source release as a canonical snapshot, with its assets (ADR 0004, GH-33). `milestones` come with a later model version: GitHub has none on a release.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "repository",
+        "tag",
+        "author",
+        "draft",
+        "prerelease",
+        "latest"
+      ],
+      "properties": {
+        "origin": { "$ref": "model.json#/$defs/Origin" },
+        "repository": {
+          "description": "The origin of the repository the release belongs to: its scope, never part of its key.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "tag": {
+          "description": "Its tag, by its full ref name, such as `refs/tags/v1.0`: with the repository, the tag's origin (GH-28).",
+          "type": "string"
+        },
+        "name": {
+          "description": "Absent when the release has none.",
+          "type": "string"
+        },
+        "body": {
+          "description": "Absent when the release has no body.",
+          "$ref": "model.json#/$defs/Markdown"
+        },
+        "author": { "$ref": "model.json#/$defs/Actor" },
+        "draft": {
+          "description": "Whether only those who write to the repository see it. Fail-closed: a draft has no copy, and one turned back into a draft loses the copy it had (ADR 0004, ENG-76).",
+          "type": "boolean",
+          "x-strait-fail-closed": true
+        },
+        "prerelease": { "type": "boolean" },
+        "latest": {
+          "description": "Whether the source shows it as its repository's latest release.",
+          "type": "boolean"
+        },
+        "published_at": {
+          "description": "When it was made public; absent for a draft (GH-33).",
+          "$ref": "model.json#/$defs/Timestamp"
+        },
+        "assets": {
+          "description": "In the source's order.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "model.json#/$defs/Asset" } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
     "Snapshot": {
       "description": "One source object as a canonical snapshot, tagged by its kind. A repository is one only as a source `read` answers it, wherever it is now (GH-23); the sweep reports repositories on their own.",
       "oneOf": [
@@ -406,6 +503,15 @@
           "properties": {
             "tag": { "const": "milestone" },
             "data": { "$ref": "model.json#/$defs/Milestone" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "release" },
+            "data": { "$ref": "model.json#/$defs/Release" }
           }
         }
       ]

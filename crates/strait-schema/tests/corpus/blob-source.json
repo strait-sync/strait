@@ -1,0 +1,17 @@
+{
+  "type": "BlobSource",
+  "about": "an asset to download",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "asset",
+      "key": "9001"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

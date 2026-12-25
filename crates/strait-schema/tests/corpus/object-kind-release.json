@@ -1,0 +1,7 @@
+{
+  "type": "ObjectKind",
+  "about": "a release",
+  "value": "release",
+  "validator": "accept",
+  "serde": "accept"
+}

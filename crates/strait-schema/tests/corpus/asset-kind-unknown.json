@@ -1,0 +1,7 @@
+{
+  "type": "AssetKind",
+  "about": "a kind the model doesn't have",
+  "value": "package",
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,16 @@
+{
+  "type": "BlobRequest",
+  "about": "a download with a header",
+  "value": {
+    "url": "https://api.github.com/repos/acme/widgets/releases/assets/9001",
+    "headers": [
+      {
+        "name": "accept",
+        "value": "application/octet-stream"
+      }
+    ],
+    "bucket": "rest"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

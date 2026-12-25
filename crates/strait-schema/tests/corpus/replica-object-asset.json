@@ -1,0 +1,13 @@
+{
+  "type": "ReplicaObject",
+  "about": "an asset",
+  "value": {
+    "tag": "asset",
+    "data": {
+      "name": "app-linux.tar.gz",
+      "label": "Linux build"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

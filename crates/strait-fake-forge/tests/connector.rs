@@ -1347,6 +1347,7 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
         kind,
         replica: replica.clone(),
         copy,
+        parent: None,
     };
     let issue_copy = CopyKey {
         key: issue.id.to_string(),
@@ -1434,6 +1435,7 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             path: widgets_path(),
         },
         copy: None,
+        parent: None,
     };
     assert_eq!(connector.read_copy(elsewhere).await, Err(Outcome::NotFound));
 

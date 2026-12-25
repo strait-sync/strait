@@ -128,6 +128,7 @@ pub(crate) async fn probe(
             kind: ObjectKind::Milestone,
             fields: vec!["closed_at".to_string()],
         }],
+        rendered: Vec::new(),
     })
 }
 

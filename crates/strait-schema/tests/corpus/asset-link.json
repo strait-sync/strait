@@ -1,0 +1,17 @@
+{
+  "type": "Asset",
+  "about": "a link, with no size",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "asset",
+      "key": "9002"
+    },
+    "kind": "link",
+    "name": "Handbook",
+    "created_at": "2026-12-01T09:00:00Z",
+    "url": "https://docs.example/handbook"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

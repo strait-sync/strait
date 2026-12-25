@@ -1,0 +1,14 @@
+{
+  "type": "ReplicaRelease",
+  "about": "a release as a destination answers it, its latest",
+  "value": {
+    "tag": "v1.0",
+    "name": "First release",
+    "body": "Closes #3.",
+    "prerelease": false,
+    "published_at": "2026-12-01T10:00:00Z",
+    "latest": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

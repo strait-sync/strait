@@ -418,6 +418,7 @@ impl Connector for FakeForge {
                 kind: ObjectKind::Milestone,
                 fields: vec!["closed_at".to_string()],
             }],
+            rendered: Vec::new(),
         })
     }
 
@@ -645,7 +646,9 @@ impl Connector for FakeForge {
                 url_with_segments(&self.url, ["users", login.as_str()])
             }
             // The fake forge has no page for what Git holds, and no team.
-            ObjectPath::Commit { .. }
+            ObjectPath::Release { .. }
+            | ObjectPath::Asset { .. }
+            | ObjectPath::Commit { .. }
             | ObjectPath::Blob { .. }
             | ObjectPath::Tree { .. }
             | ObjectPath::Team { .. } => return Err(Outcome::refused("a page of its own")),

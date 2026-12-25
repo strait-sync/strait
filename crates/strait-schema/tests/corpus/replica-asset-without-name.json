@@ -1,0 +1,9 @@
+{
+  "type": "ReplicaAsset",
+  "about": "an asset with no file name",
+  "value": {
+    "label": "Linux build"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

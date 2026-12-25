@@ -307,6 +307,7 @@ async fn labels_and_milestones_are_written_by_id_and_issues_carry_them_natively(
             kind: ObjectKind::Milestone,
             replica: world.replica(),
             copy: Some(milestone_copy.clone()),
+            parent: None,
         })
         .await;
     assert_eq!(read, Ok(ReplicaObject::Milestone(cleared)));

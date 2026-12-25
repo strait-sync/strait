@@ -1,0 +1,11 @@
+{
+  "type": "BlobRequest",
+  "about": "a null list of headers reads as an empty one",
+  "value": {
+    "url": "https://api.github.com/repos/acme/widgets/releases/assets/9001",
+    "headers": null,
+    "bucket": "rest"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

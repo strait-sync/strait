@@ -31,6 +31,7 @@ pub(crate) async fn copy(
         kind,
         replica,
         copy,
+        parent: _,
     } = arguments;
     let Some(copy) = copy else {
         return repository(transport, endpoints, &replica)

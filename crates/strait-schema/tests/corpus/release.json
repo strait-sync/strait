@@ -1,0 +1,51 @@
+{
+  "type": "Release",
+  "about": "a published release with an asset",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "release",
+      "key": "7001"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "tag": "refs/tags/v1.0",
+    "name": "First release",
+    "body": {
+      "dialect": "gfm",
+      "text": "Closes #3."
+    },
+    "author": {
+      "instance": "github",
+      "id": 583231,
+      "login": "octocat",
+      "url": "https://github.com/octocat",
+      "kind": "user"
+    },
+    "draft": false,
+    "prerelease": false,
+    "latest": true,
+    "published_at": "2026-12-01T10:00:00Z",
+    "assets": [
+      {
+        "origin": {
+          "instance": "github",
+          "kind": "asset",
+          "key": "9001"
+        },
+        "kind": "file",
+        "name": "app-linux.tar.gz",
+        "label": "Linux build",
+        "content_type": "application/gzip",
+        "size": 1048576,
+        "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "created_at": "2026-12-01T09:00:00Z"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

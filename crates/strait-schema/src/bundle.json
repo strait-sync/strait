@@ -36,7 +36,7 @@
       "type": "object"
     },
     "Action": {
-      "description": "What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`.",
+      "description": "What a write does to its object. A `delete` of a repository deletes the replica, found by its key, never its path, with everything it holds: what `strait replica delete` asks for, which a destination where the account isn't owner may refuse (ADR 0010, PROTO-28). A replica already gone is `not_found`. A `delete` of a release leaves its tag, and one of an asset deletes the bytes the forge holds for it, its release deleted before it or not; a forge that can't delete the bytes keeps them (ENG-76, GL-33, ADR 0013). A copy already gone is `not_found`.",
       "enum": [
         "create",
         "update",
@@ -86,6 +86,62 @@
       ],
       "type": "string"
     },
+    "Asset": {
+      "additionalProperties": false,
+      "description": "One asset of a release, a part of its snapshot (ADR 0004, GH-34). Its bytes are never in the model: the engine copies them (PROTO-24).",
+      "properties": {
+        "content_type": {
+          "type": "string"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "digest": {
+          "description": "The SHA-256 of its bytes, in lowercase hexadecimal; absent when the source states none.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/AssetKind"
+        },
+        "label": {
+          "description": "The text shown in place of its file name; absent when it has none.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its file name, unique in its release.",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "An asset replaced at the source is another one, with another key (GH-28, ADR 0008)."
+        },
+        "size": {
+          "description": "In bytes; absent for a link.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "description": "For a link, what it points at.",
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "kind",
+        "name",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "AssetKind": {
+      "description": "What a release asset is: a file whose bytes the forge holds, or a link to a URL elsewhere, GitLab's release link (ADR 0004).",
+      "enum": [
+        "file",
+        "link"
+      ],
+      "type": "string"
+    },
     "AttachmentLimits": {
       "additionalProperties": false,
       "description": "What a destination takes as issue and comment attachments: whether it takes any, the largest, and the types it allows (FJ-10).",
@@ -115,6 +171,114 @@
       },
       "required": [
         "enabled"
+      ],
+      "type": "object"
+    },
+    "Blob": {
+      "additionalProperties": false,
+      "description": "A handle to bytes the engine holds, for a request that uploads them: a connector names it in the request's body, and never reads it (PROTO-24).",
+      "properties": {
+        "id": {
+          "description": "The engine's name for it, while the operation it was given for runs: letters and digits nobody can guess, so that a multipart boundary made of it is in none of the bytes.",
+          "type": "string"
+        },
+        "size": {
+          "description": "In bytes.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "size"
+      ],
+      "type": "object"
+    },
+    "BlobRequest": {
+      "additionalProperties": false,
+      "description": "A download, as `blob_source` describes it: a `GET` the engine sends itself, with the credential for the instance's own origins alone, and none past a redirect to another (PROTO-23, PROTO-24). Its bytes never reach the connector.",
+      "properties": {
+        "bucket": {
+          "description": "The bucket of the manifest it draws on.",
+          "type": "string"
+        },
+        "headers": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/HttpHeader"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "bucket"
+      ],
+      "type": "object"
+    },
+    "BlobSource": {
+      "additionalProperties": false,
+      "description": "The arguments of `blob_source`: the object whose bytes the engine is about to download, and where its repository is (GH-38, PROTO-24).",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "path": {
+          "$ref": "#/$defs/RepositoryPath"
+        }
+      },
+      "required": [
+        "origin",
+        "path"
+      ],
+      "type": "object"
+    },
+    "BlobUpload": {
+      "additionalProperties": false,
+      "description": "The arguments of `blob_upload`: an object to create with its bytes inside another's copy, a release's asset. The connector builds the upload around the handle, and whatever else makes the copy, and answers as for a write item (PROTO-24, FJ-29, GL-30). A file the destination refuses for its size or its type is `validation`, its `field` `size` or `content_type` where the forge says which.",
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/Blob"
+        },
+        "mask": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As a write item's."
+        },
+        "object": {
+          "$ref": "#/$defs/ReplicaObject"
+        },
+        "parent": {
+          "$ref": "#/$defs/CopyKey"
+        },
+        "replica": {
+          "$ref": "#/$defs/ReplicaKey"
+        }
+      },
+      "required": [
+        "replica",
+        "parent",
+        "object",
+        "blob"
       ],
       "type": "object"
     },
@@ -428,7 +592,7 @@
     },
     "CopyKey": {
       "additionalProperties": false,
-      "description": "An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7). A comment's number, where its forge finds one only under its issue, is its issue's (GL-26).",
+      "description": "An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7). A comment's number, where its forge finds one only under its issue, is its issue's (GL-26); an asset's, where its bytes are an upload the forge keeps apart, is that upload's id (GL-33).",
       "properties": {
         "key": {
           "type": "string"
@@ -691,6 +855,23 @@
       "required": [
         "url",
         "presentation"
+      ],
+      "type": "object"
+    },
+    "HttpHeader": {
+      "additionalProperties": false,
+      "description": "One header of a request a connector describes.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
       ],
       "type": "object"
     },
@@ -1323,7 +1504,9 @@
         "milestone",
         "comment",
         "label",
-        "relation"
+        "relation",
+        "release",
+        "asset"
       ],
       "type": "string"
     },
@@ -1396,6 +1579,52 @@
             "repository",
             "number",
             "key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A release, by its repository and its tag's name, without `refs/tags/`.",
+          "properties": {
+            "kind": {
+              "const": "release"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "repository",
+            "tag"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The file of a release's asset, by its release and its file name.",
+          "properties": {
+            "kind": {
+              "const": "asset"
+            },
+            "name": {
+              "type": "string"
+            },
+            "repository": {
+              "$ref": "#/$defs/RepositoryPath"
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "repository",
+            "tag",
+            "name"
           ],
           "type": "object"
         },
@@ -2056,6 +2285,20 @@
           ],
           "description": "On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004)."
         },
+        "rendered": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/KindFields"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "On a destination, the fields of each object kind it has no place for, by their names in the model, and that the engine writes on the copy's fields line instead: a release's `prerelease` on GitLab, an asset's `label` on Forgejo (ENG-48, ADR 0014). A documented rendering, never a loss."
+        },
         "repository_size_limit": {
           "description": "On a destination, the largest repository it takes, in bytes, Git objects and LFS objects together; absent when the forge states none, which is an answer, as for `tier` (GIT-18, GIT-26).",
           "minimum": 0,
@@ -2255,6 +2498,10 @@
         "kind": {
           "$ref": "#/$defs/ObjectKind"
         },
+        "parent": {
+          "$ref": "#/$defs/CopyKey",
+          "description": "For an asset, its release's copy, under which a forge finds it."
+        },
         "replica": {
           "$ref": "#/$defs/ReplicaKey"
         }
@@ -2367,6 +2614,74 @@
       ],
       "type": "string"
     },
+    "Release": {
+      "additionalProperties": false,
+      "description": "A source release as a canonical snapshot, with its assets (ADR 0004, GH-33). `milestones` come with a later model version: GitHub has none on a release.",
+      "properties": {
+        "assets": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Asset"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In the source's order."
+        },
+        "author": {
+          "$ref": "#/$defs/Actor"
+        },
+        "body": {
+          "$ref": "#/$defs/Markdown",
+          "description": "Absent when the release has no body."
+        },
+        "draft": {
+          "description": "Whether only those who write to the repository see it. Fail-closed: a draft has no copy, and one turned back into a draft loses the copy it had (ADR 0004, ENG-76).",
+          "type": "boolean",
+          "x-strait-fail-closed": true
+        },
+        "latest": {
+          "description": "Whether the source shows it as its repository's latest release.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Absent when the release has none.",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "prerelease": {
+          "type": "boolean"
+        },
+        "published_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was made public; absent for a draft (GH-33)."
+        },
+        "repository": {
+          "$ref": "#/$defs/Origin",
+          "description": "The origin of the repository the release belongs to: its scope, never part of its key."
+        },
+        "tag": {
+          "description": "Its tag, by its full ref name, such as `refs/tags/v1.0`: with the repository, the tag's origin (GH-28).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "repository",
+        "tag",
+        "author",
+        "draft",
+        "prerelease",
+        "latest"
+      ],
+      "type": "object"
+    },
     "Rendering": {
       "description": "What a resolved span becomes on the destination, which the destination connector formats in its dialect.",
       "oneOf": [
@@ -2469,6 +2784,29 @@
           "type": "object"
         }
       ]
+    },
+    "ReplicaAsset": {
+      "additionalProperties": false,
+      "description": "A release's asset as the engine writes it to one destination, in its release's copy. Its bytes go through `blob_upload`, and an update changes the rest; a `create` item makes one with no bytes, which has a `url` (SCOPE-11).",
+      "properties": {
+        "label": {
+          "description": "Absent when it has none.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its file name.",
+          "type": "string"
+        },
+        "url": {
+          "description": "Where a destination that can't hold its bytes links it: the file at its source (SCOPE-11).",
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     },
     "ReplicaComment": {
       "additionalProperties": false,
@@ -2715,8 +3053,76 @@
             "data"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ReplicaRelease"
+            },
+            "tag": {
+              "const": "release"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ReplicaAsset"
+            },
+            "tag": {
+              "const": "asset"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "ReplicaRelease": {
+      "additionalProperties": false,
+      "description": "A release as the engine writes it to one destination, once its tag is on the replica (GIT-14): never a draft, which no destination holds (FJ-26, ADR 0004). Its assets are copies of their own.",
+      "properties": {
+        "body": {
+          "description": "Already rendered for the destination, with the header block (ENG-41, ENG-45).",
+          "type": "string"
+        },
+        "latest": {
+          "description": "In what a `read` answers alone: whether the destination shows it as the replica's latest release, which no write sets (FJ-27, ADR 0014).",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its tag's name when the source's release has none.",
+          "type": "string"
+        },
+        "prerelease": {
+          "type": "boolean"
+        },
+        "published_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "In whole seconds (GL-29)."
+        },
+        "tag": {
+          "description": "Its tag's name, without `refs/tags/`. Set at the create alone: the engine removes the copy of a release that takes another tag, and creates it again.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "name",
+        "body",
+        "prerelease"
+      ],
+      "type": "object"
     },
     "ReplicaRepository": {
       "additionalProperties": false,
@@ -3059,6 +3465,22 @@
             "data"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Release"
+            },
+            "tag": {
+              "const": "release"
+            }
+          },
+          "required": [
+            "tag",
+            "data"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3380,7 +3802,7 @@
         },
         "copy": {
           "$ref": "#/$defs/CopyKey",
-          "description": "The copy an update of an object inside the replica writes to."
+          "description": "The copy an update or a delete of an object inside the replica writes to."
         },
         "mask": {
           "anyOf": [
@@ -3401,7 +3823,7 @@
         },
         "parent": {
           "$ref": "#/$defs/CopyKey",
-          "description": "For a create of an object that lives inside another's copy, that copy: a comment's issue."
+          "description": "For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always."
         },
         "replica": {
           "$ref": "#/$defs/ReplicaKey",

@@ -27,6 +27,22 @@ pub(crate) fn url_of(endpoints: &Endpoints, object: &ObjectPath) -> Url {
             page.set_fragment(Some(&format!("issuecomment-{key}")));
             page
         }
+        // A tag's name may hold a `/`, which stays one in its page's path.
+        ObjectPath::Release { repository, tag } => endpoints.under(
+            repository,
+            ["releases", "tag"].into_iter().chain(tag.split('/')),
+        ),
+        ObjectPath::Asset {
+            repository,
+            tag,
+            name,
+        } => endpoints.under(
+            repository,
+            ["releases", "download"]
+                .into_iter()
+                .chain(tag.split('/'))
+                .chain([name.as_str()]),
+        ),
         ObjectPath::Commit { repository, sha } => endpoints.under(repository, ["commit", sha]),
         ObjectPath::Blob {
             repository,
@@ -52,9 +68,10 @@ pub(crate) fn url_of(endpoints: &Endpoints, object: &ObjectPath) -> Url {
 }
 
 /// The object `url` is the page of on the forge whose web root is `web`, when it is one a
-/// replica can hold: an issue, one of its comments, a commit, a file or a directory. A
-/// query changes how a page shows and not what it shows. None for any other page, a pull
-/// request's included, which no replica holds.
+/// replica can hold: an issue, one of its comments, a release, a commit, a file or a
+/// directory. A query changes how a page shows and not what it shows. None for any other
+/// page, a pull request's included, which no replica holds, and an asset's download, whose
+/// URL stays as it is (ENG-43).
 pub(crate) fn object(url: &Url, web: &Url) -> Option<ObjectPath> {
     fn host(url: &Url) -> Option<&str> {
         let host = url.host_str()?;
@@ -89,6 +106,12 @@ pub(crate) fn object(url: &Url, web: &Url) -> Option<ObjectPath> {
                     key: key.to_string(),
                 },
                 None => ObjectPath::Issue { repository, number },
+            })
+        }
+        ("releases", [page, tag @ ..]) if page == "tag" && !tag.is_empty() => {
+            Some(ObjectPath::Release {
+                repository,
+                tag: tag.join("/"),
             })
         }
         ("commit", [sha]) if is_sha(sha) => Some(ObjectPath::Commit {

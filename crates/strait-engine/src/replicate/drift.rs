@@ -75,6 +75,7 @@ impl Run<'_> {
                 kind: write.origin.kind,
                 replica: write.replica.key.clone(),
                 copy: Some(copy.key.clone()),
+                parent: None,
             })
             .await;
         let stored = match self.settle(&destination.connected, read)? {
@@ -142,6 +143,7 @@ impl Run<'_> {
                 kind: repository.kind,
                 replica: replica.key.clone(),
                 copy: None,
+                parent: None,
             })
             .await;
         Ok(match self.settle(&destination.connected, read)? {

@@ -234,6 +234,7 @@ pub(crate) async fn probe(
             kind: ObjectKind::Milestone,
             fields: MILESTONE_LOSSES.map(str::to_string).to_vec(),
         }],
+        rendered: Vec::new(),
         version: instance.version,
     })
 }
