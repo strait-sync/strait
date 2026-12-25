@@ -9,9 +9,10 @@
 //! GitLab's own API description, pinned in the NOTICE, checks both; nothing is generated
 //! from it, and none of its text is here (GL-2).
 //!
-//! It writes repositories, their settings and their refs, issues, comments, labels and
-//! milestones.
+//! It writes repositories, their settings and their refs, issues, comments, labels,
+//! milestones, and releases with their assets.
 
+mod assets;
 mod client;
 mod comments;
 mod compose;
@@ -37,10 +38,10 @@ use async_trait::async_trait;
 use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
-    Action, CapabilityDeclaration, CapabilityScopeKind, Compose, Composed, CredentialKind,
-    DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome, Presentation,
-    Probe, ProbeContainer, ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side,
-    WriteItem, Written,
+    Action, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Compose, Composed,
+    CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath, Outcome,
+    Presentation, Probe, ProbeContainer, ProbedContainer, ReadCopy, ReplicaKey, ReplicaObject,
+    RepositoryPath, Role, Side, WriteItem, Written,
 };
 use strait_sdk::transport::Bucket;
 use strait_sdk::{Connector, ConnectorContext};
@@ -151,18 +152,33 @@ impl GitLab {
                 | ReplicaObject::Comment(_)
                 | ReplicaObject::Label(_)
                 | ReplicaObject::Milestone(_)
+                | ReplicaObject::Release(_)
+                | ReplicaObject::Asset(_)
         );
         let replica = item.replica.clone().filter(|_| copies);
-        match (self.write_item(item).await, replica) {
-            (Err(Outcome::NotFound), Some(replica)) => {
-                Err(read::not_found_or_no_access(&self.client, &replica).await)
+        let result = self.write_item(item).await;
+        match replica {
+            Some(replica) => self.copy_written(result, &replica).await,
+            None => result,
+        }
+    }
+
+    /// The result of a copy's write, a `404` of its own told from its replica's (GL-41).
+    async fn copy_written(
+        &self,
+        result: Result<Written, Outcome>,
+        replica: &ReplicaKey,
+    ) -> Result<Written, Outcome> {
+        match result {
+            Err(Outcome::NotFound) => {
+                Err(read::not_found_or_no_access(&self.client, replica).await)
             }
-            (Ok(mut written), Some(replica)) if written.unfinished == Some(Outcome::NotFound) => {
-                let outcome = read::not_found_or_no_access(&self.client, &replica).await;
+            Ok(mut written) if written.unfinished == Some(Outcome::NotFound) => {
+                let outcome = read::not_found_or_no_access(&self.client, replica).await;
                 written.unfinished = Some(outcome);
                 Ok(written)
             }
-            (result, _) => result,
+            result => result,
         }
     }
 
@@ -208,6 +224,25 @@ impl GitLab {
             (Action::Update, ReplicaObject::Milestone(milestone), Some(replica)) => {
                 milestones::update(&self.client, replica, item.copy, milestone, mask).await
             }
+            (Action::Create, ReplicaObject::Release(release), Some(replica)) => {
+                releases::create(&self.client, replica, release, mask).await
+            }
+            (Action::Update, ReplicaObject::Release(release), Some(replica)) => {
+                releases::update(&self.client, replica, item.copy, release, mask).await
+            }
+            (Action::Delete, ReplicaObject::Release(_), Some(replica)) => {
+                releases::delete(&self.client, replica, item.copy).await
+            }
+            (Action::Create, ReplicaObject::Asset(asset), Some(replica)) => {
+                assets::create(&self.client, replica, item.parent, asset, mask).await
+            }
+            (Action::Update, ReplicaObject::Asset(asset), Some(replica)) => {
+                let copies = (item.parent, item.copy);
+                assets::update(&self.client, replica, copies, asset, mask).await
+            }
+            (Action::Delete, ReplicaObject::Asset(_), Some(replica)) => {
+                assets::delete(&self.client, replica, (item.parent, item.copy)).await
+            }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the GitLab connector doesn't take".into(),
             }),
@@ -245,6 +280,14 @@ impl Connector for GitLab {
             results.push(result);
         }
         results
+    }
+
+    /// Adds an asset to a release's copy: its bytes, which are the engine's, then a link to
+    /// them (GL-30, PROTO-24).
+    async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
+        let replica = arguments.replica.clone();
+        let result = assets::upload(&self.client, arguments).await;
+        self.copy_written(result, &replica).await
     }
 
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {

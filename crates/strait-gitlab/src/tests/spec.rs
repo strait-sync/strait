@@ -17,7 +17,7 @@ use crate::labels::EditLabel;
 use crate::milestones::{DeleteMilestone, EditMilestone, GetMilestone, ListMilestones, StateEvent};
 use crate::probe::{FEATURES, access_level_of};
 use crate::projects::{CreateProject, Describe, TurnOff};
-use crate::releases::{DeleteRelease, EditRelease};
+use crate::releases::{DeleteRelease, EditRelease, LatestRelease};
 use crate::uploads::{DeleteUpload, ListUploads};
 
 /// The names, types, paths and enumerated values extracted from the description.
@@ -177,6 +177,8 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
     let delete = DeleteMilestone { project, milestone };
     check(&extract, &format!("DELETE {one}"), &delete);
 
+    let latest = LatestRelease { project };
+    check(&extract, "GET /projects/{id}/releases", &latest);
     let release = "/projects/{id}/releases/{tag_name}";
     let tag_name = "v1";
     let edit = EditRelease {
@@ -342,14 +344,31 @@ fn the_structs_read_fields_gitlab_describes() {
         ("description", "string"),
         ("released_at", "string"),
     ];
-    reads(&extract, "PUT /projects/{id}/releases/{tag_name}", &release);
+    for template in [
+        "GET /projects/{id}/releases",
+        "GET /projects/{id}/releases/{tag_name}",
+    ] {
+        reads(&extract, template, &release);
+    }
+    let link = [
+        ("id", "integer"),
+        ("name", "string"),
+        ("url", "string"),
+        ("direct_asset_url", "string"),
+    ];
+    for template in [
+        "POST /projects/{id}/releases/{tag_name}/assets/links",
+        "GET /projects/{id}/releases/{tag_name}/assets/links/{link_id}",
+        "PUT /projects/{id}/releases/{tag_name}/assets/links/{link_id}",
+    ] {
+        reads(&extract, template, &link);
+    }
     let upload = [("id", "integer"), ("full_path", "string")];
     reads(&extract, "POST /projects/{id}/uploads", &upload);
     let listed = [
         ("id", "integer"),
         ("size", "integer"),
         ("filename", "string"),
-        ("created_at", "string"),
     ];
     reads(&extract, "GET /projects/{id}/uploads", &listed);
 }

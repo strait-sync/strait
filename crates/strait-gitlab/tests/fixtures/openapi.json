@@ -23,6 +23,11 @@
    "response": "APIEntitiesRelease",
    "status": 200
   },
+  "DELETE /projects/{id}/releases/{tag_name}/assets/links/{link_id}": {
+   "query": [],
+   "response": "APIEntitiesReleasesLink",
+   "status": 200
+  },
   "DELETE /projects/{id}/uploads/{upload_id}": {
    "query": [],
    "status": 204
@@ -172,6 +177,33 @@
    "response": "APIEntitiesProtectedBranch",
    "status": 200
   },
+  "GET /projects/{id}/releases": {
+   "query": [
+    "include_html_description",
+    "order_by",
+    "page",
+    "per_page",
+    "sort",
+    "updated_after",
+    "updated_before"
+   ],
+   "response": [
+    "APIEntitiesRelease"
+   ],
+   "status": 200
+  },
+  "GET /projects/{id}/releases/{tag_name}": {
+   "query": [
+    "include_html_description"
+   ],
+   "response": "APIEntitiesRelease",
+   "status": 200
+  },
+  "GET /projects/{id}/releases/{tag_name}/assets/links/{link_id}": {
+   "query": [],
+   "response": "APIEntitiesReleasesLink",
+   "status": 200
+  },
   "GET /projects/{id}/uploads": {
    "query": [
     "page",
@@ -234,6 +266,18 @@
    "response": "APIEntitiesProtectedBranch",
    "status": 201
   },
+  "POST /projects/{id}/releases": {
+   "body": "postApiV4ProjectsIdReleasesRequest",
+   "query": [],
+   "response": "APIEntitiesRelease",
+   "status": 201
+  },
+  "POST /projects/{id}/releases/{tag_name}/assets/links": {
+   "body": "postApiV4ProjectsIdReleasesTagNameAssetsLinksRequest",
+   "query": [],
+   "response": "APIEntitiesReleasesLink",
+   "status": 201
+  },
   "POST /projects/{id}/unarchive": {
    "query": [],
    "response": "APIEntitiesProject",
@@ -285,6 +329,12 @@
    "body": "putApiV4ProjectsIdReleasesTagNameRequest",
    "query": [],
    "response": "APIEntitiesRelease",
+   "status": 200
+  },
+  "PUT /projects/{id}/releases/{tag_name}/assets/links/{link_id}": {
+   "body": "putApiV4ProjectsIdReleasesTagNameAssetsLinksLinkIdRequest",
+   "query": [],
+   "response": "APIEntitiesReleasesLink",
    "status": 200
   }
  },
@@ -1793,6 +1843,51 @@
     ]
    }
   },
+  "postApiV4ProjectsIdReleasesRequest": {
+   "assets": {
+    "links": [
+     {
+      "direct_asset_path": "string",
+      "filepath": "string",
+      "link_type": {
+       "enum": [
+        "other",
+        "runbook",
+        "package",
+        "image"
+       ]
+      },
+      "name": "string",
+      "url": "string"
+     }
+    ]
+   },
+   "description": "string",
+   "legacy_catalog_publish": "boolean",
+   "milestone_ids": "any",
+   "milestones": [
+    "string"
+   ],
+   "name": "string",
+   "ref": "string",
+   "released_at": "string",
+   "tag_message": "string",
+   "tag_name": "string"
+  },
+  "postApiV4ProjectsIdReleasesTagNameAssetsLinksRequest": {
+   "direct_asset_path": "string",
+   "filepath": "string",
+   "link_type": {
+    "enum": [
+     "other",
+     "runbook",
+     "image",
+     "package"
+    ]
+   },
+   "name": "string",
+   "url": "string"
+  },
   "postApiV4ProjectsIdUploadsRequest": {
    "file": "string"
   },
@@ -2164,6 +2259,20 @@
     ]
    },
    "title": "string"
+  },
+  "putApiV4ProjectsIdReleasesTagNameAssetsLinksLinkIdRequest": {
+   "direct_asset_path": "string",
+   "filepath": "string",
+   "link_type": {
+    "enum": [
+     "other",
+     "runbook",
+     "image",
+     "package"
+    ]
+   },
+   "name": "string",
+   "url": "string"
   },
   "putApiV4ProjectsIdReleasesTagNameRequest": {
    "description": "string",
