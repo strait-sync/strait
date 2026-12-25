@@ -302,7 +302,9 @@ impl<'a> Scanner<'a> {
         }
         let mut destinations = Vec::new();
         for (event, range) in parser.into_offset_iter() {
+            // One with no text ends its text where it opens: after `[`, or `![`.
             let read = match event {
+                Event::Start(Tag::Image { .. }) => range.start + "![".len(),
                 Event::Start(_) => range.start + 1,
                 _ => range.end,
             };
@@ -405,7 +407,12 @@ impl<'a> Scanner<'a> {
         sign: &str,
         url: &str,
     ) -> Option<LinkDestination> {
-        let written = closing.and_then(|at| self.source[at..].strip_prefix(']'))?;
+        // A text that ends with its line has the marks of the quotes it is in before the `]`.
+        let (text, mut rest) = self.source.split_at(closing?);
+        if text.ends_with('\n') {
+            rest = rest.trim_start_matches([' ', '\t', '>']);
+        }
+        let written = rest.strip_prefix(']')?;
         let mut rest = written.strip_prefix(sign)?;
         loop {
             rest = rest.trim_start_matches([' ', '\t', '\r']);

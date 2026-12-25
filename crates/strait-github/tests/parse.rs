@@ -389,6 +389,7 @@ async fn an_attachment_is_a_span_wherever_markdown_names_it() {
     let asset = format!("https://github.com/user-attachments/assets/{UUID}");
     let body = format!(
         "![Screenshot #1]({asset} \"before\") and [![x](<{asset}>)]({asset}).\n\n\
+         ![]({asset})\n\n\
          {asset}\n\n\
          <{asset}> then [here][shot].\n\n\
          [shot]: {asset}\n\n\
@@ -396,7 +397,7 @@ async fn an_attachment_is_a_span_wherever_markdown_names_it() {
     );
     let parsed = &parse(&[(TextKind::Body, &body)]).await[0];
     let span = (asset.as_str(), attachment(UUID, &asset));
-    assert_eq!(covered(&body, &parsed.spans), vec![span; 6]);
+    assert_eq!(covered(&body, &parsed.spans), vec![span; 7]);
 
     // GitHub shows no link in a title, and an attachment there would replace nothing.
     let title = &parse(&[(TextKind::Title, &asset)]).await[0];

@@ -275,6 +275,17 @@ fn a_destination_is_found_whole_and_an_image_s_apart_from_a_link_s() {
         ("[x](<a b)c>)", vec!["a b)c"], vec![]),
         ("[x](a\\)b)", vec!["a\\)b"], vec![]),
         ("[x]() ![y]()", vec![""], vec![""]),
+        // With no text, or with nothing but space in it.
+        ("![](abc)", vec![], vec!["abc"]),
+        ("[](abc) ![](<d> 't')", vec!["abc"], vec!["d"]),
+        ("[![](img)](abc)", vec!["abc"], vec!["img"]),
+        ("![ ](abc) [ ](d)", vec!["d"], vec!["abc"]),
+        ("![x ](abc) [x ](d)", vec!["d"], vec!["abc"]),
+        ("![\n](abc) ![x\n](d)", vec![], vec!["abc", "d"]),
+        ("> ![\n> ](abc)", vec![], vec!["abc"]),
+        ("![](abc)![](d)", vec![], vec!["abc", "d"]),
+        // The `>` of a URL of its own isn't a quote's.
+        ("[<https://x.org>](abc)", vec!["abc"], vec![]),
         ("[![i](img 't')](abc)", vec!["abc"], vec!["img"]),
         ("![a [b](c) d](\n<e>)", vec!["c"], vec!["e"]),
         ("> ![x](\n> abc)", vec![], vec!["abc"]),
