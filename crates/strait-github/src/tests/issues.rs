@@ -767,3 +767,27 @@ async fn an_issue_without_its_labels_is_incomplete() {
     assert_eq!(issue_numbers(&listed), [3, 6, 7]);
     assert_eq!(listed.incomplete[0].fields, ["labels"]);
 }
+
+/// ENG-73: GitHub answers `404` for a deleted comment and for a repository the credential can't
+/// read alike, and only the first is a deletion.
+#[tokio::test]
+async fn a_missing_comment_is_not_found_only_while_its_repository_reads() {
+    let missing = || {
+        let mut response = ok(include_str!("../../tests/fixtures/issue-not-found.json"));
+        *response.status_mut() = StatusCode::NOT_FOUND;
+        response
+    };
+    let widgets = || ok(include_str!("../../tests/fixtures/repository-widgets.json"));
+    for (repository, expected) in [
+        (widgets(), Outcome::NotFound),
+        (missing(), Outcome::NoAccess),
+    ] {
+        let replay = Replay::new([missing(), repository]);
+        let read = connector(&replay, "https://github.com")
+            .read(comment_read("1300001", 3))
+            .await;
+        assert_eq!(read.unwrap_err(), expected);
+        let (_, uri, _, _) = replay.requests().remove(1);
+        assert_eq!(uri, "https://api.github.com/repos/acme/widgets");
+    }
+}

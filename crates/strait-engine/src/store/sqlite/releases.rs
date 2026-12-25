@@ -3,25 +3,25 @@
 
 //! Releases and their assets, in the `objects` and `copies` tables (SCOPE-18, ENG-76).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use rusqlite::params;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::CopyKey;
 
 use super::{Sqlite, count};
-use crate::store::{DestinationId, Leaving, ReleaseStore, Result};
+use crate::store::{Cause, DestinationId, Leaving, ReleaseStore, Result};
 
 impl ReleaseStore for Sqlite {
     fn withdraw_release(&mut self, release: &Origin) -> Result<bool> {
         let transaction = self.connection.transaction()?;
         let withdrawn = transaction.execute(
-            "UPDATE objects SET withdrawn = 1, fingerprint = NULL
-             WHERE instance = ?1 AND kind = 'release' AND key = ?2 AND NOT withdrawn",
+            "UPDATE objects SET withdrawn = 1, gone = 0, fingerprint = NULL
+             WHERE instance = ?1 AND kind = 'release' AND key = ?2 AND (gone OR NOT withdrawn)",
             params![release.instance, release.key],
         )?;
         transaction.execute(
-            "UPDATE objects SET withdrawn = 1, fingerprint = NULL
+            "UPDATE objects SET withdrawn = 1, gone = 0, fingerprint = NULL
              WHERE instance = ?1 AND kind = 'asset' AND parent = ?2",
             params![release.instance, release.key],
         )?;
@@ -41,35 +41,9 @@ impl ReleaseStore for Sqlite {
         for key in recorded {
             if !listed.iter().any(|asset| asset.key == key) {
                 transaction.execute(
-                    "UPDATE objects SET withdrawn = 1, fingerprint = NULL
+                    "UPDATE objects SET withdrawn = 1, gone = 1, fingerprint = NULL
                      WHERE instance = ?1 AND kind = 'asset' AND key = ?2",
                     params![release.instance, key],
-                )?;
-            }
-        }
-        transaction.commit()
-    }
-
-    fn forget_unlisted_releases(&mut self, repository: &Origin, listed: &[Origin]) -> Result<()> {
-        let transaction = self.connection.transaction()?;
-        let recorded: Vec<String> = transaction
-            .prepare(
-                "SELECT key FROM objects
-                 WHERE instance = ?1 AND repository = ?2 AND kind = 'release'
-                   AND fingerprint IS NOT NULL",
-            )?
-            .query_map(params![repository.instance, repository.key], |row| {
-                row.get(0)
-            })?
-            .collect::<Result<_>>()?;
-        let listed: BTreeSet<&str> = listed.iter().map(|release| release.key.as_str()).collect();
-        for key in recorded {
-            if !listed.contains(key.as_str()) {
-                transaction.execute(
-                    "UPDATE objects SET fingerprint = NULL
-                     WHERE instance = ?1 AND (kind = 'release' AND key = ?2
-                                              OR kind = 'asset' AND parent = ?2)",
-                    params![repository.instance, key],
                 )?;
             }
         }
@@ -103,9 +77,10 @@ impl ReleaseStore for Sqlite {
     fn leaving(&self, repository: &Origin, destination: &DestinationId) -> Result<Vec<Leaving>> {
         let mut statement = self.connection.prepare(
             "SELECT o.kind, o.key, c.copy_key, c.copy_number, o.parent, rc.copy_key,
-                    rc.copy_number, CASE o.kind WHEN 'release' THEN o.withdrawn
-                                                ELSE coalesce(r.withdrawn, 0) END,
-                    coalesce(r.tag, o.tag)
+                    rc.copy_number, coalesce(r.tag, o.tag), o.withdrawn,
+                    CASE o.kind WHEN 'release' THEN o.withdrawn
+                                ELSE coalesce(r.withdrawn, 0) END,
+                    CASE o.kind WHEN 'release' THEN o.gone ELSE coalesce(r.gone, 0) END
              FROM objects o JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?3 AND c.destination = ?4
@@ -156,8 +131,13 @@ impl ReleaseStore for Sqlite {
                             number: row.get::<_, Option<i64>>(3)?.map(count),
                         },
                         release: parent.map(|release| (release, released)),
-                        hidden: row.get(7)?,
-                        tag: row.get(8)?,
+                        tag: row.get(7)?,
+                        cause: match (row.get(9)?, row.get(10)?, row.get(8)?) {
+                            (true, false, _) => Cause::Hidden,
+                            (true, true, _) => Cause::Deleted,
+                            (false, _, true) => Cause::Dropped,
+                            (false, _, false) => Cause::Replaced,
+                        },
                     })
                 },
             )?
@@ -203,7 +183,9 @@ mod tests {
 
     use super::super::fixtures::{destination, open, repository};
     use super::*;
-    use crate::store::{CopyRecord, Dependency, ObjectRecord, ObjectStore, ReferenceStore, Uses};
+    use crate::store::{
+        CopyRecord, DeletionStore, Dependency, ObjectRecord, ObjectStore, ReferenceStore, Uses,
+    };
 
     const V1: &str = "refs/tags/v1";
 
@@ -271,13 +253,13 @@ mod tests {
         }
     }
 
-    fn leaving(store: &Sqlite) -> Vec<(Origin, Option<String>, bool)> {
+    fn leaving(store: &Sqlite) -> Vec<(Origin, Option<String>, Cause)> {
         let leaving = store.leaving(&repository(), &destination()).unwrap();
         leaving
             .into_iter()
             .map(|leaving| {
                 let release = leaving.release.and_then(|(_, copy)| copy);
-                (leaving.origin, release.map(|copy| copy.key), leaving.hidden)
+                (leaving.origin, release.map(|copy| copy.key), leaving.cause)
             })
             .collect()
     }
@@ -322,9 +304,9 @@ mod tests {
         assert_eq!(
             leaving(&store),
             [
-                (release("1"), None, true),
-                (asset("10"), Some("100".into()), true),
-                (asset("11"), Some("100".into()), true),
+                (release("1"), None, Cause::Hidden),
+                (asset("10"), Some("100".into()), Cause::Hidden),
+                (asset("11"), Some("100".into()), Cause::Hidden),
             ]
         );
         assert_eq!(queued(&store, ObjectKind::Release), Vec::<String>::new());
@@ -336,7 +318,10 @@ mod tests {
         read(&mut store, &asset("10"), Some(&release("1")), None);
         assert_eq!(
             leaving(&store),
-            [(asset("10"), None, false), (asset("11"), None, false)]
+            [
+                (asset("10"), None, Cause::Replaced),
+                (asset("11"), None, Cause::Dropped)
+            ]
         );
         for key in ["10", "11"] {
             store.forget_copy(&asset(key), &destination()).unwrap();
@@ -353,7 +338,10 @@ mod tests {
         released(&mut store);
         let kept = asset("11");
         store.withdraw_assets(&release("1"), &[&kept]).unwrap();
-        assert_eq!(leaving(&store), [(asset("10"), Some("100".into()), false)]);
+        assert_eq!(
+            leaving(&store),
+            [(asset("10"), Some("100".into()), Cause::Dropped)]
+        );
     }
 
     /// No write gives a copy another tag: it goes, and is created again on the new one.
@@ -389,8 +377,10 @@ mod tests {
         assert_eq!(on(V1), None);
     }
 
+    /// ENG-73: a release its source no longer lists leaves with its assets, and one that comes
+    /// back as a draft is hidden instead (ENG-82).
     #[test]
-    fn a_release_no_longer_listed_leaves_the_queue_and_keeps_its_copy() {
+    fn a_release_no_longer_listed_leaves_with_its_assets() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         released(&mut store);
@@ -398,15 +388,27 @@ mod tests {
             read(&mut store, &release(key), None, Some("refs/tags/v2"));
             read(&mut store, &asset(of), Some(&release(key)), None);
         }
-        assert_eq!(queued(&store, ObjectKind::Release), ["2", "3"]);
-        let listed = [release("3")];
-        store
-            .forget_unlisted_releases(&repository(), &listed)
-            .unwrap();
+        let withdraw = |store: &mut Sqlite| {
+            let listed = ["3".to_string()].into();
+            let kind = ObjectKind::Release;
+            store.withdraw_unlisted(&repository(), kind, &listed)
+        };
+        assert_eq!(withdraw(&mut store).unwrap(), 2);
+        assert_eq!(withdraw(&mut store).unwrap(), 0);
         assert_eq!(queued(&store, ObjectKind::Release), ["3"]);
         assert_eq!(queued(&store, ObjectKind::Asset), ["30"]);
-        assert_eq!(leaving(&store), []);
+        let going = |cause| {
+            [
+                (release("1"), None, cause),
+                (asset("10"), Some("100".into()), cause),
+                (asset("11"), Some("100".into()), cause),
+            ]
+        };
+        assert_eq!(leaving(&store), going(Cause::Deleted));
         assert_eq!(held(&store), [(V1.into(), "1".into())]);
+
+        assert!(store.withdraw_release(&release("1")).unwrap());
+        assert_eq!(leaving(&store), going(Cause::Hidden));
     }
 
     /// The tag a copy is on is the one it was created with, wherever its release is now.

@@ -579,6 +579,97 @@ pub mod types {
             value.parse()
         }
     }
+    ///An issue or a merge or pull request that carries a label or a milestone, by its key and never with its content.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Carrier {
+        pub kind: CarrierKind,
+        ///Its key and its number, an issue's as its copy's are.
+        pub object: CopyKey,
+    }
+    ///What carries a label or a milestone: an issue, or a merge or pull request, whose keys a forge may give apart from its issues'.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum CarrierKind {
+        #[serde(rename = "issue")]
+        Issue,
+        #[serde(rename = "change_request")]
+        ChangeRequest,
+    }
+    impl ::std::fmt::Display for CarrierKind {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Issue => f.write_str("issue"),
+                Self::ChangeRequest => f.write_str("change_request"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for CarrierKind {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "issue" => Ok(Self::Issue),
+                "change_request" => Ok(Self::ChangeRequest),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for CarrierKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for CarrierKind {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    ///The arguments of `carriers`: a label's or a milestone's copy, of which a destination is asked what carries it (ENG-74, FJ-34, GL-38, PROTO-26).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Carriers {
+        pub copy: CopyKey,
+        ///`label` or `milestone`.
+        pub kind: ObjectKind,
+        pub replica: ReplicaKey,
+    }
+    ///What `carriers` listed, whole: every issue and every merge or pull request of the replica that carries the copy, in every state. A listing cut off is `incomplete`, never a shorter one, since the engine deletes a label or a milestone that nothing but Strait's copies carries (ENG-74, ADR 0013).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Debug,
+        Default,
+        Eq,
+        PartialEq
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct CarriersFound {
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub carriers: ::std::vec::Vec<Carrier>,
+    }
     ///One repository whose objects of one kind changed since the cursor.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1286,6 +1377,7 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub relations: ::std::vec::Vec<IssueRelations>,
+        ///The objects it read whole. An issue comes with every comment it has: one the state holds that isn't there is deleted at the source (ENG-73), and an issue whose comments weren't all listed is itself `incomplete`.
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -2273,7 +2365,7 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub url: ::std::option::Option<::std::string::String>,
     }
-    ///A file a body embeds, as the engine uploads it to one destination, through `blob_upload` alone (FJ-30, GL-32).
+    ///A file a body embeds, as the engine uploads it to one destination, through `blob_upload` alone (FJ-30, GL-32). Its delete, a write item, takes `held_by` alone and names the file by its copy (FJ-30, GL-33).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReplicaAttachment {
@@ -3244,7 +3336,7 @@ pub mod types {
         )]
         pub mask: ::std::vec::Vec<::std::string::String>,
         pub object: ReplicaObject,
-        ///For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always, but for the delete of an asset whose release's copy is gone: only what the forge keeps apart of it, an upload, is left to remove, and a forge that keeps nothing answers success.
+        ///For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always, but for the delete of an asset whose release's copy is gone: only what the forge keeps apart of it, an upload, is left to remove, and a forge that keeps nothing answers success. For the delete of an attachment, the copy of the issue or the comment that holds it; absent where its repository does.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub parent: ::std::option::Option<CopyKey>,
         ///The replica the item writes to; absent only for a repository create.
@@ -3347,26 +3439,26 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 24,
+        minor: 25,
         patch: 0,
     };
     pub use super::types::{
         Account, AccountRole, Action, AttachmentHolder, AttachmentLimits, Blob,
         BlobRequest, BlobSource, BlobUpload, BucketCost, BucketLimit, ByteRange,
         CapabilityDeclaration, CapabilityLevel, CapabilityReason, CapabilityScopeKind,
-        Changed, Compose, ComposeText, Composed, CopyKey, CredentialKind, Cursor,
-        CursorNow, DerivePath, DerivedPath, Detection, EmbeddedIn, Estimate, Fallback,
-        FeatureAccess, FeatureAccessLevel, GitRemote, HttpHeader, IncompleteObject,
-        IssueRelations, Keys, KeysFound, KindFields, Known, KnownCount, List, Listed,
-        LowerCapability, Manifest, Namespace, NamespaceKind, ObjectKey, ObjectPath,
-        Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
-        ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable,
-        RelationEnd, Rendering, ReplicaAsset, ReplicaAttachment, ReplicaComment,
-        ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject,
-        ReplicaRelease, ReplicaRepository, ReplicaSettings, RepositoryEvent,
-        RepositoryEventKind, RepositoryPath, ResolvedSpan, RevisionKind, Role, Side,
-        SourceText, Span, Successor, Swept, Syntax, Target, Technique, TextKind,
-        Unreadable, WriteItem, Written,
+        Carrier, CarrierKind, Carriers, CarriersFound, Changed, Compose, ComposeText,
+        Composed, CopyKey, CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath,
+        Detection, EmbeddedIn, Estimate, Fallback, FeatureAccess, FeatureAccessLevel,
+        GitRemote, HttpHeader, IncompleteObject, IssueRelations, Keys, KeysFound,
+        KindFields, Known, KnownCount, List, Listed, LowerCapability, Manifest,
+        Namespace, NamespaceKind, ObjectKey, ObjectPath, Outcome, Parse, Parsed, Pass,
+        Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
+        ReadCopy, ReadObject, Readable, RelationEnd, Rendering, ReplicaAsset,
+        ReplicaAttachment, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
+        ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
+        ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
+        ResolvedSpan, RevisionKind, Role, Side, SourceText, Span, Successor, Swept,
+        Syntax, Target, Technique, TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -3416,6 +3508,10 @@ pub fn round_trip(
             "CapabilityLevel" => through::<types::CapabilityLevel>(value),
             "CapabilityReason" => through::<types::CapabilityReason>(value),
             "CapabilityScopeKind" => through::<types::CapabilityScopeKind>(value),
+            "Carrier" => through::<types::Carrier>(value),
+            "CarrierKind" => through::<types::CarrierKind>(value),
+            "Carriers" => through::<types::Carriers>(value),
+            "CarriersFound" => through::<types::CarriersFound>(value),
             "Changed" => through::<types::Changed>(value),
             "CivilDate" => through::<::jiff::civil::Date>(value),
             "CloseReason" => through::<types::CloseReason>(value),

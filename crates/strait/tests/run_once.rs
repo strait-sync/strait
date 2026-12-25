@@ -2350,6 +2350,198 @@ async fn a_transferred_issue_leaves_a_stub_that_points_at_its_successor_s_copy()
     assert_eq!(lab.writes(), Vec::<String>::new());
 }
 
+/// What is deleted on GitHub goes from both destinations: a comment after the file it embeds
+/// where the forge would keep one, a file no text embeds any more, a release with its asset, a
+/// milestone and a label. A label someone's own issue on the replica carries stays there, off
+/// Strait's copies, says it was deleted, and is told once (ticket #39: ENG-73, ENG-74, FJ-30,
+/// FJ-34, GL-33, GL-38).
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_deleted_at_the_source_goes_from_a_forgejo_and_a_gitlab() {
+    let lab = GitLab::serve().await;
+    let world = world_with(&lab).await;
+    let label = |id: u64, name: &str| {
+        serde_json::json!({
+            "id": id,
+            "node_id": format!("LA_{id}"),
+            "name": name,
+            "color": "C5DEF5",
+            "default": false,
+            "description": null,
+            "created_at": "2026-12-01T09:00:00Z",
+            "updated_at": "2026-12-01T09:00:00Z",
+        })
+    };
+    let of_widgets = |objects| BTreeMap::from([("acme/widgets".to_string(), objects)]);
+    let labels = vec![label(41, "bug"), label(42, "stale")];
+    let v1 = milestone(1, "v1.0", "open");
+    *world.github.labels.lock().unwrap() = of_widgets(labels.clone());
+    *world.github.milestones.lock().unwrap() = of_widgets(vec![v1.clone()]);
+    let bytes = b"PNG".to_vec();
+    std::fs::write(world.dir.join("app.zip"), &bytes).unwrap();
+    let digest = sh(&world.dir, "sha256sum app.zip");
+    let digest = digest.split_whitespace().next().unwrap();
+    let app = serde_json::json!({
+        "id": 5001,
+        "name": "app.zip",
+        "label": null,
+        "state": "uploaded",
+        "content_type": "application/zip",
+        "size": bytes.len(),
+        "digest": format!("sha256:{digest}"),
+        "created_at": "2026-12-01T08:30:00Z",
+    });
+    let (_, storage) = &world.github.storage;
+    for id in [5001, 5002, 5003] {
+        storage.files.put(id, bytes.clone());
+    }
+    *world.github.releases.lock().unwrap() = of_widgets(vec![release(1, "v1", vec![app])]);
+    let file = |id: u64| {
+        let root = &world.github_url;
+        format!("[a shot]({root}user-attachments/files/{id}/shot.png)")
+    };
+    world.open_issue(1, "Widgets break", &file(5002), "2026-12-02T09:00:00Z");
+    world.edit_issue(1, |issue| {
+        issue["labels"] = labels.clone().into();
+        issue["milestone"] = v1;
+    });
+    world.comment(1, &file(5003), "2026-12-02T09:30:00Z");
+    assert_success(&world.run_once().await);
+    let id_of = |held: &[serde_json::Value], name: &str| {
+        let mut held = held.iter();
+        let label = held.find(|label| label["name"] == name);
+        label.map(|label| label["id"].as_u64().unwrap())
+    };
+    let on_forgejo = || world.forgejo.labels.lock().unwrap()["replicas/widgets"].clone();
+    let [bug, stale] = ["bug", "stale"].map(|name| id_of(&on_forgejo(), name).unwrap());
+    let [lab_bug, lab_stale] = ["bug", "stale"].map(|name| id_of(&lab.labels("widgets"), name));
+
+    // Someone's own issue on each replica carries `bug`.
+    {
+        let mut issues = world.forgejo.issues.lock().unwrap();
+        let widgets = issues.get_mut("replicas/widgets").unwrap();
+        let mut theirs = widgets[0].clone();
+        theirs["id"] = 900.into();
+        theirs["number"] = 2.into();
+        theirs["title"] = "Theirs".into();
+        theirs["state"] = "closed".into();
+        theirs["labels"] = serde_json::json!([{ "id": bug, "name": "bug", "color": "c5def5" }]);
+        theirs["milestone"] = serde_json::Value::Null;
+        widgets.push(theirs);
+    }
+    lab.open_issue("widgets", "Theirs");
+    lab.carry_label("widgets", 2, "bug");
+
+    // GitHub takes the labels and the milestone it deletes off its issues.
+    world.edit_issue(1, |issue| {
+        issue["labels"] = serde_json::json!([]);
+        issue["milestone"] = serde_json::Value::Null;
+        issue["body"] = "No shot any more.".into();
+        issue["comments"] = 0.into();
+        issue["listed_comments"] = serde_json::json!([]);
+        issue["updated_at"] = "2026-12-03T09:00:00Z".into();
+    });
+    *world.github.labels.lock().unwrap() = of_widgets(Vec::new());
+    *world.github.milestones.lock().unwrap() = of_widgets(Vec::new());
+    *world.github.releases.lock().unwrap() = of_widgets(Vec::new());
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
+    world.forgejo.clear();
+    lab.clear();
+    let output = world.run_once().await;
+    assert_success(&output);
+    assert_no_token_logged(&output);
+    assert_requests_clean(&world);
+
+    let deleted = |writes: Vec<String>| {
+        let deleted = writes.into_iter().filter_map(|write| {
+            let path = write.strip_prefix("DELETE /api/")?;
+            // Each forge's own root of the replica.
+            let path = path.strip_prefix("v1/repos/replicas/widgets/");
+            Some(
+                path.unwrap_or(&write["DELETE /api/v4/projects/71/".len()..])
+                    .to_string(),
+            )
+        });
+        deleted.collect::<Vec<_>>()
+    };
+    let gone = deleted(world.forgejo_writes());
+    let at = |path: &str| {
+        let found = gone.iter().position(|gone| gone == path);
+        found.unwrap_or_else(|| panic!("{path} isn't deleted: {gone:?}"))
+    };
+    // Forgejo would keep a file whose comment goes first (FJ-30).
+    assert!(at("issues/comments/1301/assets/63") < at("issues/comments/1301"));
+    at("issues/1/assets/62");
+    at(&format!("labels/{stale}"));
+    at("milestones/21");
+    assert_eq!(
+        gone.iter()
+            .filter(|gone| gone.starts_with("releases/"))
+            .count(),
+        1
+    );
+    assert_eq!(gone.len(), 6, "{gone:?}");
+    let kept = on_forgejo();
+    assert_eq!(id_of(&kept, "bug"), Some(bug));
+    assert_eq!(
+        (kept.len(), &kept[0]["description"]),
+        (1, &"This label was deleted at the source.".into())
+    );
+    assert!(world.forgejo.comments.lock().unwrap().is_empty());
+    for id in [61, 62, 63] {
+        assert_eq!(world.forgejo.files.get(id), None, "{id}");
+    }
+    let carried = |issue: &serde_json::Value| issue["labels"].as_array().unwrap().len();
+    {
+        let issues = world.forgejo.issues.lock().unwrap();
+        let [ours, theirs] = &issues["replicas/widgets"][..] else {
+            panic!("two issues");
+        };
+        assert_eq!((carried(ours), carried(theirs)), (0, 1));
+        assert!(ours["milestone"].is_null());
+    }
+
+    let gone = deleted(lab.writes());
+    let held = lab.labels("widgets");
+    assert_eq!(id_of(&held, "bug"), lab_bug);
+    assert_eq!(
+        (held.len(), &held[0]["description"]),
+        (1, &"This label was deleted at the source.".into())
+    );
+    assert!(
+        gone.contains(&format!("labels/{}", lab_stale.unwrap())),
+        "{gone:?}"
+    );
+    assert_eq!(lab.milestones("widgets"), Vec::<serde_json::Value>::new());
+    assert_eq!(lab.releases(), Vec::<serde_json::Value>::new());
+    assert_eq!(lab.notes("widgets", 1), Vec::<String>::new());
+    for id in [901, 902, 903] {
+        assert_eq!(lab.files().get(id), None, "{id}: {gone:?}");
+    }
+    let issues = lab.issues("widgets");
+    assert_eq!((carried(&issues[0]), carried(&issues[1])), (0, 1));
+
+    let log = SyncLog::open(&world.dir.join("data/log.sqlite")).unwrap();
+    let natives = log.entries().unwrap().into_iter().filter_map(|logged| {
+        let entry = logged.entry;
+        let of = (entry.origin?.key, entry.copy?.destination, entry.before);
+        (entry.kind == Kind::NativeObjectFound).then_some(of)
+    });
+    let mut natives: Vec<_> = natives.collect();
+    natives.sort();
+    let of = |destination: &str| ("41".into(), destination.to_string(), Some("issue 2".into()));
+    assert_eq!(natives, [of("home"), of("lab")]);
+
+    // Nothing more is written, nor asked of the kept label the same day.
+    world.forgejo.clear();
+    lab.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    assert_eq!(lab.writes(), Vec::<String>::new());
+    let asked = world.forgejo_api();
+    let listing = "GET /repos/replicas/widgets/issues".to_string();
+    assert!(!asked.contains(&listing), "{asked:?}");
+}
+
 /// The role of Strait's account decides whether a GitLab group is a destination at all: below
 /// Maintainer it is refused, and a Maintainer that isn't Owner is refused under a ceiling
 /// above private, each naming the role, with nothing written and the other destination

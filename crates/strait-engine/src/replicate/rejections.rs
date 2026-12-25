@@ -18,6 +18,7 @@ use super::attachments::logged;
 use super::capabilities::Why;
 use super::drain::Work;
 use super::drift::Access;
+use super::removals::{WITHDRAWN, of_withdrawn};
 use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
@@ -86,6 +87,13 @@ pub(super) struct Subject<'a> {
     pub(super) capability: &'a str,
     /// Whether it is the stub standing in for a rejected issue (ENG-81).
     pub(super) stands_in: bool,
+}
+
+impl Subject<'_> {
+    /// Whether the call is a removal, not a write.
+    fn removes(&self) -> bool {
+        self.source_fingerprint == WITHDRAWN
+    }
 }
 
 /// What a drain writes of one kind to one replica: its queue, but for the rejected copies
@@ -174,6 +182,10 @@ impl Run<'_> {
         }
         for rejection in rejected.into_values() {
             let copy = self.store.copy(&rejection.origin, &destination.id)?;
+            // One of a copy no queue holds stands as long as the copy does (ENG-75).
+            if copy.is_some() && of_withdrawn(&rejection) {
+                continue;
+            }
             let copy = copy.map(|copy| copy.key.key);
             self.clear_rejection(&destination.id, &rejection.origin, copy)?;
         }
@@ -216,6 +228,26 @@ impl Run<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Has the refused creates of a repository's objects of `kind` tried again: what held the name
+    /// of one is about to go, or is kept for the next of that name to take over (ENG-74). Each
+    /// keeps its record, so that a refusal for another reason isn't told twice.
+    pub(super) fn retry_creates(
+        &mut self,
+        destination: &Destination,
+        repository: &Origin,
+        kind: ObjectKind,
+    ) -> Result<(), Error> {
+        let rejections = self.store.rejections(repository, kind, &destination.id)?;
+        for mut rejection in rejections.into_values() {
+            let written = self.store.copy(&rejection.origin, &destination.id)?;
+            if written.is_none() && !rejection.is_poison() {
+                rejection.keys.source_fingerprint.clear();
+                self.store.reject(repository, &destination.id, &rejection)?;
+            }
+        }
+        Ok(())
     }
 
     /// What a refusal of a copy in `replica` depends on, as it is now (ST-8). An issue's
@@ -318,12 +350,17 @@ impl Run<'_> {
                 }
             }
         }
+        let done = if write.removes() {
+            "removed"
+        } else {
+            "written"
+        };
         tracing::warn!(
             object = logged(write.origin),
             kind = %write.origin.kind,
             repository = %write.repository.key,
             destination = %destination.id.destination,
-            "the copy wasn't written, and is tried again next cycle: {outcome}"
+            "the copy wasn't {done}, and is tried again next cycle: {outcome}"
         );
         self.failure();
         Ok(Sorted::Waits)
@@ -359,7 +396,9 @@ impl Run<'_> {
         again: bool,
     ) -> Result<(), Error> {
         if !again {
-            let key = write.copy.map(str::to_string);
+            // An attachment's key there may open the file to whoever has it: no entry names it.
+            let named = write.origin.kind != ObjectKind::Attachment;
+            let key = write.copy.filter(|_| named).map(str::to_string);
             let entry = Entry {
                 origin: Some(write.origin.clone()),
                 copy: Some(copy_on(&destination.id, key)),
@@ -371,7 +410,7 @@ impl Run<'_> {
             self.report.rejected += 1;
         }
         tracing::warn!(
-            object = %write.origin.key,
+            object = logged(write.origin),
             kind = %write.origin.kind,
             destination = %destination.id.destination,
             "rejected: the destination refused the copy, which waits for something to change \
@@ -550,6 +589,8 @@ impl Run<'_> {
         let Some(rejection) = self.store.rejection(origin, destination)? else {
             return Ok(());
         };
+        // The texts that embed an attachment wait for its upload, never for its removal.
+        let embeds = origin.kind == ObjectKind::Attachment && !of_withdrawn(&rejection);
         let entry = Entry {
             origin: Some(origin.clone()),
             copy: Some(copy_on(destination, copy)),
@@ -559,7 +600,7 @@ impl Run<'_> {
         };
         self.log.append(&entry).map_err(Error::Log)?;
         self.store.clear_rejection(origin, destination)?;
-        if origin.kind == ObjectKind::Attachment {
+        if embeds {
             self.store.requeue_embedding(origin, destination)?;
         }
         Ok(())

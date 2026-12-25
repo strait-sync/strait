@@ -38,7 +38,7 @@ impl Files {
         Some(bytes.clone())
     }
 
-    fn take(&self, id: u64) -> bool {
+    pub fn take(&self, id: u64) -> bool {
         let mut files = self.0.lock().unwrap();
         let before = files.len();
         files.retain(|(held, _)| *held != id);

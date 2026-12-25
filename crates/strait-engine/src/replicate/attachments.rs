@@ -12,24 +12,27 @@
 //! An attachment is an object of its own (ADR 0004): one that can't be downloaded, or that the
 //! destination refuses, is a loss logged once, and the body syncs with the source's link
 //! (GH-37, ENG-39). It is tried again when what its refusal depended on changes (ENG-78).
+//!
+//! A copy that no text there embeds any more is deleted (ENG-73).
 
 use std::collections::BTreeSet;
 
 use strait_sdk::fingerprint;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
-    AttachmentHolder, BlobUpload, EmbeddedIn, Outcome, Parsed, ReplicaAttachment, ReplicaObject,
-    RepositoryPath, SourceText, Target, TextKind, Written,
+    AttachmentHolder, BlobUpload, CopyKey, EmbeddedIn, Outcome, Parsed, ReplicaAttachment,
+    ReplicaObject, RepositoryPath, SourceText, Target, TextKind, Written,
 };
 
 use super::downloads::SourceFile;
 use super::references::{Resolver, parse};
 use super::rejections::{Sorted, Subject};
+use super::removals::{Removal, Withdrawal, of_withdrawn};
 use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::store::{
-    AttachmentCopy, AttachmentStore, Dependency, RecordedCopy, ReferenceStore, RejectionStore,
-    Replica, RepositoryStore,
+    AttachmentCopy, AttachmentStore, DeletionStore, Dependency, HeldAttachment, ObjectStore,
+    RecordedCopy, ReferenceStore, RejectionStore, Replica, RepositoryStore,
 };
 
 /// The capability of writing attachments, which a GitLab without lasting URLs lacks (GL-32,
@@ -82,7 +85,86 @@ pub(super) fn logged(origin: &Origin) -> &str {
     }
 }
 
+/// What is left of the attachments that were to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Left {
+    Gone,
+    /// One is tried again next cycle.
+    Waits,
+    /// The destination refused one, and nothing waits for it.
+    SetAside,
+}
+
 impl Run<'_> {
+    /// Removes from a repository's replica the attachments that no text there embeds any more:
+    /// only once every text is written, since one still to be may take a link away (ENG-73).
+    /// Returns whether each is gone, or set aside.
+    pub(super) async fn drain_attachments(
+        &mut self,
+        destination: &Destination,
+        repository: &Origin,
+    ) -> Result<bool, Error> {
+        let Some(replica) = self
+            .store
+            .replica(repository, &destination.id)?
+            .filter(|replica| replica.authority.writes())
+        else {
+            return Ok(false);
+        };
+        let unreferenced = self
+            .store
+            .unreferenced_attachments(repository, &destination.id)?;
+        let within = (repository, &replica);
+        let removed = self.remove_attachments(destination, within, unreferenced);
+        Ok(matches!(removed.await?, Some(Left::Gone | Left::SetAside)))
+    }
+
+    /// Removes these copies of attachments, each from what holds it, and forgets each once it is
+    /// gone; none once the replica takes no more writes. A GitLab that can't delete an upload
+    /// keeps the bytes, which its connector answers success for (GL-33).
+    pub(super) async fn remove_attachments(
+        &mut self,
+        destination: &Destination,
+        (repository, replica): (&Origin, &Replica),
+        attachments: Vec<HeldAttachment>,
+    ) -> Result<Option<Left>, Error> {
+        let mut left = Left::Gone;
+        for attachment in attachments {
+            if self.stopping() {
+                return Ok(Some(Left::Waits));
+            }
+            let holder = &attachment.holder;
+            let within = (holder.kind != ObjectKind::Repository).then_some(holder.kind);
+            let parent: Option<CopyKey> = match within {
+                Some(_) => {
+                    let copy = self.store.copy(holder, &destination.id)?;
+                    copy.map(|copy| copy.key)
+                }
+                None => None,
+            };
+            let refusable = attachment.refusable();
+            let removal = Removal {
+                origin: &refusable,
+                repository,
+                replica,
+                copy: &attachment.copy,
+                parent: parent.as_ref(),
+                holder: within,
+            };
+            match self.remove_withdrawn(destination, removal).await? {
+                Withdrawal::Gone => {
+                    self.store.forget_attachment(&attachment, &destination.id)?;
+                    self.report.count_removed(ObjectKind::Attachment);
+                }
+                Withdrawal::Waits => left = Left::Waits,
+                Withdrawal::Stays if left == Left::Gone => left = Left::SetAside,
+                Withdrawal::Stays => {}
+                Withdrawal::ReplicaLost => return Ok(None),
+            }
+        }
+        Ok(Some(left))
+    }
+
     /// Parses the texts of an object, and copies each attachment they embed that has no copy
     /// there yet; none once nothing more is written to the replica.
     pub(super) async fn attach<'a>(
@@ -177,7 +259,8 @@ impl Run<'_> {
             return Ok(Attachment::Lost);
         }
         let rejection = self.store.rejection(&origin, &destination.id)?;
-        if let Some(rejection) = &rejection {
+        // The removal of a copy that nothing embedded any more says nothing of another.
+        if let Some(rejection) = rejection.as_ref().filter(|one| !of_withdrawn(one)) {
             let source = match rejection.is_incomplete() {
                 true => body,
                 false => &rejection.keys.source_fingerprint,
@@ -331,6 +414,9 @@ impl Run<'_> {
             return Ok(());
         }
         for rejection in rejections.into_values() {
+            if of_withdrawn(&rejection) {
+                continue;
+            }
             let source = &rejection.keys.source_fingerprint;
             if self.retried(destination, repository, &replica, &rejection, source)? {
                 let origin = &rejection.origin;

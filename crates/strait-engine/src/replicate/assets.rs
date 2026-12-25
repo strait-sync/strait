@@ -84,9 +84,9 @@ impl Run<'_> {
             Fetched::Found(release) if release.draft => return Ok(Some(false)),
             Fetched::Found(release) => release,
             Fetched::Gone => {
-                // Off the queue with its release, until deletions are confirmed (#39).
-                self.store.forget(&queued.origin)?;
-                return Ok(Some(true));
+                // With its release, whose copies the next cycle removes; or its release was
+                // recorded since.
+                return Ok(Some(false));
             }
             Fetched::Unread => return Ok(Some(false)),
         };
@@ -111,6 +111,7 @@ impl Run<'_> {
                 replica,
                 copy: &stale.key,
                 parent: Some(&release_copy.key),
+                holder: None,
             };
             match self.remove(destination, removal).await? {
                 Removed::Gone => copy = None,

@@ -235,8 +235,8 @@ async fn a_renamed_source_rewrites_the_headers_of_its_copies() {
     settled(&world).await;
 }
 
-/// A copy whose object the source no longer has can't be rendered again: it stays as it is,
-/// and the source isn't asked for it every cycle.
+/// A copy whose object the source no longer has can't be rendered again: an issue's becomes a
+/// stub, a comment's goes, and the source isn't asked for either every cycle.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_whose_source_is_gone_is_asked_for_once() {
     let world = World::new().await;
@@ -264,10 +264,12 @@ async fn a_copy_whose_source_is_gone_is_asked_for_once() {
     };
     let mut seen = world.source.requests().len();
     next(&world).await;
-    assert_eq!(reads(&world, &mut seen), 2);
+    // The comment is missing from the listing of its issue already.
+    assert_eq!(reads(&world, &mut seen), 1);
     next(&world).await;
     assert_eq!(reads(&world, &mut seen), 0);
     assert_eq!(world.destination.issues("replicas", "widgets").len(), 2);
+    assert_eq!(world.destination.comments("replicas", "widgets", 1), []);
 }
 
 /// A source that answered "not found" once has the objects still: a listing that reports them

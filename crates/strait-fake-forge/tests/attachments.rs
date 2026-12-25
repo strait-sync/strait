@@ -11,9 +11,9 @@ use jiff::Timestamp;
 use strait_fake_forge::{API, FakeForge, Forge};
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
-    AttachmentHolder, BlobRequest, BlobSource, BlobUpload, CopyKey, EmbeddedIn, Namespace,
+    Action, AttachmentHolder, BlobRequest, BlobSource, BlobUpload, CopyKey, EmbeddedIn, Namespace,
     NamespaceKind, Outcome, Parse, ReplicaAttachment, ReplicaKey, ReplicaObject, RepositoryPath,
-    SourceText, Target, TextKind, Written,
+    SourceText, Target, TextKind, WriteItem, Written,
 };
 use strait_sdk::transport::send;
 use strait_sdk::{Connector, ConnectorContext};
@@ -264,4 +264,52 @@ async fn an_attachment_the_forge_refuses_says_for_what_and_its_probe_says_the_re
     world.forge.set_attachments_unwritable(true);
     assert!(lower(&numbering).await.contains(&"attachment".to_string()));
     assert!(!lower(&connector).await.contains(&"attachment".to_string()));
+}
+
+/// An attachment is deleted from the list that holds it, by its id, and nothing else's.
+#[tokio::test]
+async fn an_attachment_is_deleted_from_what_holds_it() {
+    let world = World::new();
+    let (number, issue) = world.issue("a body");
+    let comment = world.forge.comment("acme", "widgets", number, "ada", "b");
+    let plain = FakeForge::new(world.context());
+    let numbering = FakeForge::numbering(world.context());
+    let on_issue = (Some(ObjectKind::Issue), copy(issue, Some(number)));
+    let on_comment = (Some(ObjectKind::Comment), copy(comment, None));
+    let delete = async |connector: &FakeForge, holder, copy| {
+        let (held_by, parent) = holder;
+        let object = ReplicaObject::Attachment(ReplicaAttachment {
+            name: String::new(),
+            held_by,
+        });
+        let item = WriteItem {
+            action: Action::Delete,
+            replica: Some(ReplicaKey {
+                key: world.forge.get("acme", "widgets").unwrap().id.to_string(),
+                path: path(),
+            }),
+            copy,
+            parent,
+            object,
+            mask: Vec::new(),
+        };
+        connector.write(vec![item]).await.remove(0)
+    };
+    for (connector, holder, elsewhere) in [
+        (&plain, on_issue.clone(), on_comment.clone()),
+        (&plain, on_comment, on_issue),
+        (&numbering, (None, None), (None, None)),
+    ] {
+        let written = world.upload(connector, holder.clone(), b"bytes").await;
+        let held = written.unwrap().copy;
+        if elsewhere != holder {
+            let missed = delete(connector, elsewhere, held.clone()).await;
+            assert_eq!(missed, Err(Outcome::NotFound));
+        }
+        let deleted = delete(connector, holder.clone(), held.clone()).await;
+        assert!(deleted.is_ok(), "{deleted:?}");
+        assert!(world.forge.attachments("acme", "widgets").is_empty());
+        let again = delete(connector, holder, held).await;
+        assert_eq!(again, Err(Outcome::NotFound));
+    }
 }

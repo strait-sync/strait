@@ -231,3 +231,22 @@ async fn a_milestone_item_that_misses_what_it_needs_sends_nothing() {
     assert!(matches!(outcome, Err(Outcome::ProtocolError { .. })));
     assert!(replay.sent().is_empty());
 }
+
+/// ENG-74, GL-38: a milestone nothing native belongs to is deleted by its copy's id.
+#[tokio::test]
+async fn a_milestone_is_deleted_by_the_copys_id() {
+    const DELETE: &str = "DELETE /projects/17/milestones/12";
+    let delete = || WriteItem {
+        action: Action::Delete,
+        ..update(milestone(), &[])
+    };
+    let replay = Replay::new([no_content()]);
+    let written = write_one(&replay, delete()).await.unwrap();
+    assert_eq!(replay.sent(), [DELETE]);
+    assert_eq!(written.copy, None);
+
+    let replay = Replay::new([not_found(), project(json!({}))]);
+    assert_eq!(write_one(&replay, delete()).await, Err(Outcome::NotFound));
+    let replay = Replay::new([not_found(), not_found()]);
+    assert_eq!(write_one(&replay, delete()).await, Err(Outcome::NoAccess));
+}

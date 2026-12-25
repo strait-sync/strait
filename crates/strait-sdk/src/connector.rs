@@ -7,10 +7,11 @@ use async_trait::async_trait;
 use url::Url;
 
 use crate::protocol::{
-    BlobRequest, BlobSource, BlobUpload, Compose, Composed, Cursor, CursorNow, DerivePath,
-    DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound, Known, List, Listed, Manifest,
-    Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer, ProbedContainer,
-    Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
+    BlobRequest, BlobSource, BlobUpload, Carriers, CarriersFound, Compose, Composed, Cursor,
+    CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound, Known,
+    List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
+    ProbeContainer, ProbedContainer, Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath,
+    Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -114,6 +115,16 @@ pub trait Connector: Send + Sync {
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         let _ = arguments;
         Err(not_in_role("read"))
+    }
+
+    /// Destination: every issue and every merge or pull request of a replica that carries a
+    /// label's or a milestone's copy, in every state, by key and never with its content: those
+    /// that aren't Strait's copies are the native objects that keep it from being deleted
+    /// (ENG-74, ADR 0013). A listing cut off is `incomplete`; a copy gone is `not_found`, as in
+    /// a read of it.
+    async fn carriers(&self, arguments: Carriers) -> Result<CarriersFound, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("carriers"))
     }
 
     /// Destination: writes one repository's batch, one result per item, in order. A

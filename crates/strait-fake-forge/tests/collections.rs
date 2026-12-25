@@ -12,8 +12,9 @@ use jiff::civil::Date;
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{MilestoneState, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Action, CopyKey, KindFields, Known, List, Namespace, NamespaceKind, ReadCopy, ReplicaIssue,
-    ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject, RepositoryPath, WriteItem,
+    Action, Carrier, CarrierKind, Carriers, CopyKey, KindFields, Known, List, Namespace,
+    NamespaceKind, Outcome, ReadCopy, ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone,
+    ReplicaObject, RepositoryPath, WriteItem,
 };
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -353,4 +354,113 @@ async fn labels_and_milestones_are_written_by_id_and_issues_carry_them_natively(
     let stored = &world.forge.issues("acme", "widgets")[0];
     assert!(stored.labels.is_empty());
     assert_eq!(stored.milestone, None);
+}
+
+/// What carries a label or a milestone is listed whatever its state, the change requests with
+/// the issues, and nothing else of the repository.
+#[tokio::test]
+async fn what_carries_a_label_or_a_milestone_is_listed_in_every_state() {
+    let world = World::new();
+    let forge = &world.forge;
+    let bug = forge.create_label("acme", "widgets", "bug", "#d73a4a");
+    let v1 = forge.create_milestone("acme", "widgets", "v1.0");
+    let open = |title| forge.open_issue("acme", "widgets", "ada", title, None);
+    let (bare, labelled, closed) = (open("Bare"), open("Labelled"), open("Closed"));
+    forge.edit_issue("acme", "widgets", labelled, |issue| {
+        issue.labels = vec![bug]
+    });
+    forge.edit_issue("acme", "widgets", closed, |issue| {
+        issue.state = strait_sdk::model::IssueState::Closed;
+        (issue.labels, issue.milestone) = (vec![bug], Some(v1));
+    });
+    let merged = forge.open_change_request("acme", "widgets", |change| {
+        (change.labels, change.milestone) = (vec![bug], Some(v1));
+        change.open = false;
+    });
+    forge.open_change_request("acme", "widgets", |_| {});
+
+    let connector = world.connector();
+    let carriers = async |kind, key: u64| {
+        let copy = CopyKey {
+            key: key.to_string(),
+            number: None,
+        };
+        let replica = world.replica();
+        let asked = Carriers {
+            kind,
+            replica,
+            copy,
+        };
+        let found = connector.carriers(asked).await?;
+        let mut found: Vec<_> = found.carriers.into_iter().map(numbered).collect();
+        found.sort();
+        Ok(found)
+    };
+    let (issue, change) = (CarrierKind::Issue, CarrierKind::ChangeRequest);
+    assert_eq!(
+        carriers(ObjectKind::Label, bug).await,
+        Ok(vec![(issue, labelled), (issue, closed), (change, merged)])
+    );
+    assert_eq!(
+        carriers(ObjectKind::Milestone, v1).await,
+        Ok(vec![(issue, closed), (change, merged)])
+    );
+    assert!(bare < labelled);
+    assert_eq!(
+        carriers(ObjectKind::Label, 9999).await,
+        Err(Outcome::NotFound)
+    );
+    let issues = carriers(ObjectKind::Issue, 1).await;
+    assert!(issues.is_err_and(|outcome| outcome != Outcome::NotFound));
+}
+
+fn numbered(carrier: Carrier) -> (CarrierKind, u64) {
+    (carrier.kind, carrier.object.number.unwrap())
+}
+
+/// A label or a milestone deleted by its copy's key leaves what carried it without it, and one
+/// already gone is `not_found`.
+#[tokio::test]
+async fn a_label_or_a_milestone_deleted_leaves_what_carried_it() {
+    let world = World::new();
+    let forge = &world.forge;
+    let bug = forge.create_label("acme", "widgets", "bug", "#d73a4a");
+    let v1 = forge.create_milestone("acme", "widgets", "v1.0");
+    let number = forge.open_issue("acme", "widgets", "ada", "Labelled", None);
+    forge.edit_issue("acme", "widgets", number, |issue| {
+        (issue.labels, issue.milestone) = (vec![bug], Some(v1));
+    });
+    let connector = world.connector();
+    let label = ReplicaObject::Label(ReplicaLabel {
+        name: String::new(),
+        color: String::new(),
+        description: String::new(),
+    });
+    let milestone = ReplicaObject::Milestone(ReplicaMilestone {
+        title: String::new(),
+        description: String::new(),
+        state: MilestoneState::Open,
+        due: None,
+    });
+    for (object, key) in [(label, bug), (milestone, v1)] {
+        let delete = WriteItem {
+            action: Action::Delete,
+            replica: Some(world.replica()),
+            copy: Some(CopyKey {
+                key: key.to_string(),
+                number: None,
+            }),
+            parent: None,
+            object,
+            mask: Vec::new(),
+        };
+        let deleted = connector.write(vec![delete.clone()]).await.remove(0);
+        assert_eq!(deleted.unwrap().copy, None);
+        let again = connector.write(vec![delete]).await.remove(0);
+        assert_eq!(again, Err(Outcome::NotFound));
+    }
+    assert!(forge.labels("acme", "widgets").is_empty());
+    assert!(forge.milestones("acme", "widgets").is_empty());
+    let issue = &forge.issues("acme", "widgets")[0];
+    assert_eq!((issue.labels.len(), issue.milestone), (0, None));
 }

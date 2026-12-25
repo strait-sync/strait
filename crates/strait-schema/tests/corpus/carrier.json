@@ -1,0 +1,13 @@
+{
+  "type": "Carrier",
+  "about": "an issue that carries a label",
+  "value": {
+    "kind": "issue",
+    "object": {
+      "key": "900001",
+      "number": 4
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

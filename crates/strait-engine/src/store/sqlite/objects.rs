@@ -56,7 +56,7 @@ impl ObjectStore for Sqlite {
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>> {
         let mut statement = self.connection.prepare(&format!(
             "SELECT o.repository, o.kind, count(*) FROM objects o
-             WHERE o.instance = ?1 AND o.repository IS NOT NULL AND {LIVE}
+             WHERE o.instance = ?1 AND o.repository IS NOT NULL AND NOT o.withdrawn AND {LIVE}
              GROUP BY o.repository, o.kind ORDER BY o.repository, o.kind"
         ))?;
         let rows = statement.query_map(params![instance], |row| {
@@ -92,15 +92,6 @@ impl ObjectStore for Sqlite {
             .flatten())
     }
 
-    fn forget(&mut self, origin: &Origin) -> Result<()> {
-        self.connection.execute(
-            "UPDATE objects SET fingerprint = NULL
-             WHERE instance = ?1 AND kind = ?2 AND key = ?3",
-            params![origin.instance, origin.kind.as_str(), origin.key],
-        )?;
-        Ok(())
-    }
-
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()> {
         let origin = record.origin;
         let transaction = self.connection.transaction()?;
@@ -112,7 +103,7 @@ impl ObjectStore for Sqlite {
                  repository = excluded.repository, number = excluded.number,
                  fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at,
                  parent = excluded.parent, created_at = excluded.created_at,
-                 tag = excluded.tag, withdrawn = 0",
+                 tag = excluded.tag, withdrawn = 0, gone = 0",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -229,22 +220,6 @@ impl ObjectStore for Sqlite {
                 },
             )?
             .collect()
-    }
-
-    fn mark_gone(&mut self, origin: &Origin) -> Result<()> {
-        self.connection.execute(
-            "UPDATE objects SET gone = 1 WHERE instance = ?1 AND kind = ?2 AND key = ?3",
-            params![origin.instance, origin.kind.as_str(), origin.key],
-        )?;
-        Ok(())
-    }
-
-    fn mark_found(&mut self, origin: &Origin) -> Result<()> {
-        self.connection.execute(
-            "UPDATE objects SET gone = 0 WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND gone",
-            params![origin.instance, origin.kind.as_str(), origin.key],
-        )?;
-        Ok(())
     }
 
     fn has_gradual(
@@ -450,29 +425,51 @@ pub(super) fn forget_uncredited(transaction: &Transaction<'_>, instance: &str) -
 }
 
 /// Whether the copy `c` of the object `o` is missing, or doesn't hold what the source does:
-/// written from another source fingerprint, unfinished, a stub in its place, or an issue's that
-/// shows other relations than the source has (ENG-52).
+/// written from another source fingerprint, unfinished, a stub in its place, an issue's that
+/// shows other relations than the source has (ENG-52), or one that still carries a label or a
+/// milestone the source deleted, whose copy is kept for a native object or was taken over by
+/// another object since (ENG-74).
 fn behind() -> String {
     format!(
         "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
-          OR c.written_fingerprint IS NULL OR c.rejection_stub OR {})",
+          OR c.written_fingerprint IS NULL OR c.rejection_stub OR {}
+          OR EXISTS (SELECT 1 FROM render_dependencies d
+                       JOIN objects w ON w.instance = d.target_instance AND w.kind = d.target
+                        AND w.key = d.target_key AND w.withdrawn
+                       JOIN copies held ON held.copy_instance = c.copy_instance
+                        AND held.kind = d.target AND held.copy_key = d.seen
+                        AND (held.kept_as IS NOT NULL OR held.key <> d.target_key)
+                     WHERE d.instance = c.instance AND d.kind = c.kind AND d.key = c.key
+                       AND d.sync = c.sync AND d.destination = c.destination
+                       AND d.target IN ('label', 'milestone')))",
         relations::shows_otherwise()
     )
 }
 
 /// Whether the copy `c` of the object `o`, which the source still has, would render otherwise
-/// now: rendered by another version than `?5`, under another name of its repository, `?2` on `?1`, or from something that came to
-/// something else since (ENG-53, ENG-54).
+/// now: rendered by another version than `?5`, under another name of its repository, `?2` on
+/// `?1`, or from something that came to something else since (ENG-53, ENG-54). A label or a
+/// milestone deleted on both sides is no such thing: the destination took it off the copy, as the
+/// source did.
 fn renders_otherwise() -> String {
     format!(
-        "(NOT o.gone AND (c.rendering_version IS NOT ?5
+        "(c.rendering_version IS NOT ?5
           OR (c.source_name IS NOT NULL
               AND c.source_name IS NOT (SELECT name FROM objects
                                         WHERE instance = ?1 AND kind = 'repository' AND key = ?2))
           OR EXISTS (SELECT 1 FROM render_dependencies d
                      WHERE d.instance = c.instance AND d.kind = c.kind AND d.key = c.key
                        AND d.sync = c.sync AND d.destination = c.destination
-                       AND d.seen IS NOT {CURRENT})))"
+                       AND d.seen IS NOT {CURRENT}
+                       AND NOT (d.target IN ('label', 'milestone')
+                                AND EXISTS (SELECT 1 FROM objects w
+                                             WHERE w.instance = d.target_instance
+                                               AND w.kind = d.target AND w.key = d.target_key
+                                               AND w.withdrawn)
+                                AND NOT EXISTS (SELECT 1 FROM copies held
+                                                 WHERE held.copy_instance = c.copy_instance
+                                                   AND held.kind = d.target
+                                                   AND held.copy_key = d.seen))))"
     )
 }
 

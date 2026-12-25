@@ -9,8 +9,8 @@
 //! No draft reaches a replica (ADR 0004): one never published is no object of the state, and
 //! one turned back into a draft has its copies removed, then written anew under the same
 //! origin once it is published again (ENG-76). A release whose tag a destination refused, or
-//! that waits for its LFS objects, waits with it. Deletions are #39's: a release the source no
-//! longer lists leaves the queue and keeps its copy.
+//! that waits for its LFS objects, waits with it. The copies of one the source no longer lists
+//! go, and stay if the destination refuses that (ENG-73, ENG-78).
 
 pub(super) mod tags;
 
@@ -25,11 +25,13 @@ use strait_sdk::protocol::{
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
 use super::drain::Work;
 use super::references::parse;
-use super::removals::{Removal, Removed};
+use super::removals::{Removal, Removed, Withdrawal};
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
 use crate::render::{self, ReleaseFields, Resolved};
-use crate::store::{ObjectRecord, ObjectStore, Queued, ReleaseStore, Replica, RepositoryStore};
+use crate::store::{
+    Cause, Leaving, ObjectRecord, ObjectStore, Queued, ReleaseStore, Replica, RepositoryStore,
+};
 use crate::{ConnectorOperation, Error};
 use tags::Tag;
 
@@ -116,13 +118,12 @@ impl Run<'_> {
         let listed = self
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
-        read.releases.set_listed(&repository.key);
-        let mut present = Vec::new();
+        let mut present = BTreeSet::new();
         for snapshot in listed.snapshots {
             match snapshot {
                 Snapshot::Release(release) if release.repository == *repository => {
                     self.record_release(&release, read)?;
-                    present.push(release.origin.clone());
+                    present.insert(release.origin.key.clone());
                     read.releases.insert(release.origin.key.clone(), release);
                 }
                 _ => {
@@ -137,7 +138,8 @@ impl Run<'_> {
         }
         for incomplete in &listed.incomplete {
             // There, though unread: it stays queued as it was.
-            present.push(incomplete.origin.clone());
+            present.insert(incomplete.origin.key.clone());
+            read.releases.set_unread(&incomplete.origin.key);
             tracing::warn!(
                 release = %incomplete.origin.key,
                 fields = %incomplete.fields.join(", "),
@@ -145,10 +147,9 @@ impl Run<'_> {
                 incomplete.reason
             );
         }
-        // The others are gone from the source, or drafts it doesn't show: off the queue, and any
-        // copy stays until deletions are confirmed (#39). One whose tag waited would wait for
-        // ever.
-        self.store.forget_unlisted_releases(repository, &present)?;
+        // The others were deleted, or are drafts a source doesn't show to who can't write.
+        self.withdraw_unlisted(repository, ObjectKind::Release, &present)?;
+        read.releases.set_listed(&repository.key);
         Ok(listed.incomplete.is_empty())
     }
 
@@ -355,37 +356,74 @@ impl Run<'_> {
         Ok((due, complete))
     }
 
+    /// The copies that go from a replica, but for those whose removal is set aside, a release's
+    /// with its assets' (ENG-78): the tag of one is taken as long as it stands.
+    fn leaving(&mut self, into: ReleaseDrain<'_>) -> Result<Vec<Leaving>, Error> {
+        let destination = into.destination;
+        let copies = self.store.leaving(into.repository, &destination.id)?;
+        let mut set_aside = BTreeSet::new();
+        let mut leaving = Vec::with_capacity(copies.len());
+        for copy in copies {
+            let within = copy.release.as_ref().map(|(release, _)| release);
+            if within.is_some_and(|release| set_aside.contains(release)) {
+                continue;
+            }
+            let withdrawn = matches!(copy.cause, Cause::Deleted | Cause::Dropped);
+            let removal = (&copy.origin, into.repository, into.replica);
+            if withdrawn && self.removal_set_aside(destination, removal)? {
+                set_aside.insert(copy.origin.key.clone());
+                continue;
+            }
+            leaving.push(copy);
+        }
+        Ok(leaving)
+    }
+
     /// Removes the copies that go from a replica: a release's, then those of its assets, with
-    /// whatever of them the forge keeps apart (ADR 0013). Its tag stays. A release turned back
-    /// into a draft goes at once; what another one no longer has goes with the rest of its
-    /// changes, once its tag is there (GIT-14). Returns the releases any of whose copies
-    /// couldn't be removed yet, or none once nothing more is written to the replica: one that
-    /// would leave a draft to be seen halts its repository (ENG-82).
+    /// whatever of them the forge keeps apart (ENG-73, ADR 0013). Its tag stays. A release
+    /// deleted at the source, or turned back into a draft, goes at once; what another one no
+    /// longer has goes with the rest of its changes, once its tag is there (GIT-14). Returns the
+    /// releases any of whose copies couldn't be removed yet, or none once nothing more is written
+    /// to the replica. A refusal sets the copy of what the source no longer has aside, and one
+    /// that would leave a draft to be seen halts its repository (ENG-78, ENG-82).
     async fn remove_leaving(
         &mut self,
         into: ReleaseDrain<'_>,
     ) -> Result<Option<BTreeSet<String>>, Error> {
         let destination = into.destination;
         let (mut gone, mut staying) = (BTreeSet::new(), BTreeSet::new());
-        let copies = self.store.leaving(into.repository, &destination.id)?;
+        // The releases whose own copy the destination refuses to remove.
+        let mut set_aside = BTreeSet::new();
+        let copies = self.leaving(into)?;
         if copies.is_empty() {
             return Ok(Some(staying));
         }
-        let tags = self.tags(into)?.freed_by(&copies);
-        for leaving in copies {
+        // Those first: what waits for their tags goes only once these are free, or it would be
+        // left with no copy.
+        let at_once = |leaving: &Leaving| matches!(leaving.cause, Cause::Hidden | Cause::Deleted);
+        let (first, others): (Vec<_>, Vec<_>) = copies.into_iter().partition(at_once);
+        let mut tags = None;
+        for leaving in first.iter().chain(&others) {
             let origin = &leaving.origin;
             let (release, parent) = match &leaving.release {
                 Some((release, copy)) => (release, copy.as_ref()),
                 None => (&origin.key, None),
             };
             // Its assets stay as long as its own copy does.
-            if staying.contains(release) {
+            if staying.contains(release) || set_aside.contains(release) {
                 continue;
             }
             let shown = origin.kind == ObjectKind::Release || parent.is_some();
-            let standing = tags.standing(leaving.tag.as_deref(), release);
-            if shown && !leaving.hidden && standing != Tag::Pushed {
-                continue;
+            if shown && !at_once(leaving) {
+                if tags.is_none() {
+                    tags = Some(self.tags(into)?.freed_by(&others));
+                }
+                let standing = tags
+                    .as_ref()
+                    .map(|tags| tags.standing(leaving.tag.as_deref(), release));
+                if standing != Some(Tag::Pushed) {
+                    continue;
+                }
             }
             if self.stopping() {
                 staying.insert(release.clone());
@@ -397,8 +435,25 @@ impl Run<'_> {
                 replica: into.replica,
                 copy: &leaving.copy,
                 parent: parent.filter(|_| !gone.contains(release)),
+                holder: None,
             };
-            match self.remove(destination, removal).await? {
+            let removed = match leaving.cause {
+                Cause::Hidden | Cause::Replaced => self.remove(destination, removal).await?,
+                Cause::Deleted | Cause::Dropped => {
+                    match self.remove_withdrawn(destination, removal).await? {
+                        Withdrawal::Gone => Removed::Gone,
+                        Withdrawal::Waits => Removed::Waits,
+                        Withdrawal::ReplicaLost => Removed::ReplicaLost,
+                        Withdrawal::Stays => {
+                            if origin.kind == ObjectKind::Release {
+                                set_aside.insert(release.clone());
+                            }
+                            continue;
+                        }
+                    }
+                }
+            };
+            match removed {
                 Removed::Gone => {
                     self.report.count_removed(origin.kind);
                     if origin.kind == ObjectKind::Release {
@@ -409,7 +464,7 @@ impl Run<'_> {
                     staying.insert(release.clone());
                 }
                 Removed::ReplicaLost => return Ok(None),
-                Removed::Refused(outcome) if leaving.hidden => {
+                Removed::Refused(outcome) if leaving.cause == Cause::Hidden => {
                     let field = Some("release.draft");
                     let logged = self.halt(destination, into.repository, into.replica, field)?;
                     tracing::error!(
@@ -458,9 +513,7 @@ impl Run<'_> {
             }
             Fetched::Found(release) => release,
             Fetched::Gone => {
-                // Off the queue; a copy stays until deletions are confirmed (#39).
-                self.store.forget(&queued.origin)?;
-                return Ok(Some(true));
+                return Ok(Some(self.gone_with_no_copy(queued)?));
             }
             Fetched::Unread => return Ok(Some(false)),
         };

@@ -114,7 +114,9 @@ pub struct CopyOf {
 
 /// One entry (ST-24). What it names depends on its kind: a ref correction names the ref,
 /// the destination's tip it overwrote as `before` and the source's as `after`, absent for a
-/// deletion; a `degraded` entry names the field.
+/// deletion; a `degraded` entry names the field; a `native object found` entry of a label or a
+/// milestone kept for native objects names its kind, and those objects as `before`, each by its
+/// kind and number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub at: Timestamp,
@@ -125,9 +127,10 @@ pub struct Entry {
     pub scope: Option<String>,
     /// The Git ref, for an entry about one.
     pub r#ref: Option<String>,
-    /// The field, for a `degraded`, a `rejected` or a `cleared` entry.
+    /// The field, for a `degraded`, a `rejected` or a `cleared` entry, or the kind of a kept copy.
     pub field: Option<String>,
-    /// The fingerprint or the commit before, or the outcome a `cleared` rejection had.
+    /// The fingerprint or the commit before, the outcome a `cleared` rejection had, or the native
+    /// objects a copy is kept for.
     pub before: Option<String>,
     /// The fingerprint or the commit after, or the outcome of a `rejected` entry.
     pub after: Option<String>,

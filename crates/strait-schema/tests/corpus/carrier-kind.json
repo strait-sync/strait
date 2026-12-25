@@ -1,0 +1,7 @@
+{
+  "type": "CarrierKind",
+  "about": "a merge or pull request",
+  "value": "change_request",
+  "validator": "accept",
+  "serde": "accept"
+}

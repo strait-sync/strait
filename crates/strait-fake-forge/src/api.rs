@@ -457,6 +457,25 @@ pub struct RelationChange {
     pub issue: u64,
 }
 
+/// A merge or pull request, of which the forge holds what a label or a milestone is carried
+/// by, and nothing more. It takes its number from the issues' (as on Forgejo).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRequest {
+    pub id: u64,
+    pub number: u64,
+    pub open: bool,
+    pub labels: Vec<u64>,
+    pub milestone: Option<u64>,
+}
+
+/// An issue or a change request that carries a label or a milestone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carrier {
+    pub id: u64,
+    pub number: u64,
+    pub change_request: bool,
+}
+
 /// One label of a repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {

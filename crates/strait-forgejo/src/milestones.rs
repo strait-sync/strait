@@ -28,7 +28,7 @@ use time::OffsetDateTime;
 
 use crate::endpoints::{Endpoints, Route};
 use crate::outcome::PERMISSION;
-use crate::write::{index, json_request, unfinished};
+use crate::write::{answer, index, json_request, named, unfinished};
 use crate::{call, decode, missing};
 
 /// The year Forgejo's "no date" falls in.
@@ -96,6 +96,19 @@ pub(crate) async fn update(
     let sent = call(transport, request).await;
     let _: Milestone = decode(sent.map_err(|outcome| dated(outcome, &milestone, mask))?)?;
     reread(transport, endpoints, replica, id, &milestone, mask).await
+}
+
+/// Deletes a milestone by its copy's id, once the engine looked at what belongs to it (FJ-34).
+pub(crate) async fn delete(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: ReplicaKey,
+    copy: Option<CopyKey>,
+) -> Result<Written, Outcome> {
+    let id = named(copy.as_ref())?;
+    let request = endpoints.request(&Route::DeleteMilestone(&replica.path, id), None);
+    call(transport, request).await?;
+    Ok(answer(replica))
 }
 
 /// The outcome of a refused milestone write. Forgejo answers a `403` for a date out of its

@@ -12,7 +12,7 @@
 //! and taken out on read (GL-36).
 
 use gitlab::api::endpoint_prelude::*;
-use gitlab::api::projects::labels::{CreateLabel, Label as GetLabel};
+use gitlab::api::projects::labels::{CreateLabel, DeleteLabel, Label as GetLabel};
 use serde::Deserialize;
 use serde_json::json;
 use strait_sdk::field_mask::FieldMask;
@@ -181,6 +181,21 @@ pub(crate) async fn update(
     };
     client.call(&edit).await.map_err(refused_field)?;
     reread(client, replica, &copy, &label, mask).await
+}
+
+/// Deletes the label, once it is known for the copy. GitLab strips it from every issue, so the
+/// engine looked at what carries it first (GL-38).
+pub(crate) async fn delete(
+    client: &Client,
+    replica: ReplicaKey,
+    copy: Option<CopyKey>,
+) -> Result<Written, Outcome> {
+    let project = id_of(&replica)?;
+    let (_, id) = identified(copy, "label")?;
+    find(client, project, id).await?;
+    let delete = DeleteLabel::builder().project(project).label(id).build();
+    client.call(&built(delete)?).await?;
+    Ok(written(replica, Vec::new(), Vec::new()))
 }
 
 /// A label's copy as GitLab stores it (GL-39).

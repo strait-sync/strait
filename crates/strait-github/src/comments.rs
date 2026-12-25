@@ -17,6 +17,7 @@ use strait_sdk::request::{url_with_segments, with_query};
 use crate::actor::RestUser;
 use crate::client::Client;
 use crate::endpoints::Endpoints;
+use crate::missing;
 use crate::reactions::RestReactions;
 use crate::rest;
 
@@ -62,7 +63,8 @@ pub(crate) async fn of_issue(
 }
 
 /// One comment, by its key, on the issue the sync state records it on. A comment that
-/// answers on another issue is `not_found`: transfers are confirmed apart (GH-22).
+/// answers on another issue is `not_found`: transfers are confirmed apart (GH-22). So is one
+/// that answers nowhere, once its repository reads (ENG-73).
 pub(crate) async fn read(
     client: &Client,
     endpoints: &Endpoints,
@@ -87,7 +89,14 @@ pub(crate) async fn read(
             &arguments.origin.key,
         ],
     );
-    let item: RestComment = rest::decode(&rest::get(client, url.as_str()).await?.body)?;
+    let answer = match rest::get(client, url.as_str()).await {
+        // Deleted, or its repository no longer reads: only the first is a deletion.
+        Err(Outcome::NotFound) => {
+            return Err(missing::gone(client, endpoints, repository, &arguments.path).await);
+        }
+        answer => answer?,
+    };
+    let item: RestComment = rest::decode(&answer.body)?;
     let on_issue = item
         .issue_url
         .rsplit_once('/')

@@ -1,0 +1,16 @@
+{
+  "type": "Carriers",
+  "about": "a listing of what carries no copy in particular",
+  "value": {
+    "kind": "label",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

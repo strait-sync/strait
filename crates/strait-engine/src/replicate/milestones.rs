@@ -6,8 +6,8 @@
 //! once their copies exist (SCOPE-17, GIT-28, FJ-33).
 //!
 //! A milestone queued that this pass didn't read is looked for in a listing of its
-//! repository's milestones. Deletions are #39's: one the source no longer lists leaves the
-//! queue and keeps its copy. A field the destination can't hold whatever its value, such as
+//! repository's milestones. What becomes of the copy of one the source no longer lists is in
+//! `kept`. A field the destination can't hold whatever its value, such as
 //! `closed_at`, which Forgejo stamps itself and GitLab has no place for, is recorded once per
 //! capability scope (ADR 0014).
 
@@ -91,11 +91,12 @@ impl Run<'_> {
         let listed = self
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
-        read.milestones.set_listed(&repository.key);
+        let mut present = BTreeSet::new();
         for snapshot in listed.snapshots {
             match snapshot {
                 Snapshot::Milestone(milestone) if milestone.repository == *repository => {
                     self.record_milestone(&milestone)?;
+                    present.insert(milestone.origin.key.clone());
                     read.milestones
                         .insert(milestone.origin.key.clone(), milestone);
                 }
@@ -110,6 +111,8 @@ impl Run<'_> {
             }
         }
         for incomplete in &listed.incomplete {
+            present.insert(incomplete.origin.key.clone());
+            read.milestones.set_unread(&incomplete.origin.key);
             tracing::warn!(
                 milestone = %incomplete.origin.key,
                 fields = %incomplete.fields.join(", "),
@@ -117,6 +120,8 @@ impl Run<'_> {
                 incomplete.reason
             );
         }
+        self.withdraw_unlisted(repository, ObjectKind::Milestone, &present)?;
+        read.milestones.set_listed(&repository.key);
         Ok(listed.incomplete.is_empty())
     }
 
@@ -162,15 +167,19 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let due = self.due(
-            destination,
-            repository,
-            &replica,
-            (ObjectKind::Milestone, work),
-        )?;
-        let mask = mask(&MILESTONE_FIELDS, &read.readable);
         let kind = ObjectKind::Milestone;
-        let (mut complete, mut relisted) = (true, false);
+        let mut settled = true;
+        if work == Work::Changes {
+            let withdrawn = self.settle_withdrawn(destination, repository, &replica, kind);
+            match withdrawn.await? {
+                Some(all) => settled = all,
+                None => return Ok(false),
+            }
+        }
+        let mut complete = settled;
+        let due = self.due(destination, repository, &replica, (kind, work))?;
+        let mask = mask(&MILESTONE_FIELDS, &read.readable);
+        let mut relisted = false;
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
             if self.stopping() {
@@ -190,8 +199,7 @@ impl Run<'_> {
             let milestone = match read.milestones.find(&repository.key, &queued.origin.key) {
                 Fetched::Found(milestone) => milestone,
                 Fetched::Gone => {
-                    // Off the queue; a copy stays until deletions are confirmed (#39).
-                    self.store.forget(&queued.origin)?;
+                    complete &= self.gone_with_no_copy(&queued)?;
                     continue;
                 }
                 Fetched::Unread => {
@@ -200,6 +208,17 @@ impl Run<'_> {
                 }
             };
             let source_fingerprint = self.record_milestone(&milestone)?;
+            let copy = match queued.copy {
+                Some(copy) => Some(copy),
+                None => {
+                    self.take_over(destination, repository, &milestone.origin, &milestone.title)?
+                }
+            };
+            // A copy still to go may have its name, which a forge may refuse to give twice.
+            if copy.is_none() && !settled {
+                complete = false;
+                continue;
+            }
             let object = ReplicaMilestone {
                 title: milestone.title.clone(),
                 description: milestone.description.clone().unwrap_or_default(),
@@ -214,7 +233,7 @@ impl Run<'_> {
                         repository,
                         replica: &replica,
                         number: None,
-                        copy: queued.copy.as_ref(),
+                        copy: copy.as_ref(),
                         parent: None,
                         rendered: &object,
                         object: ReplicaObject::Milestone,

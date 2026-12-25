@@ -36,6 +36,7 @@ use crate::api;
 mod assets;
 mod attachments;
 mod capabilities;
+mod carriers;
 mod comments;
 mod git;
 mod issues;
@@ -81,6 +82,8 @@ pub enum Answer {
     RateLimited { retry_after: u64 },
     /// A `5xx` status.
     Unavailable(u16),
+    /// A `4xx` status, for a read, which [`Forge::refuse_writes`] leaves alone.
+    Refused(u16),
     /// `404 Not Found`, as Forgejo answers for an object in a repository the token lost.
     NotFound,
     /// Never answered, nor served: stands for a client that stopped, a crash, before the
@@ -132,6 +135,8 @@ struct ForgeState {
     redirects: BTreeMap<(String, String), u64>,
     /// Each repository's issues, by repository id and number.
     issues: BTreeMap<u64, BTreeMap<u64, api::Issue>>,
+    /// Each repository's merge or pull requests, by repository id and number.
+    change_requests: BTreeMap<u64, BTreeMap<u64, api::ChangeRequest>>,
     /// Each repository's comments, by repository id and comment id, which orders them as
     /// they were created.
     comments: BTreeMap<u64, BTreeMap<u64, api::Comment>>,
@@ -183,6 +188,9 @@ struct ForgeState {
     on_api_request: Option<Hook>,
     /// The writes a test has the forge refuse, until it takes them again.
     refusals: Vec<refusals::Refusal>,
+    /// Whether a label or a milestone may have the name of another of its repository, which
+    /// GitLab refuses.
+    unique_names: bool,
     /// Every request answers `503`, API and Git alike.
     down: bool,
     /// Repositories, by owner and name, whose API answers `401`: the token lost them.
@@ -239,6 +247,7 @@ impl Forge {
                     deleted: BTreeMap::new(),
                     redirects: BTreeMap::new(),
                     issues: BTreeMap::new(),
+                    change_requests: BTreeMap::new(),
                     comments: BTreeMap::new(),
                     labels: BTreeMap::new(),
                     milestones: BTreeMap::new(),
@@ -265,6 +274,7 @@ impl Forge {
                     refuse_visibility: false,
                     on_api_request: None,
                     refusals: Vec::new(),
+                    unique_names: false,
                     down: false,
                     revoked: Default::default(),
                     owners: Default::default(),

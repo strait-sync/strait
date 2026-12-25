@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Releases and their assets: which of their copies go though the source may still have the
-//! object (SCOPE-18, ENG-76). Their rows and their copies are [`super::ObjectStore`]'s, as every
-//! kind's.
+//! Releases and their assets: which of their copies go, and why (SCOPE-18, ENG-73, ENG-76).
+//! Their rows and their copies are [`super::ObjectStore`]'s, as every kind's.
 
 use std::collections::BTreeMap;
 
@@ -12,8 +11,22 @@ use strait_sdk::protocol::CopyKey;
 
 use super::{DestinationId, Result};
 
-/// A copy to remove from a replica, a release's or an asset's, whose object the source may
-/// still have (ENG-76).
+/// Why the copy of a release or of an asset goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// Its release was turned back into a draft, which isn't to be seen: a copy that can't be
+    /// removed halts its repository (ENG-82).
+    Hidden,
+    /// The source no longer has its release (ENG-73).
+    Deleted,
+    /// Its release, still there, no longer lists the asset (ENG-73).
+    Dropped,
+    /// Its release took another tag, which no write gives a copy, or is written again without
+    /// its assets: it comes back.
+    Replaced,
+}
+
+/// A copy to remove from a replica, a release's or an asset's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Leaving {
     pub(crate) origin: Origin,
@@ -22,9 +35,7 @@ pub(crate) struct Leaving {
     pub(crate) release: Option<(String, Option<CopyKey>)>,
     /// The tag its release has at the source, by its full ref name, as last recorded.
     pub(crate) tag: Option<String>,
-    /// Whether its release isn't to be seen any more, turned back into a draft: a copy that
-    /// can't be removed halts its repository (ENG-82).
-    pub(crate) hidden: bool,
+    pub(crate) cause: Cause,
 }
 
 pub(crate) trait ReleaseStore {
@@ -35,9 +46,6 @@ pub(crate) trait ReleaseStore {
     /// Has the copies of each asset recorded of `release` that isn't one of `listed` removed:
     /// the release no longer has it.
     fn withdraw_assets(&mut self, release: &Origin, listed: &[&Origin]) -> Result<()>;
-    /// Takes a repository's releases that aren't among `listed`, all those its source has, off
-    /// every destination's queue, with their assets (see `ObjectStore::forget`).
-    fn forget_unlisted_releases(&mut self, repository: &Origin, listed: &[Origin]) -> Result<()>;
     /// The key of the release whose copy is on each tag of a replica, by the tag's full ref
     /// name.
     fn tags_held(

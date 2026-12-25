@@ -164,3 +164,63 @@ async fn a_label_copy_is_read_by_its_id() {
         "https://forgejo.example/api/v1/repos/replicas/widgets/labels/11"
     );
 }
+
+/// ENG-74: a label nothing native carries is deleted by its copy's id, and one gone already is
+/// `not_found`.
+#[tokio::test]
+async fn a_label_is_deleted_by_its_id() {
+    let delete = || WriteItem {
+        action: Action::Delete,
+        copy: Some(CopyKey {
+            key: "11".into(),
+            number: None,
+        }),
+        mask: Vec::new(),
+        ..create(label("area/ui"))
+    };
+    let replay = Replay::new([
+        respond(StatusCode::NO_CONTENT, serde_json::Value::Null),
+        respond(StatusCode::NOT_FOUND, serde_json::json!({})),
+    ]);
+    let written = forgejo(&replay).write(vec![delete()]).await.remove(0);
+    assert_eq!(written.unwrap().copy, None);
+    let request = replay.request(0);
+    assert_eq!(request.method(), "DELETE");
+    assert_eq!(
+        request.uri(),
+        "https://forgejo.example/api/v1/repos/replicas/widgets/labels/11"
+    );
+    let again = forgejo(&replay).write(vec![delete()]).await.remove(0);
+    assert_eq!(again, Err(Outcome::NotFound));
+}
+
+/// ENG-74: a label kept for the native issues that carry it has its description alone written.
+#[tokio::test]
+async fn a_label_s_description_is_written_alone() {
+    let replay = Replay::new([
+        respond(StatusCode::OK, label_json(11, "area/ui")),
+        respond(StatusCode::OK, label_json(11, "area/ui")),
+    ]);
+    let kept = WriteItem {
+        action: Action::Update,
+        copy: Some(CopyKey {
+            key: "11".into(),
+            number: None,
+        }),
+        mask: vec!["description".into()],
+        ..create(ReplicaLabel {
+            description: "This label was deleted at the source.".into(),
+            ..label("")
+        })
+    };
+    forgejo(&replay).write(vec![kept]).await.remove(0).unwrap();
+    let mut body: serde_json::Value = serde_json::from_slice(replay.request(0).body()).unwrap();
+    // Forgejo takes a field sent as null for one not sent.
+    body.as_object_mut()
+        .unwrap()
+        .retain(|_, sent| !sent.is_null());
+    assert_eq!(
+        body,
+        serde_json::json!({ "description": "This label was deleted at the source." })
+    );
+}

@@ -68,6 +68,7 @@ Core connectors are crates of the Strait workspace, compiled into the engine. Pl
 | Destination | `read(kind, key)` | One object as stored, or an outcome; read before write (ADR 0002) |
 | Destination | `write(batch)` | Writes below |
 | Destination | `find(kind, scope, filter)` | Candidates under a closed set of filters: `created_by_self_since(T)`, `origin_marker(m)`, `activity_since(T)`, `path(p)` |
+| Destination | `carriers(kind, replica, copy)` | The issues and merge or pull requests that carry a label or a milestone, in every state. _Added after [the milestone spec](../spec/README.md): the listing [ADR 0013](0013-source-deletions.md#labels-and-milestones-deleted-unless-a-native-object-uses-them) calls for before a label or a milestone is deleted. The connector says what carries it; the engine tells Strait's copies from native objects._ |
 | Destination | `derive_path(name)` | A valid path for a source name, or why none can be hosted (ADR 0009) |
 | Dialect | `parse(text, context)` | Reference spans of a source text, in bodies and titles (ADR 0007). _Amended by [ADR 0014](0014-destination-rules.md): and whether the text is closed, with nothing open at its end and no unmatched `</details>`._ |
 | Dialect | `compose(text, resolved spans)` | Destination text: references formatted, destination-only syntax neutralised, quick actions escaped |

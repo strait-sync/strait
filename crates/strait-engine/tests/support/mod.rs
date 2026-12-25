@@ -326,6 +326,17 @@ impl World {
             .unwrap()
     }
 
+    /// The status of each copy of an object of `kind` in the sync state, in the order of their
+    /// objects' keys.
+    pub fn statuses(&self, kind: &str) -> Vec<String> {
+        let state = rusqlite::Connection::open(self.dir.join("data/state.sqlite")).unwrap();
+        let mut statuses = state
+            .prepare("SELECT status FROM copies WHERE kind = ?1 ORDER BY CAST(key AS INTEGER)")
+            .unwrap();
+        let statuses = statuses.query_map([kind], |row| row.get(0)).unwrap();
+        statuses.map(Result::unwrap).collect()
+    }
+
     /// The origin of the source repository `acme/<name>`.
     pub fn origin(&self, name: &str) -> Origin {
         Origin {

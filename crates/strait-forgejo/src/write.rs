@@ -20,7 +20,10 @@ use strait_sdk::transport::HttpService;
 
 use crate::assets::AssetCopies;
 use crate::endpoints::{Endpoints, Route};
-use crate::{assets, call, comments, decode, labels, milestones, missing, releases, repositories};
+use crate::{
+    assets, attachments, call, comments, decode, labels, milestones, missing, releases,
+    repositories,
+};
 
 pub(crate) async fn item(
     transport: &HttpService,
@@ -125,6 +128,9 @@ pub(crate) async fn item(
             let mask = FieldMask::new(&item.mask);
             labels::update(transport, endpoints, replica, item.copy, label, mask).await
         }
+        (Action::Delete, ReplicaObject::Label(_), Some(replica)) => {
+            labels::delete(transport, endpoints, replica, item.copy).await
+        }
         (Action::Create, ReplicaObject::Milestone(milestone), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
             milestones::create(transport, endpoints, replica, milestone, mask).await
@@ -132,6 +138,9 @@ pub(crate) async fn item(
         (Action::Update, ReplicaObject::Milestone(milestone), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
             milestones::update(transport, endpoints, replica, item.copy, milestone, mask).await
+        }
+        (Action::Delete, ReplicaObject::Milestone(_), Some(replica)) => {
+            milestones::delete(transport, endpoints, replica, item.copy).await
         }
         (Action::Create, ReplicaObject::Release(release), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
@@ -158,6 +167,10 @@ pub(crate) async fn item(
                 asset: item.copy,
             };
             assets::delete(transport, endpoints, replica, copies).await
+        }
+        (Action::Delete, ReplicaObject::Attachment(attachment), Some(replica)) => {
+            let named = (attachment, item.copy, item.parent);
+            attachments::delete(transport, endpoints, replica, named).await
         }
         _ => Err(Outcome::ProtocolError {
             detail: "a write item the Forgejo connector doesn't take".into(),
@@ -392,7 +405,7 @@ pub(crate) fn json_request(
     endpoints.request(route, Some(body))
 }
 
-/// The Forgejo id of a comment's, a release's or an asset's copy.
+/// The Forgejo id a write names its copy by.
 pub(crate) fn named(copy: Option<&CopyKey>) -> Result<u64, Outcome> {
     copy.and_then(|copy| copy.key.parse().ok())
         .ok_or_else(|| Outcome::ProtocolError {

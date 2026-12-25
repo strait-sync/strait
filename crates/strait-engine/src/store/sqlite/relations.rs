@@ -17,8 +17,7 @@ use crate::store::{DestinationId, Place, RelationStore, Result};
 /// relations than its sync read for it.
 pub(super) fn shows_otherwise() -> String {
     format!(
-        "(o.kind = 'issue' AND NOT o.gone
-     AND {LIVE}
+        "(o.kind = 'issue' AND {LIVE}
      AND (
         EXISTS (SELECT 1 FROM shown_relations s
                  WHERE s.instance = o.instance AND s.issue = o.key AND s.sync = c.sync

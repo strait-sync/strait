@@ -7,6 +7,7 @@
 mod attachments;
 mod capabilities;
 mod config;
+mod deletions;
 mod gaps;
 mod lfs;
 mod migrations;

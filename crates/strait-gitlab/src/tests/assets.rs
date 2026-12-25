@@ -8,7 +8,7 @@
 use strait_sdk::blob::BlobBody;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{Blob, CopyKey, ReadCopy, ReplicaAsset};
+use strait_sdk::protocol::{Blob, CopyKey, ReadCopy, ReplicaAsset, ReplicaRelease};
 
 use super::*;
 
@@ -280,6 +280,57 @@ async fn an_upload_answered_with_no_id_is_found_in_the_listing() {
         let written = upload(&replay, asset("app.zip", None)).await.unwrap();
         assert_eq!(replay.sent(), [UPLOAD, LIST, LINK, GET], "{status}");
         assert_eq!(written.copy, Some(copy(None)), "{status}");
+    }
+}
+
+/// GL-33, GL-A5: a release goes with the bytes of its assets, each by its upload's id, on 17.2.
+/// GitLab 17.1 lists no uploads and deletes none: they stay.
+#[tokio::test]
+async fn a_release_s_deletion_deletes_its_uploads_where_gitlab_deletes_one() {
+    let url = at("app.zip");
+    let listed = respond(
+        200,
+        json!([{
+            "id": 5,
+            "size": 31,
+            "filename": "app.zip",
+            "uploaded_by": { "id": 7 },
+        }]),
+    );
+    let user = respond(200, json!({ "id": 7, "username": "strait" }));
+    let unlisted = respond(404, json!({ "message": "404 Not Found" }));
+    for (version, listing, deleted) in [
+        ("17.2", vec![listed, user], vec![DELETE_UPLOAD]),
+        ("17.1", vec![unlisted], Vec::new()),
+    ] {
+        let linked = [201, 200].map(|status| link(status, "app.zip", &url, Some("/app.zip")));
+        let answers = [without_id()].into_iter().chain(listing).chain(linked);
+        let replay = Replay::new(answers);
+        let written = upload(&replay, asset("app.zip", None)).await.unwrap();
+
+        // As the engine deletes them: the release, whose links go with it, then its assets.
+        let release = WriteItem {
+            object: ReplicaObject::Release(ReplicaRelease {
+                tag: "v1.0".into(),
+                name: String::new(),
+                body: String::new(),
+                prerelease: false,
+                latest: None,
+                published_at: None,
+            }),
+            parent: None,
+            ..item(Action::Delete, Some(release()), asset("", None), &[])
+        };
+        let bytes = WriteItem {
+            parent: None,
+            ..item(Action::Delete, written.copy, asset("", None), &[])
+        };
+        let replay = Replay::new([respond(200, json!({ "tag_name": "v1.0" })), no_content()]);
+        for written in gitlab(&replay).write(vec![release, bytes]).await {
+            written.unwrap();
+        }
+        let sent = [vec!["DELETE /projects/17/releases/v1.0"], deleted].concat();
+        assert_eq!(replay.sent(), sent, "{version}");
     }
 }
 

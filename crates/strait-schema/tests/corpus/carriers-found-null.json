@@ -1,0 +1,9 @@
+{
+  "type": "CarriersFound",
+  "about": "nothing carries it, as null",
+  "value": {
+    "carriers": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -13,7 +13,8 @@ use crate::store::{Dependency, DestinationId, ReferenceStore, Result, Uses};
 /// What the dependency `d` comes to now: `d` is a row of `render_dependencies`, or one of its
 /// shape. A `target` that is none of the first six is an object's kind. A tag's is its
 /// repository's key and its name, with a space between. An attachment's copy is the one the
-/// object itself holds, or its repository.
+/// object itself holds, or its repository. The copy of an object withdrawn since is as good as
+/// gone: it is to be removed, or kept for native objects alone.
 pub(super) const CURRENT: &str = "
     CASE d.target
     WHEN 'name' THEN
@@ -35,7 +36,7 @@ pub(super) const CURRENT: &str = "
         (SELECT t.copy_key FROM objects o JOIN copies t
             ON t.instance = o.instance AND t.kind = o.kind AND t.key = o.key AND t.tag = o.tag
            AND t.sync = d.sync AND t.destination = d.destination
-          WHERE o.instance = d.target_instance AND o.kind = 'release'
+          WHERE o.instance = d.target_instance AND o.kind = 'release' AND NOT o.withdrawn
             AND o.repository = substr(d.target_key, 1, instr(d.target_key, ' ') - 1)
             AND o.tag = substr(d.target_key, instr(d.target_key, ' ') + 1) LIMIT 1)
     WHEN 'attachment' THEN
@@ -54,7 +55,10 @@ pub(super) const CURRENT: &str = "
         (SELECT CASE t.kind WHEN 'issue' THEN CAST(t.copy_number AS TEXT) ELSE t.copy_key END
            FROM copies t
           WHERE t.instance = d.target_instance AND t.kind = d.target AND t.key = d.target_key
-            AND t.sync = d.sync AND t.destination = d.destination),
+            AND t.sync = d.sync AND t.destination = d.destination
+            AND NOT EXISTS (SELECT 1 FROM objects w
+                             WHERE w.instance = t.instance AND w.kind = t.kind
+                               AND w.key = t.key AND w.withdrawn)),
         (SELECT 'deleted' FROM tombstones m
           WHERE m.instance = d.target_instance AND m.kind = d.target AND m.key = d.target_key))
     END";

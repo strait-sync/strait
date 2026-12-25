@@ -14,6 +14,7 @@
 
 mod assets;
 mod attachments;
+mod carriers;
 mod client;
 mod comments;
 mod compose;
@@ -39,10 +40,10 @@ use async_trait::async_trait;
 use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
-    Action, AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Compose,
-    Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest, Namespace, ObjectPath,
-    Outcome, Presentation, Probe, ProbeContainer, ProbedContainer, ReadCopy, ReplicaKey,
-    ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
+    Action, AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Carriers,
+    CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest,
+    Namespace, ObjectPath, Outcome, Presentation, Probe, ProbeContainer, ProbedContainer, ReadCopy,
+    ReplicaKey, ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
 };
 use strait_sdk::transport::Bucket;
 use strait_sdk::{Connector, ConnectorContext};
@@ -157,6 +158,7 @@ impl GitLab {
                 | ReplicaObject::Milestone(_)
                 | ReplicaObject::Release(_)
                 | ReplicaObject::Asset(_)
+                | ReplicaObject::Attachment(_)
         );
         let replica = item.replica.clone().filter(|_| copies);
         let result = self.write_item(item).await;
@@ -221,11 +223,17 @@ impl GitLab {
             (Action::Update, ReplicaObject::Label(label), Some(replica)) => {
                 labels::update(&self.client, replica, item.copy, label, mask).await
             }
+            (Action::Delete, ReplicaObject::Label(_), Some(replica)) => {
+                labels::delete(&self.client, replica, item.copy).await
+            }
             (Action::Create, ReplicaObject::Milestone(milestone), Some(replica)) => {
                 milestones::create(&self.client, replica, milestone, mask).await
             }
             (Action::Update, ReplicaObject::Milestone(milestone), Some(replica)) => {
                 milestones::update(&self.client, replica, item.copy, milestone, mask).await
+            }
+            (Action::Delete, ReplicaObject::Milestone(_), Some(replica)) => {
+                milestones::delete(&self.client, replica, item.copy).await
             }
             (Action::Create, ReplicaObject::Release(release), Some(replica)) => {
                 releases::create(&self.client, replica, release, mask).await
@@ -253,6 +261,9 @@ impl GitLab {
                 };
                 assets::delete(&self.client, replica, copies).await
             }
+            (Action::Delete, ReplicaObject::Attachment(_), Some(replica)) => {
+                attachments::delete(&self.client, replica, item.copy).await
+            }
             _ => Err(Outcome::ProtocolError {
                 detail: "a write item the GitLab connector doesn't take".into(),
             }),
@@ -279,6 +290,11 @@ impl Connector for GitLab {
 
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         read::copy(&self.client, arguments).await
+    }
+
+    /// The issues and merge requests that carry a label or a milestone, in every state (GL-38).
+    async fn carriers(&self, arguments: Carriers) -> Result<CarriersFound, Outcome> {
+        carriers::list(&self.client, arguments).await
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {

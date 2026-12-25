@@ -1,0 +1,24 @@
+{
+  "type": "CarriersFound",
+  "about": "an issue and a merge or pull request that carry a label",
+  "value": {
+    "carriers": [
+      {
+        "kind": "issue",
+        "object": {
+          "key": "900001",
+          "number": 4
+        }
+      },
+      {
+        "kind": "change_request",
+        "object": {
+          "key": "77",
+          "number": 5
+        }
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

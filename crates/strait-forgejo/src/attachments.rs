@@ -11,13 +11,37 @@
 
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{BlobUpload, Outcome, ReplicaObject, Written};
+use strait_sdk::protocol::{
+    BlobUpload, CopyKey, Outcome, ReplicaAttachment, ReplicaKey, ReplicaObject, Written,
+};
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
 use crate::releases::key;
 use crate::write::{answer, index, named};
-use crate::{missing, uploads};
+use crate::{call, missing, uploads};
+
+/// The copy whose list holds an attachment: an issue's by its number, a comment's by its id.
+enum Holder {
+    Issue(u64),
+    Comment(u64),
+}
+
+fn holder(attachment: &ReplicaAttachment, parent: Option<CopyKey>) -> Result<Holder, Outcome> {
+    match attachment.held_by {
+        Some(ObjectKind::Issue) => {
+            let number = parent.and_then(|parent| parent.number);
+            let number = number.ok_or_else(|| Outcome::ProtocolError {
+                detail: "an attachment's issue is named by no copy number".into(),
+            })?;
+            Ok(Holder::Issue(number))
+        }
+        Some(ObjectKind::Comment) => Ok(Holder::Comment(named(parent.as_ref())?)),
+        _ => Err(Outcome::ProtocolError {
+            detail: "an attachment that neither an issue nor a comment holds".into(),
+        }),
+    }
+}
 
 /// Uploads one attachment into its issue's or its comment's copy.
 pub(crate) async fn upload(
@@ -38,29 +62,15 @@ pub(crate) async fn upload(
         });
     };
     let path = &replica.path;
-    let routes = match attachment.held_by {
-        Some(ObjectKind::Issue) => {
-            let number = parent.and_then(|parent| parent.number);
-            let number = number.ok_or_else(|| Outcome::ProtocolError {
-                detail: "an attachment's issue is named by no copy number".into(),
-            })?;
-            (
-                Route::CreateIssueAttachment(path, number),
-                Route::Issue(path, number),
-            )
-        }
-        Some(ObjectKind::Comment) => {
-            let id = named(parent.as_ref())?;
-            (
-                Route::CreateCommentAttachment(path, id),
-                Route::Comment(path, id),
-            )
-        }
-        _ => {
-            return Err(Outcome::ProtocolError {
-                detail: "an attachment that neither an issue nor a comment holds".into(),
-            });
-        }
+    let routes = match holder(&attachment, parent)? {
+        Holder::Issue(number) => (
+            Route::CreateIssueAttachment(path, number),
+            Route::Issue(path, number),
+        ),
+        Holder::Comment(id) => (
+            Route::CreateCommentAttachment(path, id),
+            Route::Comment(path, id),
+        ),
     };
     let stored = uploads::file(transport, endpoints, routes, &attachment.name, blob).await?;
     let uuid = stored.uuid.ok_or_else(|| missing("uuid"))?;
@@ -70,4 +80,21 @@ pub(crate) async fn upload(
         fingerprint: Some(FieldMask::new(&mask).fingerprint(&attachment)),
         ..answer(replica)
     })
+}
+
+/// Deletes an attachment from the list of the copy that holds it, by its own id.
+pub(crate) async fn delete(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: ReplicaKey,
+    (attachment, copy, parent): (ReplicaAttachment, Option<CopyKey>, Option<CopyKey>),
+) -> Result<Written, Outcome> {
+    let id = named(copy.as_ref())?;
+    let path = &replica.path;
+    let route = match holder(&attachment, parent)? {
+        Holder::Issue(number) => Route::DeleteIssueAttachment(path, number, id),
+        Holder::Comment(comment) => Route::DeleteCommentAttachment(path, comment, id),
+    };
+    call(transport, endpoints.request(&route, None)).await?;
+    Ok(answer(replica))
 }

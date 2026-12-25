@@ -8,8 +8,10 @@
 use std::collections::BTreeSet;
 
 use gitlab::api::Endpoint;
+use strait_sdk::protocol::CarrierKind;
 
 use super::*;
+use crate::carriers::ListCarriers;
 use crate::comments::GetNote;
 use crate::instance::GetMetadata;
 use crate::issues::{CreateIssue, FindIssue};
@@ -143,6 +145,20 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
         issue: 5,
         note: 71,
     };
+    for (kind, by, listing) in [
+        (CarrierKind::Issue, "labels", "issues"),
+        (CarrierKind::Issue, "milestone", "issues"),
+        (CarrierKind::ChangeRequest, "labels", "merge_requests"),
+        (CarrierKind::ChangeRequest, "milestone", "merge_requests"),
+    ] {
+        let list = ListCarriers {
+            project,
+            kind,
+            by: Some((by, "v1")),
+            page,
+        };
+        check(&extract, &format!("GET /projects/{{id}}/{listing}"), &list);
+    }
     let note = "GET /projects/{id}/issues/{noteable_id}/notes/{note_id}";
     check(&extract, note, &get);
 
@@ -297,6 +313,17 @@ fn the_structs_read_fields_gitlab_describes() {
         "PUT /projects/{id}/issues/{issue_iid}",
     ] {
         reads(&extract, template, &issue);
+    }
+    let carrier = [
+        ("id", "integer"),
+        ("iid", "integer"),
+        ("milestone", "APIEntitiesMilestone"),
+    ];
+    for template in [
+        "GET /projects/{id}/issues",
+        "GET /projects/{id}/merge_requests",
+    ] {
+        reads(&extract, template, &carrier);
     }
     let note = [
         ("id", "integer"),

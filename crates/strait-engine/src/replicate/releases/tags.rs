@@ -100,10 +100,11 @@ impl Run<'_> {
 
     /// Looks whether the copy a release waits for is still on its tag: one made at the source
     /// on the tag of a release deleted there, or moved to it, waits until that one's copy goes,
-    /// which a person may have deleted. Whether the replica still takes what is written to it.
+    /// which the destination may have refused, and a person done since. Whether the replica still
+    /// takes what is written to it.
     pub(super) async fn look_for_holders(&mut self, into: ReleaseDrain<'_>) -> Result<bool, Error> {
         let (destination, repository) = (into.destination, into.repository);
-        let leaving = self.store.leaving(repository, &destination.id)?;
+        let leaving = self.leaving(into)?;
         let tags = self.tags(into)?.freed_by(&leaving);
         if tags.holders.is_empty() {
             return Ok(true);

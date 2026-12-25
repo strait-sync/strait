@@ -184,7 +184,7 @@ impl FakeForge {
 /// The id a copy the item must name has.
 pub(crate) fn named(copy: Option<&CopyKey>) -> Result<u64, Outcome> {
     let copy = copy.ok_or_else(|| Outcome::ProtocolError {
-        detail: "a write or a read of a release or an asset names no copy".into(),
+        detail: "a write or a read names no copy".into(),
     })?;
     id(&copy.key)
 }

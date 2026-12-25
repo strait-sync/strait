@@ -411,6 +411,74 @@
       ],
       "type": "string"
     },
+    "Carrier": {
+      "additionalProperties": false,
+      "description": "An issue or a merge or pull request that carries a label or a milestone, by its key and never with its content.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CarrierKind"
+        },
+        "object": {
+          "$ref": "#/$defs/CopyKey",
+          "description": "Its key and its number, an issue's as its copy's are."
+        }
+      },
+      "required": [
+        "kind",
+        "object"
+      ],
+      "type": "object"
+    },
+    "CarrierKind": {
+      "description": "What carries a label or a milestone: an issue, or a merge or pull request, whose keys a forge may give apart from its issues'.",
+      "enum": [
+        "issue",
+        "change_request"
+      ],
+      "type": "string"
+    },
+    "Carriers": {
+      "additionalProperties": false,
+      "description": "The arguments of `carriers`: a label's or a milestone's copy, of which a destination is asked what carries it (ENG-74, FJ-34, GL-38, PROTO-26).",
+      "properties": {
+        "copy": {
+          "$ref": "#/$defs/CopyKey"
+        },
+        "kind": {
+          "$ref": "#/$defs/ObjectKind",
+          "description": "`label` or `milestone`."
+        },
+        "replica": {
+          "$ref": "#/$defs/ReplicaKey"
+        }
+      },
+      "required": [
+        "kind",
+        "replica",
+        "copy"
+      ],
+      "type": "object"
+    },
+    "CarriersFound": {
+      "additionalProperties": false,
+      "description": "What `carriers` listed, whole: every issue and every merge or pull request of the replica that carries the copy, in every state. A listing cut off is `incomplete`, never a shorter one, since the engine deletes a label or a milestone that nothing but Strait's copies carries (ENG-74, ADR 0013).",
+      "properties": {
+        "carriers": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Carrier"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Changed": {
       "additionalProperties": false,
       "description": "One repository whose objects of one kind changed since the cursor.",
@@ -1339,7 +1407,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "The objects it read whole. An issue comes with every comment it has: one the state holds that isn't there is deleted at the source (ENG-73), and an issue whose comments weren't all listed is itself `incomplete`."
         }
       },
       "required": [
@@ -2949,7 +3018,7 @@
     },
     "ReplicaAttachment": {
       "additionalProperties": false,
-      "description": "A file a body embeds, as the engine uploads it to one destination, through `blob_upload` alone (FJ-30, GL-32).",
+      "description": "A file a body embeds, as the engine uploads it to one destination, through `blob_upload` alone (FJ-30, GL-32). Its delete, a write item, takes `held_by` alone and names the file by its copy (FJ-30, GL-33).",
       "properties": {
         "held_by": {
           "$ref": "#/$defs/ObjectKind",
@@ -4053,7 +4122,7 @@
         },
         "parent": {
           "$ref": "#/$defs/CopyKey",
-          "description": "For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always, but for the delete of an asset whose release's copy is gone: only what the forge keeps apart of it, an upload, is left to remove, and a forge that keeps nothing answers success."
+          "description": "For an object that lives inside another's copy, that copy: a comment's issue at its create alone, and an asset's release always, but for the delete of an asset whose release's copy is gone: only what the forge keeps apart of it, an upload, is left to remove, and a forge that keeps nothing answers success. For the delete of an attachment, the copy of the issue or the comment that holds it; absent where its repository does."
         },
         "replica": {
           "$ref": "#/$defs/ReplicaKey",
