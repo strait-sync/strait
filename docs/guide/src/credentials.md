@@ -18,7 +18,7 @@ A **fine-grained personal access token** of a GitHub user who is a member of the
 4. **Expiration:** a date. An expiring token is the safer choice; note the date, since the preview doesn't warn before it passes, and a run with an expired token fails.
 5. **Repository access:** *All repositories*. Strait copies every repository the organization owns, and *All repositories* includes those created later.
 6. **Permissions**, under *Repository permissions*, all **read-only**:
-   - *Contents*: branches and tags, through Git;
+   - *Contents*: branches and tags, through Git, and releases with their assets;
    - *Issues*: issues, comments, labels, milestones and reactions;
    - *Metadata*: the repositories themselves. GitHub adds it for you.
 
@@ -59,7 +59,7 @@ An **access token of the dedicated Forgejo user** that is Owner of the destinati
    | Category | Access | What Strait does with it |
    | --- | --- | --- |
    | organization | Read and write | Create repositories in the organization |
-   | repository | Read and write | Push branches and tags; set each replica's settings; delete a replica with `strait replica delete` |
+   | repository | Read and write | Push branches and tags; releases and their assets; set each replica's settings; delete a replica with `strait replica delete` |
    | issue | Read and write | Issues, comments, labels, milestones; lock issues |
    | user | Read | Read the token's own account |
 
@@ -88,7 +88,7 @@ Create it as for [an organization](#a-forgejo-organization), signed in as yourse
 | Category | Access | What Strait does with it |
 | --- | --- | --- |
 | user | Read and write | Create repositories in your namespace; read your account |
-| repository | Read and write | Push branches and tags; set each replica's settings |
+| repository | Read and write | Push branches and tags; releases and their assets; set each replica's settings |
 | issue | Read and write | Issues, comments, labels, milestones; lock issues |
 
 Everything else, *organization* included: *No access*. Strait recognises your namespace from the token's own account, so it needs nothing more. Its kind is `token`.
