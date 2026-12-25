@@ -11,12 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Comment, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
+    EmbeddedIn, ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
 };
 
+use super::attachments::Embedding;
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
 use super::drain::Work;
 use super::issues::IssuesRead;
+use super::references::parse;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, Resolved};
 use crate::store::{ObjectRecord, ObjectStore, Queued, RejectionStore, RepositoryStore};
@@ -161,10 +163,28 @@ impl Run<'_> {
             };
             let source_fingerprint = self.record_comment(&comment, number)?;
             let path = path_of(&swept.repository);
-            let mut resolver = self.resolver(source, destination, (repository, &path));
-            let resolved = resolver
-                .texts(render::comment_parse_texts(&comment))
-                .await?;
+            let texts = render::comment_parse_texts(&comment);
+            let parsed = parse(&*source.connector, &path, texts)?;
+            let embedding = Embedding {
+                source,
+                destination,
+                repository,
+                path: &path,
+                replica: &replica,
+                object: &EmbeddedIn {
+                    origin: comment.origin.clone(),
+                    number,
+                },
+                copy,
+            };
+            let Some(attached) = self.attach(embedding, &parsed).await? else {
+                return Ok(false);
+            };
+            let copy = attached.copy.as_ref();
+            let mut resolver =
+                self.resolver(source, destination, &comment.origin, (repository, &path));
+            resolver.waiting = attached.waiting;
+            let resolved = resolver.texts(parsed).await?;
             let uses = resolver.uses;
             let render = |run: &Run<'_>, command_ran| {
                 let read = (&comment, number, &*resolved);

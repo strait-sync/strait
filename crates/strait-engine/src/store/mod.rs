@@ -5,6 +5,7 @@
 //! that it can change without a protocol version (ST-1). It holds ids, keys, ref names
 //! and commit ids, and no one's text.
 
+mod attachments;
 mod capabilities;
 mod config;
 mod gaps;
@@ -25,6 +26,7 @@ mod sqlite;
 
 use std::collections::BTreeMap;
 
+pub(crate) use attachments::{AttachmentCopy, AttachmentStore};
 pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Source};
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
 pub(crate) use gaps::{Gap, GapStore};
@@ -33,7 +35,7 @@ pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvis
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
 pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
 pub(crate) use pacing::PacingStore;
-pub(crate) use references::{DELETED, Dependency, ReferenceStore, Uses};
+pub(crate) use references::{DELETED, Dependency, ReferenceStore, Uses, WAITING};
 pub(crate) use refs::{Intent, RefStore, RefusedRef, SourceRefs};
 pub(crate) use rejections::{Keys, Rejection, RejectionStore};
 pub(crate) use relations::{Place, RelationStore};
@@ -65,6 +67,7 @@ pub(crate) trait Store:
     + GapStore
     + ReleaseStore
     + ReferenceStore
+    + AttachmentStore
     + RelationStore
     + PacingStore
     + ScheduleStore
@@ -85,6 +88,7 @@ impl<T> Store for T where
         + GapStore
         + ReleaseStore
         + ReferenceStore
+        + AttachmentStore
         + RelationStore
         + PacingStore
         + ScheduleStore

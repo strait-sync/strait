@@ -24,6 +24,7 @@ use strait_sdk::protocol::{
 
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
 use super::drain::Work;
+use super::references::parse;
 use super::removals::{Removal, Removed};
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
@@ -471,10 +472,10 @@ impl Run<'_> {
             Fetched::Unread => return Ok(Some(false)),
         };
         let source_fingerprint = self.record_release(&release, read)?;
-        let mut resolver = self.resolver(source, destination, (repository, path));
-        let resolved = resolver
-            .texts(render::release_parse_texts(&release))
-            .await?;
+        let texts = render::release_parse_texts(&release);
+        let parsed = parse(&*source.connector, path, texts)?;
+        let mut resolver = self.resolver(source, destination, &release.origin, (repository, path));
+        let resolved = resolver.texts(parsed).await?;
         let uses = resolver.uses;
         let render =
             |run: &Run<'_>, command_ran| run.render_release(into, &release, &resolved, command_ran);

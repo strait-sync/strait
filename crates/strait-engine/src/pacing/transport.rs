@@ -100,6 +100,11 @@ pub(crate) struct Transport {
     blobs: Blobs,
 }
 
+/// Marks a request that goes without the credential, to the instance's own origins too: the
+/// download of an attachment, whose URL is its own authorization (GH-37).
+#[derive(Debug, Clone, Copy)]
+struct Anonymous;
+
 /// A response whose headers are in, and what its request is counted on.
 struct Opened {
     response: reqwest::Response,
@@ -107,7 +112,8 @@ struct Opened {
     charge: Charge,
     /// The origin the request went to.
     origin: String,
-    /// Whether another origin answered, which the request was redirected to.
+    /// Whether the forge's API isn't what answered, but a storage: at another origin, which the
+    /// request was redirected to, or where one with no credential went.
     elsewhere: bool,
 }
 
@@ -296,8 +302,9 @@ impl Transport {
     }
 
     /// Sends a request once `bucket` lets it through, and returns its answer with its body
-    /// still to read. Whatever says that the origin fails, or asks to wait, is recorded; what
-    /// another origin answered, which the request was redirected to, says nothing of it.
+    /// still to read. Whatever says that the origin fails, or asks to wait, is recorded; what a
+    /// storage answered, where the request was redirected or went with no credential, says
+    /// nothing of it.
     async fn open(&self, bucket: &str, request: Request<Bytes>) -> Result<Opened, TransportError> {
         if !self.buckets.iter().any(|name| name == bucket) {
             return Err(TransportError::Invalid(format!(
@@ -311,6 +318,7 @@ impl Transport {
             .map_or(&[][..], |pinned| pinned.0);
         let (mut parts, body) = request.into_parts();
         let upload = parts.extensions.remove::<BlobBody>();
+        let anonymous = parts.extensions.remove::<Anonymous>().is_some();
         let url = Url::parse(&parts.uri.to_string())
             .map_err(|_| TransportError::Invalid("the request's URI isn't absolute".into()))?;
 
@@ -318,7 +326,9 @@ impl Transport {
         for name in self.credential_headers() {
             parts.headers.remove(name);
         }
-        if let Some((name, value)) = self.credential.presented(&url, &self.presentation) {
+        if !anonymous
+            && let Some((name, value)) = self.credential.presented(&url, &self.presentation)
+        {
             parts.headers.insert(name, value);
         }
         parts.headers.insert(
@@ -344,7 +354,7 @@ impl Transport {
             Some(upload) => (self.upload(request, &upload).await?, false),
             None => {
                 let (answer, elsewhere) = self.execute(request).await;
-                (answer.ok(), elsewhere)
+                (answer.ok(), elsewhere || anonymous)
             }
         };
         let Some(response) = answer else {
@@ -449,6 +459,9 @@ impl Transport {
         let mut get = Request::get(&request.url);
         for header in &request.headers {
             get = get.header(&header.name, &header.value);
+        }
+        if request.anonymous == Some(true) {
+            get = get.extension(Anonymous);
         }
         let get = get.body(Bytes::new()).map_err(invalid)?;
         let Opened {

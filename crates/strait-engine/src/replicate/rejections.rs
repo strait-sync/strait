@@ -378,9 +378,9 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Logs an asset its release syncs without, `field` what of it was lost, and counts it
-    /// unless it was lost so `again` (ENG-39).
-    fn note_lost_asset(
+    /// Logs an asset or an attachment that what holds it syncs without, `field` what of it was
+    /// lost, and counts it unless it was lost so `again` (ENG-39).
+    fn note_lost_file(
         &mut self,
         destination: &Destination,
         write: &Subject<'_>,
@@ -389,10 +389,11 @@ impl Run<'_> {
         again: bool,
     ) -> Result<(), Error> {
         tracing::warn!(
-            asset = %write.origin.key,
+            object = %write.origin.key,
+            kind = %write.origin.kind,
             destination = %destination.id.destination,
             field = field.as_deref(),
-            "degraded: the asset isn't copied, until something changes or `strait retry`: \
+            "degraded: the file isn't copied, until something changes or `strait retry`: \
              {outcome}"
         );
         if !again {
@@ -403,7 +404,11 @@ impl Run<'_> {
                 ..Entry::new(Kind::Degraded, self.clock.now())
             };
             self.log.append(&entry).map_err(Error::Log)?;
-            self.report.assets_degraded += 1;
+            *if write.origin.kind == ObjectKind::Asset {
+                &mut self.report.assets_degraded
+            } else {
+                &mut self.report.attachments_degraded
+            } += 1;
         }
         Ok(())
     }
@@ -411,8 +416,8 @@ impl Run<'_> {
     /// Sets a copy aside (ENG-78): its `rejected` entry, then its record. A copy refused
     /// again with the same outcome keeps its first time, takes fresh keys and logs nothing
     /// (ST-26). A stub refused in its issue's place is only noted on the issue's record:
-    /// the numbers after it shift (ENG-81). An asset whose create fails is degraded rather
-    /// than rejected: a loss its own value makes, logged as such (ENG-39).
+    /// the numbers after it shift (ENG-81). An asset or an attachment whose create fails is
+    /// degraded rather than rejected: a loss its own value makes, logged as such (ENG-39).
     pub(super) fn reject(
         &mut self,
         destination: &Destination,
@@ -430,16 +435,17 @@ impl Run<'_> {
             return self.no_stub(destination, write.repository, write.origin);
         }
         let now = self.clock.now();
-        let lost_asset = write.origin.kind == ObjectKind::Asset && write.copy.is_none();
-        let field = match lost_asset {
+        let file = [ObjectKind::Asset, ObjectKind::Attachment].contains(&write.origin.kind);
+        let lost_file = file && write.copy.is_none();
+        let field = match lost_file {
             true => Some(lost(outcome).to_string()),
             false => field(outcome, write.mask),
         };
         let again = earlier
             .as_ref()
             .is_some_and(|earlier| earlier.outcome == outcome.name() && earlier.field == field);
-        if lost_asset {
-            self.note_lost_asset(destination, write, outcome, field.clone(), again)?;
+        if lost_file {
+            self.note_lost_file(destination, write, outcome, field.clone(), again)?;
         } else {
             self.note_rejected(destination, write, outcome, field.clone(), again)?;
         }
@@ -567,7 +573,7 @@ pub(super) fn copy_on(destination: &DestinationId, key: Option<String>) -> CopyO
     }
 }
 
-/// What of an asset kept it from being copied: its size or its type, which no write names, or
+/// What of a file kept it from being copied: its size or its type, which no write names, or
 /// its name, where the outcome says so; its bytes otherwise.
 fn lost(outcome: &Outcome) -> &str {
     match outcome {

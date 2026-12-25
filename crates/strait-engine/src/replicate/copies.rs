@@ -13,8 +13,8 @@ use strait_sdk::protocol::{
     Action, BlobUpload, CopyKey, Outcome, ReplicaObject, WriteItem, Written,
 };
 
-use super::assets::Bytes;
 use super::capabilities::Why;
+use super::downloads::SourceFile;
 use super::drift::Found;
 use super::rejections::{Sorted, Subject};
 use super::removals::{Removal, Removed};
@@ -57,7 +57,7 @@ pub(super) struct CopyWrite<'a, T> {
     pub(super) stands_in: bool,
     /// For an asset the destination holds the bytes of, where they come from: a create uploads
     /// them (PROTO-24).
-    pub(super) bytes: Option<&'a Bytes<'a>>,
+    pub(super) bytes: Option<&'a SourceFile<'a>>,
 }
 
 /// An object as rendered for a destination.
@@ -264,7 +264,7 @@ impl Run<'_> {
         // Its bytes, for an asset: they are uploaded with it.
         let bytes = match write.bytes.filter(|_| created) {
             Some(bytes) => match self.download(destination, &subject, bytes).await? {
-                Ok(held) => Some(held),
+                Ok(held) => Some(held.blob),
                 Err(sorted) => {
                     if sorted == Sorted::Rejected && recreated {
                         self.forget_deleted(destination, write.origin)?;

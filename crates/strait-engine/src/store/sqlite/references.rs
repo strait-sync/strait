@@ -11,8 +11,9 @@ use crate::address::Repository;
 use crate::store::{Dependency, DestinationId, ReferenceStore, Result, Uses};
 
 /// What the dependency `d` comes to now: `d` is a row of `render_dependencies`, or one of its
-/// shape. A `target` that is none of the first five is an object's kind. A tag's is its
-/// repository's key and its name, with a space between.
+/// shape. A `target` that is none of the first six is an object's kind. A tag's is its
+/// repository's key and its name, with a space between. An attachment's copy is the one the
+/// object itself holds, or its repository.
 pub(super) const CURRENT: &str = "
     CASE d.target
     WHEN 'name' THEN
@@ -37,6 +38,15 @@ pub(super) const CURRENT: &str = "
           WHERE o.instance = d.target_instance AND o.kind = 'release'
             AND o.repository = substr(d.target_key, 1, instr(d.target_key, ' ') - 1)
             AND o.tag = substr(d.target_key, instr(d.target_key, ' ') + 1) LIMIT 1)
+    WHEN 'attachment' THEN
+        (SELECT a.url FROM attachment_copies a
+          WHERE a.instance = d.target_instance AND a.key = d.target_key
+            AND a.sync = d.sync AND a.destination = d.destination
+            AND ((a.holder_kind = d.kind AND a.holder = d.key)
+                 OR (a.holder_kind = 'repository'
+                     AND a.holder = (SELECT o.repository FROM objects o
+                                      WHERE o.instance = d.instance AND o.kind = d.kind
+                                        AND o.key = d.key))) LIMIT 1)
     ELSE coalesce(
         (SELECT CASE t.kind WHEN 'issue' THEN CAST(t.copy_number AS TEXT) ELSE t.copy_key END
            FROM copies t
@@ -70,7 +80,7 @@ fn row(dependency: &Dependency) -> (&'static str, &str, String, i64) {
             0,
         ),
         Dependency::Place { issue } => ("place", &issue.instance, issue.key.clone(), 0),
-        Dependency::Copy { origin } => (
+        Dependency::Attachment { origin } | Dependency::Copy { origin } => (
             origin.kind.as_str(),
             &origin.instance,
             origin.key.clone(),
@@ -126,13 +136,15 @@ impl ReferenceStore for Sqlite {
     fn current(
         &self,
         dependency: &Dependency,
+        object: &Origin,
         destination: &DestinationId,
     ) -> Result<Option<String>> {
         let (target, target_instance, target_key, number) = row(dependency);
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT {CURRENT}
              FROM (SELECT ?1 AS target, ?2 AS target_instance, ?3 AS target_key, ?4 AS number,
-                          ?5 AS sync, ?6 AS destination) d"
+                          ?5 AS sync, ?6 AS destination, ?7 AS instance, ?8 AS kind,
+                          ?9 AS key) d"
         ))?;
         statement.query_row(
             params![
@@ -141,7 +153,10 @@ impl ReferenceStore for Sqlite {
                 target_key,
                 number,
                 destination.sync,
-                destination.destination
+                destination.destination,
+                object.instance,
+                object.kind.as_str(),
+                object.key
             ],
             |row| row.get(0),
         )
@@ -245,7 +260,10 @@ mod tests {
         Uses {
             dependencies: dependencies
                 .iter()
-                .map(|used| (used.clone(), store.current(used, &destination()).unwrap()))
+                .map(|used| {
+                    let current = store.current(used, &issue("900001"), &destination());
+                    (used.clone(), current.unwrap())
+                })
                 .collect(),
             ..Uses::default()
         }

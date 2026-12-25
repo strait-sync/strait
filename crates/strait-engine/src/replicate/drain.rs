@@ -93,8 +93,11 @@ impl Run<'_> {
                 return Ok(Some(swept.repository.origin.key.clone()));
             }
             let replica = (swept.repository.origin.key.clone(), destination.id.clone());
-            if !self.taking_content.contains(&replica)
-                || !self.has_gradual(&swept.repository.origin, &destination.id)?
+            if !self.taking_content.contains(&replica) {
+                continue;
+            }
+            self.requeue_attachments(destination, &swept.repository.origin)?;
+            if !self.has_gradual(&swept.repository.origin, &destination.id)?
                 || !self.opened(destination, swept).await
             {
                 continue;

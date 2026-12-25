@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{NamespaceKind, Probe, ProbedNamespace};
+use strait_sdk::protocol::{AttachmentLimits, NamespaceKind, Probe, ProbedNamespace};
 
 use super::{Connected, Run};
 use crate::pacing::budget::Account;
@@ -42,6 +42,7 @@ impl Run<'_> {
             object_formats: probe.object_formats.clone(),
             title: probe.title_limit.map(|limit| limit.get()),
             asset: probe.asset_size_limit.map(|limit| limit.get()),
+            attachments: probe.attachments.clone(),
             readable: kind_fields(
                 probe
                     .readable
@@ -110,6 +111,7 @@ pub(crate) struct Declared {
     pub(super) object_formats: Vec<strait_sdk::model::ObjectFormat>,
     pub(super) title: Option<u64>,
     pub(super) asset: Option<u64>,
+    pub(super) attachments: Option<AttachmentLimits>,
     readable: BTreeSet<(ObjectKind, String)>,
     /// On a destination, the fields of each kind it holds degraded whatever their value
     /// (ADR 0014).

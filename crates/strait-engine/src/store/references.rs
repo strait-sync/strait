@@ -33,6 +33,9 @@ pub(crate) enum Dependency {
     /// Where an issue a relation names is on the source, its repository's full name and its
     /// number: a link form holds both (ENG-49).
     Place { issue: Origin },
+    /// The copy of an attachment that the object's own copy holds, or its replica: its URL
+    /// there.
+    Attachment { origin: Origin },
 }
 
 /// What one rendering used: recorded with the copy it made.
@@ -47,16 +50,21 @@ pub(crate) struct Uses {
     pub(crate) relations: Vec<Relation>,
 }
 
+/// What a copy records for a dependency on an attachment that is still to be uploaded: nothing
+/// a dependency ever comes to, so that the copy is behind until it is.
+pub(crate) const WAITING: &str = "waiting";
+
 /// What a dependency on an issue comes to once the source deleted it and no copy of it is on
 /// the destination.
 pub(crate) const DELETED: &str = "deleted";
 
 pub(crate) trait ReferenceStore {
-    /// What a dependency of a copy on `destination` comes to now, as [`Uses`] records it:
-    /// none where there is no such repository, replica, issue or copy.
+    /// What a dependency of the copy of `object` on `destination` comes to now, as [`Uses`]
+    /// records it: none where there is no such repository, replica, issue or copy.
     fn current(
         &self,
         dependency: &Dependency,
+        object: &Origin,
         destination: &DestinationId,
     ) -> Result<Option<String>>;
 

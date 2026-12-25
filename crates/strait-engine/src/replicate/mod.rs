@@ -11,17 +11,20 @@
 //! which brings one repository's replica on one destination up to date: `repositories`
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
 //! `milestones`, `issues`, `comments`, whose read is their issues', and `releases` with their
-//! `assets`. Copies are written through `copies`, which sets a refused one aside through
+//! `assets`. The `attachments` an issue's or a comment's body embeds are copied before it is
+//! rendered. The bytes of both come through `downloads`. Copies are written through `copies`, which sets a refused one aside through
 //! `rejections`, and removed through `removals`. What their texts name is resolved through
 //! `references`. What a drain writes to one replica goes as a batch, `batch`.
 
 mod assets;
+mod attachments;
 mod backlog;
 mod batch;
 pub(crate) mod capabilities;
 mod comments;
 mod connect;
 mod copies;
+mod downloads;
 mod drain;
 mod drift;
 mod halts;
@@ -127,6 +130,9 @@ pub(crate) struct Run<'a> {
     /// repository's key: only they take gradual work, so that none goes before a repository's
     /// own steps (GIT-28).
     taking_content: BTreeSet<(String, DestinationId)>,
+    /// The attachments that couldn't be copied to a destination this cycle, by their keys: they
+    /// are tried again next cycle.
+    attachments_waiting: BTreeSet<(String, DestinationId)>,
     /// The id each sync's source namespace had at this cycle's probe, which its LFS
     /// allowance is counted by (ADR 0017, GIT-22).
     pub(crate) source_ids: BTreeMap<String, u64>,
@@ -199,6 +205,7 @@ impl<'a> Run<'a> {
             lfs_turn: Rc::default(),
             batch: None,
             taking_content: BTreeSet::new(),
+            attachments_waiting: BTreeSet::new(),
             source_ids: BTreeMap::new(),
             container_probes: BTreeMap::new(),
             state_file: data.state_file(),

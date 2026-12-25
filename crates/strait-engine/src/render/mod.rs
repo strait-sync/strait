@@ -41,12 +41,12 @@ pub(crate) use releases::{ReleaseFields, release, release_parse_texts};
 /// Version 6 neutralises every syntax GitLab alone links, and an external tracker's (NEU-5).
 /// Version 7 resolves references to their copies, rewrites the URLs of what a replica holds
 /// and links mentions to the source (ENG-43, ENG-44), and records what each rendering used
-/// (ST-10).
+/// (ST-10). Version 8 links the attachments a body embeds to their copies (ENG-43).
 ///
 /// The relations line (ENG-49) needs none: no state holds a relation before the release that
 /// renders it, and a copy that shows other relations than its issue has is behind by that
 /// alone.
-pub(crate) const RENDERING_VERSION: u64 = 7;
+pub(crate) const RENDERING_VERSION: u64 = 8;
 
 /// What the attribution line names of the source.
 pub(crate) struct Source<'a> {

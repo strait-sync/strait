@@ -11,17 +11,13 @@
 
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Asset, AssetKind, ObjectKind, Origin, Release};
-use strait_sdk::protocol::{
-    BlobSource, CopyKey, ObjectPath, Outcome, ReadCopy, ReplicaAsset, ReplicaObject, RepositoryPath,
-};
+use strait_sdk::protocol::{CopyKey, ObjectPath, Outcome, ReadCopy, ReplicaAsset, ReplicaObject};
 
 use super::copies::{CopyWrite, Fetched, Wrote};
-use super::rejections::{Sorted, Subject};
+use super::downloads::SourceFile;
 use super::releases::{ReleaseDrain, release_origin, tags};
 use super::removals::{Removal, Removed};
-use super::{Connected, Destination, Run, mask, outcome_error, second};
-use crate::pacing::blobs::HeldBlob;
-use crate::pacing::transport::Downloaded;
+use super::{Run, mask, outcome_error, second};
 use crate::store::{ObjectRecord, ObjectStore, Queued, ReleaseStore, Uses};
 use crate::{ConnectorOperation, Error};
 
@@ -33,15 +29,6 @@ const URL: &str = "url";
 /// Whether a destination holds an asset's bytes: a GitLab that doesn't gets a link to the
 /// source's file (SCOPE-11).
 const BYTES: &str = "asset.bytes";
-
-/// Where the bytes of an asset a write creates come from.
-#[derive(Clone, Copy)]
-pub(super) struct Bytes<'a> {
-    source: &'a Connected,
-    /// Where its repository is on the source.
-    path: &'a RepositoryPath,
-    asset: &'a Asset,
-}
 
 impl Run<'_> {
     /// Records the assets of a release as read, and has the copies of those it no longer has
@@ -144,12 +131,16 @@ impl Run<'_> {
 
         let mut mask = mask(&ASSET_FIELDS, &read.asset_readable);
         mask.retain(|field| destination.holds(ObjectKind::Asset, field));
-        let bytes = Bytes {
+        let file = SourceFile {
             source,
             path,
-            asset,
+            origin: &asset.origin,
+            embedded_in: None,
+            size: asset.size,
+            digest: asset.digest.as_deref(),
+            limit: destination.asset_limit,
         };
-        let bytes = link.is_none().then_some(&bytes);
+        let bytes = link.is_none().then_some(&file);
         if link.is_some() {
             mask.push(URL.to_string());
         }
@@ -248,77 +239,6 @@ impl Run<'_> {
             })
             .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
         Ok(Some(url.into()))
-    }
-
-    /// Downloads an asset's bytes into a file with no name, and holds them for one upload to
-    /// `destination` (GH-38, PROTO-24). Bytes that aren't those the source said are never
-    /// uploaded. A download that fails is tried again next cycle; the third in a row, from a
-    /// source that answers, sets the asset aside for a day (ENG-14, ENG-39).
-    pub(super) async fn download(
-        &mut self,
-        destination: &Destination,
-        subject: &Subject<'_>,
-        bytes: &Bytes<'_>,
-    ) -> Result<Result<HeldBlob, Sorted>, Error> {
-        let Bytes {
-            source,
-            path,
-            asset,
-        } = *bytes;
-        let answered = self.answers(source);
-        let request = source
-            .connector
-            .blob_source(BlobSource {
-                origin: asset.origin.clone(),
-                path: path.clone(),
-                embedded_in: None,
-            })
-            .await;
-        let failed = match self.settle(source, request)? {
-            Err(outcome) => outcome,
-            Ok(request) => {
-                std::fs::create_dir_all(&self.cache_root)
-                    .map_err(Error::io(format!("creating {}", self.cache_root.display())))?;
-                let what = "keeping an asset's bytes for its upload";
-                let file = tempfile::tempfile_in(&self.cache_root).map_err(Error::io(what))?;
-                let kept = file.try_clone().map_err(Error::io(what))?;
-                let mut kept = tokio::fs::File::from_std(kept);
-                let size = asset.size.or(destination.asset_limit);
-                let downloaded = source.transport.download(&request, &mut kept, size).await;
-                match downloaded {
-                    Ok(Ok(Downloaded::Whole { size, sha256 }))
-                        if asset.size.is_none_or(|said| said == size)
-                            && asset.digest.as_ref().is_none_or(|said| *said == sha256) =>
-                    {
-                        return Ok(Ok(destination.connected.transport.hold(file, size)));
-                    }
-                    Ok(Ok(Downloaded::Throttled)) => Outcome::RateLimited { retry_after: None },
-                    Ok(Ok(refused)) => {
-                        tracing::warn!(
-                            asset = %asset.origin.key,
-                            "an asset's download isn't what the source says it holds: {refused}"
-                        );
-                        Outcome::Unavailable
-                    }
-                    Ok(Err(error)) => return Err(Error::io(what)(error)),
-                    Err(error) => Outcome::from(error),
-                }
-            }
-        };
-        tracing::warn!(
-            asset = %asset.origin.key,
-            destination = %destination.id.destination,
-            "the asset's bytes weren't downloaded: {failed}"
-        );
-        // A request that wasn't sent, a source that is down, or one that asks to wait, says
-        // nothing of the asset.
-        let its_own = answered && !matches!(failed, Outcome::RateLimited { .. });
-        if its_own && self.poisonous(destination, subject)? {
-            self.reject(destination, subject, &Outcome::Unavailable)?;
-            return Ok(Err(Sorted::Rejected));
-        }
-        self.failure();
-        Ok(Err(Sorted::Waits))
     }
 }
 

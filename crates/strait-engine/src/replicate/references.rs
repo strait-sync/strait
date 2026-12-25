@@ -8,12 +8,14 @@
 //! A title takes the same resolution: `compose` writes a link there as its text alone,
 //! neutralised (ENG-44).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use strait_sdk::Connector;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
-    ObjectPath, Parse, Rendering, RepositoryPath, ResolvedSpan, RevisionKind, SourceText, Target,
+    ObjectPath, Parse, Parsed, Rendering, RepositoryPath, ResolvedSpan, RevisionKind, SourceText,
+    Target,
 };
 use url::Url;
 
@@ -23,7 +25,7 @@ use crate::git::Git;
 use crate::render::Resolved;
 use crate::store::{
     DELETED, Dependency, DestinationId, ObjectStore, RecordedCopy, RefStore, ReferenceStore,
-    RepositoryStore, Sqlite, Uses,
+    RepositoryStore, Sqlite, Uses, WAITING,
 };
 use crate::{ConnectorOperation, Error};
 
@@ -36,6 +38,10 @@ pub(super) struct Resolver<'a> {
     source: &'a dyn Connector,
     destination: &'a dyn Connector,
     id: &'a DestinationId,
+    /// The object, and the attachments its texts embed that are still to be uploaded, by their
+    /// keys.
+    object: &'a Origin,
+    pub(super) waiting: BTreeSet<String>,
     /// The object's own repository, which a reference without one points into, and where it
     /// is on the source.
     repository: &'a Origin,
@@ -72,12 +78,13 @@ enum Replicated {
 }
 
 impl Run<'_> {
-    /// A resolver for an object of `repository`, at `path` on the source, whose rendering
-    /// holds that path.
+    /// A resolver for `object`, of `repository`, at `path` on the source, whose rendering holds
+    /// that path.
     pub(super) fn resolver<'a>(
         &'a self,
         source: &'a Connected,
         destination: &'a Destination,
+        object: &'a Origin,
         (repository, path): (&'a Origin, &'a RepositoryPath),
     ) -> Resolver<'a> {
         Resolver {
@@ -87,6 +94,8 @@ impl Run<'_> {
             source: &*source.connector,
             destination: &*destination.connected.connector,
             id: &destination.id,
+            object,
+            waiting: BTreeSet::new(),
             repository,
             path,
             uses: Uses {
@@ -97,16 +106,24 @@ impl Run<'_> {
     }
 }
 
+/// What `parse` finds in the texts of one object of the repository at `path` on `source`, in
+/// one call (ENG-42).
+pub(super) fn parse(
+    source: &dyn Connector,
+    path: &RepositoryPath,
+    texts: Vec<SourceText>,
+) -> Result<Vec<Parsed>, Error> {
+    source
+        .parse(Parse {
+            repository: path.clone(),
+            texts,
+        })
+        .map_err(|outcome| outcome_error(ConnectorOperation::Parse, outcome))
+}
+
 impl Resolver<'_> {
-    /// What `parse` finds in an object's texts, in one call, each span resolved (ENG-42).
-    pub(super) async fn texts(&mut self, texts: Vec<SourceText>) -> Result<Vec<Resolved>, Error> {
-        let parsed = self
-            .source
-            .parse(Parse {
-                repository: self.path.clone(),
-                texts,
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::Parse, outcome))?;
+    /// What an object's texts name, as [`parse`] found it, each span resolved.
+    pub(super) async fn texts(&mut self, parsed: Vec<Parsed>) -> Result<Vec<Resolved>, Error> {
         let mut resolved = Vec::with_capacity(parsed.len());
         for parsed in parsed {
             let mut spans = Vec::with_capacity(parsed.spans.len());
@@ -169,7 +186,9 @@ impl Resolver<'_> {
                     url: page.map_or_else(|| url.clone(), String::from),
                 }
             }
-            Target::Attachment { url, .. } => Rendering::Url { url: url.clone() },
+            Target::Attachment { key, url } => Rendering::Url {
+                url: self.attachment(key)?.unwrap_or_else(|| url.clone()),
+            },
             Target::Mention { login } => self.link(
                 format!("@{login}"),
                 &ObjectPath::Account {
@@ -184,6 +203,27 @@ impl Resolver<'_> {
                 },
             ),
         })
+    }
+
+    /// The URL of the copy of an attachment the object embeds. One still to be uploaded leaves
+    /// the object behind.
+    fn attachment(&mut self, key: &str) -> Result<Option<String>, Error> {
+        let embedded = Dependency::Attachment {
+            origin: Origin {
+                instance: self.repository.instance.clone(),
+                kind: ObjectKind::Attachment,
+                key: key.to_string(),
+            },
+        };
+        let copied = self.store.current(&embedded, self.object, self.id)?;
+        let waits = copied.is_none() && self.waiting.contains(key);
+        let seen = if waits {
+            Some(WAITING.to_string())
+        } else {
+            copied.clone()
+        };
+        self.uses.dependencies.push((embedded, seen));
+        Ok(copied)
     }
 
     /// A link to an object's page on the source, or its text alone where the source has no
@@ -492,7 +532,7 @@ impl Resolver<'_> {
 
     /// Records that the rendering uses `dependency`, and says what it comes to.
     fn used(&mut self, dependency: Dependency) -> Result<Option<String>, Error> {
-        let current = self.store.current(&dependency, self.id)?;
+        let current = self.store.current(&dependency, self.object, self.id)?;
         self.uses.dependencies.push((dependency, current.clone()));
         Ok(current)
     }

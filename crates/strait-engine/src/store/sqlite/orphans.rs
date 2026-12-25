@@ -179,6 +179,16 @@ impl OrphanStore for Sqlite {
             on_destination,
             |row| row.get(0),
         )?;
+        // Before the copies, whose going forgets what their texts embed.
+        transaction.execute(
+            "DELETE FROM unavailable_attempts
+             WHERE instance = ?1 AND sync = ?3 AND destination = ?4 AND kind = 'attachment'
+               AND key IN (SELECT d.target_key FROM render_dependencies d JOIN objects o
+                             ON o.instance = d.instance AND o.kind = d.kind AND o.key = d.key
+                            WHERE d.target = 'attachment' AND d.target_instance = ?1
+                              AND d.sync = ?3 AND d.destination = ?4 AND o.repository = ?2)",
+            on_destination,
+        )?;
         transaction.execute(
             "DELETE FROM copies
              WHERE instance = ?1 AND sync = ?3 AND destination = ?4

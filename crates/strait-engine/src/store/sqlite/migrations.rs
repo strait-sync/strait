@@ -5,9 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 22] = [
+pub(super) const MIGRATIONS: [&str; 23] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22,
+    V22, V23,
 ];
 
 pub(super) const V1: &str = "
@@ -563,6 +563,38 @@ ALTER TABLE objects ADD COLUMN tag TEXT;
 ALTER TABLE objects ADD COLUMN withdrawn INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE copies ADD COLUMN tag TEXT;
 CREATE INDEX objects_tag ON objects (instance, repository, tag) WHERE tag IS NOT NULL;
+";
+
+/// The copies of attachments (SCOPE-20, ST-9), each held by the copy of an issue or of a comment,
+/// or by a replica: they go with it, and so once another copy takes its place. A body names an
+/// attachment once it is rendered again: what embeds one is found by it.
+pub(super) const V23: &str = "
+CREATE TABLE attachment_copies (
+    instance TEXT NOT NULL,
+    key TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    holder_kind TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    copy_key TEXT NOT NULL,
+    copy_number INTEGER,
+    url TEXT NOT NULL,
+    PRIMARY KEY (instance, key, sync, destination, holder_kind, holder)
+) WITHOUT ROWID;
+CREATE INDEX attachment_copies_holder ON attachment_copies (instance, holder_kind, holder);
+CREATE INDEX render_dependencies_attachment ON render_dependencies (target_instance, target_key)
+ WHERE target = 'attachment';
+CREATE TRIGGER forgotten_holder AFTER DELETE ON copies BEGIN
+    DELETE FROM attachment_copies
+     WHERE instance = old.instance AND holder_kind = old.kind AND holder = old.key
+       AND sync = old.sync AND destination = old.destination;
+END;
+CREATE TRIGGER replaced_holder AFTER UPDATE OF copy_key ON copies
+ WHEN new.copy_key <> old.copy_key BEGIN
+    DELETE FROM attachment_copies
+     WHERE instance = old.instance AND holder_kind = old.kind AND holder = old.key
+       AND sync = old.sync AND destination = old.destination;
+END;
 ";
 
 #[cfg(test)]
