@@ -69,7 +69,7 @@ pub(crate) async fn upload(
             });
         }
         // Its release is gone, or the instance takes no attachment at all (FJ-10): then no
-        // file is ever taken, and the asset is skipped rather than uploaded again.
+        // file is ever taken, and the asset is left out rather than uploaded again.
         StatusCode::NOT_FOUND => {
             let release = Route::Release(&replica.path, release);
             call(transport, endpoints.request(&release, None)).await?;

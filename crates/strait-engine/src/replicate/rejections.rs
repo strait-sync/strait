@@ -347,11 +347,72 @@ impl Run<'_> {
         Ok(attempts >= POISON)
     }
 
+    /// Logs a rejection, and counts it unless the copy was refused so `again`.
+    fn note_rejected(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+        outcome: &Outcome,
+        field: Option<String>,
+        again: bool,
+    ) -> Result<(), Error> {
+        if !again {
+            let key = write.copy.map(str::to_string);
+            let entry = Entry {
+                origin: Some(write.origin.clone()),
+                copy: Some(copy_on(&destination.id, key)),
+                field,
+                after: Some(outcome.name().to_string()),
+                ..Entry::new(Kind::Rejected, self.clock.now())
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+            self.report.rejected += 1;
+        }
+        tracing::warn!(
+            object = %write.origin.key,
+            kind = %write.origin.kind,
+            destination = %destination.id.destination,
+            "rejected: the destination refused the copy, which waits for something to change \
+             or for `strait retry`: {outcome}"
+        );
+        Ok(())
+    }
+
+    /// Logs an asset its release syncs without, `field` what of it was lost, and counts it
+    /// unless it was lost so `again` (ENG-39).
+    fn note_lost_asset(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+        outcome: &Outcome,
+        field: Option<String>,
+        again: bool,
+    ) -> Result<(), Error> {
+        tracing::warn!(
+            asset = %write.origin.key,
+            destination = %destination.id.destination,
+            field = field.as_deref(),
+            "degraded: the asset isn't copied, until something changes or `strait retry`: \
+             {outcome}"
+        );
+        if !again {
+            let entry = Entry {
+                origin: Some(write.origin.clone()),
+                copy: Some(copy_on(&destination.id, None)),
+                field,
+                ..Entry::new(Kind::Degraded, self.clock.now())
+            };
+            self.log.append(&entry).map_err(Error::Log)?;
+            self.report.assets_degraded += 1;
+        }
+        Ok(())
+    }
+
     /// Sets a copy aside (ENG-78): its `rejected` entry, then its record. A copy refused
     /// again with the same outcome keeps its first time, takes fresh keys and logs nothing
     /// (ST-26). A stub refused in its issue's place is only noted on the issue's record:
-    /// the numbers after it shift (ENG-81). An asset whose create fails is skipped rather
-    /// than rejected: a loss its own value makes, logged as `degraded` (ENG-39).
+    /// the numbers after it shift (ENG-81). An asset whose create fails is degraded rather
+    /// than rejected: a loss its own value makes, logged as such (ENG-39).
     pub(super) fn reject(
         &mut self,
         destination: &Destination,
@@ -369,53 +430,18 @@ impl Run<'_> {
             return self.no_stub(destination, write.repository, write.origin);
         }
         let now = self.clock.now();
-        let skipped = write.origin.kind == ObjectKind::Asset && write.copy.is_none();
-        let field = match skipped {
+        let lost_asset = write.origin.kind == ObjectKind::Asset && write.copy.is_none();
+        let field = match lost_asset {
             true => Some(lost(outcome).to_string()),
             false => field(outcome, write.mask),
         };
         let again = earlier
             .as_ref()
             .is_some_and(|earlier| earlier.outcome == outcome.name() && earlier.field == field);
-        if !again {
-            let key = write.copy.map(str::to_string);
-            let entry = Entry {
-                origin: Some(write.origin.clone()),
-                copy: Some(copy_on(&destination.id, key)),
-                field: field.clone(),
-                after: (!skipped).then(|| outcome.name().to_string()),
-                ..Entry::new(
-                    if skipped {
-                        Kind::Degraded
-                    } else {
-                        Kind::Rejected
-                    },
-                    now,
-                )
-            };
-            self.log.append(&entry).map_err(Error::Log)?;
-            *if skipped {
-                &mut self.report.assets_skipped
-            } else {
-                &mut self.report.rejected
-            } += 1;
-        }
-        if skipped {
-            tracing::warn!(
-                asset = %write.origin.key,
-                destination = %destination.id.destination,
-                field = field.as_deref(),
-                "degraded: the asset isn't copied, until something changes or `strait retry`: \
-                 {outcome}"
-            );
+        if lost_asset {
+            self.note_lost_asset(destination, write, outcome, field.clone(), again)?;
         } else {
-            tracing::warn!(
-                object = %write.origin.key,
-                kind = %write.origin.kind,
-                destination = %destination.id.destination,
-                "rejected: the destination refused the copy, which waits for something to \
-                 change or for `strait retry`: {outcome}"
-            );
+            self.note_rejected(destination, write, outcome, field.clone(), again)?;
         }
         let rejection = Rejection {
             origin: write.origin.clone(),

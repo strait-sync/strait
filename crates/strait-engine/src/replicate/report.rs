@@ -76,8 +76,8 @@ pub struct Report {
     /// Releases read from a source whose source fingerprint changed, new ones and those turned
     /// back into a draft included (ENG-17, ENG-76).
     pub releases_read: usize,
-    /// Release and asset copies created, updated and removed on destinations: one an asset
-    /// loses with its release counts too.
+    /// Release and asset copies created, updated and removed on destinations: an asset's that
+    /// goes with its release's counts as removed too.
     pub releases_created: usize,
     pub releases_updated: usize,
     pub releases_removed: usize,
@@ -86,7 +86,7 @@ pub struct Report {
     pub assets_removed: usize,
     /// Assets a destination can't take, or that couldn't be downloaded, each logged once as
     /// degraded: their releases sync without them (ENG-39).
-    pub assets_skipped: usize,
+    pub assets_degraded: usize,
     /// Repositories a destination's rules leave out, with no replica there, and new ones
     /// waiting under `auto_join = false`, counted per destination (ENG-58).
     pub not_selected: usize,
@@ -195,7 +195,7 @@ impl Report {
             assets_created,
             assets_updated,
             assets_removed,
-            assets_skipped,
+            assets_degraded,
             not_selected,
             waiting,
             capped,
@@ -250,7 +250,7 @@ impl Report {
         self.assets_created += assets_created;
         self.assets_updated += assets_updated;
         self.assets_removed += assets_removed;
-        self.assets_skipped += assets_skipped;
+        self.assets_degraded += assets_degraded;
         self.not_selected += not_selected;
         self.waiting += waiting;
         self.capped += capped;

@@ -17,7 +17,7 @@ use strait_sdk::protocol::{
 
 use super::copies::{CopyWrite, Fetched, Wrote};
 use super::rejections::{Sorted, Subject};
-use super::releases::{Into, release_origin};
+use super::releases::{ReleaseDrain, release_origin, tag_name};
 use super::removals::{Removal, Removed};
 use super::{Connected, Destination, Run, mask, outcome_error, second};
 use crate::pacing::blobs::HeldBlob;
@@ -66,14 +66,14 @@ impl Run<'_> {
 
     /// Writes one asset into its release's copy: its bytes uploaded with its name, or a link
     /// to its file where the destination takes no bytes; then only what changed of its name
-    /// and its label. Whether it is up to date, or skipped; none once nothing more is written
+    /// and its label. Whether it is up to date, or set aside; none once nothing more is written
     /// to the replica.
     pub(super) async fn write_asset(
         &mut self,
-        into: Into<'_>,
+        into: ReleaseDrain<'_>,
         queued: &Queued,
     ) -> Result<Option<bool>, Error> {
-        let Into {
+        let ReleaseDrain {
             source,
             destination,
             repository,
@@ -202,7 +202,7 @@ impl Run<'_> {
     /// find it gone each cycle (ENG-29).
     async fn look_for_release(
         &mut self,
-        into: Into<'_>,
+        into: ReleaseDrain<'_>,
         release: &Origin,
         copy: CopyKey,
     ) -> Result<(), Error> {
@@ -226,7 +226,7 @@ impl Run<'_> {
     /// points at, or the file at the source, where the destination takes no bytes.
     fn asset_link(
         &self,
-        into: Into<'_>,
+        into: ReleaseDrain<'_>,
         release: &Release,
         asset: &Asset,
     ) -> Result<Option<String>, Error> {
@@ -237,13 +237,12 @@ impl Run<'_> {
         if !self.lowered(into.destination, replica, BYTES)? {
             return Ok(None);
         }
-        let tag = &release.tag;
         let url = into
             .source
             .connector
             .url_of(&ObjectPath::Asset {
                 repository: into.path.clone(),
-                tag: tag.strip_prefix("refs/tags/").unwrap_or(tag).to_string(),
+                tag: tag_name(&release.tag).to_string(),
                 name: asset.name.clone(),
             })
             .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;

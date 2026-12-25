@@ -17,8 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{ObjectKind, Origin, Release, Snapshot};
 use strait_sdk::protocol::{
-    Compose, List, ObjectPath, Outcome, ReadCopy, ReplicaObject, ReplicaRelease, RepositoryPath,
-    Swept,
+    List, ObjectPath, Outcome, ReadCopy, ReplicaObject, ReplicaRelease, RepositoryPath, Swept,
 };
 
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
@@ -44,6 +43,16 @@ const RELEASE_FIELDS: [(&str, &str); 4] = [
 
 /// What a full ref name of a tag starts with.
 const TAGS: &str = "refs/tags/";
+
+/// A tag's name alone, as a forge's release names it.
+pub(super) fn tag_name(tag: &str) -> &str {
+    tag.strip_prefix(TAGS).unwrap_or(tag)
+}
+
+/// The full ref name of the tag `name`.
+pub(super) fn full_tag_name(name: &str) -> String {
+    format!("{TAGS}{name}")
+}
 
 /// The releases a pass read from its source, by key, and the repositories whose releases it
 /// listed; with the release and the asset fields the source's probe declared readable.
@@ -97,7 +106,7 @@ impl Tags {
 
 /// The replica a drain of releases writes to, with where its repository is on the source.
 #[derive(Clone, Copy)]
-pub(super) struct Into<'a> {
+pub(super) struct ReleaseDrain<'a> {
     pub(super) source: &'a Connected,
     pub(super) destination: &'a Destination,
     pub(super) repository: &'a Origin,
@@ -238,7 +247,7 @@ impl Run<'_> {
             return Ok(false);
         };
         let path = path_of(&swept.repository);
-        let into = Into {
+        let into = ReleaseDrain {
             source,
             destination,
             repository,
@@ -301,7 +310,7 @@ impl Run<'_> {
     /// none waits for its tag. None in `staying`, those a copy of which is still to be removed.
     fn releases_due(
         &mut self,
-        into: Into<'_>,
+        into: ReleaseDrain<'_>,
         staying: &BTreeSet<String>,
         work: Work,
     ) -> Result<(Vec<Queued>, bool), Error> {
@@ -332,7 +341,7 @@ impl Run<'_> {
     /// whose release has none waits behind it, and is no pending work of its own.
     fn assets_due(
         &mut self,
-        into: Into<'_>,
+        into: ReleaseDrain<'_>,
         staying: &BTreeSet<String>,
         work: Work,
     ) -> Result<Vec<Queued>, Error> {
@@ -377,7 +386,10 @@ impl Run<'_> {
     /// no tag. Returns the releases any of whose copies couldn't be removed yet, or none once
     /// nothing more is written to the replica: one that would leave a draft to be seen halts
     /// its repository (ENG-82).
-    async fn remove_leaving(&mut self, into: Into<'_>) -> Result<Option<BTreeSet<String>>, Error> {
+    async fn remove_leaving(
+        &mut self,
+        into: ReleaseDrain<'_>,
+    ) -> Result<Option<BTreeSet<String>>, Error> {
         let destination = into.destination;
         let (mut gone, mut staying) = (BTreeSet::new(), BTreeSet::new());
         for leaving in self.store.leaving(into.repository, &destination.id)? {
@@ -447,10 +459,10 @@ impl Run<'_> {
     /// set aside; none once nothing more is written to the replica.
     async fn write_release(
         &mut self,
-        into: Into<'_>,
+        into: ReleaseDrain<'_>,
         queued: &Queued,
     ) -> Result<Option<bool>, Error> {
-        let Into {
+        let ReleaseDrain {
             source,
             destination,
             repository,
@@ -541,13 +553,13 @@ impl Run<'_> {
     /// destination has no field for goes on the fields line (ENG-48).
     fn render_release(
         &self,
-        into: Into<'_>,
+        into: ReleaseDrain<'_>,
         release: &Release,
         resolved: &[Resolved],
         command_ran: bool,
     ) -> Result<Rendered<ReplicaRelease>, Error> {
         let (source, destination) = (into.source, into.destination);
-        let tag = release.tag.strip_prefix(TAGS).unwrap_or(&release.tag);
+        let tag = tag_name(&release.tag);
         let url = source
             .connector
             .url_of(&ObjectPath::Release {
@@ -567,23 +579,7 @@ impl Run<'_> {
             resolved,
             shown,
         );
-        let composed = destination
-            .connected
-            .connector
-            .compose(Compose {
-                texts: vec![body],
-                external_tracker: destination.tracks_issues().then_some(true),
-                command_ran: command_ran.then_some(true),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))?;
-        let Ok([body]) = <[_; 1]>::try_from(composed) else {
-            return Err(outcome_error(
-                ConnectorOperation::Compose,
-                Outcome::ProtocolError {
-                    detail: "compose answered another number of texts".into(),
-                },
-            ));
-        };
+        let [body] = destination.compose([body], command_ran)?;
         let name = release.name.as_deref().filter(|name| !name.is_empty());
         let mut degraded = Vec::new();
         if !body.degraded.is_empty() {
@@ -606,7 +602,7 @@ impl Run<'_> {
     /// write sets there: one read, of the copy of the release the source shows as such, or
     /// else of the newest one. A difference is a loss of that release's, logged once for its
     /// copy (FJ-27, ADR 0014).
-    async fn compare_latest(&mut self, into: Into<'_>) -> Result<(), Error> {
+    async fn compare_latest(&mut self, into: ReleaseDrain<'_>) -> Result<(), Error> {
         let destination = into.destination;
         if !into.read.readable.contains("latest") {
             return Ok(());

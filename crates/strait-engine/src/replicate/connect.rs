@@ -10,7 +10,9 @@ use std::sync::atomic::AtomicBool;
 
 use jiff::SignedDuration;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
-use strait_sdk::protocol::{Namespace, Outcome, RepositoryPath, Side};
+use strait_sdk::protocol::{
+    Compose, ComposeText, Composed, Namespace, Outcome, RepositoryPath, Side,
+};
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -259,6 +261,26 @@ impl Destination {
     /// are their tracker (GL-15, GL-45).
     pub(super) fn tracks_issues(&self) -> bool {
         self.protections.signposting && self.takes.issue_tracker
+    }
+
+    /// The texts of one object as its connector writes them (ENG-42). `command_ran` composes
+    /// their restore, once the destination ran a command in them (ENG-57).
+    pub(super) fn compose<const TEXTS: usize>(
+        &self,
+        texts: [ComposeText; TEXTS],
+        command_ran: bool,
+    ) -> Result<[Composed; TEXTS], Error> {
+        let composed = self.connected.connector.compose(Compose {
+            texts: texts.into(),
+            external_tracker: self.tracks_issues().then_some(true),
+            command_ran: command_ran.then_some(true),
+        });
+        let composed = composed.and_then(|composed| {
+            <[_; TEXTS]>::try_from(composed).map_err(|_| Outcome::ProtocolError {
+                detail: "compose answered another number of texts".into(),
+            })
+        });
+        composed.map_err(|outcome| outcome_error(ConnectorOperation::Compose, outcome))
     }
 
     /// The copy with destination key `key` on this destination, as a sync-log entry names it.

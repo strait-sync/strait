@@ -361,7 +361,7 @@ async fn a_release_whose_tag_was_refused_waits_for_it() {
 /// it refuses isn't kept, each is logged once as a loss of its own, and both are tried again
 /// at `strait retry`. Their release syncs without them.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_asset_the_destination_cant_take_is_skipped_and_logged_once() {
+async fn an_asset_the_destination_cant_take_is_left_out_and_logged_once() {
     let world = World::with(PUBLIC).await;
     let id = world.source.create_release("acme", "widgets", "ada", "v1");
     let add = |file: &str, content: &[u8]| {
@@ -375,7 +375,7 @@ async fn an_asset_the_destination_cant_take_is_skipped_and_logged_once() {
 
     let report = world.run_once().await;
     assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
-    assert_eq!(report.assets_skipped, 2, "{report:?}");
+    assert_eq!(report.assets_degraded, 2, "{report:?}");
     assert_eq!(report.widened, 1, "{report:?}");
     let names = |world: &World| -> Vec<String> {
         let assets = copies(world).remove(0).assets;
@@ -403,7 +403,7 @@ async fn an_asset_the_destination_cant_take_is_skipped_and_logged_once() {
 
     let report = next(&world).await;
     assert_eq!(
-        (written(&report), report.assets_skipped),
+        (written(&report), report.assets_degraded),
         (NOTHING, 0),
         "{report:?}"
     );
@@ -429,14 +429,14 @@ async fn bytes_that_arent_those_the_source_says_are_never_uploaded() {
     for _ in 0..2 {
         let report = next(&world).await;
         assert_eq!(
-            (report.failures, report.assets_skipped),
+            (report.failures, report.assets_degraded),
             (1, 0),
             "{report:?}"
         );
     }
     let report = next(&world).await;
     assert_eq!(
-        (report.failures, report.assets_skipped),
+        (report.failures, report.assets_degraded),
         (0, 1),
         "{report:?}"
     );
@@ -445,7 +445,7 @@ async fn bytes_that_arent_those_the_source_says_are_never_uploaded() {
     assert_eq!((copies.len(), copies[0].assets.len()), (1, 0));
     let report = next(&world).await;
     assert_eq!(
-        (report.failures, report.assets_skipped),
+        (report.failures, report.assets_degraded),
         (0, 0),
         "{report:?}"
     );

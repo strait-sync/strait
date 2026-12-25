@@ -284,8 +284,8 @@ async fn an_asset_is_uploaded_under_its_file_name() {
     assert!(written.degraded.is_empty(), "{:?}", written.degraded);
 }
 
-/// FJ-A5 (part): what the instance refuses of a file says which of it, for the engine to skip
-/// the asset (ENG-39).
+/// FJ-A5 (part): what the instance refuses of a file says which of it, for the engine to
+/// leave the asset out (ENG-39).
 #[tokio::test]
 async fn a_refused_file_says_whether_its_size_or_its_type() {
     for (status, field) in [
