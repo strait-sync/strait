@@ -259,3 +259,31 @@ fn a_link_s_destination_is_found_where_it_is_written() {
         assert_eq!(found(text), expected, "{text:?}");
     }
 }
+
+#[test]
+fn a_destination_is_found_whole_and_an_image_s_apart_from_a_link_s() {
+    let written = |text: &str, found: Vec<LinkDestination>| -> Vec<String> {
+        let found = found.into_iter();
+        found
+            .map(|found| text[found.start..found.end].to_string())
+            .collect()
+    };
+    // Each text, with what its links' destinations and its images' are written as.
+    for (text, links, images) in [
+        ("![x](abc)", vec![], vec!["abc"]),
+        ("[x](a(b)c \"t\") y", vec!["a(b)c"], vec![]),
+        ("[x](<a b)c>)", vec!["a b)c"], vec![]),
+        ("[x](a\\)b)", vec!["a\\)b"], vec![]),
+        ("[x]() ![y]()", vec![""], vec![""]),
+        ("[![i](img 't')](abc)", vec!["abc"], vec!["img"]),
+        ("![a [b](c) d](\n<e>)", vec!["c"], vec!["e"]),
+        ("> ![x](\n> abc)", vec![], vec!["abc"]),
+        // A definition is one of either.
+        ("![x][r]\n\n[r]: <abc> 't'", vec!["abc"], vec![]),
+        ("`![x](abc)`\n\n    ![x](abc)", vec![], vec![]),
+    ] {
+        let scan = scan(text, TextKind::Body);
+        assert_eq!(written(text, scan.destinations), links, "{text:?}");
+        assert_eq!(written(text, scan.images), images, "{text:?}");
+    }
+}
