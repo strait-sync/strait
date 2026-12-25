@@ -309,6 +309,39 @@ impl World {
         edit(issue);
     }
 
+    /// Adds the repository `name` to acme, a copy of its widgets with no issue.
+    fn add_repository(&self, id: u64, name: &str) {
+        sh(
+            &self.dir.join("github/acme"),
+            &format!("git clone -q --bare widgets.git {name}.git"),
+        );
+        let mut repositories = self.github.repositories.lock().unwrap();
+        let acme = repositories.get_mut("acme").unwrap();
+        let mut repository = acme[0].clone();
+        repository["databaseId"] = id.into();
+        repository["id"] = format!("R_kgDO{id}").into();
+        repository["name"] = name.into();
+        acme.push(repository);
+    }
+
+    /// Transfers acme/widgets' issue `number` to acme's `to`, where it is a new issue, the
+    /// number `successor`, created when it was; its old URL redirects to it.
+    fn transfer_issue(&self, number: u64, to: &str, successor: u64, at: &str) {
+        let mut issues = self.github.issues.lock().unwrap();
+        let widgets = issues.get_mut("acme/widgets").unwrap();
+        let held = widgets.iter().position(|issue| issue["number"] == number);
+        let mut issue = widgets.remove(held.unwrap());
+        issue["id"] = (910_000 + successor).into();
+        issue["number"] = successor.into();
+        issue["updated_at"] = at.into();
+        issue["repository_url"] = format!("{}api/v3/repos/acme/{to}", self.github_url).into();
+        issues.entry(format!("acme/{to}")).or_default().push(issue);
+        self.github.transferred.lock().unwrap().insert(
+            format!("acme/widgets/issues/{number}"),
+            format!("acme/{to}/issues/{successor}"),
+        );
+    }
+
     /// Adds a comment to the source issue `number`, whose update date it moves.
     fn comment(&self, number: u64, body: &str, at: &str) {
         self.edit_issue(number, |issue| {
@@ -2216,6 +2249,81 @@ async fn relations_reach_a_forgejo_and_a_gitlab_destination_as_text() {
             );
         }
     }
+}
+
+/// An issue transferred on GitHub to another repository of the organization: on both destinations
+/// its successor is copied there, and its old copy is a closed, locked stub that points at the
+/// successor's (ticket #38: ENG-69, GH-22, FJ-25, GL-24).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transferred_issue_leaves_a_stub_that_points_at_its_successor_s_copy() {
+    let lab = GitLab::serve().await;
+    let world = world_with(&lab).await;
+    world.add_repository(4244, "gadgets");
+    world.open_issue(1, "Kept", "See #2.", "2026-12-02T09:00:00Z");
+    world.open_issue(2, "Transferred", "SENTINEL-BODY", "2026-12-02T09:00:00Z");
+    assert_success(&world.run_once().await);
+
+    world.transfer_issue(2, "gadgets", 1, "2026-12-03T09:00:00Z");
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
+    // The second renders the pointer again, once the successor's copy is there.
+    for _ in 0..2 {
+        assert_success(&world.run_once().await);
+    }
+
+    let on_forgejo = |repository: &str, number: u64| {
+        let issues = world.forgejo.issues.lock().unwrap();
+        let mut copies = issues[&format!("replicas/{repository}")].iter();
+        let copy = copies.find(|copy| copy["number"] == number).unwrap();
+        (
+            copy["title"].clone(),
+            copy["state"].clone(),
+            copy["is_locked"].clone(),
+            copy["body"].as_str().unwrap().to_string(),
+        )
+    };
+    let on_gitlab = |repository: &str, number: u64| {
+        let copies = lab.issues(repository);
+        let mut copies = copies.iter();
+        let copy = copies.find(|copy| copy["iid"] == number).unwrap();
+        (
+            copy["title"].clone(),
+            copy["state"].clone(),
+            copy["discussion_locked"].clone(),
+            copy["description"].as_str().unwrap().to_string(),
+        )
+    };
+    for (stub, successor, naming) in [
+        (
+            on_forgejo("widgets", 2),
+            on_forgejo("gadgets", 1),
+            on_forgejo("widgets", 1),
+        ),
+        (
+            on_gitlab("widgets", 2),
+            on_gitlab("gadgets", 1),
+            on_gitlab("widgets", 1),
+        ),
+    ] {
+        let (title, state, locked, body) = stub;
+        assert_eq!(title, "Deleted at the source");
+        assert_eq!((state, locked), ("closed".into(), true.into()));
+        assert!(
+            body.ends_with(" -->\n<!-- /strait -->\n\nThis issue was moved to replicas/gadgets#1."),
+            "{body}"
+        );
+        assert_eq!(successor.0, "Transferred");
+        assert!(
+            naming.3.ends_with("See replicas/gadgets#1."),
+            "{}",
+            naming.3
+        );
+    }
+
+    world.forgejo.clear();
+    lab.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+    assert_eq!(lab.writes(), Vec::<String>::new());
 }
 
 /// The role of Strait's account decides whether a GitLab group is a destination at all: below
