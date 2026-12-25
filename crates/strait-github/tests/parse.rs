@@ -373,6 +373,89 @@ async fn any_other_url_names_no_object() {
     }
 }
 
+const UUID: &str = "1f0c8a1e-6f0b-4c53-9d7e-1a2b3c4d5e6f";
+
+fn attachment(key: &str, url: &str) -> Target {
+    Target::Attachment {
+        key: key.into(),
+        url: url.into(),
+    }
+}
+
+/// GH-28, SCOPE-20: an attachment is a span wherever Markdown names its URL, the URL alone:
+/// an image, a link, a definition or a URL of its own. Its key is its uuid.
+#[tokio::test]
+async fn an_attachment_is_a_span_wherever_markdown_names_it() {
+    let asset = format!("https://github.com/user-attachments/assets/{UUID}");
+    let body = format!(
+        "![Screenshot #1]({asset} \"before\") and [![x](<{asset}>)]({asset}).\n\n\
+         {asset}\n\n\
+         <{asset}> then [here][shot].\n\n\
+         [shot]: {asset}\n\n\
+         `![x]({asset})`\n"
+    );
+    let parsed = &parse(&[(TextKind::Body, &body)]).await[0];
+    let span = (asset.as_str(), attachment(UUID, &asset));
+    assert_eq!(covered(&body, &parsed.spans), vec![span; 6]);
+
+    // GitHub shows no link in a title, and an attachment there would replace nothing.
+    let title = &parse(&[(TextKind::Title, &asset)]).await[0];
+    assert_eq!(covered(&asset, &title.spans), [(&*asset, url(&asset))]);
+}
+
+/// ADR 0007, ENG-41: raw HTML's attributes are never rewritten, so what they name is no span.
+#[tokio::test]
+async fn an_attachment_in_a_raw_html_attribute_is_no_span() {
+    let asset = format!("https://github.com/user-attachments/assets/{UUID}");
+    let body = format!("<img width=\"40\" src=\"{asset}\" />\n\ntext <img src=\"{asset}\">");
+    let parsed = &parse(&[(TextKind::Body, &body)]).await[0];
+    assert_eq!(covered(&body, &parsed.spans), []);
+}
+
+/// GH-28: a file, and the forms older than `user-attachments`, are named by their path.
+#[tokio::test]
+async fn an_older_form_of_attachment_is_named_by_its_path() {
+    let cases = [
+        (
+            "https://github.com/user-attachments/files/123/a%20log.txt",
+            "/user-attachments/files/123/a%20log.txt",
+        ),
+        (
+            "https://www.github.com/octo/widgets/files/123/log.txt",
+            "/octo/widgets/files/123/log.txt",
+        ),
+        (
+            &format!("https://github.com/octo/widgets/assets/45/{UUID}"),
+            &format!("/octo/widgets/assets/45/{UUID}"),
+        ),
+        (
+            &format!("https://user-images.githubusercontent.com/45/67-{UUID}.png"),
+            &format!("/45/67-{UUID}.png"),
+        ),
+    ];
+    for (file, key) in cases {
+        let body = format!("[it]({file})");
+        let parsed = &parse(&[(TextKind::Body, &body)]).await[0];
+        assert_eq!(
+            covered(&body, &parsed.spans),
+            [(file, attachment(key, file))]
+        );
+    }
+    for other in [
+        "https://github.com/user-attachments/assets/not-a-uuid",
+        "https://github.com/user-attachments/files/abc/log.txt",
+        "https://github.com/user-attachments",
+        "https://github.com/octo/widgets/files/123",
+        "https://github.example/user-attachments/files/123/log.txt",
+        "https://user-images.githubusercontent.com/45",
+        "ftp://github.com/user-attachments/files/123/log.txt",
+    ] {
+        let body = format!("[it]({other})");
+        let parsed = &parse(&[(TextKind::Body, &body)]).await[0];
+        assert_eq!(covered(&body, &parsed.spans), [], "{other}");
+    }
+}
+
 /// GH-A13: the page of each kind, for link forms, mentions and the attribution line.
 #[tokio::test]
 async fn url_of_is_the_github_com_page_of_each_kind() {

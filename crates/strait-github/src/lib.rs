@@ -9,6 +9,7 @@
 
 mod actor;
 mod assets;
+mod attachments;
 mod client;
 mod collections;
 mod comments;
@@ -181,7 +182,12 @@ impl Connector for GitHub {
     }
 
     async fn blob_source(&self, arguments: BlobSource) -> Result<BlobRequest, Outcome> {
-        assets::download(&self.endpoints, &arguments)
+        match arguments.origin.kind {
+            ObjectKind::Attachment => {
+                attachments::download(&self.client, &self.endpoints, &arguments).await
+            }
+            _ => assets::download(&self.endpoints, &arguments),
+        }
     }
 
     fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
@@ -200,7 +206,7 @@ impl Connector for GitHub {
         Ok(arguments
             .texts
             .iter()
-            .map(|text| parse::parse(text, &arguments.repository, &self.endpoints.web))
+            .map(|text| parse::parse(text, &arguments.repository, &self.endpoints))
             .collect())
     }
 

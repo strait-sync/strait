@@ -14,6 +14,11 @@ pub(crate) struct Endpoints {
     pub(crate) graphql: Url,
     /// The web and Git root, ending in `/`.
     pub(crate) web: Url,
+    /// The root of the storage whose URLs GitHub signs for the attachments it shows, ending in
+    /// `/` (GH-37).
+    pub(crate) signed: Url,
+    /// The root of the images uploaded before `user-attachments`, where the instance has one.
+    pub(crate) images: Option<Url>,
 }
 
 impl Endpoints {
@@ -26,12 +31,19 @@ impl Endpoints {
                 api: Url::parse("https://api.github.com/").expect("a valid URL"),
                 graphql: Url::parse("https://api.github.com/graphql").expect("a valid URL"),
                 web: Url::parse("https://github.com/").expect("a valid URL"),
+                signed: Url::parse("https://private-user-images.githubusercontent.com/")
+                    .expect("a valid URL"),
+                images: Some(
+                    Url::parse("https://user-images.githubusercontent.com/").expect("a valid URL"),
+                ),
             };
         }
         let web = url_with_segments(url, [""]);
         Endpoints {
             api: url_with_segments(url, ["api", "v3", ""]),
             graphql: url_with_segments(url, ["api", "graphql"]),
+            signed: url_with_segments(url, ["private-user-images", ""]),
+            images: None,
             web,
         }
     }
