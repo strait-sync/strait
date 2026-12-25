@@ -114,6 +114,9 @@ pub(crate) async fn item(
             let mask = FieldMask::new(&item.mask);
             comments::update(transport, endpoints, replica, item.copy, comment, mask).await
         }
+        (Action::Delete, ReplicaObject::Comment(_), Some(replica)) => {
+            comments::delete(transport, endpoints, replica, item.copy).await
+        }
         (Action::Create, ReplicaObject::Label(label), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);
             labels::create(transport, endpoints, replica, label, mask).await

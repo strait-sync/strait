@@ -3,7 +3,7 @@
 
 //! Comments: created on their issue's copy by Strait's account, its attribution header
 //! carrying the source's `created_at` (FJ-24), edited by their copy's id, and re-read for
-//! the result (FJ-35).
+//! the result (FJ-35); deleted by it.
 
 use bytes::Bytes;
 use forgejo_api::structs::{Comment, CreateIssueCommentOption, EditIssueCommentOption};
@@ -13,6 +13,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaComment, ReplicaKey, Reposit
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
+use crate::releases::answer;
 use crate::write::{index, json_request, unfinished};
 use crate::{call, decode};
 
@@ -62,16 +63,33 @@ pub(crate) async fn update(
     comment: ReplicaComment,
     mask: FieldMask<'_>,
 ) -> Result<Written, Outcome> {
-    let Some(id) = copy.and_then(|copy| copy.key.parse::<u64>().ok()) else {
-        return Err(Outcome::ProtocolError {
-            detail: "a comment update names no copy id".into(),
-        });
-    };
+    let id = named(copy.as_ref())?;
     if mask.has("body") {
         let request = edit_request(endpoints, &replica.path, id, &comment);
         let _: Comment = decode(call(transport, request).await?)?;
     }
     reread(transport, endpoints, replica, id, &comment, mask).await
+}
+
+/// Deletes a comment by its copy's id.
+pub(crate) async fn delete(
+    transport: &HttpService,
+    endpoints: &Endpoints,
+    replica: ReplicaKey,
+    copy: Option<CopyKey>,
+) -> Result<Written, Outcome> {
+    let id = named(copy.as_ref())?;
+    let request = endpoints.request(&Route::DeleteComment(&replica.path, id), None);
+    call(transport, request).await?;
+    Ok(answer(replica))
+}
+
+/// The id of a comment's copy.
+fn named(copy: Option<&CopyKey>) -> Result<u64, Outcome> {
+    copy.and_then(|copy| copy.key.parse().ok())
+        .ok_or_else(|| Outcome::ProtocolError {
+            detail: "a comment write names no copy id".into(),
+        })
 }
 
 pub(crate) fn create_request(

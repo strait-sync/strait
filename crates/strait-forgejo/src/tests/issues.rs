@@ -668,3 +668,56 @@ async fn labels_already_carried_are_not_replaced() {
     assert_eq!(replay.request(1).method(), "GET");
     assert_eq!(replay.requests.lock().unwrap().len(), 2);
 }
+
+/// FJ-25, FJ-A4 (part): a stub written over a copy closes and locks it, replaces its title and
+/// body, and clears its labels and its milestone.
+#[tokio::test]
+async fn a_stub_closes_and_locks_the_copy_and_clears_its_labels_and_milestone() {
+    let mask = with_collections();
+    let sent = locked(issue("Deleted at the source", IssueState::Closed), None);
+    let stored = |labels: &[i64], locked| {
+        let json = issue_json(301, 4, "Deleted at the source", "closed", NOW);
+        respond(
+            StatusCode::OK,
+            with_lock(carrying(json, labels, None), locked),
+        )
+    };
+    let replay = Replay::new([
+        stored(&[11, 12], false),
+        respond(StatusCode::OK, serde_json::json!([])),
+        no_content(),
+        stored(&[], true),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![update_issue(sent, mask)])
+        .await
+        .remove(0)
+        .unwrap();
+    let body = |call| -> serde_json::Value {
+        serde_json::from_slice(replay.request(call).body()).unwrap()
+    };
+    let calls: Vec<_> = (0..3)
+        .map(|call| {
+            let request = replay.request(call);
+            let path = request.uri().path().to_string();
+            let path = path.strip_prefix("/api/v1/repos/replicas/widgets").unwrap();
+            format!("{} {path}", request.method())
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "PATCH /issues/4",
+            "PUT /issues/4/labels",
+            "PUT /issues/4/lock"
+        ]
+    );
+    let edit = body(0);
+    assert_eq!(
+        (&edit["title"], &edit["state"], &edit["milestone"]),
+        (&"Deleted at the source".into(), &"closed".into(), &0.into())
+    );
+    assert!(edit["body"].as_str().unwrap().ends_with("body"));
+    assert_eq!(body(1)["labels"], serde_json::json!([]));
+    assert!(written.degraded.is_empty(), "{:?}", written.degraded);
+}
