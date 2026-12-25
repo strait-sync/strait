@@ -46,7 +46,18 @@ pub struct Limits {
     /// URLs a rename breaks (SCOPE-11).
     #[serde(default)]
     pub asset_links_only: bool,
-    /// Whether the storage answers each download of an asset with `429`.
+    /// The largest attachment it takes, in bytes, if it has a limit: a bigger one is refused
+    /// with `413`.
+    #[serde(default)]
+    pub attachment_size: Option<u64>,
+    /// Whether it takes no attachment at all, as Forgejo with `[attachment] ENABLED` off.
+    #[serde(default)]
+    pub attachments_disabled: bool,
+    /// Whether the URL it answers for an attachment is one a rename breaks, as GitLab's below
+    /// 17.1: the connector then says it can't write them (SCOPE-11).
+    #[serde(default)]
+    pub attachments_unwritable: bool,
+    /// Whether the storage answers each download with `429`.
     #[serde(skip)]
     pub storage_throttled: bool,
     /// The forge's version, if it reports one. It is served with the limits, so that a
@@ -81,3 +92,7 @@ pub const NAMESPACE_FULL: &str = "namespace_full";
 /// The reason an asset of a type the forge refuses is refused with, as Forgejo's
 /// `[repository.release] ALLOWED_TYPES`, which no endpoint tells.
 pub const ASSET_TYPE: &str = "asset_type";
+
+/// The reason an attachment of a type the forge refuses is refused with, as Forgejo's
+/// `[attachment] ALLOWED_TYPES`.
+pub const ATTACHMENT_TYPE: &str = "attachment_type";

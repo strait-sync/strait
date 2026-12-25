@@ -14,8 +14,8 @@ use axum::{Json, Router};
 use base64::Engine as _;
 
 use super::{
-    Answer, Forge, Recorded, assets, capabilities, comments, git, issues, labels, milestones,
-    relations, releases, repositories,
+    Answer, Forge, Recorded, assets, attachments, capabilities, comments, git, issues, labels,
+    milestones, relations, releases, repositories,
 };
 use crate::api;
 
@@ -109,6 +109,26 @@ impl Forge {
             .route(
                 "/api/repositories/{owner}/{name}/assets/{asset}",
                 get(assets::download_asset),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/attachments",
+                post(attachments::create_on_repository).layer(DefaultBodyLimit::disable()),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/issues/{number}/attachments",
+                post(attachments::create_on_issue).layer(DefaultBodyLimit::disable()),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/issues/{number}/attachments/{id}",
+                get(attachments::embedded_in_issue),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/comments/{id}/attachments",
+                post(attachments::create_on_comment).layer(DefaultBodyLimit::disable()),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/comments/{comment}/attachments/{id}",
+                get(attachments::embedded_in_comment),
             )
             .fallback(git::git)
             .layer(middleware::from_fn_with_state(self.clone(), record))

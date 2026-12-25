@@ -4,7 +4,8 @@
 //! What the connector declares it can ever do, for each of the two flavours of the fake forge.
 
 use strait_sdk::protocol::{
-    CapabilityDeclaration, CapabilityScopeKind, CredentialKind, Manifest, Presentation, Role,
+    AttachmentHolder, CapabilityDeclaration, CapabilityScopeKind, CredentialKind, Manifest,
+    Presentation, Role,
 };
 
 #[cfg(doc)]
@@ -37,7 +38,7 @@ pub fn manifest() -> Manifest {
             scope,
         })
         .collect(),
-        attachments: None,
+        attachments: Some(AttachmentHolder::Object),
     }
 }
 
@@ -59,6 +60,11 @@ pub fn numbering_manifest() -> Manifest {
         name: ASSET_BYTES.to_string(),
         scope: CapabilityScopeKind::Instance,
     });
+    manifest.capabilities.push(CapabilityDeclaration {
+        name: ATTACHMENTS.to_string(),
+        scope: CapabilityScopeKind::Instance,
+    });
+    manifest.attachments = Some(AttachmentHolder::Repository);
     manifest
 }
 
@@ -79,3 +85,6 @@ pub(crate) const FROM_OWNERS: [&str; 3] =
 const ISSUE_TRACKER: &str = "replica_settings.issue_tracker";
 /// And the bytes of a release's assets, which such a forge may take as links alone.
 pub(crate) const ASSET_BYTES: &str = "asset.bytes";
+/// And the attachments of bodies, which its repository holds, and which such a forge may not
+/// take.
+pub(crate) const ATTACHMENTS: &str = "attachment";

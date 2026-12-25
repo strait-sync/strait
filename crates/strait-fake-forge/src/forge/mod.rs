@@ -34,6 +34,7 @@ use url::Url;
 use crate::api;
 
 mod assets;
+mod attachments;
 mod capabilities;
 mod comments;
 mod git;
@@ -144,6 +145,10 @@ struct ForgeState {
     latest_releases: BTreeMap<u64, u64>,
     asset_contents: BTreeMap<u64, Bytes>,
     refused_asset_types: assets::RefusedTypes,
+    /// Each attachment ever uploaded, by its id; and the endings of the file names whose type is
+    /// refused.
+    attachments: BTreeMap<u64, attachments::Held>,
+    refused_attachment_types: assets::RefusedTypes,
     /// The bytes a test holds for an upload in process, by their handle's id.
     held_blobs: BTreeMap<String, Bytes>,
     /// The relations between issues, by kind and the ids of the issue each goes from and to.
@@ -238,6 +243,8 @@ impl Forge {
                     latest_releases: BTreeMap::new(),
                     asset_contents: BTreeMap::new(),
                     refused_asset_types: Default::default(),
+                    attachments: BTreeMap::new(),
+                    refused_attachment_types: Default::default(),
                     held_blobs: BTreeMap::new(),
                     relations: BTreeSet::new(),
                     relation_changes: BTreeMap::new(),

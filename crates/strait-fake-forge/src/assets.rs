@@ -11,8 +11,8 @@ use strait_sdk::blob::BlobBody;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{Asset, AssetKind, ObjectKind};
 use strait_sdk::protocol::{
-    BlobRequest, BlobSource, BlobUpload, CopyKey, Outcome, ReplicaAsset, ReplicaKey, ReplicaObject,
-    RepositoryPath, Written,
+    Blob, BlobRequest, BlobSource, BlobUpload, CopyKey, Outcome, ReplicaAsset, ReplicaKey,
+    ReplicaObject, RepositoryPath, Written,
 };
 use strait_sdk::request::with_query;
 use strait_sdk::transport::send;
@@ -75,6 +75,16 @@ impl FakeForge {
             return Err(Outcome::refused("an asset's upload with no release"));
         };
         let url = self.new_asset_url(&arguments.replica, parent, &asset, mask)?;
+        let created = self.send_blob(url, arguments.blob).await?;
+        asset_created(arguments.replica, &created, &asset, mask)
+    }
+
+    /// Sends the engine's bytes, alone in the body, and returns the answer whatever its status.
+    pub(crate) async fn send_blob(
+        &self,
+        url: Url,
+        blob: Blob,
+    ) -> Result<http::Response<Bytes>, Outcome> {
         let mut request = Request::builder()
             .method(Method::POST)
             .uri(url.as_str())
@@ -85,11 +95,10 @@ impl FakeForge {
         request.extensions_mut().insert(API);
         request.extensions_mut().insert(BlobBody {
             before: Bytes::new(),
-            blob: arguments.blob,
+            blob,
             after: Bytes::new(),
         });
-        let created = send(&self.transport, request).await?;
-        asset_created(arguments.replica, &created, &asset, mask)
+        Ok(send(&self.transport, request).await?)
     }
 
     /// Creates an asset that is a link alone, for a forge that takes no bytes (SCOPE-11).
@@ -205,14 +214,10 @@ fn asset_created(
     sent: &ReplicaAsset,
     mask: FieldMask<'_>,
 ) -> Result<Written, Outcome> {
-    let of_a_refused_type = || {
-        serde_json::from_slice::<api::Refusal>(response.body())
-            .is_ok_and(|refusal| refusal.reason == api::ASSET_TYPE)
-    };
     match response.status() {
         StatusCode::PAYLOAD_TOO_LARGE => return Err(refused("size")),
         StatusCode::CONFLICT => return Err(refused("name")),
-        StatusCode::UNPROCESSABLE_ENTITY if of_a_refused_type() => {
+        StatusCode::UNPROCESSABLE_ENTITY if refused_for(response, api::ASSET_TYPE) => {
             return Err(refused("content_type"));
         }
         _ => {}
@@ -221,6 +226,12 @@ fn asset_created(
     let asset_id = created.id;
     let stored = stored_asset(created);
     Ok(written(replica, asset_id, sent, &stored, mask))
+}
+
+/// Whether the forge's refusal names this reason.
+pub(crate) fn refused_for(response: &http::Response<Bytes>, reason: &str) -> bool {
+    serde_json::from_slice::<api::Refusal>(response.body())
+        .is_ok_and(|refusal| refusal.reason == reason)
 }
 
 fn stored_asset(stored: api::Asset) -> ReplicaAsset {

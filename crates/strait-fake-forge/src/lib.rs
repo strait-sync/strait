@@ -17,6 +17,7 @@
 
 pub mod api;
 mod assets;
+mod attachments;
 mod comments;
 mod cursor;
 #[cfg(feature = "forge")]
@@ -40,12 +41,12 @@ use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Account, AccountRole, Action, BlobRequest, BlobSource, BlobUpload, BucketCost, CapabilityLevel,
-    CapabilityReason, Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection,
-    Estimate, GitRemote, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace,
-    NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
-    ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject,
-    RepositoryPath, Side, Unreadable, WriteItem, Written,
+    Account, AccountRole, Action, AttachmentLimits, BlobRequest, BlobSource, BlobUpload,
+    BucketCost, CapabilityLevel, CapabilityReason, Compose, Composed, Cursor, CursorNow,
+    DerivePath, DerivedPath, Detection, Estimate, GitRemote, KindFields, Known, List, Listed,
+    LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
+    Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read, ReadCopy,
+    ReadObject, Readable, ReplicaObject, RepositoryPath, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -56,7 +57,7 @@ use url::Url;
 pub use forge::{Answer, Forge, PushFault, Recorded};
 pub use manifest::{manifest, numbering_manifest};
 
-use manifest::{ARCHIVING, ASSET_BYTES, DELETE, FROM_OWNERS, SETTINGS, VISIBILITY};
+use manifest::{ARCHIVING, ASSET_BYTES, ATTACHMENTS, DELETE, FROM_OWNERS, SETTINGS, VISIBILITY};
 
 /// The `kind` of a fake-forge instance.
 pub const KIND: &str = "fake-forge";
@@ -327,6 +328,13 @@ impl Connector for FakeForge {
                 reason: CapabilityReason::Version,
             });
         }
+        if limits.attachments_unwritable && self.numbering {
+            lower.push(LowerCapability {
+                capability: ATTACHMENTS.to_string(),
+                level: CapabilityLevel::NotHeld,
+                reason: CapabilityReason::Version,
+            });
+        }
         // The forge stamps its own close time on a milestone, as Forgejo does, and its own
         // date on a release where it takes none.
         let mut degraded = vec![(ObjectKind::Milestone, "closed_at")];
@@ -381,7 +389,11 @@ impl Connector for FakeForge {
                 vec![ObjectFormat::Sha1, ObjectFormat::Sha256]
             },
             lfs: Some(!limits.lfs_disabled),
-            attachments: None,
+            attachments: Some(AttachmentLimits {
+                enabled: !limits.attachments_disabled && !limits.attachments_unwritable,
+                max_size: limits.attachment_size.and_then(std::num::NonZeroU64::new),
+                allowed_types: Vec::new(),
+            }),
             asset_size_limit: limits
                 .asset_size
                 .filter(|_| !limits.asset_size_hidden)
@@ -565,11 +577,19 @@ impl Connector for FakeForge {
     }
 
     async fn blob_source(&self, arguments: BlobSource) -> Result<BlobRequest, Outcome> {
-        self.download(arguments)
+        match arguments.origin.kind {
+            ObjectKind::Attachment => self.attachment_source(arguments).await,
+            _ => self.download(arguments),
+        }
     }
 
     async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
-        self.upload_asset(arguments).await
+        match arguments.object.clone() {
+            ReplicaObject::Attachment(attachment) => {
+                self.upload_attachment(arguments, attachment).await
+            }
+            _ => self.upload_asset(arguments).await,
+        }
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
@@ -603,7 +623,7 @@ impl Connector for FakeForge {
     }
 
     fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
-        Ok(text::parse(&arguments))
+        Ok(text::parse(&arguments, &self.url))
     }
 
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {

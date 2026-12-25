@@ -53,6 +53,9 @@
 //! | `PATCH /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | [`EditAsset`] → `200` [`Asset`] |
 //! | `DELETE /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | `204` |
 //! | `GET /api/repositories/{owner}/{name}/assets/{asset}` | `302` to the asset's bytes on the storage, another origin, at a signed URL: a request there that carries an `Authorization` is `400`, as S3 answers one |
+//! | `POST /api/repositories/{owner}/{name}/attachments?name=…`, or under `…/issues/{number}/` or `…/comments/{id}/`, whose list then holds it | the file's bytes → `201` [`Attachment`]; `413` over [`Limits::attachment_size`], `422` with a [`Refusal`] naming [`ATTACHMENT_TYPE`] a type it refuses, or any file to a forge that takes none |
+//! | `GET /api/repositories/{owner}/{name}/issues/{number}/attachments/{id}`, or `…/comments/{id}/…` | the [`SignedAttachment`] of a file that issue's or comment's body embeds, or `404`: its bytes on the storage, as an asset's are |
+//! | `/attachments/{id}` | an attachment, as a body embeds it: never served here |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository or one the account has no push to |
 //!
 //! Every other write under `/api/repositories/{owner}/{name}/…`, to an issue, a comment, a
@@ -68,9 +71,13 @@ use serde::{Deserialize, Serialize};
 use strait_sdk::model::{IssueState, MilestoneState, ObjectFormat, RelationKind, Visibility};
 use strait_sdk::protocol::NamespaceKind;
 
+mod attachments;
 mod limits;
 
-pub use limits::{ASSET_TYPE, Limits, MISSING_SCOPE, NAMESPACE_FULL, Refusal, TOKEN_SCOPES};
+pub use attachments::{Attachment, CreateAttachment, SignedAttachment};
+pub use limits::{
+    ASSET_TYPE, ATTACHMENT_TYPE, Limits, MISSING_SCOPE, NAMESPACE_FULL, Refusal, TOKEN_SCOPES,
+};
 
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
 /// repository keeps none.
