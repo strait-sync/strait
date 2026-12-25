@@ -67,6 +67,15 @@ impl ForgeState {
             .retain(|(_, from, to)| *from != issue && *to != issue);
     }
 
+    /// Gives the relations of an issue that was transferred to its successor.
+    pub(super) fn move_relations(&mut self, issue: u64, successor: u64) {
+        let now = |id| if id == issue { successor } else { id };
+        self.relations = std::mem::take(&mut self.relations)
+            .into_iter()
+            .map(|(kind, from, to)| (kind, now(from), now(to)))
+            .collect();
+    }
+
     /// The newest relation change recorded on a repository, 0 before the first.
     pub(super) fn newest_relation_change(&self, repository: u64) -> u64 {
         self.relation_changes

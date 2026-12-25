@@ -114,6 +114,48 @@ impl Forge {
         *next = (*next).max(number + 1);
     }
 
+    /// Transfers the issue `number` of `owner/name` to `owner/to` with its comments and
+    /// relations, as GitHub does: a new issue there, under the next number, keeping its author
+    /// and creation date and losing its labels and milestone, whose old place redirects to it.
+    /// Returns its new number.
+    pub fn transfer_issue(&self, owner: &str, name: &str, number: u64, to: &str) -> u64 {
+        let now = self.now();
+        let mut state = self.state();
+        let from = state.repository_id(owner, name);
+        let to = state.repository_id(owner, to);
+        let issue = state
+            .issues
+            .get_mut(&from)
+            .and_then(|issues| issues.remove(&number))
+            .unwrap_or_else(|| panic!("no issue {owner}/{name}#{number}"));
+        let next = state.next_numbers.entry(from).or_default();
+        *next = (*next).max(number + 1);
+        let create = api::CreateIssue {
+            title: issue.title.clone(),
+            body: None,
+            state: issue.state,
+            labels: Vec::new(),
+            milestone: None,
+            number: None,
+            created_at: Some(issue.created_at),
+        };
+        let created = state.create_issue(to, None, create, now);
+        let successor = api::Issue {
+            id: created.id,
+            number: created.number,
+            labels: Vec::new(),
+            milestone: None,
+            updated_at: now,
+            ..issue.clone()
+        };
+        let issues = state.issues.entry(to).or_default();
+        issues.insert(created.number, successor);
+        state.move_comments((from, number), (to, created.number));
+        state.move_relations(issue.id, created.id);
+        state.issue_redirects.insert((from, number), created.id);
+        created.number
+    }
+
     /// The issues of `owner/name`, by number.
     pub fn issues(&self, owner: &str, name: &str) -> Vec<api::Issue> {
         let state = self.state();
@@ -146,6 +188,23 @@ impl ForgeState {
             served.author = None;
         }
         served
+    }
+
+    /// Where the issue transferred from this place is now, on the API.
+    fn transferred(&self, repository: u64, number: u64) -> Option<String> {
+        let successor = self.issue_redirects.get(&(repository, number))?;
+        let (there, number) = self.issues.iter().find_map(|(repository, issues)| {
+            let issue = issues.values().find(|issue| issue.id == *successor)?;
+            Some((repository, issue.number))
+        })?;
+        let there = self
+            .repositories
+            .values()
+            .find(|found| found.id == *there)?;
+        Some(format!(
+            "/api/repositories/{}/{}/issues/{number}",
+            there.owner, there.name
+        ))
     }
 
     fn create_issue(
@@ -300,8 +359,35 @@ pub(super) async fn get_issue(
         .and_then(|issues| issues.get(&number))
     {
         Some(issue) => Json(state.served(repository, issue)).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+        None => match state.transferred(repository, number) {
+            Some(there) => (
+                StatusCode::MOVED_PERMANENTLY,
+                [(http::header::LOCATION, there)],
+            )
+                .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
     }
+}
+
+/// The ids of a repository's issues, and nothing else of them.
+pub(super) async fn list_issue_ids(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let state = forge.state();
+    let issues = state.issues.get(&repository);
+    let ids: Vec<u64> = issues
+        .into_iter()
+        .flat_map(|issues| issues.values())
+        .map(|issue| issue.id)
+        .collect();
+    Json(ids).into_response()
 }
 
 pub(super) async fn edit_issue(

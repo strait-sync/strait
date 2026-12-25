@@ -151,6 +151,23 @@ impl ForgeState {
         Some(comment)
     }
 
+    /// Moves the comments of an issue that was transferred, each a new one on its successor.
+    /// Places are by repository id and number.
+    pub(super) fn move_comments(&mut self, from: (u64, u64), to: (u64, u64)) {
+        for comment in self.comments_on(from.0, from.1) {
+            if let Some(comments) = self.comments.get_mut(&from.0) {
+                comments.remove(&comment.id);
+            }
+            let id = self.next_id();
+            let moved = api::Comment {
+                id,
+                issue: to.1,
+                ..comment
+            };
+            self.comments.entry(to.0).or_default().insert(id, moved);
+        }
+    }
+
     /// Moves an issue's update date, as a comment on it does on GitHub.
     fn touch_issue(&mut self, repository: u64, number: u64, now: Timestamp) {
         if let Some(issue) = self
@@ -253,4 +270,25 @@ pub(super) async fn edit_comment(
     let (comment, number) = (comment.clone(), comment.issue);
     state.touch_issue(repository, number, now);
     Json(comment).into_response()
+}
+
+/// Deletes a comment, which moves no date, as on GitHub.
+pub(super) async fn delete_comment(
+    State(forge): State<Forge>,
+    Segments((owner, name, id)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    let repository = match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => repository,
+        Err(response) => return response,
+    };
+    let mut state = forge.state();
+    let removed = state
+        .comments
+        .get_mut(&repository)
+        .and_then(|comments| comments.remove(&id));
+    match removed {
+        Some(_) => StatusCode::NO_CONTENT.into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
