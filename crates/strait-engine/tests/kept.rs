@@ -416,6 +416,26 @@ async fn a_look_at_a_kept_label_that_fails_is_tried_again_a_day_later() {
     assert_eq!(issue(&world, theirs).labels, [copy]);
 }
 
+/// ENG-29, ENG-74: a milestone a person gives a copy whose own went with the source's is an edit
+/// like another, which the next write takes back and logs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestone_given_in_place_of_a_deleted_one_is_drift() {
+    let (world, _, v1) = used().await;
+    world.source.delete_milestone("acme", "widgets", v1);
+    after(&world, HOUR).await;
+    let destination = &world.destination;
+    let theirs = destination.create_milestone("replicas", "widgets", "theirs");
+    destination.edit_issue("replicas", "widgets", 1, |issue| {
+        issue.milestone = Some(theirs);
+    });
+    world.source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "One, again".into();
+    });
+    let report = after(&world, HOUR).await;
+    assert_eq!(report.corrections, 1, "{report:?}");
+    assert_eq!(issue(&world, 1).milestone, None);
+}
+
 /// ENG-73: a label made after a sync listed its repository's, which another sync of the same
 /// source records first, isn't one the source deleted: both replicas get it.
 #[tokio::test(flavor = "multi_thread")]

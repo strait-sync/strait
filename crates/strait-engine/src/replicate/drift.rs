@@ -385,11 +385,14 @@ fn fields(object: &ReplicaObject) -> Option<(ObjectKind, Value)> {
     Some((kind, value.expect("a schema value always serializes")))
 }
 
-/// An issue's fields with the labels and the milestone `stripped` off it.
+/// An issue's fields with the labels and the milestone `stripped` off it. One that has a milestone
+/// was given another since, which is an edit.
 fn put_back(mut issue: Value, stripped: Vec<(ObjectKind, String)>) -> Value {
     for (kind, key) in stripped {
         if kind == ObjectKind::Milestone {
-            issue["milestone"] = Value::from(key);
+            if issue["milestone"].is_null() {
+                issue["milestone"] = Value::from(key);
+            }
             continue;
         }
         // An issue with none leaves the field out.
