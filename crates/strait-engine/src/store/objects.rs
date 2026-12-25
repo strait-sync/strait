@@ -100,14 +100,14 @@ pub(crate) trait ObjectStore {
     ) -> Result<()>;
 
     /// How many objects of each kind the state holds as its source's per repository of a source
-    /// instance, no tombstone among them:
-    /// what `detect` compares the source's counts with (ENG-16).
+    /// instance, no tombstone nor anything withdrawn among them: what `detect` compares the
+    /// source's counts with (ENG-16).
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>>;
     /// An object's recorded source fingerprint.
     fn fingerprint(&self, origin: &Origin) -> Result<Option<String>>;
     /// Records an object as read: its row, its Actors and the index from each Actor to it,
     /// in one transaction. An Actor no object credits any more leaves the state. An object read
-    /// is no tombstone any more.
+    /// is no tombstone any more, nor withdrawn.
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
     /// The objects of `kind` in a repository whose copy on a destination is missing,
     /// behind, unfinished or a rejection stub, by number, then by when the source created
@@ -124,11 +124,6 @@ pub(crate) trait ObjectStore {
         destination: &DestinationId,
         rendering_version: u64,
     ) -> Result<Vec<Queued>>;
-    /// Records that the source reports an object not found, until it is read again: its
-    /// copies are no gradual work meanwhile, since a rendering reads the source.
-    fn mark_gone(&mut self, origin: &Origin) -> Result<()>;
-    /// Records that the source reports an object, changed or not.
-    fn mark_found(&mut self, origin: &Origin) -> Result<()>;
     /// Whether a repository has gradual work on a destination: a copy, of any kind, that
     /// `queue` would answer as such.
     fn has_gradual(
@@ -153,11 +148,8 @@ pub(crate) trait ObjectStore {
     /// that replaces it (ENG-32).
     fn forget_comment_copies(&mut self, issue: &Origin, destination: &DestinationId) -> Result<()>;
     /// Forgets an object's copy on a destination: it was deleted there, and the destination
-    /// refused to take it again (ENG-32, ENG-78), or Strait removed it (ENG-76).
+    /// refused to take it again (ENG-32, ENG-78), or Strait removed it (ENG-75, ENG-76).
     fn forget_copy(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
-    /// Takes an object off every destination's queue: the source reports it not found and
-    /// no copy of it is to be written. A later read that finds it records it again.
-    fn forget(&mut self, origin: &Origin) -> Result<()>;
     /// Records an object's copy on a destination, replacing what was recorded. An issue's
     /// closes the gap it left there.
     fn record_copy(

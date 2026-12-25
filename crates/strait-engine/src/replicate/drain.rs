@@ -233,8 +233,8 @@ impl Run<'_> {
     }
 
     /// Drains one repository's labels and milestones, which its issues carry, then its issues,
-    /// then their comments, then its releases. Whether nothing is left pending of what `work`
-    /// says.
+    /// then their comments, with the attachments no text embeds any more, then its releases.
+    /// Whether nothing is left pending of what `work` says.
     async fn drain_kinds(
         &mut self,
         source: &Connected,
@@ -244,7 +244,8 @@ impl Run<'_> {
         work: Work,
     ) -> Result<bool, Error> {
         let reads = &sweep.reads;
-        let mut done = true;
+        // Whether every text that may embed an attachment is written.
+        let (mut done, mut texts) = (true, true);
         // A kind the destination doesn't take is no part of its replica.
         if self.takes(destination, ObjectKind::Label)? {
             let drained = self
@@ -262,13 +263,21 @@ impl Run<'_> {
             let drained = self
                 .drain_issues(source, destination, swept, &reads.issues, work)
                 .await;
-            done &= self.drained("issues", destination, swept, drained);
+            texts &= self.drained("issues", destination, swept, drained);
         }
         if self.takes(destination, ObjectKind::Comment)? {
             let drained = self
                 .drain_comments(source, destination, swept, &reads.issues, work)
                 .await;
-            done &= self.drained("comments", destination, swept, drained);
+            texts &= self.drained("comments", destination, swept, drained);
+        }
+        done &= texts;
+        // One still to be written may take a link away, or put it back (ENG-73).
+        if work == Work::Changes && texts && !self.stopping() {
+            let drained = self
+                .drain_attachments(destination, &swept.repository.origin)
+                .await;
+            done &= self.drained("attachments", destination, swept, drained);
         }
         if self.takes(destination, ObjectKind::Release)? {
             let refs_current = !sweep.refs_waiting.contains(&swept.repository.origin.key);

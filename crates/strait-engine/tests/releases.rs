@@ -428,8 +428,77 @@ async fn a_release_deleted_while_its_tag_waits_holds_nothing_back() {
     assert_eq!(copies(&world), []);
 }
 
-/// ADR 0015: a release made anew on the tag of one the source deleted is blocked by the copy
-/// that holds the tag, not rejected: it is created once that copy is gone.
+/// ENG-A17 (part), ENG-73: the copy of a release deleted at the source goes with its assets,
+/// whatever became of its tag, and one made anew on its tag gets another in the same pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_release_s_copy_is_deleted_with_its_assets() {
+    let world = World::new().await;
+    let first = release_v1(&world);
+    world.clock.advance(SignedDuration::from_mins(1));
+    let second = world.source.create_release("acme", "widgets", "ada", "v2");
+    world.run_once().await;
+    let held = copies(&world);
+    assert_eq!(held.len(), 2);
+
+    world.source.delete_release("acme", "widgets", first);
+    release_v1(&world);
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+    assert_eq!(written(&report), [(1, 0, 1), (1, 0, 1)], "{report:?}");
+    let now = copies(&world);
+    assert_eq!(now.len(), 2);
+    assert!(now.iter().all(|copy| copy.id != held[0].id), "{now:?}");
+
+    world.source.delete_release("acme", "widgets", second);
+    world.push(&format!(
+        "git push -q {widgets} :refs/tags/v2",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+    assert_eq!(written(&report), [(0, 0, 1), (0, 0, 0)], "{report:?}");
+    assert_eq!(copies(&world).len(), 1);
+    assert_eq!(written(&next(&world).await), NOTHING);
+}
+
+/// ENG-78, ENG-82: a deleted release's copy the destination won't remove stays whole, its
+/// assets with it, and unlike a draft's halts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_release_that_cant_be_removed_is_set_aside() {
+    let world = World::new().await;
+    let id = release_v1(&world);
+    world.run_once().await;
+    let held = copies(&world);
+    refuse_deletions(&world);
+    world.source.delete_release("acme", "widgets", id);
+    let report = next(&world).await;
+    assert_eq!(
+        (report.failures, report.rejected, report.halted),
+        (0, 1, 0),
+        "{report:?}"
+    );
+    assert_eq!(copies(&world), held);
+    assert_eq!(world.statuses("release"), ["pending-delete"]);
+    assert_eq!(world.statuses("asset"), ["pending-delete"]);
+
+    world.destination.accept_writes();
+    let report = next(&world).await;
+    assert_eq!(written(&report), NOTHING, "{report:?}");
+    world.retry(Some("acme/widgets"), None).await.unwrap();
+    let report = next(&world).await;
+    assert_eq!(written(&report), [(0, 0, 1), (0, 0, 1)], "{report:?}");
+    assert_eq!(copies(&world), []);
+}
+
+/// Has the destination refuse to delete anything.
+fn refuse_deletions(world: &World) {
+    let deletes = |method: &Method, _: &str, _: &str| *method == Method::DELETE;
+    world.destination.refuse_writes(422, deletes);
+}
+
+/// ADR 0015: a release made anew on the tag of one the source deleted, whose copy the
+/// destination won't remove, is blocked by that copy, not rejected: it is created once a person
+/// deleted it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_release_waits_for_the_copy_that_holds_its_tag() {
     let world = World::with(PUBLIC).await;
@@ -440,12 +509,14 @@ async fn a_release_waits_for_the_copy_that_holds_its_tag() {
     world.source.delete_release("acme", "widgets", first);
     world.clock.advance(SignedDuration::from_mins(1));
     release_v1(&world);
-    for _ in 0..2 {
+    refuse_deletions(&world);
+    for rejected in [1, 0] {
         let report = next(&world).await;
-        assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+        assert_eq!((report.failures, report.rejected), (0, rejected));
         assert_eq!(written(&report), NOTHING, "{report:?}");
         assert_eq!(copies(&world), held);
     }
+    world.destination.accept_writes();
 
     world
         .destination
@@ -492,8 +563,8 @@ async fn releases_that_trade_their_tags_are_both_created_anew() {
     assert_eq!(on(&world), [pair("v1", "two"), pair("v2", "one")]);
 }
 
-/// The same for a release the source moved to the tag of one it deleted: its copy stays where
-/// it is until the tag is free.
+/// The same for a release the source moved to the tag of one it deleted and the destination
+/// won't: its copy stays where it is until the tag is free.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_release_moved_to_a_held_tag_follows_once_its_copy_is_gone() {
     let world = World::new().await;
@@ -511,9 +582,13 @@ async fn a_release_moved_to_a_held_tag_follows_once_its_copy_is_gone() {
         .edit_release("acme", "widgets", moved, |release| {
             release.tag = "v2".into();
         });
-    let report = next(&world).await;
-    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
-    assert_eq!(copies(&world), held);
+    refuse_deletions(&world);
+    for rejected in [1, 0] {
+        let report = next(&world).await;
+        assert_eq!((report.failures, report.rejected), (0, rejected));
+        assert_eq!(copies(&world), held);
+    }
+    world.destination.accept_writes();
 
     let holder = held.iter().find(|copy| copy.tag == "v2").unwrap().id;
     world

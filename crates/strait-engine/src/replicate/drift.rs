@@ -19,7 +19,7 @@ use super::copies::CopyWrite;
 use super::rejections::{Sorted, Subject};
 use super::{Destination, Run};
 use crate::Error;
-use crate::store::{Authority, GapStore, RecordedCopy, Replica, RepositoryStore};
+use crate::store::{Authority, DeletionStore, GapStore, RecordedCopy, Replica, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
 
 /// What a read before write found of a copy.
@@ -111,7 +111,23 @@ impl Run<'_> {
         let expected = (write.object)(write.rendered.clone());
         match (fields(&stored), fields(&expected)) {
             (Some((kind, stored)), Some((expected_kind, rendered))) if kind == expected_kind => {
-                Ok(compare(&rendered, &stored, copy, write.mask))
+                let found = compare(&rendered, &stored, copy, write.mask);
+                if matches!(found, Found::Drifted(_)) && kind == ObjectKind::Issue {
+                    // What the destination took off the copy with a label or a milestone Strait
+                    // deleted there is nobody's edit (ENG-74).
+                    let instance = &destination.connected.instance;
+                    let stripped = self
+                        .store
+                        .stripped(write.origin, &destination.id, instance)?;
+                    let whole = put_back(stored, stripped);
+                    if !matches!(
+                        compare(&rendered, &whole, copy, write.mask),
+                        Found::Drifted(_)
+                    ) {
+                        return Ok(Found::AsWritten);
+                    }
+                }
+                Ok(found)
             }
             _ => {
                 let outcome = Outcome::ProtocolError {
@@ -367,6 +383,25 @@ fn fields(object: &ReplicaObject) -> Option<(ObjectKind, Value)> {
         _ => return None,
     };
     Some((kind, value.expect("a schema value always serializes")))
+}
+
+/// An issue's fields with the labels and the milestone `stripped` off it.
+fn put_back(mut issue: Value, stripped: Vec<(ObjectKind, String)>) -> Value {
+    for (kind, key) in stripped {
+        if kind == ObjectKind::Milestone {
+            issue["milestone"] = Value::from(key);
+            continue;
+        }
+        // An issue with none leaves the field out.
+        if !issue["labels"].is_array() {
+            issue["labels"] = Value::Array(Vec::new());
+        }
+        if let Some(labels) = issue["labels"].as_array_mut() {
+            labels.push(Value::from(key));
+            labels.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        }
+    }
+    issue
 }
 
 /// What a copy read before its update is: as Strait renders it now over the current mask

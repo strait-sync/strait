@@ -9,9 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use strait_sdk::fingerprint;
-use strait_sdk::model::{Comment, ObjectKind, Origin, Snapshot};
+use strait_sdk::model::{Comment, Issue, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    EmbeddedIn, ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject, RepositoryPath, Swept,
+    EmbeddedIn, IncompleteObject, ObjectPath, Outcome, Read, ReplicaComment, ReplicaObject,
+    RepositoryPath, Swept,
 };
 
 use super::attachments::Embedding;
@@ -20,7 +21,9 @@ use super::drain::Work;
 use super::issues::IssuesRead;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, Resolved};
-use crate::store::{ObjectRecord, ObjectStore, Queued, RejectionStore, RepositoryStore};
+use crate::store::{
+    DeletionStore, ObjectRecord, ObjectStore, Queued, RejectionStore, RepositoryStore,
+};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica comment, each with the source field it is written from.
@@ -34,7 +37,6 @@ impl Run<'_> {
         comment: &Comment,
         number: u64,
     ) -> Result<String, Error> {
-        self.store.mark_found(&comment.origin)?;
         let fingerprint = source_fingerprint(comment);
         if self.store.fingerprint(&comment.origin)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(fingerprint);
@@ -54,6 +56,40 @@ impl Run<'_> {
         Ok(fingerprint)
     }
 
+    /// Withdraws the comments the state holds on each of `issues`, just listed, that weren't
+    /// listed with it: a listing holds every comment of an issue it reads, but for those in
+    /// `incomplete`, so that the others are deleted at the source (ENG-73).
+    pub(super) fn withdraw_unlisted_comments(
+        &mut self,
+        issues: &BTreeMap<String, Issue>,
+        comments: &BTreeMap<String, Comment>,
+        incomplete: &[IncompleteObject],
+    ) -> Result<(), Error> {
+        let mut listed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for comment in comments.values() {
+            let of = listed.entry(&comment.issue.key).or_default();
+            of.insert(&comment.origin.key);
+        }
+        let unread = incomplete.iter().map(|incomplete| &incomplete.origin);
+        let unread: Vec<&str> = unread
+            .filter(|origin| origin.kind == ObjectKind::Comment)
+            .map(|origin| origin.key.as_str())
+            .collect();
+        for issue in issues.values() {
+            let mut present = listed.remove(issue.origin.key.as_str()).unwrap_or_default();
+            present.extend(&unread);
+            let withdrawn = self.store.withdraw_comments(&issue.origin, &present)?;
+            if withdrawn > 0 {
+                tracing::info!(
+                    issue = %issue.origin.key,
+                    comments = withdrawn,
+                    "comments were deleted at the source: their copies are removed"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Brings a replica's comments on one destination up to date: each comment whose copy is
     /// missing or behind, by its issue's number then in the order the source created them,
     /// rendered and written under its issue's copy, its copy recorded from the write's
@@ -65,7 +101,7 @@ impl Run<'_> {
     /// set aside, and they go on. A comment whose issue has no copy, or a stub in its place,
     /// waits for it (ENG-80). Updates go on either way.
     ///
-    /// The copies of the comments whose issue the source no longer has are removed first.
+    /// The copies of the comments the source no longer has are removed first (ENG-73).
     ///
     /// Returns whether every comment's copy is up to date, or set aside, itself or its
     /// issue: provisioning completes only then (GIT-28).
@@ -103,6 +139,8 @@ impl Run<'_> {
         let mask = comment_mask(&read.comment_readable);
         // The issues whose comment creates stopped, so that copies keep the source's order.
         let mut stopped: BTreeSet<String> = BTreeSet::new();
+        // Whether a comment with a copy was found gone.
+        let mut withdrawn = false;
         // Each issue's copy, looked up once.
         let mut issue_copies = BTreeMap::new();
         for queued in due.queued {
@@ -151,17 +189,14 @@ impl Run<'_> {
             };
             let comment = match fetched {
                 Fetched::Found(comment) => comment,
-                Fetched::Gone if copy.is_none() => {
-                    // Gone before any copy: nothing to write or remove, and the creates
-                    // after it go on (ENG-92).
-                    self.store.forget(&queued.origin)?;
+                Fetched::Gone => {
+                    // Gone before any copy, there is nothing to write or remove, and the
+                    // creates after it go on (ENG-92). A copy goes once the others are written.
+                    self.store.withdraw(&queued.origin)?;
+                    withdrawn |= copy.is_some();
                     continue;
                 }
-                Fetched::Gone | Fetched::Unread => {
-                    if matches!(fetched, Fetched::Gone) {
-                        // A copy stays as it is until deletions are confirmed (#39).
-                        self.store.mark_gone(&queued.origin)?;
-                    }
+                Fetched::Unread => {
                     if copy.is_none() {
                         stopped.insert(issue_key);
                     }
@@ -242,12 +277,15 @@ impl Run<'_> {
                 Wrote::ReplicaLost => return Ok(false),
             }
         }
+        if withdrawn {
+            let removing = self.remove_withdrawn_comments(destination, repository, &replica);
+            complete &= removing.await?.unwrap_or(false);
+        }
         Ok(complete)
     }
 
     /// Reads one queued comment that this pass's listing didn't cover, on the issue the state
-    /// records it on. One the source can't read whole, or reports not found while a copy of
-    /// it exists, keeps its copy where it was: deletions are confirmed apart (#39).
+    /// records it on. One the source can't read whole keeps its copy where it was.
     async fn read_comment(
         &mut self,
         source: &Connected,
@@ -274,9 +312,9 @@ impl Run<'_> {
                 },
             )),
             Err(Outcome::NotFound) => {
-                tracing::warn!(
+                tracing::info!(
                     comment = %queued.origin.key,
-                    "the source reports the comment not found"
+                    "the source no longer has the comment"
                 );
                 Ok(Fetched::Gone)
             }

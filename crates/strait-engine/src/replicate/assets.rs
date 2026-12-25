@@ -18,7 +18,7 @@ use super::downloads::SourceFile;
 use super::releases::{ReleaseDrain, release_origin, tags};
 use super::removals::{Removal, Removed};
 use super::{Run, mask, outcome_error, second};
-use crate::store::{ObjectRecord, ObjectStore, Queued, ReleaseStore, Uses};
+use crate::store::{DeletionStore, ObjectRecord, ObjectStore, Queued, ReleaseStore, Uses};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica asset, each with the source field it is written from. Its `url` is
@@ -84,9 +84,10 @@ impl Run<'_> {
             Fetched::Found(release) if release.draft => return Ok(Some(false)),
             Fetched::Found(release) => release,
             Fetched::Gone => {
-                // Off the queue with its release, until deletions are confirmed (#39).
-                self.store.forget(&queued.origin)?;
-                return Ok(Some(true));
+                // With its release, whose copies the next cycle removes.
+                self.store
+                    .withdraw(&release_origin(&queued.origin, release))?;
+                return Ok(Some(false));
             }
             Fetched::Unread => return Ok(Some(false)),
         };
@@ -111,6 +112,7 @@ impl Run<'_> {
                 replica,
                 copy: &stale.key,
                 parent: Some(&release_copy.key),
+                holder: None,
             };
             match self.remove(destination, removal).await? {
                 Removed::Gone => copy = None,

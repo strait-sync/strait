@@ -61,8 +61,8 @@ pub struct Report {
     /// Comments read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub comments_read: usize,
-    /// Comment copies created, updated and removed on destinations: removed with the issue they
-    /// are on, once that is deleted or transferred at the source (ENG-69, ENG-71).
+    /// Comment copies created, updated and removed on destinations: removed once the source no
+    /// longer has the comment, or the issue it is on (ENG-69, ENG-71, ENG-73).
     pub comments_created: usize,
     pub comments_updated: usize,
     pub comments_removed: usize,
@@ -75,6 +75,12 @@ pub struct Report {
     pub labels_updated: usize,
     pub milestones_created: usize,
     pub milestones_updated: usize,
+    /// Label and milestone copies removed, the source no longer having them, and those kept
+    /// instead, each logged, because an object Strait didn't write uses them (ENG-74).
+    pub labels_removed: usize,
+    pub labels_kept: usize,
+    pub milestones_removed: usize,
+    pub milestones_kept: usize,
     /// Releases read from a source whose source fingerprint changed, new ones and those turned
     /// back into a draft included (ENG-17, ENG-76).
     pub releases_read: usize,
@@ -94,6 +100,8 @@ pub struct Report {
     /// bodies that embed them sync with the source's link (ENG-39).
     pub attachments_copied: usize,
     pub attachments_degraded: usize,
+    /// Copies of attachments removed, no text on the replica embedding them any more (ENG-73).
+    pub attachments_removed: usize,
     /// Repositories a destination's rules leave out, with no replica there, and new ones
     /// waiting under `auto_join = false`, counted per destination (ENG-58).
     pub not_selected: usize,
@@ -158,6 +166,9 @@ impl Report {
     pub(super) fn count_removed(&mut self, kind: ObjectKind) {
         *match kind {
             ObjectKind::Comment => &mut self.comments_removed,
+            ObjectKind::Label => &mut self.labels_removed,
+            ObjectKind::Milestone => &mut self.milestones_removed,
+            ObjectKind::Attachment => &mut self.attachments_removed,
             ObjectKind::Release => &mut self.releases_removed,
             ObjectKind::Asset => &mut self.assets_removed,
             _ => return,
@@ -197,6 +208,10 @@ impl Report {
             labels_updated,
             milestones_created,
             milestones_updated,
+            labels_removed,
+            labels_kept,
+            milestones_removed,
+            milestones_kept,
             releases_read,
             releases_created,
             releases_updated,
@@ -207,6 +222,7 @@ impl Report {
             assets_degraded,
             attachments_copied,
             attachments_degraded,
+            attachments_removed,
             not_selected,
             waiting,
             capped,
@@ -255,6 +271,10 @@ impl Report {
         self.labels_updated += labels_updated;
         self.milestones_created += milestones_created;
         self.milestones_updated += milestones_updated;
+        self.labels_removed += labels_removed;
+        self.labels_kept += labels_kept;
+        self.milestones_removed += milestones_removed;
+        self.milestones_kept += milestones_kept;
         self.releases_read += releases_read;
         self.releases_created += releases_created;
         self.releases_updated += releases_updated;
@@ -265,6 +285,7 @@ impl Report {
         self.assets_degraded += assets_degraded;
         self.attachments_copied += attachments_copied;
         self.attachments_degraded += attachments_degraded;
+        self.attachments_removed += attachments_removed;
         self.not_selected += not_selected;
         self.waiting += waiting;
         self.capped += capped;

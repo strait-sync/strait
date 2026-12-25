@@ -22,7 +22,7 @@ mod releases;
 
 use jiff::Timestamp;
 use strait_sdk::model::{
-    Actor, ActorKind, CloseReason, Comment, Issue, IssueState, LockReason, Origin,
+    Actor, ActorKind, CloseReason, Comment, Issue, IssueState, LockReason, ObjectKind, Origin,
 };
 use strait_sdk::protocol::{
     ComposeText, Composed, Rendering, ReplicaIssue, ResolvedSpan, SourceText, TextKind,
@@ -128,6 +128,12 @@ pub(crate) fn comment(
 /// The title of a stub in place of an issue deleted or transferred at the source (ENG-71,
 /// ADR 0013).
 pub(crate) const DELETED_TITLE: &str = "Deleted at the source";
+
+/// The description of a label or of a milestone deleted at the source and kept on a replica for
+/// the native objects that use it (ENG-74, ADR 0013).
+pub(crate) fn deleted_description(kind: ObjectKind) -> String {
+    format!("This {kind} was deleted at the source.")
+}
 
 /// The title of a stub in place of an issue the source still has and the destination
 /// refused (ENG-81).

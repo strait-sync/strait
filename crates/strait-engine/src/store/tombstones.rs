@@ -7,9 +7,8 @@
 
 use jiff::Timestamp;
 use strait_sdk::model::Origin;
-use strait_sdk::protocol::CopyKey;
 
-use super::{DestinationId, Place, Result};
+use super::{Place, Result};
 
 /// What became of an issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,12 +53,4 @@ pub(crate) trait TombstoneStore {
     /// The issues of a repository the state holds as its source's, with their numbers, by
     /// number: every one but the tombstones.
     fn live_issues(&self, repository: &Origin) -> Result<Vec<(Origin, u64)>>;
-
-    /// The copies on a destination of the comments that went with a repository's issues, which
-    /// are to be removed there.
-    fn withdrawn_comments(
-        &self,
-        repository: &Origin,
-        destination: &DestinationId,
-    ) -> Result<Vec<(Origin, CopyKey)>>;
 }

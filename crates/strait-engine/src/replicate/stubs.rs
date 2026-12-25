@@ -2,19 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Stubs: what a replica holds in place of an issue the source no longer has, its copy
-//! replaced and its number kept (ENG-69, ENG-71), or of one the destination refused (ENG-81);
-//! and the removal of Strait's comments on them.
+//! replaced and its number kept (ENG-69, ENG-71), or of one the destination refused (ENG-81).
 
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{ReplicaIssue, ReplicaObject, Swept};
 
 use super::copies::{CopyWrite, Wrote};
 use super::issues::{ISSUE_FIELDS, Progress};
-use super::removals::{Removal, Removed};
 use super::{Connected, Destination, Run, path_of};
 use crate::Error;
 use crate::render;
-use crate::store::{Gap, GapStore, Queued, RecordedCopy, Replica, Tombstone, TombstoneStore, Uses};
+use crate::store::{Gap, GapStore, Queued, RecordedCopy, Replica, Tombstone, Uses};
 
 /// What a stub in an issue's place stands for.
 #[derive(Debug, Clone, Copy)]
@@ -159,39 +157,5 @@ impl Run<'_> {
         } else if matches!(stub, Stub::Gone(_)) {
             self.report.count_written(ObjectKind::Issue, false);
         }
-    }
-
-    /// Removes the copies of the comments that went with their issues, whatever became of the
-    /// issues' own copies; native comments stay (ENG-69, ENG-71). Returns whether each is gone,
-    /// and none once the replica takes no more writes.
-    pub(super) async fn remove_withdrawn_comments(
-        &mut self,
-        destination: &Destination,
-        repository: &Origin,
-        replica: &Replica,
-    ) -> Result<Option<bool>, Error> {
-        let mut done = true;
-        for (origin, copy) in self.store.withdrawn_comments(repository, &destination.id)? {
-            if self.stopping() {
-                return Ok(Some(false));
-            }
-            let removal = Removal {
-                origin: &origin,
-                repository,
-                replica,
-                copy: &copy,
-                parent: None,
-            };
-            match self.remove(destination, removal).await? {
-                Removed::Gone => self.report.count_removed(ObjectKind::Comment),
-                Removed::Waits => done = false,
-                Removed::ReplicaLost => return Ok(None),
-                Removed::Refused(outcome) => {
-                    self.refused_removal(destination, &origin, &outcome);
-                    done = false;
-                }
-            }
-        }
-        Ok(Some(done))
     }
 }

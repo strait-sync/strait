@@ -8,6 +8,7 @@
 mod attachments;
 mod capabilities;
 mod config;
+mod deletions;
 mod gaps;
 mod lfs;
 mod not_provisioned;
@@ -30,6 +31,7 @@ use std::collections::BTreeMap;
 pub(crate) use attachments::{AttachmentCopy, AttachmentStore};
 pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Source};
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
+pub(crate) use deletions::{DeletionStore, HeldAttachment, Withdrawn};
 pub(crate) use gaps::{Gap, GapStore};
 pub(crate) use lfs::{LfsMonth, LfsStore};
 pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvisionedStore};
@@ -40,7 +42,7 @@ pub(crate) use references::{DELETED, Dependency, MOVED, ReferenceStore, Uses, WA
 pub(crate) use refs::{Intent, RefStore, RefusedRef, SourceRefs};
 pub(crate) use rejections::{Keys, Rejection, RejectionStore};
 pub(crate) use relations::{Place, RelationStore};
-pub(crate) use releases::{Leaving, ReleaseStore};
+pub(crate) use releases::{Cause, Leaving, ReleaseStore};
 pub(crate) use repositories::{Authority, Lookup, Replica, RepositoryStore, StopReason};
 pub(crate) use schedule::ScheduleStore;
 pub(crate) use selection::SelectionStore;
@@ -79,6 +81,7 @@ pub(crate) trait Store:
     + NotProvisionedStore
     + LfsStore
     + TombstoneStore
+    + DeletionStore
 {
 }
 
@@ -101,5 +104,6 @@ impl<T> Store for T where
         + NotProvisionedStore
         + LfsStore
         + TombstoneStore
+        + DeletionStore
 {
 }

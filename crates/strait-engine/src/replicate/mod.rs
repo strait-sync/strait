@@ -12,9 +12,10 @@
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
 //! `milestones`, `issues`, `comments`, whose read is their issues', and `releases` with their
 //! `assets`. The `attachments` an issue's or a comment's body embeds are copied before it is
-//! rendered. The bytes of both come through `downloads`. Copies are written through `copies`, which sets a refused one aside through
-//! `rejections`, and removed through `removals`. What their texts name is resolved through
-//! `references`. What a drain writes to one replica goes as a batch, `batch`.
+//! rendered. The bytes of both come through `downloads`. Copies are written through `copies`, which
+//! sets a refused one aside through `rejections`, and removed through `removals`. What their texts
+//! name is resolved through `references`. What a drain writes to one replica goes as a batch,
+//! `batch`.
 
 mod assets;
 mod attachments;
@@ -24,11 +25,13 @@ pub(crate) mod capabilities;
 mod comments;
 mod connect;
 mod copies;
+mod deletions;
 mod downloads;
 mod drain;
 mod drift;
 mod halts;
 mod issues;
+mod kept;
 mod labels;
 mod milestones;
 mod missing;

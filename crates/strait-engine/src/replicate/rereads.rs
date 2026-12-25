@@ -166,6 +166,8 @@ impl<T> Kept<T> {
 /// read, by key, with the repositories whose objects it listed whole.
 pub(super) struct Listings<T> {
     objects: RefCell<BTreeMap<String, T>>,
+    /// The keys of those a listing had, that couldn't be read whole.
+    unread: RefCell<BTreeSet<String>>,
     listed: RefCell<BTreeSet<String>>,
     turns: RefCell<BTreeMap<String, Rc<Mutex<()>>>>,
 }
@@ -174,6 +176,7 @@ impl<T: Clone> Listings<T> {
     pub(super) fn new() -> Self {
         Listings {
             objects: RefCell::default(),
+            unread: RefCell::default(),
             listed: RefCell::default(),
             turns: RefCell::default(),
         }
@@ -205,12 +208,16 @@ impl<T: Clone> Listings<T> {
         self.listed.borrow_mut().insert(repository.to_string());
     }
 
+    pub(super) fn set_unread(&self, key: &str) {
+        self.unread.borrow_mut().insert(key.to_string());
+    }
+
     /// The object `key` of `repository`, as this cycle read it: gone when its repository's
     /// listing doesn't hold it.
     pub(super) fn find(&self, repository: &str, key: &str) -> Fetched<T> {
         match self.objects.borrow().get(key) {
             Some(object) => Fetched::Found(object.clone()),
-            None if self.listed(repository) => Fetched::Gone,
+            None if self.listed(repository) && !self.unread.borrow().contains(key) => Fetched::Gone,
             None => Fetched::Unread,
         }
     }

@@ -6,11 +6,10 @@
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use strait_sdk::model::{ObjectKind, Origin};
-use strait_sdk::protocol::CopyKey;
 
 use super::objects::forget_uncredited;
 use super::{Sqlite, count, relations, stored, time};
-use crate::store::{DestinationId, RelationStore, Result, Tombstone, TombstoneStore};
+use crate::store::{RelationStore, Result, Tombstone, TombstoneStore};
 
 impl TombstoneStore for Sqlite {
     fn record_tombstone(
@@ -21,7 +20,7 @@ impl TombstoneStore for Sqlite {
     ) -> Result<bool> {
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
-            "UPDATE objects SET fingerprint = ?3, fingerprint_at = ?4, gone = 0
+            "UPDATE objects SET fingerprint = ?3, fingerprint_at = ?4
              WHERE instance = ?1 AND kind = 'issue' AND key = ?2 AND fingerprint IS NOT ?3",
             params![issue.instance, issue.key, tombstone.fingerprint(), time(at)],
         )?;
@@ -128,42 +127,6 @@ impl TombstoneStore for Sqlite {
             })?
             .collect()
     }
-
-    fn withdrawn_comments(
-        &self,
-        repository: &Origin,
-        destination: &DestinationId,
-    ) -> Result<Vec<(Origin, CopyKey)>> {
-        self.connection
-            .prepare_cached(
-                "SELECT o.key, c.copy_key, c.copy_number FROM objects o JOIN copies c
-                   ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
-                 WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'comment'
-                   AND o.withdrawn AND c.sync = ?3 AND c.destination = ?4
-                 ORDER BY o.number, o.created_at, o.rowid",
-            )?
-            .query_map(
-                params![
-                    repository.instance,
-                    repository.key,
-                    destination.sync,
-                    destination.destination
-                ],
-                |row| {
-                    let origin = Origin {
-                        instance: repository.instance.clone(),
-                        kind: ObjectKind::Comment,
-                        key: row.get(0)?,
-                    };
-                    let copy = CopyKey {
-                        key: row.get(1)?,
-                        number: row.get::<_, Option<i64>>(2)?.map(count),
-                    };
-                    Ok((origin, copy))
-                },
-            )?
-            .collect()
-    }
 }
 
 /// Whether the object `o` is still its source's, as far as the state knows: it has no tombstone.
@@ -173,12 +136,12 @@ pub(super) const LIVE: &str = "NOT EXISTS (SELECT 1 FROM tombstones gone
 #[cfg(test)]
 mod tests {
     use strait_sdk::model::{Relation, RelationKind, Visibility};
-    use strait_sdk::protocol::{IssueRelations, ReplicaKey, RepositoryPath};
+    use strait_sdk::protocol::{CopyKey, IssueRelations, ReplicaKey, RepositoryPath};
 
     use super::*;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        CopyRecord, ObjectRecord, ObjectStore, Place, Queued, RepositoryStore, Uses,
+        CopyRecord, DeletionStore, ObjectRecord, ObjectStore, Place, Queued, RepositoryStore, Uses,
     };
 
     const AT: Timestamp = Timestamp::UNIX_EPOCH;
@@ -321,8 +284,8 @@ mod tests {
         copied(&mut store, &comment(), "c");
         assert_eq!(queue(&store, ObjectKind::Issue), []);
         let leaving = |store: &Sqlite| {
-            let copies = store.withdrawn_comments(&repository(), &destination());
-            let copies = copies.unwrap().into_iter().map(|(_, copy)| copy);
+            let copies = store.withdrawn(&repository(), ObjectKind::Comment, &destination());
+            let copies = copies.unwrap().into_iter().map(|withdrawn| withdrawn.copy);
             copies.collect::<Vec<_>>()
         };
         assert!(leaving(&store).is_empty());

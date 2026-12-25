@@ -5,9 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 24] = [
+pub(super) const MIGRATIONS: [&str; 25] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24,
+    V22, V23, V24, V25,
 ];
 
 pub(super) const V1: &str = "
@@ -262,9 +262,9 @@ CREATE TABLE sweeps (
 /// Version 11: each replica's visibility as Strait last gave it, private for every replica
 /// before it since none was widened (ENG-60), with a widening whose outcome isn't known
 /// and an archive a narrowing has yet to restore (ENG-61); why a replica is `stopped`, and
-/// the sync-log entry that `halted` it (ST-12); when each destination first swept, which `auto_join`
-/// measures a new repository from; the repositories no destination of a sync selects, which
-/// it doesn't read (ENG-58); and capability rows (ST-16).
+/// the sync-log entry that `halted` it (ST-12); when each destination first swept, which
+/// `auto_join` measures a new repository from; the repositories no destination of a sync selects,
+/// which it doesn't read (ENG-58); and capability rows (ST-16).
 pub(super) const V11: &str = "
 ALTER TABLE authority ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';
 ALTER TABLE authority ADD COLUMN reason TEXT;
@@ -644,6 +644,36 @@ SELECT t.instance, t.successor, t.repository, coalesce(r.name, t.name), t.number
                       AND o.number IS NOT NULL AND held.name IS NOT NULL);
 ";
 
+/// Deletions of the kinds other than issues (ENG-73 to ENG-75). `gone` tells, of a withdrawn
+/// object, one its source no longer has from a release turned back into a draft. The copies of a
+/// withdrawn object are `pending-delete` as long as their rows stand, and nothing says what they
+/// hold: should it come back, each is read before it is written. `kept_as` is the hash of the name
+/// of a label or a milestone kept for native objects, and `checked_at` when they were last listed.
+/// An earlier release left as they were the copies of the comments it read as gone.
+pub(super) const V25: &str = "
+ALTER TABLE copies ADD COLUMN kept_as TEXT;
+ALTER TABLE copies ADD COLUMN checked_at TEXT;
+CREATE INDEX copies_kept ON copies (kept_as) WHERE kept_as IS NOT NULL;
+CREATE INDEX copies_copy ON copies (copy_instance, kind, copy_key);
+CREATE INDEX objects_withdrawn ON objects (instance, repository, kind) WHERE withdrawn;
+CREATE TRIGGER withdrawn_object AFTER UPDATE OF withdrawn ON objects
+ WHEN new.withdrawn AND NOT old.withdrawn BEGIN
+    UPDATE copies SET status = 'pending-delete', written_fingerprint = NULL
+     WHERE instance = new.instance AND kind = new.kind AND key = new.key;
+END;
+CREATE TRIGGER returned_object AFTER UPDATE OF withdrawn ON objects
+ WHEN old.withdrawn AND NOT new.withdrawn BEGIN
+    UPDATE copies SET status = 'written', kept_as = NULL, checked_at = NULL
+     WHERE instance = new.instance AND kind = new.kind AND key = new.key;
+END;
+UPDATE copies SET status = 'pending-delete', written_fingerprint = NULL
+ WHERE EXISTS (SELECT 1 FROM objects o
+                WHERE o.instance = copies.instance AND o.kind = copies.kind
+                  AND o.key = copies.key AND o.withdrawn);
+UPDATE objects SET withdrawn = 1, fingerprint = NULL WHERE kind = 'comment' AND gone;
+UPDATE objects SET gone = 0 WHERE kind <> 'comment';
+";
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -824,6 +854,67 @@ mod tests {
         assert_eq!(
             behind,
             expected.map(|(key, sync)| (key.into(), sync.into()))
+        );
+    }
+
+    /// ENG-73, ENG-75: the copy of a comment an earlier release read as gone, which it left as it
+    /// was, goes now, and so does that of a release it withdrew. `gone` on any other kind only
+    /// said that a pass had found it nowhere, which the next listing tells again.
+    #[test]
+    fn the_copy_of_a_comment_an_earlier_release_read_as_gone_is_pending_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for version in &MIGRATIONS[..24] {
+                connection.execute_batch(version).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO objects (instance, kind, key, repository, fingerprint, detected_at,
+                                          gone, withdrawn)
+                     VALUES ('github', 'comment', '1', '4242', 'f', '2026-01-01T00:00:00Z', 1, 0),
+                            ('github', 'comment', '2', '4242', 'f', '2026-01-01T00:00:00Z', 0, 0),
+                            ('github', 'label', '3', '4242', 'f', '2026-01-01T00:00:00Z', 1, 0),
+                            ('github', 'release', '4', '4242', NULL, '2026-01-01T00:00:00Z', 0, 1);
+                     INSERT INTO copies (instance, kind, key, sync, destination, copy_instance,
+                                         copy_key, copy_owner, copy_name, status,
+                                         source_fingerprint, written_fingerprint)
+                     SELECT instance, kind, key, 'main', 'home', 'home', key, 'replicas',
+                            'widgets', 'written', 'f', 'w' FROM objects;
+                     PRAGMA user_version = 24;",
+                )
+                .unwrap();
+        }
+        let store = Sqlite::open(&path).unwrap();
+        let copies: Vec<(String, String, bool, bool)> = store
+            .connection
+            .prepare(
+                "SELECT o.key, c.status, o.withdrawn, o.gone FROM objects o JOIN copies c
+                   ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
+                 ORDER BY o.key",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let expected = [
+            ("1", "pending-delete", true, true),
+            ("2", "written", false, false),
+            ("3", "written", false, false),
+            ("4", "pending-delete", true, false),
+        ];
+        assert_eq!(
+            copies,
+            expected.map(|(key, status, withdrawn, gone)| (
+                key.into(),
+                status.into(),
+                withdrawn,
+                gone
+            ))
         );
     }
 

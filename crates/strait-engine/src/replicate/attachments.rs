@@ -25,6 +25,7 @@ use strait_sdk::protocol::{
 use super::downloads::SourceFile;
 use super::references::{Resolver, parse};
 use super::rejections::{Sorted, Subject};
+use super::removals::of_withdrawn;
 use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::store::{
@@ -177,7 +178,8 @@ impl Run<'_> {
             return Ok(Attachment::Lost);
         }
         let rejection = self.store.rejection(&origin, &destination.id)?;
-        if let Some(rejection) = &rejection {
+        // The removal of a copy that nothing embedded any more says nothing of another.
+        if let Some(rejection) = rejection.as_ref().filter(|one| !of_withdrawn(one)) {
             let source = match rejection.is_incomplete() {
                 true => body,
                 false => &rejection.keys.source_fingerprint,
@@ -331,6 +333,9 @@ impl Run<'_> {
             return Ok(());
         }
         for rejection in rejections.into_values() {
+            if of_withdrawn(&rejection) {
+                continue;
+            }
             let source = &rejection.keys.source_fingerprint;
             if self.retried(destination, repository, &replica, &rejection, source)? {
                 let origin = &rejection.origin;

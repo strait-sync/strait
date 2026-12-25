@@ -408,6 +408,7 @@ impl Run<'_> {
             replica: write.replica,
             copy,
             parent: None,
+            holder: None,
         };
         let removed = self.remove(destination, removal).await?;
         if let Removed::Refused(outcome) = &removed {

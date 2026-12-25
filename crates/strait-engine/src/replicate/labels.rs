@@ -6,8 +6,8 @@
 //! issues, which carry them natively once their copies exist (SCOPE-16, GIT-28, FJ-32).
 //!
 //! A label has no number and no read of its own: one queued that this pass didn't read is
-//! looked for in a listing of its repository's labels. Deletions are #39's: a label the
-//! source no longer lists leaves the queue and keeps its copy.
+//! looked for in a listing of its repository's labels. What becomes of the copy of one the
+//! source no longer lists is in `kept`.
 
 use std::collections::BTreeSet;
 
@@ -19,7 +19,7 @@ use super::copies::{CopyWrite, Fetched, Wrote};
 use super::drain::Work;
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of};
-use crate::store::{ObjectRecord, ObjectStore, RepositoryStore, Uses};
+use crate::store::{DeletionStore, ObjectRecord, ObjectStore, RepositoryStore, Uses};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica label, each with the source field it is written from.
@@ -88,10 +88,11 @@ impl Run<'_> {
         let listed = self
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
-        read.labels.set_listed(&repository.key);
+        let mut present = BTreeSet::new();
         for snapshot in listed.snapshots {
             match snapshot {
                 Snapshot::Label(label) if label.repository == *repository => {
+                    present.insert(label.origin.key.clone());
                     self.read_label(label, read)?;
                 }
                 _ => {
@@ -105,6 +106,8 @@ impl Run<'_> {
             }
         }
         for incomplete in &listed.incomplete {
+            present.insert(incomplete.origin.key.clone());
+            read.labels.set_unread(&incomplete.origin.key);
             tracing::warn!(
                 label = %incomplete.origin.key,
                 fields = %incomplete.fields.join(", "),
@@ -112,6 +115,8 @@ impl Run<'_> {
                 incomplete.reason
             );
         }
+        self.withdraw_unlisted(repository, ObjectKind::Label, &present)?;
+        read.labels.set_listed(&repository.key);
         Ok(listed.incomplete.is_empty())
     }
 
@@ -163,9 +168,18 @@ impl Run<'_> {
         else {
             return Ok(false);
         };
-        let due = self.due(destination, repository, &replica, (ObjectKind::Label, work))?;
+        let kind = ObjectKind::Label;
+        let mut complete = true;
+        if work == Work::Changes {
+            let settled = self.settle_withdrawn(destination, repository, &replica, kind);
+            match settled.await? {
+                Some(settled) => complete &= settled,
+                None => return Ok(false),
+            }
+        }
+        let due = self.due(destination, repository, &replica, (kind, work))?;
         let mask = mask(&LABEL_FIELDS, &read.readable);
-        let (mut complete, mut relisted) = (true, false);
+        let mut relisted = false;
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
             if self.stopping() {
@@ -185,8 +199,9 @@ impl Run<'_> {
             let label = match read.labels.find(&repository.key, &queued.origin.key) {
                 Fetched::Found(label) => label,
                 Fetched::Gone => {
-                    // Off the queue; a copy stays until deletions are confirmed (#39).
-                    self.store.forget(&queued.origin)?;
+                    // Another queue's listing found it gone since: its copy goes next cycle.
+                    self.store.withdraw(&queued.origin)?;
+                    complete &= queued.copy.is_none();
                     continue;
                 }
                 Fetched::Unread => {
@@ -195,6 +210,10 @@ impl Run<'_> {
                 }
             };
             let source_fingerprint = self.record_label(&label)?;
+            let copy = match queued.copy {
+                Some(copy) => Some(copy),
+                None => self.take_over(destination, repository, &label.origin, &label.name)?,
+            };
             let object = ReplicaLabel {
                 name: label.name.clone(),
                 color: label.color.clone(),
@@ -208,7 +227,7 @@ impl Run<'_> {
                         repository,
                         replica: &replica,
                         number: None,
-                        copy: queued.copy.as_ref(),
+                        copy: copy.as_ref(),
                         parent: None,
                         rendered: &object,
                         object: ReplicaObject::Label,

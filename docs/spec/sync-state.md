@@ -16,7 +16,8 @@ The sync state is what Strait keeps so that a sync can continue. In the mileston
   - the source fingerprint, a hash of the canonical snapshot as last read with times truncated to seconds, and its detection time;
   - the source number for issues and milestones, indexed by (repository, number);
   - the Actor ids it credits (`author`, `assignees`, `closed_by`), indexed;
-  - tombstone status: deleted, or moved with its successor's origin. A tombstone keeps only its origin, source number and successor, with where that is (its repository's origin and full name, its number), which the link form needs, drops its Actor ids, and is kept indefinitely.
+  - tombstone status: deleted, or moved with its successor's origin. A tombstone keeps only its origin, source number and successor, with where that is (its repository's origin and full name, its number), which the link form needs, drops its Actor ids, and is kept indefinitely;
+  - of another kind, whether the source no longer has it, or has it only as a draft (ENG-73 to ENG-76).
 
   [ADR 0006](../adr/0006-sync-state.md#objects) [ADR 0016](../adr/0016-observability.md#amendments-to-earlier-adrs)
 - **ST-7. Copies,** one row per object and destination:
@@ -26,6 +27,7 @@ The sync state is what Strait keeps so that a sync can continue. In the mileston
   - the rendering version and the render dependencies of the last write;
   - the source fingerprint the copy was written from;
   - a status: `pending`, `writing` (with a timestamp), `written` or `pending-delete`;
+  - for a label or a milestone kept for native objects (ENG-74), a hash of its name, by which a later source object takes it over, and when those objects were last listed;
   - beside the status, a rejection record when the copy is rejected (ST-8).
 
   [ADR 0006](../adr/0006-sync-state.md#copies) [ADR 0012](../adr/0012-schema-and-model-evolution.md#values) [ADR 0008](../adr/0008-change-detection.md#amendments-to-earlier-adrs) [ADR 0013](../adr/0013-source-deletions.md#pending-delete-amends-adr-0006) [ADR 0015](../adr/0015-rejected-objects.md#crash-safety-amends-adr-0006)
