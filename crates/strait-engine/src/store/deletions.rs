@@ -33,6 +33,19 @@ pub(crate) struct HeldAttachment {
     pub(crate) holder: Origin,
 }
 
+impl HeldAttachment {
+    /// What a refusal to delete this copy is recorded under: a file held by several issues or
+    /// comments has a copy in each, and one refused says nothing of the others (ENG-78).
+    pub(crate) fn refusable(&self) -> Origin {
+        let mut origin = self.origin.clone();
+        if self.holder.kind != ObjectKind::Repository {
+            let Origin { kind, key, .. } = &self.holder;
+            origin.key = format!("{}@{kind}:{key}", origin.key);
+        }
+        origin
+    }
+}
+
 pub(crate) trait DeletionStore {
     /// Records that the source no longer has an object, a release with its assets: it leaves
     /// every queue, credits no Actor any more, and its copies are to be removed. A read that

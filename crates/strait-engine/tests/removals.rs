@@ -11,6 +11,7 @@ mod support;
 use http::Method;
 use jiff::SignedDuration;
 use strait_engine::Report;
+use strait_engine::retry::Within;
 use strait_engine::sync_log::Kind;
 use support::World;
 
@@ -257,6 +258,62 @@ async fn a_comment_waits_for_an_attachment_that_cant_be_deleted() {
         (1, 1)
     );
     assert!(attachments(&world).is_empty());
+}
+
+/// FJ-30, ENG-78: two comments with one file hold a copy of it each. A refusal to delete one
+/// keeps neither the other nor its comment, and is told once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_attachment_keeps_no_other_copy_of_its_file() {
+    let world = World::new().await;
+    let source = &world.source;
+    source.open_issue("acme", "widgets", "ada", "One", None);
+    let shot = source.attach("one.png", SHOT);
+    let text = |which: &str| format!("{which} ![]({shot})");
+    let ids =
+        ["First", "Second"].map(|which| source.comment("acme", "widgets", 1, "ada", &text(which)));
+    after(&world, CYCLE).await;
+    after(&world, CYCLE).await;
+    assert_eq!(attachments(&world).len(), 2);
+
+    // The first one asked for, whichever it is.
+    let first = std::sync::Mutex::new(None);
+    let refused = move |method: &Method, path: &str, _: &str| {
+        let asked = *method == Method::DELETE && path.contains("/attachments/");
+        asked && *first.lock().unwrap().get_or_insert(path.to_string()) == path
+    };
+    world.destination.refuse_writes(422, refused);
+    for id in ids {
+        source.delete_comment("acme", "widgets", id);
+    }
+    touch(&world, 1);
+    let report = after(&world, CYCLE).await;
+    assert_eq!(
+        (report.comments_removed, report.attachments_removed),
+        (1, 1),
+        "{report:?}"
+    );
+    let mut seen = world.destination.requests().len();
+    for _ in 0..2 {
+        after(&world, CYCLE).await;
+        assert_eq!(deletes(&world, &mut seen), 0);
+    }
+    assert_eq!(logged(&world, Kind::Rejected), 1);
+
+    world.destination.accept_writes();
+    let entries = world.log().into_iter().map(|logged| logged.entry);
+    let refused = entries.filter(|entry| entry.kind == Kind::Rejected);
+    let named = refused.filter_map(|entry| entry.origin).next().unwrap();
+    let ends = ids.map(|id| format!("@comment:{id}"));
+    assert!(ends.iter().any(|end| named.key.ends_with(end)), "{named:?}");
+    let object = format!("{}:{}:{}", named.instance, named.kind, named.key);
+    let within = Within {
+        repository: None,
+        destination: None,
+        object: Some(&object),
+    };
+    world.retry_within(within).await.unwrap();
+    after(&world, CYCLE).await;
+    assert!(attachments(&world).is_empty() && comments(&world, 1).is_empty());
 }
 
 /// ENG-73, FJ-30: an attachment an issue's text embeds no more is deleted, once the text that

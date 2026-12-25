@@ -142,8 +142,9 @@ impl Run<'_> {
                 }
                 None => None,
             };
+            let refusable = attachment.refusable();
             let removal = Removal {
-                origin: &attachment.origin,
+                origin: &refusable,
                 repository,
                 replica,
                 copy: &attachment.copy,
