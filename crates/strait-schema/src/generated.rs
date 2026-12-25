@@ -1770,7 +1770,7 @@ pub mod types {
         #[serde(rename = "no_access")]
         NoAccess,
         #[serde(rename = "moved")]
-        Moved { successor: Successor },
+        Moved { successor: ::std::boxed::Box<Successor> },
         #[serde(rename = "deleted")]
         Deleted,
         #[serde(rename = "incomplete")]

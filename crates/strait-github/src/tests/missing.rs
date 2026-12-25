@@ -81,7 +81,7 @@ async fn read_with(
 
 fn moved_to_gadgets() -> Outcome {
     Outcome::Moved {
-        successor: Successor {
+        successor: Box::new(Successor {
             key: "900010".into(),
             repository: "4343".into(),
             path: RepositoryPath {
@@ -89,7 +89,7 @@ fn moved_to_gadgets() -> Outcome {
                 name: "gadgets".into(),
             },
             number: 7,
-        },
+        }),
     }
 }
 

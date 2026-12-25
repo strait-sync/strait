@@ -101,7 +101,7 @@ mod tests {
             Outcome::NotFound,
             Outcome::NoAccess,
             Outcome::Moved {
-                successor: Successor {
+                successor: Box::new(Successor {
                     key: "900010".into(),
                     repository: "4243".into(),
                     path: RepositoryPath {
@@ -109,7 +109,7 @@ mod tests {
                         name: "gadgets".into(),
                     },
                     number: 7,
-                },
+                }),
             },
             Outcome::Deleted,
             Outcome::Incomplete {

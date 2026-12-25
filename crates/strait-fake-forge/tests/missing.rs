@@ -119,12 +119,12 @@ async fn a_transferred_issue_names_its_successor_and_a_deleted_one_is_not_found(
     world.forge.delete_issue("acme", "widgets", 2);
 
     let moved = world.connector.read(world.read(&before[0], 1)).await;
-    let successor = Successor {
+    let successor = Box::new(Successor {
         key: world.issue_ids("gadgets")[1].clone(),
         repository: world.id("gadgets"),
         path: path("gadgets"),
         number: 2,
-    };
+    });
     assert_ne!(successor.key, before[0], "a new object");
     assert_eq!(moved, Err(Outcome::Moved { successor }));
     let comments = world.forge.comments("acme", "gadgets", 2);

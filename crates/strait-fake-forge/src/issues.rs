@@ -350,7 +350,7 @@ impl FakeForge {
             self.get(self.api(["repositories", owner, name])).await;
         match there {
             Ok(there) => Outcome::Moved {
-                successor: Successor {
+                successor: Box::new(Successor {
                     key: issue.id.to_string(),
                     repository: there.id.to_string(),
                     path: RepositoryPath {
@@ -358,7 +358,7 @@ impl FakeForge {
                         name: there.name,
                     },
                     number: issue.number,
-                },
+                }),
             },
             Err(outcome) => outcome,
         }

@@ -32,7 +32,7 @@ pub(crate) async fn moved(client: &Client, (id, number): (u64, u64), repository:
     let there: Result<RestRepository, _> = read.and_then(|answer| rest::decode(&answer.body));
     match there {
         Ok(there) => Outcome::Moved {
-            successor: Successor {
+            successor: Box::new(Successor {
                 key: id.to_string(),
                 repository: there.id.to_string(),
                 path: RepositoryPath {
@@ -40,7 +40,7 @@ pub(crate) async fn moved(client: &Client, (id, number): (u64, u64), repository:
                     name: there.name,
                 },
                 number,
-            },
+            }),
         },
         // The issue isn't gone, and where it is isn't known.
         Err(Outcome::NotFound | Outcome::NoAccess) => Outcome::Incomplete {

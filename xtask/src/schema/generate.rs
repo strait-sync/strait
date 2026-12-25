@@ -50,6 +50,10 @@ fn settings() -> TypeSpaceSettings {
 /// What `strait-schema` deserializes a nullable list with: null reads as empty.
 const NULL_AS_EMPTY: &str = "crate::values::null_as_empty";
 
+/// The fields generated boxed, each as its enum, its variant and its name. An outcome is the
+/// error of every connector call: a successor held in it would make each `Result` its size.
+const BOXED: [(&str, &str, &str); 1] = [("Outcome", "Moved", "successor")];
+
 /// The generated Rust for `bundle`, formatted, header included.
 pub fn rust(bundle: &Value, sources: &[Source], surfaces: &[Surface]) -> Result<String, String> {
     let (bundle, lists) = for_typify(bundle);
@@ -62,7 +66,7 @@ pub fn rust(bundle: &Value, sources: &[Source], surfaces: &[Surface]) -> Result<
     let types = space
         .to_stream()
         .map_err(|error| format!("typify: {error}"))?;
-    let types = null_as_empty(types, lists)?;
+    let types = boxed(null_as_empty(types, lists)?)?;
 
     let modules = surfaces
         .iter()
@@ -173,6 +177,34 @@ fn null_as_empty(types: TokenStream, lists: usize) -> Result<TokenStream, String
              fields: null can't be read as empty on each",
             visitor.found
         ));
+    }
+    Ok(file.into_token_stream())
+}
+
+/// `types` with the [`BOXED`] fields boxed, which serde reads and writes as the value itself.
+/// Fails unless it finds each of them.
+fn boxed(types: TokenStream) -> Result<TokenStream, String> {
+    let mut file: syn::File =
+        syn::parse2(types).map_err(|error| format!("typify's Rust doesn't parse: {error}"))?;
+    for (name, variant, field) in BOXED {
+        let found = file
+            .items
+            .iter_mut()
+            .filter_map(|item| match item {
+                syn::Item::Enum(item) if item.ident == name => Some(&mut item.variants),
+                _ => None,
+            })
+            .flatten()
+            .filter(|held| held.ident == variant)
+            .flat_map(|held| &mut held.fields)
+            .find(|held| held.ident.as_ref().is_some_and(|ident| ident == field));
+        let Some(found) = found else {
+            return Err(format!(
+                "typify generated no `{name}::{variant}::{field}` to box"
+            ));
+        };
+        let held = &found.ty;
+        found.ty = syn::parse_quote!(::std::boxed::Box<#held>);
     }
     Ok(file.into_token_stream())
 }
