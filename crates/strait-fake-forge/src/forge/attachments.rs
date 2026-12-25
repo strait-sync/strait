@@ -28,12 +28,21 @@ pub(super) struct Held {
     content: Option<Bytes>,
 }
 
+/// The list an attachment is in.
+#[derive(Clone, Copy)]
+enum List {
+    /// None but the forge's, or its repository's.
+    Own,
+    Issue(u64),
+    Comment(u64),
+}
+
 impl Forge {
     /// Uploads a file as a person writing a body does, and returns the URL to embed it by.
     pub fn attach(&self, file: &str, content: &[u8]) -> String {
         let content = Bytes::copy_from_slice(content);
         let mut state = self.state();
-        let attachment = state.hold(None, file, (None, None), content);
+        let attachment = state.hold(None, file, List::Own, content);
         let id = attachment.id.to_string();
         url_with_segments(self.url(), ["attachments", &id]).into()
     }
@@ -41,11 +50,20 @@ impl Forge {
     /// Loses the bytes of the attachment `url` embeds: its object still says where they are,
     /// and the storage answers `404`.
     pub fn lose_attachment(&self, url: &str) {
+        self.set_content(url, None);
+    }
+
+    /// Puts the bytes of an attachment it lost back.
+    pub fn restore_attachment(&self, url: &str, content: &[u8]) {
+        self.set_content(url, Some(Bytes::copy_from_slice(content)));
+    }
+
+    fn set_content(&self, url: &str, content: Option<Bytes>) {
         let id = crate::attachments::key(url, self.url()).and_then(|id| id.parse().ok());
         let mut state = self.state();
         let held = id.and_then(|id: u64| state.attachments.get_mut(&id));
         held.unwrap_or_else(|| panic!("no attachment at {url}"))
-            .content = None;
+            .content = content;
     }
 
     /// The attachments `owner/name` holds, in its issues' lists, its comments' or its own,
@@ -95,7 +113,7 @@ impl ForgeState {
         &mut self,
         repository: Option<u64>,
         name: &str,
-        (issue, comment): (Option<u64>, Option<u64>),
+        list: List,
         content: Bytes,
     ) -> api::Attachment {
         let id = self.next_id();
@@ -103,8 +121,14 @@ impl ForgeState {
             id,
             name: name.to_string(),
             size: content.len() as u64,
-            issue,
-            comment,
+            issue: match list {
+                List::Issue(number) => Some(number),
+                _ => None,
+            },
+            comment: match list {
+                List::Comment(id) => Some(id),
+                _ => None,
+            },
             url: format!("{ROOT_URL}attachments/{id}"),
         };
         let held = Held {
@@ -125,7 +149,7 @@ pub(super) async fn create_on_repository(
     content: Bytes,
 ) -> Response {
     match issues_of(&forge, &headers, &owner, &name) {
-        Ok((_, repository)) => create_in(&forge, repository, &create, (None, None), content),
+        Ok((_, repository)) => create_in(&forge, repository, &create, List::Own, content),
         Err(response) => response,
     }
 }
@@ -144,7 +168,7 @@ pub(super) async fn create_on_issue(
     if forge.issue_body(repository, number).is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    create_in(&forge, repository, &create, (Some(number), None), content)
+    create_in(&forge, repository, &create, List::Issue(number), content)
 }
 
 pub(super) async fn create_on_comment(
@@ -161,14 +185,14 @@ pub(super) async fn create_on_comment(
     if forge.comment_body(repository, id).is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    create_in(&forge, repository, &create, (None, Some(id)), content)
+    create_in(&forge, repository, &create, List::Comment(id), content)
 }
 
 fn create_in(
     forge: &Forge,
     repository: u64,
     create: &api::CreateAttachment,
-    list: (Option<u64>, Option<u64>),
+    list: List,
     content: Bytes,
 ) -> Response {
     let mut state = forge.state();
