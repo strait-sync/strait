@@ -21,7 +21,7 @@ use strait_sdk::protocol::{KeysFound, Pass, Probe, Swept};
 use super::{Connected, Run};
 use crate::schedule::DeletionBound;
 use crate::schedule::cadence::RECONCILIATION_INTERVAL;
-use crate::store::{LiveIssue, TombstoneStore};
+use crate::store::{LiveIssue, ObjectStore, TombstoneStore};
 use crate::{ConnectorOperation, Error};
 
 /// How a pass over a repository ended.
@@ -79,16 +79,8 @@ impl Run<'_> {
         swept: &Swept,
     ) -> Result<Reconciled, Error> {
         let listed = self.list_keys(source, swept, true).await?;
-        for relations in &listed.relations {
-            self.record_relations(ConnectorOperation::Keys, sync, relations)?;
-        }
-        for incomplete in &listed.incomplete {
-            tracing::warn!(
-                issue = %incomplete.origin.key,
-                "the issue's relations weren't listed whole, and stay as they were: {}",
-                incomplete.reason
-            );
-        }
+        let read = (&listed.relations[..], &listed.incomplete[..]);
+        self.record_listed_relations(ConnectorOperation::Keys, sync, read)?;
         let held = self.store.live_issues(&swept.repository.origin)?;
         let compared = compare(&listed, held);
         let unstamped: Vec<_> = compared

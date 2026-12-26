@@ -46,6 +46,7 @@ mod removals;
 mod report;
 pub(crate) mod repositories;
 mod rereads;
+mod slots;
 mod stubs;
 mod sweep;
 

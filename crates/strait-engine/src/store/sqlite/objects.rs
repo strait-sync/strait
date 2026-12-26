@@ -153,6 +153,20 @@ impl ObjectStore for Sqlite {
         transaction.commit()
     }
 
+    fn record_stamps(&mut self, stamps: &[(&Origin, Timestamp)]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        {
+            let mut statement = transaction.prepare_cached(
+                "UPDATE objects SET updated_at = ?3
+                 WHERE instance = ?1 AND kind = 'issue' AND key = ?2 AND updated_at IS NOT ?3",
+            )?;
+            for (issue, updated_at) in stamps {
+                statement.execute(params![issue.instance, issue.key, updated_at.as_second()])?;
+            }
+        }
+        transaction.commit()
+    }
+
     fn queue(
         &self,
         repository: &Origin,

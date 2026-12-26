@@ -5,9 +5,7 @@
 //! native objects among them. Never with the content of any.
 
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{
-    IncompleteObject, Keys, KeysFound, KeysIn, ObjectKey, Outcome, RepositoryPath,
-};
+use strait_sdk::protocol::{Keys, KeysFound, KeysIn, ObjectKey, Outcome, RepositoryPath};
 
 use crate::{FakeForge, api};
 
@@ -35,16 +33,9 @@ impl FakeForge {
             return Ok(found);
         }
         for key in self.keys_at(&arguments.path, arguments.kind).await? {
-            match key.relations {
-                Some(relations) => {
-                    let relations = self.issue_relations(key.id, relations);
-                    found.relations.push(relations);
-                }
-                None => found.incomplete.push(IncompleteObject {
-                    origin: self.origin(ObjectKind::Issue, key.id),
-                    reason: "the forge couldn't serve its relations".into(),
-                    fields: vec!["relations".into()],
-                }),
+            match self.served_relations(key.id, key.relations) {
+                Ok(relations) => found.relations.push(relations),
+                Err(incomplete) => found.incomplete.push(incomplete),
             }
             found.keys.push(stamped(key.id, key.updated_at));
         }

@@ -84,13 +84,15 @@ pub(crate) async fn list(client: &Client, arguments: KeysIn) -> Result<KeysFound
     let KeysIn { kind, replica } = arguments;
     let mut keys = Vec::new();
     match kind {
-        ObjectKind::Issue | ObjectKind::Milestone => {
-            let query = match kind {
-                ObjectKind::Issue => ISSUES_QUERY,
-                _ => MILESTONES_QUERY,
-            };
-            for held in held::<Stamped>(client, &replica, query, PAGE_SIZE).await? {
-                keys.push(held.key()?);
+        ObjectKind::Issue => {
+            for issue in held::<Stamped>(client, &replica, ISSUES_QUERY, PAGE_SIZE).await? {
+                keys.push(issue.key()?);
+            }
+        }
+        ObjectKind::Milestone => {
+            let milestones = held::<Stamped>(client, &replica, MILESTONES_QUERY, PAGE_SIZE);
+            for milestone in milestones.await? {
+                keys.push(milestone.key()?);
             }
         }
         ObjectKind::Label => {

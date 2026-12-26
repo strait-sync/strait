@@ -940,7 +940,6 @@ mod tests {
         );
     }
 
-    /// A repository renamed since it was read still has, in the state, the name another took.
     /// ST-6: the first reconciliation pass gives it the one it lists.
     #[test]
     fn an_issue_an_earlier_version_read_has_no_stamp() {
@@ -969,6 +968,7 @@ mod tests {
         assert_eq!(live, [(7, None)]);
     }
 
+    /// A repository renamed since it was read still has, in the state, the name another took.
     #[test]
     fn a_name_two_repositories_have_leads_to_neither() {
         let dir = tempfile::tempdir().unwrap();

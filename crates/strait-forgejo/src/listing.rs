@@ -20,7 +20,7 @@ use crate::{call, decode};
 /// lower one, which it cuts a page to without a word.
 const PAGE_SIZE: u64 = 50;
 
-/// Hands `each` every object `route` lists of a replica, with its id, once each. A listing cut
+/// Hands `take` every object `route` lists of a replica, with its id, once each. A listing cut
 /// off is its outcome, never a shorter one; its `404` is never `not_found`, which would tell
 /// the engine that a copy is gone.
 pub(crate) async fn each<T: DeserializeOwned>(
@@ -28,7 +28,7 @@ pub(crate) async fn each<T: DeserializeOwned>(
     replica: &ReplicaKey,
     (route, query): (Route<'_>, &[(&str, &str)]),
     id: impl Fn(&T) -> Option<i64>,
-    mut each: impl FnMut(u64, T) -> Result<(), Outcome>,
+    mut take: impl FnMut(u64, T) -> Result<(), Outcome>,
 ) -> Result<(), Outcome> {
     let mut seen = BTreeSet::new();
     for page in 1.. {
@@ -60,7 +60,7 @@ pub(crate) async fn each<T: DeserializeOwned>(
             let key = index(id(&object), "id")?;
             if seen.insert(key) {
                 last = false;
-                each(key, object)?;
+                take(key, object)?;
             }
         }
         if last {

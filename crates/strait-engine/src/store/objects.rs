@@ -109,6 +109,9 @@ pub(crate) trait ObjectStore {
     /// in one transaction. An Actor no object credits any more leaves the state. An object read
     /// is no tombstone any more, nor withdrawn.
     fn record_object(&mut self, record: &ObjectRecord<'_>, at: Timestamp) -> Result<()>;
+    /// Records when each of these issues was last updated, in one transaction, and nothing for
+    /// one the state doesn't hold.
+    fn record_stamps(&mut self, stamps: &[(&Origin, Timestamp)]) -> Result<()>;
     /// The objects of `kind` in a repository whose copy on a destination is missing,
     /// behind, unfinished or a rejection stub, by number, then by when the source created
     /// them, then in the order they were first recorded: a comment's number is its issue's,

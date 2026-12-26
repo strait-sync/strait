@@ -24,10 +24,10 @@ use super::releases::ReleasesRead;
 use super::repositories::Selected;
 use super::{Connected, Run};
 use crate::Error;
-use crate::schedule::cadence::{self, LS_REMOTE_INTERVAL};
+use crate::schedule::cadence::LS_REMOTE_INTERVAL;
 use crate::schedule::ledger::costs;
 use crate::schedule::{Backlog, Class, Costs, DeletionBound, PassCost, PassKind, Slot};
-use crate::store::{ObjectStore, RefStore, ScheduleStore};
+use crate::store::{ObjectStore, RefStore};
 
 /// One object's work on a source.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -334,7 +334,8 @@ impl Run<'_> {
                 work.repository().is_some_and(|key| {
                     !swept.contains(key)
                         || !selected.read.contains(key)
-                        || matches!(work, Work::Slot(..)) && !reconciled.contains(key)
+                        || matches!(work, Work::Slot(Slot::Reconciliation(_), _))
+                            && !reconciled.contains(key)
                 })
             })
             .cloned()
@@ -420,29 +421,7 @@ impl Run<'_> {
                 self.queue_missing(pending, swept, 0, now)?;
             }
         }
-        let mut slots = vec![(Slot::ActorCheck, String::new())];
-        let issues = Slot::Reconciliation(ObjectKind::Issue);
-        slots.extend(reconciled.iter().map(|key| (issues, key.to_string())));
-        for (slot, slot_scope) in slots {
-            let interval = slot.interval(self.config);
-            let name = slot.name();
-            let due = match self.store.due(&source.instance, &slot_scope, &name)? {
-                Some(due) => due,
-                None => {
-                    let first = slot.first_due(&source.instance, &slot_scope, now, interval);
-                    self.store
-                        .set_due(&source.instance, &slot_scope, &name, first)?;
-                    first
-                }
-            };
-            if due <= now {
-                let work = Work::Slot(slot, slot_scope);
-                pending
-                    .backlog
-                    .push(work, Class::Bounded, due, Some(due + interval));
-            }
-        }
-        Ok(())
+        self.queue_slots(source, pending, &reconciled, now)
     }
 
     /// Works a sync's backlog in priority order (ENG-7, ENG-8). Each pass is estimated
@@ -542,11 +521,12 @@ impl Run<'_> {
                     let pass = self.missing_pass(swept)?;
                     self.estimate(source, pass).await
                 }
-                Work::Slot(..) => {
+                Work::Slot(Slot::Reconciliation(_), _) => {
                     let pass = self.reconciliation_pass(swept)?;
                     self.estimate(source, pass).await
                 }
-                _ => self.refs_estimate(source, swept)?,
+                Work::Slot(..) => Costs::new(),
+                Work::Refs(_) => self.refs_estimate(source, swept)?,
             };
             let corrected = self.ledger.corrected(&source.instance, kind, &estimated);
             pending.estimates.insert(work.clone(), corrected.clone());
@@ -608,7 +588,7 @@ impl Run<'_> {
                     read
                 }
                 Work::Missing(_) => self.confirm_missing((sync, source), swept).await,
-                Work::Slot(slot, key) => {
+                Work::Slot(slot @ Slot::Reconciliation(_), key) => {
                     let reconciled = self.reconcile((sync, source), swept).await;
                     if reconciled != Reconciled::Unfinished {
                         self.fire(source, *slot, key)?;
@@ -623,7 +603,7 @@ impl Run<'_> {
                     }
                     reconciled != Reconciled::Unfinished
                 }
-                Work::Read(..) => true,
+                Work::Read(..) | Work::Slot(..) => true,
                 Work::Refs(_) => {
                     let now = self.clock.now();
                     let refreshed = self.refresh_source((sync, source), swept, now).await;
@@ -672,36 +652,6 @@ impl Run<'_> {
             self.record_pass(source, kind, &scope, (estimated, actual), !done);
         }
         Ok(spent_on_work)
-    }
-
-    /// Records that a cadence's work ran: it falls due again an interval on (ENG-10). Actor
-    /// checks have no work of their own yet: their slot keeps its cadence for the work a later
-    /// release plugs in. A slot another sync on the instance ran meanwhile isn't due any more.
-    fn fire(&mut self, source: &Connected, slot: Slot, scope: &str) -> Result<(), Error> {
-        let now = self.clock.now();
-        let due = self.store.due(&source.instance, scope, &slot.name())?;
-        if due.is_some_and(|due| due > now) {
-            return Ok(());
-        }
-        self.ran(source, slot, scope, now)
-    }
-
-    /// Records that a cadence's work ran at `at`: it falls due an interval after the time
-    /// it was due, or after `at` if it fell behind by more (ENG-10).
-    pub(super) fn ran(
-        &mut self,
-        source: &Connected,
-        slot: Slot,
-        scope: &str,
-        at: Timestamp,
-    ) -> Result<(), Error> {
-        let name = slot.name();
-        let due = self.store.due(&source.instance, scope, &name)?;
-        let next = cadence::next_due(due.unwrap_or(at), at, slot.interval(self.config));
-        self.store.set_due(&source.instance, scope, &name, next)?;
-        tracing::debug!(instance = %source.instance, slot = %name, %next, "slot ran");
-        *self.report.slots.entry(name).or_default() += 1;
-        Ok(())
     }
 
     /// What a refs pass costs, which the engine estimates as it runs Git itself: an

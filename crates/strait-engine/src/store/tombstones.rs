@@ -63,8 +63,4 @@ pub(crate) trait TombstoneStore {
     /// The issues of a repository the state holds as its source's, by number: every one but
     /// the tombstones.
     fn live_issues(&self, repository: &Origin) -> Result<Vec<LiveIssue>>;
-
-    /// Records when each of these issues was last updated, in one transaction, and nothing for
-    /// one the state doesn't hold.
-    fn record_stamps(&mut self, stamps: &[(&Origin, Timestamp)]) -> Result<()>;
 }

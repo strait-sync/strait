@@ -71,13 +71,13 @@ pub(crate) async fn list(
         return Ok(found);
     }
     let issues = issues::<Stamped>(client, endpoints, &arguments, RECONCILING_QUERY).await?;
-    for Listed { node, partial } in issues {
+    for Listed { node, incomplete } in issues {
         let issue = origin(instance, node.relations.full_database_id);
         found.keys.push(ObjectKey {
             key: issue.key.clone(),
             updated_at: Some(node.updated_at),
         });
-        let reason = if partial {
+        let reason = if incomplete {
             relations::UNREAD.to_string()
         } else {
             match relations::whole(client, endpoints, instance, &node.id, node.relations).await? {
@@ -102,7 +102,7 @@ pub(crate) async fn list(
 struct Listed<T> {
     node: T,
     /// Whether GitHub answered an error for one of its fields.
-    partial: bool,
+    incomplete: bool,
 }
 
 /// Every issue of a repository, as `query` lists them. A page that doesn't answer leaves the
@@ -128,7 +128,7 @@ async fn issues<T: DeserializeOwned>(
             graphql::request(endpoints, query, variables)
         })
         .await?;
-        let (data, partial) =
+        let (data, incomplete) =
             graphql::nodes_at::<Data<T>>(&body, &["repository", "issues", "nodes"])?;
         let Some(page) = data.repository else {
             return Err(match after {
@@ -145,7 +145,7 @@ async fn issues<T: DeserializeOwned>(
         for (place, node) in page.issues.nodes.into_iter().enumerate() {
             listed.push(Listed {
                 node: node.ok_or_else(cut_off)?,
-                partial: partial.contains(&place),
+                incomplete: incomplete.contains(&place),
             });
         }
         after = match (
