@@ -1,0 +1,10 @@
+{
+  "type": "CheckedActor",
+  "about": "an Actor whose account can't be read",
+  "value": {
+    "kind": "unread",
+    "id": 583231
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -154,6 +154,55 @@ pub mod types {
             value.parse()
         }
     }
+    ///The arguments of `actors`: the Actors to check for a rename or a ghosting, all of them, and where the check stands (GH-25, ADR 0008).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Debug,
+        Default,
+        Eq,
+        PartialEq
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct Actors {
+        ///Those of `ids` the last whole check didn't answer for, or didn't ask for: each is asked for whatever became of them since, and not only since that check.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub afresh: ::std::vec::Vec<u64>,
+        ///The cursor of the last `actors`; absent before the first one.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub cursor: ::std::option::Option<Cursor>,
+        ///Their ids on the source's instance, in ascending order, and the same ones until the check has gone through them.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub ids: ::std::vec::Vec<u64>,
+    }
+    ///What one `actors` found: the next Actors of those asked for, as many as the connector checks in one go, and the cursor to pass to the next one once the engine has recorded them.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ActorsFound {
+        ///Each Actor it checked.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub actors: ::std::vec::Vec<CheckedActor>,
+        pub cursor: Cursor,
+        ///Whether Actors of those asked for are still to be checked: the engine calls again. Absent is false.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub more: ::std::option::Option<bool>,
+        ///Whether the connector takes a request for each Actor, since it can't ask for them together: the engine then checks them once a day rather than at its cadence, and reports it (GH-26). Absent is false.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub one_by_one: ::std::option::Option<bool>,
+    }
     ///One asset of a release, a part of its snapshot (ADR 0004, GH-34). Its bytes are never in the model: the engine copies them (PROTO-24).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -684,6 +733,23 @@ pub mod types {
         pub kind: ObjectKind,
         ///The repository's native key.
         pub repository: ::std::string::String,
+    }
+    ///What a check found of one Actor (ADR 0011).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum CheckedActor {
+        ///The Actor as its source has it now: another login than the engine holds is a rename.
+        #[serde(rename = "found")]
+        Found { actor: Actor },
+        ///The source says the Actor didn't change since the last whole check.
+        #[serde(rename = "unchanged")]
+        Unchanged { id: u64 },
+        ///The source has no such account any more. Whether its objects went to `ghost` is for a read of one of them to say (ADR 0008).
+        #[serde(rename = "deleted")]
+        Deleted { id: u64 },
+        ///The source answered for this Actor with something that can't be read: the others stand, and the engine asks for them afresh in the next check.
+        #[serde(rename = "unread")]
+        Unread { id: u64 },
     }
     ///Why a closed issue was closed.
     #[derive(
@@ -2006,6 +2072,22 @@ pub mod types {
             #[serde(skip_serializing_if = "::std::option::Option::is_none")]
             reconciling: ::std::option::Option<bool>,
             ///The repository's origin.
+            repository: Origin,
+        },
+        ///One `actors`: the next Actors of an Actor check, as many as the connector checks in one go (ENG-10, GH-25).
+        #[serde(rename = "actors")]
+        Actors {
+            ///The cursor `actors` will be given.
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            cursor: ::std::option::Option<Cursor>,
+            ///How many Actors the engine is about to ask for, those already checked included.
+            known: u64,
+        },
+        ///The `read` of one object on its own, such as the one that tells what became of an Actor whose account is gone (ENG-6, GH-25).
+        #[serde(rename = "read")]
+        Read {
+            object_kind: ObjectKind,
+            ///The origin of the repository that holds the object.
             repository: Origin,
         },
     }
@@ -3469,26 +3551,27 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 26,
+        minor: 27,
         patch: 0,
     };
     pub use super::types::{
-        Account, AccountRole, Action, AttachmentHolder, AttachmentLimits, Blob,
-        BlobRequest, BlobSource, BlobUpload, BucketCost, BucketLimit, ByteRange,
-        CapabilityDeclaration, CapabilityLevel, CapabilityReason, CapabilityScopeKind,
-        Carrier, CarrierKind, Carriers, CarriersFound, Changed, Compose, ComposeText,
-        Composed, CopyKey, CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath,
-        Detection, EmbeddedIn, Estimate, Fallback, FeatureAccess, FeatureAccessLevel,
-        GitRemote, HttpHeader, IncompleteObject, IssueRelations, Keys, KeysFound, KeysIn,
-        KindFields, Known, KnownCount, List, Listed, LowerCapability, Manifest,
-        Namespace, NamespaceKind, ObjectKey, ObjectPath, Outcome, Parse, Parsed, Pass,
-        Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
-        ReadCopy, ReadObject, Readable, RelationEnd, Rendering, ReplicaAsset,
-        ReplicaAttachment, ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel,
-        ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
-        ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
-        ResolvedSpan, RevisionKind, Role, Side, SourceText, Span, Successor, Swept,
-        Syntax, Target, Technique, TextKind, Unreadable, WriteItem, Written,
+        Account, AccountRole, Action, Actors, ActorsFound, AttachmentHolder,
+        AttachmentLimits, Blob, BlobRequest, BlobSource, BlobUpload, BucketCost,
+        BucketLimit, ByteRange, CapabilityDeclaration, CapabilityLevel, CapabilityReason,
+        CapabilityScopeKind, Carrier, CarrierKind, Carriers, CarriersFound, Changed,
+        CheckedActor, Compose, ComposeText, Composed, CopyKey, CredentialKind, Cursor,
+        CursorNow, DerivePath, DerivedPath, Detection, EmbeddedIn, Estimate, Fallback,
+        FeatureAccess, FeatureAccessLevel, GitRemote, HttpHeader, IncompleteObject,
+        IssueRelations, Keys, KeysFound, KeysIn, KindFields, Known, KnownCount, List,
+        Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectKey,
+        ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
+        ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable,
+        RelationEnd, Rendering, ReplicaAsset, ReplicaAttachment, ReplicaComment,
+        ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject,
+        ReplicaRelease, ReplicaRepository, ReplicaSettings, RepositoryEvent,
+        RepositoryEventKind, RepositoryPath, ResolvedSpan, RevisionKind, Role, Side,
+        SourceText, Span, Successor, Swept, Syntax, Target, Technique, TextKind,
+        Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -3523,6 +3606,8 @@ pub fn round_trip(
             "Action" => through::<types::Action>(value),
             "Actor" => through::<types::Actor>(value),
             "ActorKind" => through::<types::ActorKind>(value),
+            "Actors" => through::<types::Actors>(value),
+            "ActorsFound" => through::<types::ActorsFound>(value),
             "Asset" => through::<types::Asset>(value),
             "AssetKind" => through::<types::AssetKind>(value),
             "AttachmentHolder" => through::<types::AttachmentHolder>(value),
@@ -3543,6 +3628,7 @@ pub fn round_trip(
             "Carriers" => through::<types::Carriers>(value),
             "CarriersFound" => through::<types::CarriersFound>(value),
             "Changed" => through::<types::Changed>(value),
+            "CheckedActor" => through::<types::CheckedActor>(value),
             "CivilDate" => through::<::jiff::civil::Date>(value),
             "CloseReason" => through::<types::CloseReason>(value),
             "Comment" => through::<types::Comment>(value),

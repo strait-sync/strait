@@ -25,7 +25,7 @@ fn asset(key: &str, name: &str, label: Option<&str>) -> Asset {
     }
 }
 
-fn published() -> Release {
+pub(super) fn published() -> Release {
     Release {
         origin: Origin {
             instance: "github".into(),
@@ -52,7 +52,7 @@ fn published() -> Release {
     }
 }
 
-fn body(destination: &dyn Connector, release: &Release, shown: ReleaseFields) -> String {
+pub(super) fn body(destination: &dyn Connector, release: &Release, shown: ReleaseFields) -> String {
     let github = github();
     let (resolved, _) = State::empty()
         .resolve(

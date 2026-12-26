@@ -245,10 +245,12 @@ impl Default for Fields {
                 "title",
                 "body",
                 "author",
+                "assignees",
                 "state",
                 "created_at",
                 "updated_at",
                 "closed_at",
+                "closed_by",
                 "locked",
                 "lock_reason",
                 "labels",
@@ -377,6 +379,9 @@ pub struct EditRepository {
     pub archived: Option<bool>,
 }
 
+/// The id of the account every deleted one's objects are credited to: no account's own.
+pub const GHOST: u64 = 0;
+
 /// An account, as an issue credits it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
@@ -394,10 +399,14 @@ pub struct Issue {
     /// Absent when the forge can't say who opened it, as a test scripts to stand for an
     /// issue a source can't read whole.
     pub author: Option<User>,
+    #[serde(default)]
+    pub assignees: Vec<User>,
     pub state: IssueState,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub closed_at: Option<Timestamp>,
+    #[serde(default)]
+    pub closed_by: Option<User>,
     /// Whether its conversation is locked, and the reason the lock gave: on a source, one of
     /// GitHub's words (`off-topic`, `too heated`, `resolved`, `spam`) or none.
     #[serde(default)]

@@ -11,7 +11,7 @@
 
 use strait_sdk::model::{Origin, Relation};
 
-use super::{DestinationId, Result};
+use super::{DestinationId, Named, Result};
 use crate::address::Repository;
 
 /// Something a rendering used.
@@ -46,6 +46,8 @@ pub(crate) struct Uses {
     pub(crate) source_name: Option<String>,
     /// Each dependency, with what it came to. One recorded twice counts once.
     pub(crate) dependencies: Vec<(Dependency, Option<String>)>,
+    /// Whom the copy's header names, as it names them (ENG-47).
+    pub(crate) actors: Vec<Named>,
     /// The relations an issue's copy shows, which are the copies of those relations (ST-9).
     pub(crate) relations: Vec<Relation>,
 }

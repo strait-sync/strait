@@ -5,6 +5,7 @@
 //! that it can change without a protocol version (ST-1). It holds ids, keys, ref names
 //! and commit ids, and no one's text.
 
+mod actors;
 mod attachments;
 mod capabilities;
 mod config;
@@ -28,6 +29,7 @@ mod tombstones;
 
 use std::collections::BTreeMap;
 
+pub(crate) use actors::{ActorStore, Crediting, Named, Outdated, People, ToCheck};
 pub(crate) use attachments::{AttachmentCopy, AttachmentStore};
 pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Source};
 pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
@@ -35,7 +37,7 @@ pub(crate) use deletions::{DeletionStore, HeldAttachment, Withdrawn};
 pub(crate) use gaps::{Gap, GapStore};
 pub(crate) use lfs::{LfsMonth, LfsStore};
 pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvisionedStore};
-pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy};
+pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy, Work};
 pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
 pub(crate) use pacing::PacingStore;
 pub(crate) use references::{DELETED, Dependency, MOVED, ReferenceStore, Uses, WAITING};
@@ -68,6 +70,7 @@ pub(crate) trait Store:
     + RefStore
     + OrphanStore
     + ObjectStore
+    + ActorStore
     + GapStore
     + ReleaseStore
     + ReferenceStore
@@ -91,6 +94,7 @@ impl<T> Store for T where
         + RefStore
         + OrphanStore
         + ObjectStore
+        + ActorStore
         + GapStore
         + ReleaseStore
         + ReferenceStore

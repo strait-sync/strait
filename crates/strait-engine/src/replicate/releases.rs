@@ -22,15 +22,15 @@ use strait_sdk::protocol::{
     List, ObjectPath, Outcome, ReadCopy, ReplicaObject, ReplicaRelease, RepositoryPath, Swept,
 };
 
-use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
-use super::drain::Work;
+use super::copies::{CopyWrite, Fetched, Rendered, Wrote, degraded_body};
+use super::headers::{HeaderOf, Rewrite};
 use super::references::parse;
 use super::removals::{Removal, Removed, Withdrawal};
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
 use crate::render::{self, ReleaseFields, Resolved};
 use crate::store::{
-    Cause, Leaving, ObjectRecord, ObjectStore, Queued, ReleaseStore, Replica, RepositoryStore,
+    Cause, Leaving, ObjectRecord, ObjectStore, Queued, ReleaseStore, Replica, RepositoryStore, Work,
 };
 use crate::{ConnectorOperation, Error};
 use tags::Tag;
@@ -228,11 +228,37 @@ impl Run<'_> {
         if work == Work::Changes && !self.look_for_holders(into).await? {
             return Ok(false);
         }
+        // The copies whose header can't be written again alone, as they were read, and those
+        // whose header wasn't written, which wait for the next cycle.
+        let (mut already_read, mut waiting) = (BTreeMap::new(), BTreeSet::new());
+        if work != Work::Changes {
+            for queued in self.releases_due(into, &BTreeSet::new(), work)?.0 {
+                if self.stopping() {
+                    return Ok(false);
+                }
+                let of = HeaderOf {
+                    source,
+                    repository,
+                    path: &path,
+                    replica: &replica,
+                    queued: &queued,
+                };
+                match self.rewrite_header(destination, of).await? {
+                    Rewrite::Done(true) => {}
+                    Rewrite::Done(false) => {
+                        waiting.insert(queued.origin.key);
+                    }
+                    Rewrite::Stopped => return Ok(false),
+                    Rewrite::Whole(read) => {
+                        already_read.extend(read.map(|read| (queued.origin.key, read)));
+                    }
+                }
+            }
+        }
         let mut listed = true;
         if !read.releases.listed(&repository.key) {
-            let none = BTreeSet::new();
-            let due = !self.releases_due(into, &none, work)?.0.is_empty()
-                || !self.assets_due(into, &none, work)?.0.is_empty();
+            let due = !self.releases_due(into, &waiting, work)?.0.is_empty()
+                || !self.assets_due(into, &waiting, work)?.0.is_empty();
             if due {
                 // Not read this pass: its repository's releases are listed, once for every
                 // destination (ENG-24), and what they hold now says what goes.
@@ -248,7 +274,7 @@ impl Run<'_> {
                 Some(staying) => staying,
                 None => return Ok(false),
             },
-            Work::Gradual => BTreeSet::new(),
+            Work::Attribution | Work::Gradual => waiting,
         };
         let (mut releases, tagged) = self.releases_due(into, &staying, work)?;
         let held = self.set_lost_tags_apart(into, &mut releases).await?;
@@ -259,7 +285,8 @@ impl Run<'_> {
             if self.stopping() {
                 return Ok(false);
             }
-            match self.write_release(into, &queued).await? {
+            let read = already_read.remove(&queued.origin.key);
+            match self.write_release(into, &queued, read).await? {
                 Some(up_to_date) => complete &= up_to_date,
                 None => return Ok(false),
             }
@@ -494,6 +521,7 @@ impl Run<'_> {
         &mut self,
         into: ReleaseDrain<'_>,
         queued: &Queued,
+        already_read: Option<ReplicaObject>,
     ) -> Result<Option<bool>, Error> {
         let ReleaseDrain {
             source,
@@ -522,7 +550,8 @@ impl Run<'_> {
         let parsed = parse(&*source.connector, path, texts)?;
         let mut resolver = self.resolver(source, destination, &release.origin, (repository, path));
         let resolved = resolver.texts(parsed).await?;
-        let uses = resolver.uses;
+        let mut uses = resolver.uses;
+        uses.actors = vec![(&release.author).into()];
         let render =
             |run: &Run<'_>, command_ran| run.render_release(into, &release, &resolved, command_ran);
         let rendered = render(self, false)?;
@@ -547,6 +576,8 @@ impl Run<'_> {
                     uses,
                     stands_in: false,
                     file: None,
+                    read: already_read,
+                    header_alone: false,
                 },
             )
             .await?;
@@ -592,31 +623,26 @@ impl Run<'_> {
     ) -> Result<Rendered<ReplicaRelease>, Error> {
         let (source, destination) = (into.source, into.destination);
         let tag = tags::name_of(&release.tag);
-        let url = source
-            .connector
-            .url_of(&ObjectPath::Release {
-                repository: into.path.clone(),
-                tag: tag.to_string(),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
-        let manifest = source.connector.manifest();
-        let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
+        let (forge, url) = source.page_of(&ObjectPath::Release {
+            repository: into.path.clone(),
+            tag: tag.to_string(),
+        })?;
         let shown = ReleaseFields {
             prerelease: destination.renders(ObjectKind::Release, "prerelease"),
             labels: destination.renders(ObjectKind::Asset, "label"),
         };
         let body = render::release(
             release,
-            &render::Source { forge, url: &url },
+            &render::Source {
+                forge: &forge,
+                url: &url,
+            },
             resolved,
             shown,
         );
         let [body] = destination.compose([body], command_ran)?;
         let name = release.name.as_deref().filter(|name| !name.is_empty());
-        let mut degraded = Vec::new();
-        if !body.degraded.is_empty() {
-            degraded.push("body".to_string());
-        }
+        let degraded = degraded_body(&body);
         Ok(Rendered {
             object: ReplicaRelease {
                 tag: tag.to_string(),

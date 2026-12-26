@@ -62,7 +62,7 @@ Core connectors are crates of the Strait workspace, compiled into the engine. Pl
 | Source | `list(kind, scope, cursor)` | Objects changed since the cursor, and the new cursor; no cursor means a full read |
 | Source | `cursor_now(kind, scope)` | A cursor at the present, before a provisioning read (ADR 0009) |
 | Source | `detect(organization, cursor, known)` | The (repository, kind) pairs that changed, repository events (moved, archived, visibility), facts outside the model (`pushedAt`, size), the new cursor |
-| Source | `actors(ids)` | For each id: the Actor, deleted, or unchanged |
+| Source | `actors(ids)` | For each id: the Actor, deleted, or unchanged. _Amended after [the milestone spec](../spec/README.md): it takes a cursor and answers the next batch of the ids, saying whether more are left and whether the connector takes a request for each_ |
 | Source | `estimate(pass)` | Cost per bucket before a pass (ADR 0008) |
 | Both | `keys(kind, scope)` | Keys and update stamps, never content: the reconciliation pass, resuming from `halted`, native objects |
 | Destination | `read(kind, key)` | One object as stored, or an outcome; read before write (ADR 0002) |

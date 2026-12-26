@@ -8,6 +8,7 @@
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{BucketCost, Estimate, Pass};
 
+use crate::actors::{ActorsCursor, BATCH};
 use crate::client::{GRAPHQL, REST};
 
 /// Repositories per sweep call, and per collection-listing call (GH-10, GH-15).
@@ -23,7 +24,8 @@ const PER_PAGE: u64 = 100;
 /// comments; read since a cursor, a page and a changed issue's comments, about 2 requests a
 /// changed object. Either way their relations are read with them, 2 GraphQL points per 100
 /// issues, as are those of the issues a relation probe named (ADR 0008). Issue keys are listed
-/// 100 a GraphQL point.
+/// 100 a GraphQL point, and Actors are checked 100 a point, with a request for each that is a
+/// bot or gone, or a request each one by one.
 pub(crate) fn estimate(pass: &Pass) -> Estimate {
     let costs = match pass {
         // The relation probes are conditional requests, and a `304` is free: one that finds an
@@ -49,6 +51,25 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
             ),
             (REST.0, 2 * missing),
         ],
+        // One that is gone takes a request more, for its repository (GH-22), corrected from
+        // actuals.
+        Pass::Read { object_kind, .. } => match object_kind {
+            ObjectKind::Issue => vec![(REST.0, 1), (GRAPHQL.0, relation_points(1))],
+            _ => vec![(REST.0, 1)],
+        },
+        // A request each, one by one (GH-26). Together, a bot takes one besides the query, free
+        // while it didn't change, and an account that is gone takes one too (GH-25). Nothing
+        // here says which are: any may be, until actuals correct it.
+        Pass::Actors { known, cursor } => {
+            let one_by_one =
+                ActorsCursor::decode(cursor.as_ref()).is_ok_and(|cursor| cursor.one_by_one);
+            let requests = (REST.0, (*known).min(BATCH.into()));
+            if one_by_one {
+                vec![requests]
+            } else {
+                vec![(GRAPHQL.0, 1), requests]
+            }
+        }
         Pass::List {
             object_kind: ObjectKind::Relation,
             known,
@@ -93,7 +114,7 @@ fn relation_points(issues: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use strait_sdk::model::Origin;
-    use strait_sdk::protocol::{Namespace, NamespaceKind};
+    use strait_sdk::protocol::{Cursor, Namespace, NamespaceKind};
 
     use super::*;
 
@@ -156,6 +177,41 @@ mod tests {
         // Relations double a page's cost (GH-24).
         assert_eq!(costs(keys(Some(true), 250, 3)), points(6, 6));
         assert_eq!(costs(keys(Some(true), 0, 0)), points(2, 0));
+    }
+
+    #[test]
+    fn an_object_read_on_its_own_costs_a_request_and_an_issue_its_relations_too() {
+        let read = |object_kind| Pass::Read {
+            object_kind,
+            repository: Origin {
+                instance: "github".into(),
+                kind: ObjectKind::Repository,
+                key: "4242".into(),
+            },
+        };
+        let issue = [("rest", 1), ("graphql", 2)].map(|(bucket, cost)| (bucket.to_string(), cost));
+        assert_eq!(costs(read(ObjectKind::Issue)), issue);
+        assert_eq!(costs(read(ObjectKind::Comment)), [("rest".to_string(), 1)]);
+    }
+
+    #[test]
+    fn a_hundred_actors_checked_cost_a_point_or_a_request_each_one_by_one() {
+        let check = |known, cursor: Option<&str>| Pass::Actors {
+            known,
+            cursor: cursor.map(|cursor| Cursor(cursor.into())),
+        };
+        // Any of them may be a bot, or gone, and take a request more.
+        let together = |requests| {
+            let (points, requests) = (("graphql", 1), ("rest", requests));
+            [points, requests].map(|(bucket, cost)| (bucket.to_string(), cost))
+        };
+        assert_eq!(costs(check(4, None)), together(4));
+        assert_eq!(costs(check(250, None)), together(100));
+        assert_eq!(costs(check(250, Some(r#"{"version":1}"#))), together(100));
+        let one_by_one = r#"{"version":1,"one_by_one":true}"#;
+        let requests = |requests| vec![("rest".to_string(), requests)];
+        assert_eq!(costs(check(250, Some(one_by_one))), requests(100));
+        assert_eq!(costs(check(40, Some(one_by_one))), requests(40));
     }
 
     #[test]

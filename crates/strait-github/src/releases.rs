@@ -52,7 +52,7 @@ pub(crate) async fn list(
         cursor: Cursor(WHOLE_LISTING.to_string()),
     };
     for release in listing.items {
-        match release.into_release(instance, &arguments.repository, latest) {
+        match release.into_release(client, instance, &arguments.repository, latest) {
             Ok(release) => listed.snapshots.push(Snapshot::Release(release)),
             Err(incomplete) => listed.incomplete.push(incomplete),
         }
@@ -111,6 +111,7 @@ impl RestRelease {
     /// The release's snapshot, or the fields that keep it from being one (GH-36).
     fn into_release(
         self,
+        client: &Client,
         instance: &str,
         repository: &Origin,
         latest: Option<u64>,
@@ -120,7 +121,8 @@ impl RestRelease {
             kind: ObjectKind::Release,
             key: self.id.to_string(),
         };
-        let author = self.author.as_ref().map(|author| author.actor(instance));
+        let author = self.author.as_ref();
+        let author = author.map(|author| author.actor(client, instance));
         // REST keeps the last publication's time on a release turned back into a draft
         // (GH-33, ADR 0004).
         let published_at = self.published_at.filter(|_| !self.draft);

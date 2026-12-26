@@ -1,0 +1,9 @@
+{
+  "type": "Actors",
+  "about": "no Actor to check, as null, before the first check",
+  "value": {
+    "ids": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -16,10 +16,10 @@ use strait_sdk::protocol::{ByteRange, ComposeText, Rendering, ResolvedSpan, Text
 
 use super::Resolved;
 
-const HEADER_OPENING: &str = "<!-- strait:attribution -->";
+pub(super) const HEADER_OPENING: &str = "<!-- strait:attribution -->";
 const MINIMIZED_OPENING: &str = "<!-- strait:minimized -->";
 const REACTIONS_OPENING: &str = "<!-- strait:reactions -->";
-const BLOCK_CLOSING: &str = "<!-- /strait -->";
+pub(super) const BLOCK_CLOSING: &str = "<!-- /strait -->";
 
 /// What stands in the text for a span: `compose` replaces it whole, so it is fixed, never a
 /// value from the source that the destination's scan could read as Markdown.
@@ -135,6 +135,16 @@ impl Layout {
     fn end_line(&mut self) {
         if !self.text.ends_with('\n') {
             self.text.push('\n');
+        }
+    }
+
+    /// The header block's lines so far, alone: its opening marker, and no closing one.
+    pub(super) fn header(self) -> ComposeText {
+        ComposeText {
+            kind: TextKind::Body,
+            text: self.text,
+            spans: self.spans,
+            blocks: self.blocks,
         }
     }
 

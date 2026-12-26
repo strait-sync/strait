@@ -121,6 +121,7 @@ impl ForgeState {
         let latest = chosen.or_else(|| releases.iter().find(public).map(|release| release.id));
         for release in &mut releases {
             release.latest = !release.draft && latest == Some(release.id);
+            release.author.iter_mut().for_each(|user| self.credit(user));
         }
         releases
     }

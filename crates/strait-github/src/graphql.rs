@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use http::{HeaderValue, Method, Request};
+use http::{Method, Request};
 use http_body_util::BodyExt;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -18,8 +18,7 @@ use crate::client::{self, Client, GRAPHQL};
 use crate::endpoints::Endpoints;
 use crate::outcome;
 
-/// A query's request, in the GraphQL bucket. Every GraphQL call sends
-/// `X-Github-Next-Global-ID: 1` (GH-5).
+/// A query's request, in the GraphQL bucket.
 pub(crate) fn request(
     endpoints: &Endpoints,
     query: &str,
@@ -30,7 +29,6 @@ pub(crate) fn request(
         .method(Method::POST)
         .uri(endpoints.graphql.as_str())
         .header(http::header::CONTENT_TYPE, "application/json")
-        .header("x-github-next-global-id", HeaderValue::from_static("1"))
         .body(Bytes::from(body.to_string()))
         .expect("a valid GraphQL request");
     request.extensions_mut().insert(GRAPHQL);

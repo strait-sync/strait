@@ -1,0 +1,14 @@
+{
+  "type": "Actors",
+  "about": "logins, which a check never takes",
+  "value": {
+    "ids": [
+      583231
+    ],
+    "logins": [
+      "octocat"
+    ]
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

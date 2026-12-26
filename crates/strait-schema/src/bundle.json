@@ -86,6 +86,82 @@
       ],
       "type": "string"
     },
+    "Actors": {
+      "additionalProperties": false,
+      "description": "The arguments of `actors`: the Actors to check for a rename or a ghosting, all of them, and where the check stands (GH-25, ADR 0008).",
+      "properties": {
+        "afresh": {
+          "anyOf": [
+            {
+              "items": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Those of `ids` the last whole check didn't answer for, or didn't ask for: each is asked for whatever became of them since, and not only since that check."
+        },
+        "cursor": {
+          "$ref": "#/$defs/Cursor",
+          "description": "The cursor of the last `actors`; absent before the first one."
+        },
+        "ids": {
+          "anyOf": [
+            {
+              "items": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Their ids on the source's instance, in ascending order, and the same ones until the check has gone through them."
+        }
+      },
+      "type": "object"
+    },
+    "ActorsFound": {
+      "additionalProperties": false,
+      "description": "What one `actors` found: the next Actors of those asked for, as many as the connector checks in one go, and the cursor to pass to the next one once the engine has recorded them.",
+      "properties": {
+        "actors": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CheckedActor"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Each Actor it checked."
+        },
+        "cursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "more": {
+          "description": "Whether Actors of those asked for are still to be checked: the engine calls again. Absent is false.",
+          "type": "boolean"
+        },
+        "one_by_one": {
+          "description": "Whether the connector takes a request for each Actor, since it can't ask for them together: the engine then checks them once a day rather than at its cadence, and reports it (GH-26). Absent is false.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cursor"
+      ],
+      "type": "object"
+    },
     "Asset": {
       "additionalProperties": false,
       "description": "One asset of a release, a part of its snapshot (ADR 0004, GH-34). Its bytes are never in the model: the engine copies them (PROTO-24).",
@@ -510,6 +586,82 @@
         "kind"
       ],
       "type": "object"
+    },
+    "CheckedActor": {
+      "description": "What a check found of one Actor (ADR 0011).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The Actor as its source has it now: another login than the engine holds is a rename.",
+          "properties": {
+            "actor": {
+              "$ref": "#/$defs/Actor"
+            },
+            "kind": {
+              "const": "found"
+            }
+          },
+          "required": [
+            "kind",
+            "actor"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The source says the Actor didn't change since the last whole check.",
+          "properties": {
+            "id": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "unchanged"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The source has no such account any more. Whether its objects went to `ghost` is for a read of one of them to say (ADR 0008).",
+          "properties": {
+            "id": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "deleted"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The source answered for this Actor with something that can't be read: the others stand, and the engine asks for them afresh in the next check.",
+          "properties": {
+            "id": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "unread"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "CivilDate": {
       "description": "A calendar date with no time zone, as `YYYY-MM-DD`.",
@@ -2374,6 +2526,51 @@
             "repository",
             "known",
             "missing"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One `actors`: the next Actors of an Actor check, as many as the connector checks in one go (ENG-10, GH-25).",
+          "properties": {
+            "cursor": {
+              "$ref": "#/$defs/Cursor",
+              "description": "The cursor `actors` will be given."
+            },
+            "kind": {
+              "const": "actors"
+            },
+            "known": {
+              "description": "How many Actors the engine is about to ask for, those already checked included.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "known"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The `read` of one object on its own, such as the one that tells what became of an Actor whose account is gone (ENG-6, GH-25).",
+          "properties": {
+            "kind": {
+              "const": "read"
+            },
+            "object_kind": {
+              "$ref": "#/$defs/ObjectKind"
+            },
+            "repository": {
+              "$ref": "#/$defs/Origin",
+              "description": "The origin of the repository that holds the object."
+            }
+          },
+          "required": [
+            "kind",
+            "object_kind",
+            "repository"
           ],
           "type": "object"
         }

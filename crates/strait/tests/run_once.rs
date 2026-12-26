@@ -1736,6 +1736,115 @@ async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
     assert_eq!(told_of_lab(&world), expected);
 }
 
+/// ENG-55, ENG-56, GH-25: an account renamed on GitHub has the header of its copies written again
+/// on a Forgejo and on a GitLab, and nothing else of them: neither forge is sent another field,
+/// nor asked for the labels, and what each then holds is what Strait wrote.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_account_has_its_copies_header_alone_written_on_a_forgejo_and_a_gitlab() {
+    let lab = GitLab::serve().await;
+    let world = world_with(&lab).await;
+    // The accounts are checked at a quarter of it: at each run.
+    let config = world.dir.join("strait.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("attribution_bound = \"1s\"\n{text}")).unwrap();
+    let label = serde_json::json!({
+        "id": 42,
+        "node_id": "LA_42",
+        "name": "bug",
+        "color": "D73A4A",
+        "default": false,
+        "description": null,
+        "created_at": "2026-12-01T09:00:00Z",
+        "updated_at": "2026-12-01T09:00:00Z",
+    });
+    let labels = BTreeMap::from([("acme/widgets".to_string(), vec![label.clone()])]);
+    *world.github.labels.lock().unwrap() = labels;
+    world.open_issue(1, "First", "By ada, for @ada.", "2026-12-02T10:00:00Z");
+    world.edit_issue(1, |issue| issue["labels"] = serde_json::json!([label]));
+    world.comment(1, "Mine too.", "2026-12-02T10:30:00Z");
+    assert_success(&world.run_once().await);
+
+    let texts = || {
+        let mut texts: Vec<String> = Vec::new();
+        texts.extend(world.copies().into_iter().map(|(_, _, _, body)| body));
+        texts.extend(
+            world
+                .forgejo
+                .comments
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, _, comment)| comment["body"].as_str().unwrap().to_string()),
+        );
+        let issues = lab.issues("widgets");
+        texts.extend(
+            issues
+                .iter()
+                .map(|issue| issue["description"].as_str().unwrap().to_string()),
+        );
+        texts.extend(lab.notes("widgets", 1));
+        texts
+    };
+    let before = texts();
+    assert_eq!(before.len(), 4, "{before:#?}");
+
+    let rename = async |login: &str| {
+        world.edit_issue(1, |issue| {
+            issue["user"]["login"] = login.into();
+            issue["listed_comments"][0]["user"]["login"] = login.into();
+        });
+        lab.clear();
+        world.github.clear();
+        world.forgejo.clear();
+        assert_success(&world.run_once().await);
+        let read = world.github.requests();
+        assert!(
+            !read.iter().any(|request| request.path.contains("/issues")),
+            "{login}: no issue is read again"
+        );
+        let header = format!("\n{login} on GitHub");
+        let expected = before
+            .iter()
+            .map(|text| text.replacen("\nada on GitHub", &header, 1));
+        assert_eq!(texts(), expected.collect::<Vec<_>>());
+    };
+    rename("lovelace").await;
+
+    let written = |requests: Vec<support::Recorded>| {
+        let of_issues = requests
+            .into_iter()
+            .filter(|request| request.path.contains("/issues/") && request.method != "GET");
+        of_issues.map(|request| request.body).collect::<Vec<_>>()
+    };
+    let sent = written(world.forgejo.requests());
+    assert_eq!(sent.len(), 2);
+    for body in sent {
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        // The client names each field it leaves alone, as null.
+        let set = body
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, value)| !value.is_null());
+        assert_eq!(set.map(|(field, _)| field).collect::<Vec<_>>(), ["body"]);
+    }
+    // GitLab's sends a form, and only the fields it sets.
+    let sent = written(lab.requests());
+    assert_eq!(sent.len(), 2);
+    for (body, field) in sent.iter().zip(["description=", "body="]) {
+        let body = std::str::from_utf8(body).unwrap();
+        assert!(body.starts_with(field) && !body.contains('&'), "{body}");
+    }
+    let read = lab.requests();
+    let labels = read
+        .iter()
+        .filter(|request| request.path.contains("/labels/"));
+    assert_eq!(labels.count(), 0);
+
+    // Each copy is recorded as it holds it: found so, it is written the same way again.
+    rename("countess").await;
+}
+
 /// A milestone closed on GitLab whose read back failed is found as it was sent by the next
 /// run, which writes nothing: what GitLab holds nothing of is told all the same (GL-37).
 #[tokio::test(flavor = "multi_thread")]

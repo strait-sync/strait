@@ -1,0 +1,9 @@
+{
+  "type": "Pass",
+  "about": "a check of an unknown number of Actors",
+  "value": {
+    "kind": "actors"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

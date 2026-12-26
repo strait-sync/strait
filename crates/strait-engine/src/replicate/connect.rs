@@ -11,7 +11,8 @@ use std::sync::atomic::AtomicBool;
 use jiff::SignedDuration;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    AttachmentLimits, Compose, ComposeText, Composed, Namespace, Outcome, RepositoryPath, Side,
+    AttachmentLimits, Compose, ComposeText, Composed, Namespace, ObjectPath, Outcome,
+    RepositoryPath, Side,
 };
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
@@ -61,6 +62,17 @@ pub(crate) struct GitRemote {
 }
 
 impl Connected {
+    /// Where the forge shows an object, and the forge's name, as its copies' headers give them
+    /// (ENG-47).
+    pub(crate) fn page_of(&self, object: &ObjectPath) -> Result<(String, Url), Error> {
+        let url = self
+            .connector
+            .url_of(object)
+            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
+        let manifest = self.connector.manifest();
+        Ok((manifest.name.unwrap_or(manifest.id), url))
+    }
+
     /// A repository's Git remote on the connector's forge, and the `Authorization` git
     /// sends to it, if the remote is one of the instance's origins, once the command may
     /// go: Git draws on its own bucket, never on the API's (GIT-7).

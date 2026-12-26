@@ -147,7 +147,8 @@ mod tests {
     use super::*;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        CopyRecord, DeletionStore, ObjectRecord, ObjectStore, Place, Queued, RepositoryStore, Uses,
+        ActorStore, CopyRecord, DeletionStore, ObjectRecord, ObjectStore, Place, Queued,
+        RepositoryStore, Uses, Work,
     };
 
     const AT: Timestamp = Timestamp::UNIX_EPOCH;
@@ -244,6 +245,7 @@ mod tests {
             source_fingerprint: from,
             rendering_version: 1,
             rejection_stub: false,
+            header_alone: false,
             uses: &Uses::default(),
         };
         store.record_copy(of, &destination(), &copy).unwrap();
@@ -305,7 +307,7 @@ mod tests {
             .unwrap();
         let queued = queue(&store, ObjectKind::Issue);
         assert_eq!(queued.len(), 1);
-        assert_eq!((queued[0].number, queued[0].gradual), (Some(1), false));
+        assert_eq!((queued[0].number, queued[0].work), (Some(1), Work::Changes));
         copied(&mut store, &issue("1"), &queued[0].fingerprint);
         assert_eq!(queue(&store, ObjectKind::Issue), []);
 

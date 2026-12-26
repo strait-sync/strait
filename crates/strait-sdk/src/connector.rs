@@ -7,11 +7,11 @@ use async_trait::async_trait;
 use url::Url;
 
 use crate::protocol::{
-    BlobRequest, BlobSource, BlobUpload, Carriers, CarriersFound, Compose, Composed, Cursor,
-    CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound, KeysIn,
-    Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
-    ProbeContainer, ProbedContainer, Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath,
-    Side, WriteItem, Written,
+    Actors, ActorsFound, BlobRequest, BlobSource, BlobUpload, Carriers, CarriersFound, Compose,
+    Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys,
+    KeysFound, KeysIn, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse,
+    Parsed, Pass, Probe, ProbeContainer, ProbedContainer, Read, ReadCopy, ReadObject,
+    ReplicaObject, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -90,6 +90,15 @@ pub trait Connector: Send + Sync {
     async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
         let _ = arguments;
         Err(not_in_role("keys"))
+    }
+
+    /// Source: whether Actors still go by the login the engine holds, or exist at all (ADR
+    /// 0011): the next of those asked for, as many as the connector checks in one go. The
+    /// engine calls again, with the cursor it got back, while there are more (GH-25, GH-26). It
+    /// compares the logins: a cursor holds none (GH-41).
+    async fn actors(&self, arguments: Actors) -> Result<ActorsFound, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("actors"))
     }
 
     /// Source: a cursor at the present for a repository's objects of one kind, positions

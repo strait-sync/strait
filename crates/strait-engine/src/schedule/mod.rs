@@ -11,7 +11,7 @@ pub(crate) mod backlog;
 pub(crate) mod cadence;
 pub(crate) mod ledger;
 
-pub(crate) use backlog::{Backlog, Class};
+pub(crate) use backlog::{Backlog, Class, Task};
 pub use cadence::DeletionBound;
 pub(crate) use cadence::Slot;
 pub use ledger::{Costs, PassCost};

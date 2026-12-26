@@ -9,6 +9,7 @@
 //! The start of each origin's run of failures is also kept in the sync state, so that a
 //! restart doesn't forget it; the budgets and the current delays aren't.
 
+pub(crate) mod attribution;
 pub mod backoff;
 pub(crate) mod blobs;
 pub mod budget;
@@ -20,6 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
 
+use attribution::AttributionPace;
 use backoff::{Backoff, Failure, Jitter, Schedule};
 use budget::{Budgets, InstanceBudgets, Ticket};
 use clock::Clock;
@@ -35,6 +37,7 @@ struct Inner {
     clock: Arc<dyn Clock>,
     budgets: Budgets,
     backoff: Backoff,
+    attribution: AttributionPace,
 }
 
 impl Pacing {
@@ -50,6 +53,7 @@ impl Pacing {
             inner: Arc::new(Inner {
                 budgets: Budgets::new(clock.clone()),
                 backoff: Backoff::new(jitter),
+                attribution: AttributionPace::default(),
                 clock,
             }),
         }
@@ -72,6 +76,10 @@ impl Pacing {
 
     pub(crate) fn backoff(&self) -> &Backoff {
         &self.inner.backoff
+    }
+
+    pub(crate) fn attribution(&self) -> &AttributionPace {
+        &self.inner.attribution
     }
 
     /// Until when a credential's requests on an instance wait whatever their budget holds:

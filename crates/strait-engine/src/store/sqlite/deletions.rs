@@ -474,6 +474,7 @@ mod tests {
             source_fingerprint: "f",
             rendering_version: 1,
             rejection_stub: false,
+            header_alone: false,
             uses: &Uses::default(),
         };
         store

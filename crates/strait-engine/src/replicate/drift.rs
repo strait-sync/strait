@@ -68,44 +68,15 @@ impl Run<'_> {
         copy: &RecordedCopy,
     ) -> Result<Found, Error> {
         let answered = self.answers(&destination.connected);
-        let read = destination
-            .connected
-            .connector
-            .read_copy(ReadCopy {
-                kind: write.origin.kind,
-                replica: write.replica.key.clone(),
-                copy: Some(copy.key.clone()),
-                parent: write.parent_in(false),
-            })
-            .await;
-        let stored = match self.settle(&destination.connected, read)? {
-            Ok(stored) => stored,
-            // Gone, or its replica with it: the access check tells which (ENG-32).
-            Err(outcome @ (Outcome::NotFound | Outcome::NoAccess)) => {
-                let access = self
-                    .check_access(destination, write.repository, write.replica)
-                    .await?;
-                return Ok(match (access, outcome) {
-                    (Access::Readable, Outcome::NotFound) => Found::Deleted,
-                    (Access::Lost, _) => Found::Failed(Sorted::ReplicaLost),
-                    (Access::Readable, _) => {
-                        tracing::warn!(
-                            object = %write.origin.key,
-                            kind = %write.origin.kind,
-                            destination = %destination.id.destination,
-                            "the copy answered no access, and its replica reads: retried"
-                        );
-                        self.failure();
-                        Found::Failed(Sorted::Waits)
-                    }
-                    (Access::Unknown, _) => Found::Failed(Sorted::Waits),
-                });
-            }
-            Err(outcome) => {
-                let sorted = self
-                    .sort(destination, &write.subject(), &outcome, answered)
-                    .await?;
-                return Ok(Found::Failed(sorted));
+        let stored = match &write.read {
+            Some(read) => read.clone(),
+            None => {
+                let (subject, parent) = (write.subject(), write.parent_in(false));
+                let read = self.read_written(destination, &subject, &copy.key, parent);
+                match read.await? {
+                    Ok(stored) => stored,
+                    Err(found) => return Ok(found),
+                }
             }
         };
         let expected = (write.object)(write.rendered.clone());
@@ -139,6 +110,56 @@ impl Run<'_> {
                 Ok(Found::Failed(sorted))
             }
         }
+    }
+
+    /// Reads a copy Strait wrote, or says what its read found in place of it: it is deleted, or
+    /// the read failed, which is sorted for what is to be written.
+    pub(super) async fn read_written(
+        &mut self,
+        destination: &Destination,
+        subject: &Subject<'_>,
+        copy: &CopyKey,
+        parent: Option<CopyKey>,
+    ) -> Result<Result<ReplicaObject, Found>, Error> {
+        let answered = self.answers(&destination.connected);
+        let read = destination
+            .connected
+            .connector
+            .read_copy(ReadCopy {
+                kind: subject.origin.kind,
+                replica: subject.replica.key.clone(),
+                copy: Some(copy.clone()),
+                parent,
+            })
+            .await;
+        Ok(Err(match self.settle(&destination.connected, read)? {
+            Ok(stored) => return Ok(Ok(stored)),
+            // Gone, or its replica with it: the access check tells which (ENG-32).
+            Err(outcome @ (Outcome::NotFound | Outcome::NoAccess)) => {
+                let access = self
+                    .check_access(destination, subject.repository, subject.replica)
+                    .await?;
+                match (access, outcome) {
+                    (Access::Readable, Outcome::NotFound) => Found::Deleted,
+                    (Access::Lost, _) => Found::Failed(Sorted::ReplicaLost),
+                    (Access::Readable, _) => {
+                        tracing::warn!(
+                            object = %subject.origin.key,
+                            kind = %subject.origin.kind,
+                            destination = %destination.id.destination,
+                            "the copy answered no access, and its replica reads: retried"
+                        );
+                        self.failure();
+                        Found::Failed(Sorted::Waits)
+                    }
+                    (Access::Unknown, _) => Found::Failed(Sorted::Waits),
+                }
+            }
+            Err(outcome) => {
+                let sorted = self.sort(destination, subject, &outcome, answered).await?;
+                Found::Failed(sorted)
+            }
+        }))
     }
 
     /// Reads a replica itself, as its repository: whether it can be read (ENG-32). One Strait

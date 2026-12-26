@@ -1,0 +1,15 @@
+{
+  "type": "Pass",
+  "about": "the read of one issue",
+  "value": {
+    "kind": "read",
+    "object_kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

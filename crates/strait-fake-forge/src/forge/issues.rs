@@ -27,15 +27,7 @@ impl Forge {
     ) -> u64 {
         let now = self.now();
         let mut state = self.state();
-        let author = state
-            .namespaces
-            .get(author)
-            .map(|namespace| api::User {
-                id: namespace.id,
-                login: namespace.login.clone(),
-            })
-            .unwrap_or_else(|| panic!("no user {author:?}"));
-        let author = Some(author);
+        let author = Some(state.who(author));
         let repository = state.repository_id(owner, name);
         let create = api::CreateIssue {
             title: title.to_string(),
@@ -184,6 +176,10 @@ impl ForgeState {
         served.milestone_title = milestone.map(|milestone| milestone.title.clone());
         served.relations = self.relations_of(issue.id);
         served.comments = self.comments_on(repository, issue.number).len() as u64;
+        let people = served.author.iter_mut().chain(&mut served.assignees);
+        for user in people.chain(&mut served.closed_by) {
+            self.credit(user);
+        }
         if self.unreadable_issues.contains(&(repository, issue.number)) {
             served.author = None;
         }
@@ -234,10 +230,12 @@ impl ForgeState {
             title: create.title,
             body,
             author,
+            assignees: Vec::new(),
             state: create.state,
             created_at: create.created_at.unwrap_or(now),
             updated_at: now,
             closed_at: (create.state == IssueState::Closed).then_some(now),
+            closed_by: None,
             locked: false,
             lock_reason: None,
             reactions: Vec::new(),

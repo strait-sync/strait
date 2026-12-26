@@ -16,14 +16,14 @@ use strait_sdk::protocol::{
 };
 
 use super::attachments::{Embedding, Left};
-use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
-use super::drain::Work;
+use super::copies::{CopyWrite, Fetched, Rendered, Wrote, degraded_body};
+use super::headers::{HeaderOf, Rewrite};
 use super::issues::IssuesRead;
 use super::removals::{Removal, Withdrawal};
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, Resolved};
 use crate::store::{
-    DeletionStore, ObjectRecord, ObjectStore, Queued, RejectionStore, Replica, RepositoryStore,
+    DeletionStore, ObjectRecord, ObjectStore, RejectionStore, Replica, RepositoryStore, Work,
 };
 use crate::{ConnectorOperation, Error};
 
@@ -230,10 +230,27 @@ impl Run<'_> {
                 complete &= rejected;
                 continue;
             };
+            let path = path_of(&swept.repository);
+            let of = HeaderOf {
+                source,
+                repository,
+                path: &path,
+                replica: &replica,
+                queued: &queued,
+            };
+            let already_read = match self.rewrite_header(destination, of).await? {
+                Rewrite::Done(up_to_date) => {
+                    complete &= up_to_date;
+                    continue;
+                }
+                Rewrite::Stopped => return Ok(false),
+                Rewrite::Whole(read) => read,
+            };
             let fetched = match read.comments.get(&queued.origin.key) {
                 Some(comment) => Fetched::Found(comment.clone()),
                 None => {
-                    let reading = self.read_comment(source, swept, &queued, &issue);
+                    let comment = (&queued.origin, queued.number);
+                    let reading = self.read_comment(source, swept, comment, &issue);
                     read.comments_reread
                         .take(&destination.id.destination, &queued.origin.key, reading)
                         .await?
@@ -257,7 +274,6 @@ impl Run<'_> {
                 }
             };
             let source_fingerprint = self.record_comment(&comment, number)?;
-            let path = path_of(&swept.repository);
             let texts = render::comment_parse_texts(&comment);
             let object = EmbeddedIn {
                 origin: comment.origin.clone(),
@@ -277,7 +293,8 @@ impl Run<'_> {
             };
             let (copy, mut resolver) = (attached.copy, attached.resolver);
             let resolved = resolver.texts(attached.parsed).await?;
-            let uses = resolver.uses;
+            let mut uses = resolver.uses;
+            uses.actors = vec![(&comment.author).into()];
             let render = |run: &Run<'_>, command_ran| {
                 let read = (&comment, number, &*resolved);
                 run.render_comment(source, destination, &path, read, command_ran)
@@ -302,6 +319,8 @@ impl Run<'_> {
                         uses,
                         stands_in: false,
                         file: None,
+                        read: already_read,
+                        header_alone: false,
                     },
                 )
                 .await?;
@@ -338,25 +357,25 @@ impl Run<'_> {
 
     /// Reads one queued comment that this pass's listing didn't cover, on the issue the state
     /// records it on. One the source can't read whole keeps its copy where it was.
-    async fn read_comment(
+    pub(super) async fn read_comment(
         &mut self,
         source: &Connected,
         swept: &Swept,
-        queued: &Queued,
+        (comment, number): (&Origin, Option<u64>),
         issue: &Origin,
     ) -> Result<Fetched<Comment>, Error> {
         let read = source
             .connector
             .read(Read {
-                origin: queued.origin.clone(),
+                origin: comment.clone(),
                 repository: Some(swept.repository.origin.clone()),
                 path: path_of(&swept.repository),
-                number: queued.number,
+                number,
                 parent: Some(issue.clone()),
             })
             .await;
         match self.settle(source, read)?.map(|read| read.snapshot) {
-            Ok(Snapshot::Comment(comment)) => Ok(Fetched::Found(comment)),
+            Ok(Snapshot::Comment(found)) => Ok(Fetched::Found(found)),
             Ok(_) => Err(outcome_error(
                 ConnectorOperation::Read,
                 Outcome::ProtocolError {
@@ -365,14 +384,14 @@ impl Run<'_> {
             )),
             Err(Outcome::NotFound) => {
                 tracing::info!(
-                    comment = %queued.origin.key,
+                    comment = %comment.key,
                     "the source no longer has the comment"
                 );
                 Ok(Fetched::Gone)
             }
             Err(outcome @ Outcome::Incomplete { .. }) => {
                 tracing::warn!(
-                    comment = %queued.origin.key,
+                    comment = %comment.key,
                     "the comment wasn't read, and its copy stays where it was: {outcome}"
                 );
                 Ok(Fetched::Unread)
@@ -393,23 +412,21 @@ impl Run<'_> {
         (comment, number, resolved): (&Comment, u64, &[Resolved]),
         command_ran: bool,
     ) -> Result<Rendered<ReplicaComment>, Error> {
-        let url = source
-            .connector
-            .url_of(&ObjectPath::Comment {
-                repository: path.clone(),
-                number,
-                key: comment.origin.key.clone(),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
-        let manifest = source.connector.manifest();
-        let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
-        let (body, fenced) =
-            render::comment(comment, &render::Source { forge, url: &url }, resolved);
+        let (forge, url) = source.page_of(&ObjectPath::Comment {
+            repository: path.clone(),
+            number,
+            key: comment.origin.key.clone(),
+        })?;
+        let (body, fenced) = render::comment(
+            comment,
+            &render::Source {
+                forge: &forge,
+                url: &url,
+            },
+            resolved,
+        );
         let [body] = destination.compose([body], command_ran)?;
-        let mut degraded = Vec::new();
-        if !body.degraded.is_empty() {
-            degraded.push("body".to_string());
-        }
+        let mut degraded = degraded_body(&body);
         if fenced {
             degraded.push("minimized".to_string());
         }

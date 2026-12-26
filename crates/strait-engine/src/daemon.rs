@@ -175,6 +175,8 @@ pub fn log(report: &Report, message: &str) {
         halted = report.halted,
         orphaned = report.orphaned,
         recovered = report.recovered,
+        actors_renamed = report.actors_renamed,
+        actors_ghosted = report.actors_ghosted,
         backlog = report.backlog,
         rejected = report.rejected,
         failures = report.failures,

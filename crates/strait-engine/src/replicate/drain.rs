@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A sync's write queue to one destination, drained: each repository's replica brought up to
-//! date, in the order a new replica is provisioned in (GIT-28, ENG-22). Then its gradual
-//! queue: the copies that only render otherwise now, written again below every source change
-//! (ENG-7, ENG-53, ENG-54).
+//! date, in the order a new replica is provisioned in (GIT-28, ENG-22). Then the copies that
+//! name an Actor as they were (ENG-56), and its gradual queue: those that only render otherwise
+//! now, written again below every source change (ENG-7, ENG-53, ENG-54).
 
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::Swept;
@@ -14,20 +14,15 @@ use super::sweep::Sweep;
 use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
-use crate::store::{Authority, DestinationId, ObjectStore, RepositoryStore};
-
-/// What a drain writes of the copies behind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Work {
-    /// Those that don't hold what the source does.
-    Changes,
-    /// Those that hold it, and render otherwise now.
-    Gradual,
-}
+use crate::store::{Authority, DestinationId, ObjectStore, RepositoryStore, Work};
 
 /// The repositories a destination selects, the only ones drained to it (ENG-58), starting
 /// with the repository `from`.
-fn selected<'s>(sweep: &'s Sweep, destination: &Destination, from: Option<&str>) -> Vec<&'s Swept> {
+pub(super) fn selected<'s>(
+    sweep: &'s Sweep,
+    destination: &Destination,
+    from: Option<&str>,
+) -> Vec<&'s Swept> {
     let mut selected: Vec<&Swept> = sweep
         .detection
         .repositories
@@ -97,19 +92,32 @@ impl Run<'_> {
                 continue;
             }
             self.requeue_attachments(destination, &swept.repository.origin)?;
-            if !self.has_gradual(&swept.repository.origin, &destination.id)?
-                || !self.opened(destination, swept).await
-            {
-                continue;
+            if self.has_gradual(&swept.repository.origin, &destination.id)? {
+                self.drain_again(source, sweep, destination, swept, Work::Gradual)
+                    .await?;
             }
-            let drained = self
-                .drain_kinds(source, sweep, destination, swept, Work::Gradual)
-                .await;
-            let closed = self.close_batch(destination, swept, false).await;
-            self.drained("archive", destination, swept, closed.map(|()| true));
-            drained?;
         }
         Ok(None)
+    }
+
+    /// Writes a repository's copies again that `work` says, as a batch of its own.
+    pub(super) async fn drain_again(
+        &mut self,
+        source: &Connected,
+        sweep: &Sweep,
+        destination: &Destination,
+        swept: &Swept,
+        work: Work,
+    ) -> Result<(), Error> {
+        if !self.opened(destination, swept).await {
+            return Ok(());
+        }
+        let drained = self
+            .drain_kinds(source, sweep, destination, swept, work)
+            .await;
+        let closed = self.close_batch(destination, swept, false).await;
+        self.drained("archive", destination, swept, closed.map(|()| true));
+        drained.map(|_| ())
     }
 
     /// Whether a repository's replica takes writes and has copies that only render otherwise.

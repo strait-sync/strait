@@ -7,7 +7,7 @@
 
 use jiff::{SignedDuration, Timestamp};
 
-use super::{Budgets, spendable};
+use super::{Budgets, Window, spendable};
 
 /// What one window of a budget, or the forge's figures, holds for work beyond the sweeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +114,22 @@ impl Budgets {
             });
         }
         (!bounds.is_empty()).then_some(Headroom { bounds })
+    }
+
+    /// How long `requests` take on an instance at best: the pace of the tightest window
+    /// configured for it, whichever its bucket.
+    pub(crate) fn time_for(&self, instance: &str, requests: u64) -> SignedDuration {
+        let inner = self.inner.lock().unwrap();
+        let Some(budgets) = inner.instances.get(instance) else {
+            return SignedDuration::ZERO;
+        };
+        let windows = budgets.buckets.values().flat_map(|bucket| &bucket.windows);
+        let time = |window: &Window| {
+            let share = requests as f64 / window.spendable(budgets.reserve) as f64;
+            SignedDuration::try_from_secs_f64(window.period.as_secs_f64() * share)
+                .unwrap_or(SignedDuration::MAX)
+        };
+        windows.map(time).max().unwrap_or_default()
     }
 
     /// Until when a bucket of a credential's account on an instance is held by a

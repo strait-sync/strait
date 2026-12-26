@@ -1,0 +1,9 @@
+{
+  "type": "ActorsFound",
+  "about": "a check that says not where it stands",
+  "value": {
+    "actors": []
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -59,8 +59,8 @@ impl Run<'_> {
     }
 
     /// Records that a cadence's work of a sync, `started` then, ran: it falls due again an
-    /// interval on (ENG-10). Actor checks have no work of their own yet: their slot keeps its cadence for the work a later
-    /// release plugs in. A slot another sync on the instance ran meanwhile isn't due any more.
+    /// interval on (ENG-10). A slot another sync on the instance ran meanwhile isn't due any
+    /// more.
     pub(super) fn fire(
         &mut self,
         (sync, source): (&str, &Connected),

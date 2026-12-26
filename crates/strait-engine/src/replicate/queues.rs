@@ -32,13 +32,12 @@ use strait_sdk::protocol::{NamespaceKind, Outcome};
 
 use super::backlog::Until;
 use super::connect::Reach;
-use super::drain::Work;
 use super::sweep::Sweep;
 use super::{Destination, Report, Run};
 use crate::config::Config;
 use crate::pacing::clock::Clock;
 use crate::pacing::patience::Patience;
-use crate::store::{DestinationId, NamespaceOf, Sqlite};
+use crate::store::{DestinationId, NamespaceOf, Sqlite, Work};
 use crate::sync_log::SyncLog;
 use crate::{ConnectorError, Error, NamespaceError};
 
@@ -61,6 +60,11 @@ impl QueueKey {
             user: namespace.kind == NamespaceKind::User,
             login: namespace.login.to_lowercase(),
         }
+    }
+
+    /// The namespace's login, which no other namespace of its instance has.
+    pub(super) fn namespace(&self) -> &str {
+        &self.login
     }
 }
 
@@ -96,8 +100,8 @@ fn served(config: &Config, sweeps: &[impl Borrow<Sweep>]) -> Vec<Served> {
 }
 
 /// One destination a queue drains, and where to start.
-struct Share {
-    sweep: Rc<Sweep>,
+pub(super) struct Share {
+    pub(super) sweep: Rc<Sweep>,
     destination: usize,
     from: Option<String>,
     /// What the drain leaves for the next one to start with.
@@ -105,7 +109,7 @@ struct Share {
 }
 
 impl Share {
-    fn destination(&self) -> &Destination {
+    pub(super) fn destination(&self) -> &Destination {
         &self.sweep.destinations[self.destination]
     }
 }
@@ -263,6 +267,7 @@ impl<'a> Run<'a> {
             lfs_turn: self.lfs_turn.clone(),
             batch: None,
             taking_content: BTreeSet::new(),
+            attributing: None,
             attachments_waiting: BTreeSet::new(),
             source_ids: self.source_ids.clone(),
             container_probes: Default::default(),
@@ -531,10 +536,17 @@ impl<'a> Run<'a> {
                 share.sweep.reads.issues.join(destination);
             }
             let key = served.key;
+            // Told before any of them starts: their pace is the instance's.
+            let since = queue.attribution_waiting(&key, &shares);
+            let since = since.unwrap_or_else(|error| {
+                tracing::error!("how late the copies of renamed Actors are isn't known: {error}");
+                queue.failure();
+                None
+            });
             started.insert(key.clone());
             queues.start(key.clone(), async move {
                 let mut shares = shares;
-                queue.drain_shares(&mut shares).await;
+                queue.drain_shares(&mut shares, since).await;
                 Ended {
                     key,
                     run: queue,
@@ -548,9 +560,11 @@ impl<'a> Run<'a> {
     }
 
     /// Drains one queue: what its narrowing phase left first, then each destination's
-    /// writes, then the gradual queues of those with no other write left (ENG-7). A
-    /// destination that fails is logged and counted, and the next goes on.
-    async fn drain_shares(&mut self, shares: &mut [Share]) {
+    /// writes, then the copies that name an Actor as they were, then the gradual queues of
+    /// those with no other write left (ENG-7). The Actors' come first where their deadline is
+    /// too close (ENG-8), the change of the first having been found at `since`. A destination that
+    /// fails is logged and counted, and the next goes on.
+    async fn drain_shares(&mut self, shares: &mut [Share], since: Option<Timestamp>) {
         let mut ready = vec![true; shares.len()];
         if shares.iter().any(|share| share.destination().unsettled) {
             let left: Vec<(&Sweep, &Destination)> = shares
@@ -564,13 +578,23 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        for work in [Work::Changes, Work::Gradual] {
+        let mut order = vec![Work::Changes, Work::Attribution, Work::Gradual];
+        let waiting = since.zip(shares.first());
+        let presses = waiting
+            .is_some_and(|(since, share)| self.attribution_presses(since, share.destination()));
+        if presses {
+            order.insert(0, Work::Attribution);
+        }
+        for (step, work) in order.into_iter().enumerate() {
+            let before_changes = presses && step == 0;
             for (share, ready) in shares.iter_mut().zip(&mut ready) {
                 // Gradual work reads the source too: it spends nothing a change waits for.
                 if !*ready || (work == Work::Gradual && share.sweep.budget_waits) {
                     continue;
                 }
-                match self.drain_share(share, work).await {
+                match self.drain_share(share, work, before_changes).await {
+                    // It has a share of the cycle: the source's changes go on.
+                    Ok(_) if before_changes => {}
                     Ok(resume) => {
                         // What the source changed comes first, next cycle too.
                         *ready = resume.is_none();
@@ -593,7 +617,12 @@ impl<'a> Run<'a> {
         }
     }
 
-    async fn drain_share(&mut self, share: &Share, work: Work) -> Result<Option<String>, Error> {
+    async fn drain_share(
+        &mut self,
+        share: &Share,
+        work: Work,
+        before_changes: bool,
+    ) -> Result<Option<String>, Error> {
         let (sweep, destination, from) =
             (&*share.sweep, share.destination(), share.from.as_deref());
         destination.connected.paced.lend(self.patience.clone());
@@ -602,6 +631,10 @@ impl<'a> Run<'a> {
         source.paced.lend(self.patience.clone());
         let resume = match work {
             Work::Changes => self.drain(&source, sweep, destination, from).await?,
+            Work::Attribution => {
+                self.drain_attribution(&source, sweep, destination, (from, before_changes))
+                    .await?
+            }
             Work::Gradual => {
                 self.drain_gradual(&source, sweep, destination, from)
                     .await?

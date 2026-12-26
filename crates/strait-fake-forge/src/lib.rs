@@ -15,6 +15,7 @@
 //! memory, its Git repositories as local bare repositories, and serves both on the loopback
 //! interface (see [`api`]).
 
+mod actors;
 pub mod api;
 mod assets;
 mod attachments;
@@ -28,6 +29,7 @@ mod keys;
 mod labels;
 mod manifest;
 mod milestones;
+mod outcome;
 mod relations;
 mod releases;
 mod repositories;
@@ -35,7 +37,7 @@ mod text;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use http::{Method, Request, StatusCode};
+use http::{Method, Request};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -43,13 +45,13 @@ use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Account, AccountRole, Action, AttachmentLimits, BlobRequest, BlobSource, BlobUpload,
-    BucketCost, CapabilityLevel, CapabilityReason, Carriers, CarriersFound, Compose, Composed,
-    Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound,
-    KeysIn, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
-    ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer,
-    ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject, RepositoryPath, Side,
-    Unreadable, WriteItem, Written,
+    Account, AccountRole, Action, Actors, ActorsFound, AttachmentLimits, BlobRequest, BlobSource,
+    BlobUpload, BucketCost, CapabilityLevel, CapabilityReason, Carriers, CarriersFound, Compose,
+    Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys,
+    KeysFound, KeysIn, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace,
+    NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
+    ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject,
+    RepositoryPath, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -61,6 +63,7 @@ pub use forge::{Answer, Forge, PushFault, Recorded};
 pub use manifest::{manifest, numbering_manifest};
 
 use manifest::{ARCHIVING, ASSET_BYTES, ATTACHMENTS, DELETE, FROM_OWNERS, SETTINGS, VISIBILITY};
+use outcome::{answered, decode, outcome_of};
 
 /// The `kind` of a fake-forge instance.
 pub const KIND: &str = "fake-forge";
@@ -495,6 +498,11 @@ impl Connector for FakeForge {
         self.sweep(namespace, cursor, known).await
     }
 
+    /// A hundred Actors' accounts by their ids, in one request (see [`FakeForge::check_actors`]).
+    async fn actors(&self, arguments: Actors) -> Result<ActorsFound, Outcome> {
+        self.check_actors(arguments).await
+    }
+
     /// A sweep is one request, and one more for each repository a relation changed in, corrected
     /// from actuals; a listing of labels, milestones or releases is one; issues read since a
     /// cursor take a page and a changed issue's comments, and read in full the request that
@@ -514,7 +522,8 @@ impl Connector for FakeForge {
                 object_kind: ObjectKind::Issue,
                 ..
             } => 2,
-            Pass::List { .. } => 1,
+            Pass::List { .. } | Pass::Read { .. } => 1,
+            Pass::Actors { known, cursor } => actors::requests(known, cursor.as_ref())?,
         };
         Ok(Estimate {
             costs: vec![BucketCost {
@@ -723,66 +732,5 @@ impl Connector for FakeForge {
             | ObjectPath::Tree { .. }
             | ObjectPath::Team { .. } => return Err(Outcome::refused("a page of its own")),
         })
-    }
-}
-
-/// An answer's body, or the outcome its status stands for; any 2xx is success.
-pub(crate) fn answered<T: DeserializeOwned>(
-    response: &http::Response<Bytes>,
-) -> Result<T, Outcome> {
-    let status = response.status();
-    if status.is_success() {
-        decode(response.body())
-    } else {
-        Err(outcome_of(status, response.headers(), response.body()))
-    }
-}
-
-/// A JSON answer, decoded.
-pub(crate) fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
-    serde_json::from_slice(body).map_err(|error| {
-        // Where decoding stopped, never serde's message, which quotes the forge's values.
-        Outcome::from(Unreadable::Body {
-            line: error.line() as u64,
-            column: error.column() as u64,
-        })
-    })
-}
-
-/// The outcome a non-2xx status stands for. The engine assigns a `5xx` `unavailable` before
-/// a connector sees it, but for one the connector pinned as an answer about the item. A `429` is
-/// `rate_limited`, the engine waiting for its `Retry-After` itself. A `403` for a missing token
-/// scope names the scopes, each from the forge's closed list, never anything else of its answer.
-pub(crate) fn outcome_of(status: StatusCode, headers: &http::HeaderMap, body: &[u8]) -> Outcome {
-    match status {
-        StatusCode::UNAUTHORIZED => Outcome::NoAccess,
-        StatusCode::FORBIDDEN => Outcome::Refused {
-            lacking: "a permission".into(),
-            token_scopes: serde_json::from_slice::<api::Refusal>(body)
-                .ok()
-                .filter(|refusal| refusal.reason == api::MISSING_SCOPE)
-                .map(|refusal| {
-                    refusal
-                        .scopes
-                        .into_iter()
-                        .filter(|scope| api::TOKEN_SCOPES.contains(&scope.as_str()))
-                        .collect()
-                })
-                .unwrap_or_default(),
-        },
-        StatusCode::NOT_FOUND => Outcome::NotFound,
-        StatusCode::CONFLICT => Outcome::PathTaken,
-        // Forgejo's answer to a write inside an archived repository.
-        StatusCode::LOCKED => Outcome::refused("an unarchived repository"),
-        StatusCode::UNPROCESSABLE_ENTITY => Outcome::Validation { field: None },
-        StatusCode::TOO_MANY_REQUESTS => Outcome::RateLimited {
-            retry_after: headers
-                .get(http::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.trim().parse().ok()),
-        },
-        status => Outcome::from(Unreadable::Status {
-            status: status.as_u16(),
-        }),
     }
 }

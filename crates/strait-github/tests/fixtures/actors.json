@@ -1,0 +1,50 @@
+{
+  "data": {
+    "nodes": [
+      {
+        "__typename": "Organization",
+        "id": "O_kgDNJr8",
+        "databaseId": 9919,
+        "login": "github",
+        "url": "https://github.com/github"
+      },
+      {
+        "__typename": "User",
+        "id": "U_kgDOAAjmPw",
+        "databaseId": 583231,
+        "login": "octocat",
+        "url": "https://github.com/octocat"
+      },
+      {
+        "__typename": "Bot",
+        "id": "BOT_kgDOAvZaBQ",
+        "databaseId": 49699333,
+        "login": "dependabot",
+        "url": "https://github.com/apps/dependabot"
+      },
+      null
+    ],
+    "rateLimit": {
+      "cost": 1,
+      "limit": 5000,
+      "remaining": 4987,
+      "resetAt": "2026-12-26T19:56:30Z"
+    }
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": [
+        "nodes",
+        3
+      ],
+      "locations": [
+        {
+          "line": 2,
+          "column": 3
+        }
+      ],
+      "message": "Could not resolve to a node with the global id of 'U_kgDO7msn_w'."
+    }
+  ]
+}

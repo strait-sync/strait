@@ -58,7 +58,7 @@ pub(crate) async fn of_issue(
     Ok(listing
         .items
         .into_iter()
-        .map(|item| item.into_comment(instance, of.repository, of.issue))
+        .map(|item| item.into_comment(client, instance, of.repository, of.issue))
         .collect())
 }
 
@@ -104,7 +104,7 @@ pub(crate) async fn read(
     if item.id.to_string() != arguments.origin.key || !on_issue {
         return Err(Outcome::NotFound);
     }
-    match item.into_comment(instance, repository, issue) {
+    match item.into_comment(client, instance, repository, issue) {
         Ok(comment) => Ok(Snapshot::Comment(comment)),
         Err(incomplete) => Err(Outcome::Incomplete {
             reason: incomplete.reason,
@@ -167,6 +167,7 @@ impl RestComment {
     /// The comment's snapshot, or the fields that keep it from being one (GH-36).
     fn into_comment(
         self,
+        client: &Client,
         instance: &str,
         repository: &Origin,
         issue: &Origin,
@@ -174,7 +175,7 @@ impl RestComment {
         let author = self
             .user
             .as_ref()
-            .and_then(|user| user.actor(instance).ok());
+            .and_then(|user| user.actor(client, instance).ok());
         // A missing rollup is never read as no reactions (GH-36).
         let reactions = self.reactions.as_ref().map(RestReactions::counts);
         let (author, reactions) = match (author, reactions) {

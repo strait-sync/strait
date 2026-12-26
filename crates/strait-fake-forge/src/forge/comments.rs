@@ -129,6 +129,7 @@ impl ForgeState {
     /// A comment as the API serves it: without its author when a test made it unreadable.
     fn served_comment(&self, comment: &api::Comment) -> api::Comment {
         let mut served = comment.clone();
+        served.author.iter_mut().for_each(|user| self.credit(user));
         if self.unreadable_comments.contains(&comment.id) {
             served.author = None;
         }

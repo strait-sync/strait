@@ -59,6 +59,15 @@ impl World {
     /// The same world, with `top` added to the top level of the configuration, `source`
     /// to the source instance's table and `extra` to the destination's.
     pub async fn configured(top: &str, source_keys: &str, extra: &str) -> World {
+        World::between(top, (source_keys, ""), extra).await
+    }
+
+    /// The same world, with the keys of both instances: the source's, then the destination's.
+    pub async fn between(
+        top: &str,
+        (source_keys, destination_keys): (&str, &str),
+        extra: &str,
+    ) -> World {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         // One clock: the engine's, which both forges read.
@@ -107,6 +116,7 @@ impl World {
             [instances.beta]
             kind = "fake-forge"
             url = "{destination_url}"
+            {destination_keys}
 
             [credentials.ada]
             instance = "alpha"

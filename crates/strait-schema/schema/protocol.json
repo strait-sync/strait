@@ -720,6 +720,40 @@
               "type": "boolean"
             }
           }
+        },
+        {
+          "description": "One `actors`: the next Actors of an Actor check, as many as the connector checks in one go (ENG-10, GH-25).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "known"],
+          "properties": {
+            "kind": { "const": "actors" },
+            "known": {
+              "description": "How many Actors the engine is about to ask for, those already checked included.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "cursor": {
+              "description": "The cursor `actors` will be given.",
+              "$ref": "protocol.json#/$defs/Cursor"
+            }
+          }
+        },
+        {
+          "description": "The `read` of one object on its own, such as the one that tells what became of an Actor whose account is gone (ENG-6, GH-25).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "object_kind", "repository"],
+          "properties": {
+            "kind": { "const": "read" },
+            "object_kind": {
+              "$ref": "model.json#/$defs/ObjectKind"
+            },
+            "repository": {
+              "description": "The origin of the repository that holds the object.",
+              "$ref": "model.json#/$defs/Origin"
+            }
+          }
         }
       ]
     },
@@ -849,6 +883,100 @@
           "$ref": "model.json#/$defs/Timestamp"
         }
       }
+    },
+    "Actors": {
+      "description": "The arguments of `actors`: the Actors to check for a rename or a ghosting, all of them, and where the check stands (GH-25, ADR 0008).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "description": "Their ids on the source's instance, in ascending order, and the same ones until the check has gone through them.",
+          "anyOf": [
+            { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+            { "type": "null" }
+          ]
+        },
+        "afresh": {
+          "description": "Those of `ids` the last whole check didn't answer for, or didn't ask for: each is asked for whatever became of them since, and not only since that check.",
+          "anyOf": [
+            { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+            { "type": "null" }
+          ]
+        },
+        "cursor": {
+          "description": "The cursor of the last `actors`; absent before the first one.",
+          "$ref": "protocol.json#/$defs/Cursor"
+        }
+      }
+    },
+    "ActorsFound": {
+      "description": "What one `actors` found: the next Actors of those asked for, as many as the connector checks in one go, and the cursor to pass to the next one once the engine has recorded them.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cursor"],
+      "properties": {
+        "actors": {
+          "description": "Each Actor it checked.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/CheckedActor" } },
+            { "type": "null" }
+          ]
+        },
+        "cursor": { "$ref": "protocol.json#/$defs/Cursor" },
+        "more": {
+          "description": "Whether Actors of those asked for are still to be checked: the engine calls again. Absent is false.",
+          "type": "boolean"
+        },
+        "one_by_one": {
+          "description": "Whether the connector takes a request for each Actor, since it can't ask for them together: the engine then checks them once a day rather than at its cadence, and reports it (GH-26). Absent is false.",
+          "type": "boolean"
+        }
+      }
+    },
+    "CheckedActor": {
+      "description": "What a check found of one Actor (ADR 0011).",
+      "oneOf": [
+        {
+          "description": "The Actor as its source has it now: another login than the engine holds is a rename.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "actor"],
+          "properties": {
+            "kind": { "const": "found" },
+            "actor": { "$ref": "model.json#/$defs/Actor" }
+          }
+        },
+        {
+          "description": "The source says the Actor didn't change since the last whole check.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": {
+            "kind": { "const": "unchanged" },
+            "id": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "The source has no such account any more. Whether its objects went to `ghost` is for a read of one of them to say (ADR 0008).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": {
+            "kind": { "const": "deleted" },
+            "id": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "The source answered for this Actor with something that can't be read: the others stand, and the engine asks for them afresh in the next check.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": {
+            "kind": { "const": "unread" },
+            "id": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
     },
     "Carriers": {
       "description": "The arguments of `carriers`: a label's or a milestone's copy, of which a destination is asked what carries it (ENG-74, FJ-34, GL-38, PROTO-26).",
