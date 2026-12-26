@@ -9,25 +9,17 @@
 //! filter if it knows none. So it is only a way to read less: each entry says itself which
 //! labels it carries and which milestone it belongs to, and that decides.
 
-use std::collections::BTreeSet;
-
 use forgejo_api::structs::{Issue, Label, Milestone};
-use http::Request;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
     Carrier, CarrierKind, Carriers, CarriersFound, CopyKey, Outcome, RepositoryPath,
 };
-use strait_sdk::request::with_query;
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
 use crate::read::not_found_or_no_access;
 use crate::write::index;
-use crate::{call, decode, missing};
-
-/// How many issues a page is asked for: Forgejo's own default maximum. An instance may set a
-/// lower one, which it cuts a page to without a word.
-const PAGE_SIZE: u64 = 50;
+use crate::{call, decode, listing, missing};
 
 /// Every issue and pull request of a replica that carries a copy.
 pub(crate) async fn list(
@@ -52,42 +44,20 @@ pub(crate) async fn list(
         }
         filter => filter?,
     };
-    let mut seen = BTreeSet::new();
+    // The oldest first, so that one created meanwhile moves none to a page already read.
+    let mut query = vec![("state", "all"), ("sort", "oldest")];
+    if let Some((name, value)) = &filter {
+        query.push((name, value));
+    }
     let mut carriers = Vec::new();
-    for page in 1.. {
-        let mut url = with_query(endpoints.url(&Route::Issues(&replica.path)), "state", "all");
-        if let Some((name, value)) = &filter {
-            url = with_query(url, name, value);
-        }
-        // The oldest first, so that one created meanwhile moves none to a page already read.
-        url = with_query(url, "sort", "oldest");
-        url = with_query(url, "limit", &PAGE_SIZE.to_string());
-        url = with_query(url, "page", &page.to_string());
-        let mut request: Request<_> = endpoints.request(&Route::Issues(&replica.path), None);
-        *request.uri_mut() = url.as_str().parse().map_err(|_| Outcome::ProtocolError {
-            detail: "a Forgejo listing's URL couldn't be built".into(),
-        })?;
-        let issues: Vec<Issue> = match call(transport, request).await {
-            Err(Outcome::NotFound) => {
-                // Never the copy's, which was just read, and which `not_found` would tell the
-                // engine is gone.
-                return Err(
-                    match not_found_or_no_access(transport, endpoints, &replica).await {
-                        Outcome::NotFound => Outcome::refused("the listing of a replica's issues"),
-                        outcome => outcome,
-                    },
-                );
-            }
-            listed => decode(listed?)?,
-        };
-        // A short page may be the instance's own maximum, so only an empty one is the last.
-        let mut last = true;
-        for issue in issues {
-            let key = index(issue.id, "id")?;
-            if !seen.insert(key) {
-                continue;
-            }
-            last = false;
+    let listed = (Route::Issues(&replica.path), &query[..]);
+    let at = (transport, endpoints);
+    listing::each(
+        at,
+        &replica,
+        listed,
+        |issue: &Issue| issue.id,
+        |key, issue| {
             if carries(&issue, (kind, id))? {
                 carriers.push(Carrier {
                     kind: match issue.pull_request {
@@ -100,11 +70,10 @@ pub(crate) async fn list(
                     },
                 });
             }
-        }
-        if last {
-            break;
-        }
-    }
+            Ok(())
+        },
+    )
+    .await?;
     Ok(CarriersFound { carriers })
 }
 

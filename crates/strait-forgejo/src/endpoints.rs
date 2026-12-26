@@ -52,6 +52,7 @@ const ISSUE: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}");
 const EDIT_ISSUE: Template = template("PATCH", "/repos/{owner}/{repo}/issues/{index}");
 const LOCK_ISSUE: Template = template("PUT", "/repos/{owner}/{repo}/issues/{index}/lock");
 const UNLOCK_ISSUE: Template = template("DELETE", "/repos/{owner}/{repo}/issues/{index}/lock");
+const COMMENTS: Template = template("GET", "/repos/{owner}/{repo}/issues/comments");
 const CREATE_COMMENT: Template = template("POST", "/repos/{owner}/{repo}/issues/{index}/comments");
 const COMMENT: Template = template("GET", "/repos/{owner}/{repo}/issues/comments/{id}");
 const EDIT_COMMENT: Template = template("PATCH", "/repos/{owner}/{repo}/issues/comments/{id}");
@@ -70,15 +71,18 @@ const DELETE_COMMENT_ATTACHMENT: Template = template(
 );
 const CREATE_COMMENT_ATTACHMENT: Template =
     template("POST", "/repos/{owner}/{repo}/issues/comments/{id}/assets");
+const LABELS: Template = template("GET", "/repos/{owner}/{repo}/labels");
 const CREATE_LABEL: Template = template("POST", "/repos/{owner}/{repo}/labels");
 const LABEL: Template = template("GET", "/repos/{owner}/{repo}/labels/{id}");
 const EDIT_LABEL: Template = template("PATCH", "/repos/{owner}/{repo}/labels/{id}");
 const DELETE_LABEL: Template = template("DELETE", "/repos/{owner}/{repo}/labels/{id}");
+const MILESTONES: Template = template("GET", "/repos/{owner}/{repo}/milestones");
 const CREATE_MILESTONE: Template = template("POST", "/repos/{owner}/{repo}/milestones");
 const MILESTONE: Template = template("GET", "/repos/{owner}/{repo}/milestones/{id}");
 const EDIT_MILESTONE: Template = template("PATCH", "/repos/{owner}/{repo}/milestones/{id}");
 const DELETE_MILESTONE: Template = template("DELETE", "/repos/{owner}/{repo}/milestones/{id}");
 
+const RELEASES: Template = template("GET", "/repos/{owner}/{repo}/releases");
 const CREATE_RELEASE: Template = template("POST", "/repos/{owner}/{repo}/releases");
 const RELEASE: Template = template("GET", "/repos/{owner}/{repo}/releases/{id}");
 const LATEST_RELEASE: Template = template("GET", "/repos/{owner}/{repo}/releases/latest");
@@ -99,7 +103,7 @@ const DELETE_ASSET: Template = template(
 );
 
 /// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 46] = [
+pub const ROUTES: [Template; 50] = [
     CURRENT_USER,
     REPOSITORY_SETTINGS,
     ATTACHMENT_SETTINGS,
@@ -116,6 +120,8 @@ pub const ROUTES: [Template; 46] = [
     REPLACE_TOPICS,
     ISSUES,
     CREATE_ISSUE,
+    // Before the issue by its number, which its path matches too.
+    COMMENTS,
     ISSUE,
     EDIT_ISSUE,
     LOCK_ISSUE,
@@ -129,14 +135,17 @@ pub const ROUTES: [Template; 46] = [
     DELETE_ISSUE_ATTACHMENT,
     CREATE_COMMENT_ATTACHMENT,
     DELETE_COMMENT_ATTACHMENT,
+    LABELS,
     CREATE_LABEL,
     LABEL,
     EDIT_LABEL,
     DELETE_LABEL,
+    MILESTONES,
     CREATE_MILESTONE,
     MILESTONE,
     EDIT_MILESTONE,
     DELETE_MILESTONE,
+    RELEASES,
     CREATE_RELEASE,
     // Before the release by its id, which its path matches too.
     LATEST_RELEASE,
@@ -203,7 +212,7 @@ pub(crate) enum Route<'a> {
     /// `PUT /repos/{owner}/{repo}/topics`: a replica's topics, all of them (FJ-19).
     ReplaceTopics(&'a RepositoryPath),
     /// `GET /repos/{owner}/{repo}/issues`: the issues and pull requests that carry a label or a
-    /// milestone, before it is deleted (FJ-34).
+    /// milestone, before it is deleted (FJ-34), and the keys of the issues (FJ-39).
     Issues(&'a RepositoryPath),
     /// `POST /repos/{owner}/{repo}/issues`.
     CreateIssue(&'a RepositoryPath),
@@ -217,6 +226,9 @@ pub(crate) enum Route<'a> {
     LockIssue(&'a RepositoryPath, u64),
     /// `DELETE /repos/{owner}/{repo}/issues/{index}/lock`.
     UnlockIssue(&'a RepositoryPath, u64),
+    /// `GET /repos/{owner}/{repo}/issues/comments`: the keys of the comments, on whatever they
+    /// are (FJ-39).
+    Comments(&'a RepositoryPath),
     /// `POST /repos/{owner}/{repo}/issues/{index}/comments`: by Strait's account (FJ-24).
     CreateComment(&'a RepositoryPath, u64),
     /// `GET /repos/{owner}/{repo}/issues/comments/{id}`: the read before a write and the
@@ -240,6 +252,9 @@ pub(crate) enum Route<'a> {
     /// `DELETE /repos/{owner}/{repo}/issues/comments/{id}/assets/{attachment_id}`: the same,
     /// or before its comment's own deletion (FJ-30).
     DeleteCommentAttachment(&'a RepositoryPath, u64, u64),
+    /// `GET /repos/{owner}/{repo}/labels`: the keys of the repository's own, and none of its
+    /// organization's (FJ-39).
+    Labels(&'a RepositoryPath),
     /// `POST /repos/{owner}/{repo}/labels`.
     CreateLabel(&'a RepositoryPath),
     /// `GET /repos/{owner}/{repo}/labels/{id}`: the read before a write and the re-read after
@@ -249,6 +264,8 @@ pub(crate) enum Route<'a> {
     EditLabel(&'a RepositoryPath, u64),
     /// `DELETE /repos/{owner}/{repo}/labels/{id}`: one nothing native carries (FJ-34).
     DeleteLabel(&'a RepositoryPath, u64),
+    /// `GET /repos/{owner}/{repo}/milestones`: the keys of the milestones (FJ-39).
+    Milestones(&'a RepositoryPath),
     /// `POST /repos/{owner}/{repo}/milestones`.
     CreateMilestone(&'a RepositoryPath),
     /// `GET /repos/{owner}/{repo}/milestones/{id}`: by id, never by title (FJ-33).
@@ -257,6 +274,8 @@ pub(crate) enum Route<'a> {
     EditMilestone(&'a RepositoryPath, u64),
     /// `DELETE /repos/{owner}/{repo}/milestones/{id}`: one nothing native belongs to (FJ-34).
     DeleteMilestone(&'a RepositoryPath, u64),
+    /// `GET /repos/{owner}/{repo}/releases`: the keys of the releases, drafts included (FJ-39).
+    Releases(&'a RepositoryPath),
     /// `POST /repos/{owner}/{repo}/releases`: published, never a draft (FJ-26).
     CreateRelease(&'a RepositoryPath),
     /// `GET /repos/{owner}/{repo}/releases/{id}`: the read before a write and the re-read
@@ -310,6 +329,7 @@ impl Route<'_> {
             Route::EditIssue(..) => EDIT_ISSUE,
             Route::LockIssue(..) => LOCK_ISSUE,
             Route::UnlockIssue(..) => UNLOCK_ISSUE,
+            Route::Comments(_) => COMMENTS,
             Route::CreateComment(..) => CREATE_COMMENT,
             Route::Comment(..) => COMMENT,
             Route::EditComment(..) => EDIT_COMMENT,
@@ -319,14 +339,17 @@ impl Route<'_> {
             Route::DeleteIssueAttachment(..) => DELETE_ISSUE_ATTACHMENT,
             Route::CreateCommentAttachment(..) => CREATE_COMMENT_ATTACHMENT,
             Route::DeleteCommentAttachment(..) => DELETE_COMMENT_ATTACHMENT,
+            Route::Labels(_) => LABELS,
             Route::CreateLabel(_) => CREATE_LABEL,
             Route::Label(..) => LABEL,
             Route::EditLabel(..) => EDIT_LABEL,
             Route::DeleteLabel(..) => DELETE_LABEL,
+            Route::Milestones(_) => MILESTONES,
             Route::CreateMilestone(_) => CREATE_MILESTONE,
             Route::Milestone(..) => MILESTONE,
             Route::EditMilestone(..) => EDIT_MILESTONE,
             Route::DeleteMilestone(..) => DELETE_MILESTONE,
+            Route::Releases(_) => RELEASES,
             Route::CreateRelease(_) => CREATE_RELEASE,
             Route::Release(..) => RELEASE,
             Route::LatestRelease(_) => LATEST_RELEASE,
@@ -385,6 +408,11 @@ impl Route<'_> {
                 segments.extend(["issues".to_string(), index.to_string(), "lock".into()]);
                 segments
             }
+            Route::Comments(path) => {
+                let mut segments = repository(path);
+                segments.extend(["issues".to_string(), "comments".into()]);
+                segments
+            }
             Route::CreateComment(path, index) => {
                 let mut segments = repository(path);
                 segments.extend(["issues".to_string(), index.to_string(), "comments".into()]);
@@ -425,7 +453,7 @@ impl Route<'_> {
                 segments.push("assets".into());
                 segments
             }
-            Route::CreateLabel(path) => {
+            Route::Labels(path) | Route::CreateLabel(path) => {
                 let mut segments = repository(path);
                 segments.push("labels".into());
                 segments
@@ -435,7 +463,7 @@ impl Route<'_> {
                 segments.extend(["labels".to_string(), id.to_string()]);
                 segments
             }
-            Route::CreateMilestone(path) => {
+            Route::Milestones(path) | Route::CreateMilestone(path) => {
                 let mut segments = repository(path);
                 segments.push("milestones".into());
                 segments
@@ -447,7 +475,7 @@ impl Route<'_> {
                 segments.extend(["milestones".to_string(), id.to_string()]);
                 segments
             }
-            Route::CreateRelease(path) => {
+            Route::Releases(path) | Route::CreateRelease(path) => {
                 let mut segments = repository(path);
                 segments.push("releases".into());
                 segments
