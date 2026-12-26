@@ -1,0 +1,74 @@
+{
+  "type": "KeysFound",
+  "about": "two issues with their stamps, the relations of one of them read whole",
+  "value": {
+    "keys": [
+      {
+        "key": "900001",
+        "updated_at": "2026-07-01T09:00:00Z"
+      },
+      {
+        "key": "900002",
+        "updated_at": "2026-07-02T09:00:00Z"
+      }
+    ],
+    "relations": [
+      {
+        "issue": {
+          "instance": "github",
+          "kind": "issue",
+          "key": "900001"
+        },
+        "relations": [
+          {
+            "kind": "parent",
+            "from": {
+              "instance": "github",
+              "kind": "issue",
+              "key": "900001"
+            },
+            "to": {
+              "instance": "github",
+              "kind": "issue",
+              "key": "900002"
+            }
+          }
+        ],
+        "ends": [
+          {
+            "origin": {
+              "instance": "github",
+              "kind": "issue",
+              "key": "900002"
+            },
+            "repository": {
+              "instance": "github",
+              "kind": "repository",
+              "key": "4242"
+            },
+            "path": {
+              "owner": "acme",
+              "name": "widgets"
+            },
+            "number": 7
+          }
+        ]
+      }
+    ],
+    "incomplete": [
+      {
+        "origin": {
+          "instance": "github",
+          "kind": "issue",
+          "key": "900002"
+        },
+        "fields": [
+          "relations"
+        ],
+        "reason": "a relation's connection was cut off mid-pagination"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

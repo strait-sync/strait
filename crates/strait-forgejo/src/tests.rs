@@ -617,6 +617,10 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::DeleteIssueAttachment(repository, 4, 61),
         Route::CreateCommentAttachment(repository, 1300),
         Route::DeleteCommentAttachment(repository, 1300, 61),
+        Route::Comments(repository),
+        Route::Labels(repository),
+        Route::Milestones(repository),
+        Route::Releases(repository),
         Route::CreateLabel(repository),
         Route::Label(repository, 11),
         Route::EditLabel(repository, 11),
@@ -1003,6 +1007,7 @@ mod capabilities;
 mod carriers;
 mod comments;
 mod issues;
+mod keys;
 mod labels;
 mod milestones;
 mod probe;

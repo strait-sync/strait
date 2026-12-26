@@ -97,8 +97,9 @@ impl ObjectStore for Sqlite {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO objects (instance, kind, key, detected_at, repository, number,
-                                  fingerprint, fingerprint_at, parent, created_at, tag)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8, ?9, ?10)
+                                  fingerprint, fingerprint_at, parent, created_at, tag,
+                                  updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8, ?9, ?10, 0)
              ON CONFLICT (instance, kind, key) DO UPDATE SET
                  repository = excluded.repository, number = excluded.number,
                  fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at,
@@ -150,6 +151,20 @@ impl ObjectStore for Sqlite {
             )?;
         }
         forget_uncredited(&transaction, &origin.instance)?;
+        transaction.commit()
+    }
+
+    fn record_stamps(&mut self, stamps: &[(&Origin, Timestamp)]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        {
+            let mut statement = transaction.prepare_cached(
+                "UPDATE objects SET updated_at = ?3
+                 WHERE instance = ?1 AND kind = 'issue' AND key = ?2 AND updated_at IS NOT ?3",
+            )?;
+            for (issue, updated_at) in stamps {
+                statement.execute(params![issue.instance, issue.key, updated_at.as_second()])?;
+            }
+        }
         transaction.commit()
     }
 

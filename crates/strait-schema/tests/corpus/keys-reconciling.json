@@ -1,0 +1,19 @@
+{
+  "type": "Keys",
+  "about": "the arguments of the reconciliation pass's listing",
+  "value": {
+    "kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "reconciling": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

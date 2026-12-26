@@ -4,7 +4,8 @@
 //! The `gitlab` crate's endpoint layer on the engine's transport (GL-1): the crate builds a
 //! request from an [`Endpoint`], its own or one written by hand here, and [`Client`] sends
 //! it through the engine, which presents the credential (GL-4), against the bucket the call
-//! draws on (GL-5). The crate's own client is never used, nor its error texts: a refusal is
+//! draws on (GL-5). GraphQL, which lists keys alone (GL-44), goes the same way with queries of
+//! its own. The crate's own client is never used, nor its error texts: a refusal is
 //! read here, into an [`Outcome`] that holds none of GitLab's words (ADR 0016).
 
 use std::num::NonZeroU64;
@@ -13,8 +14,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use async_trait::async_trait;
 use bytes::Bytes;
 use gitlab::api::{self, ApiError, AsyncClient, AsyncQuery, Endpoint, RestClient};
+use http::header::CONTENT_TYPE;
 use http::{Request, Response};
-use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde_json::{Value, json};
 use strait_sdk::protocol::{Outcome, Unreadable};
 use strait_sdk::transport::{Bucket, HttpService, report, send};
 use url::Url;
@@ -24,6 +28,9 @@ use crate::{API, cost};
 
 /// GitLab's REST API, under an instance's root.
 pub(crate) const REST: [&str; 2] = ["api", "v4"];
+
+/// GitLab's GraphQL API, under an instance's root.
+const GRAPHQL: [&str; 2] = ["api", "graphql"];
 
 /// One GitLab instance, reached through the engine's transport.
 pub(crate) struct Client {
@@ -99,6 +106,34 @@ impl Client {
         Ok(decode(&self.call(endpoint).await?)?)
     }
 
+    /// Asks GraphQL a query, on the `api` bucket. An answer with any error is `incomplete`: a
+    /// partial one is never read as if it were whole.
+    pub(crate) async fn graphql<T: DeserializeOwned>(
+        &self,
+        query: &str,
+        variables: Value,
+    ) -> Result<T, Outcome> {
+        let body = json!({ "query": query, "variables": variables }).to_string();
+        let request = Request::post(self.under(GRAPHQL).as_str())
+            .header(CONTENT_TYPE, "application/json")
+            .body(Bytes::from(body))
+            .map_err(|_| Outcome::ProtocolError {
+                detail: "a GitLab request couldn't be built".into(),
+            })?;
+        let response = self.send(API, request).await?;
+        let answer: Answer<T> = decode(response.body())?;
+        match answer {
+            Answer {
+                data: Some(data),
+                errors,
+            } if errors.is_empty() => Ok(data),
+            _ => Err(Outcome::Incomplete {
+                reason: "the query answered GraphQL errors".into(),
+                fields: Vec::new(),
+            }),
+        }
+    }
+
     /// Sends one request on `bucket`: it reports what the answer says of its cost, and reads
     /// a refusal.
     pub(crate) async fn send(
@@ -134,6 +169,16 @@ impl Client {
         let segments = |url: &Url| url.path_segments().map_or(0, Iterator::count);
         (segments(&url) == segments(&rest) + endpoint.split('/').count()).then_some(url)
     }
+}
+
+/// What GraphQL answers a query. Its errors quote the query and GitLab's words: only whether
+/// there is one is read (ADR 0016).
+#[derive(Deserialize)]
+#[serde(bound = "T: DeserializeOwned")]
+struct Answer<T> {
+    data: Option<T>,
+    #[serde(default)]
+    errors: Vec<IgnoredAny>,
 }
 
 /// A client drawing on one bucket, as the `gitlab` crate takes one.

@@ -12,9 +12,8 @@ use strait_sdk::model::{
     ObjectKind, Origin, Snapshot,
 };
 use strait_sdk::protocol::{
-    CopyKey, Cursor, CursorNow, IncompleteObject, Keys, KeysFound, LOCK_SIGNPOST, List, Listed,
-    ObjectKey, Outcome, Read, ReadObject, ReplicaIssue, ReplicaKey, RepositoryPath, Successor,
-    Written,
+    CopyKey, Cursor, CursorNow, IncompleteObject, LOCK_SIGNPOST, List, Listed, Outcome, Read,
+    ReadObject, ReplicaIssue, ReplicaKey, RepositoryPath, Successor, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::Redirected;
@@ -281,23 +280,6 @@ impl FakeForge {
             }
         }
         Ok(listed)
-    }
-
-    /// The keys of a repository's issues, which the engine compares with those it knows.
-    pub(crate) async fn issue_keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
-        if arguments.kind != ObjectKind::Issue {
-            return Err(Outcome::refused(format!("the keys of {}", arguments.kind)));
-        }
-        let RepositoryPath { owner, name } = &arguments.path;
-        let ids: Vec<u64> = self
-            .get(self.api(["repositories", owner, name, "issue-ids"]))
-            .await?;
-        let keys = ids.into_iter().map(|id| ObjectKey {
-            key: id.to_string(),
-        });
-        Ok(KeysFound {
-            keys: keys.collect(),
-        })
     }
 
     /// One issue with its relations, by its number; another issue at that number is

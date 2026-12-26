@@ -40,6 +40,7 @@ mod carriers;
 mod comments;
 mod git;
 mod issues;
+mod keys;
 mod labels;
 mod lfs;
 mod milestones;
@@ -160,14 +161,18 @@ struct ForgeState {
     relations: BTreeSet<(RelationKind, u64, u64)>,
     /// The relation changes recorded on each repository, by its id, oldest first.
     relation_changes: BTreeMap<u64, Vec<api::RelationChange>>,
+    /// What the listing of repositories goes on saying of the issues of those a test hid the
+    /// changes of, by their ids.
+    hidden_issue_changes: BTreeMap<u64, keys::IssueSignals>,
     /// Issues a listing serves per page.
     issue_page_size: usize,
     /// The number each repository's next issue takes: a deleted issue's is never reused.
     next_numbers: BTreeMap<u64, u64>,
     /// Issue faults a test scripts, by repository id: listings cut off after their first
-    /// page, and issues served without their author.
+    /// page, and issues, and comments by their ids, served without their author.
     cut_off_listings: BTreeMap<u64, usize>,
     unreadable_issues: std::collections::BTreeSet<(u64, u64)>,
+    unreadable_comments: std::collections::BTreeSet<u64>,
     /// The old places of issues transferred to another repository, by repository id and number,
     /// and the id of the issue each answers a redirect to.
     issue_redirects: BTreeMap<(u64, u64), u64>,
@@ -260,10 +265,12 @@ impl Forge {
                     held_blobs: BTreeMap::new(),
                     relations: BTreeSet::new(),
                     relation_changes: BTreeMap::new(),
+                    hidden_issue_changes: BTreeMap::new(),
                     issue_page_size: 100,
                     next_numbers: BTreeMap::new(),
                     cut_off_listings: BTreeMap::new(),
                     unreadable_issues: Default::default(),
+                    unreadable_comments: Default::default(),
                     issue_redirects: BTreeMap::new(),
                     limits: api::Limits::default(),
                     fields: api::Fields::default(),

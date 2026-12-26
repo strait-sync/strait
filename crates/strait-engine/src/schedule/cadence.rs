@@ -5,17 +5,44 @@
 //! time per scope is kept in the sync state, so that `run --once` from cron honours the
 //! cadences too (ST-18).
 //!
-//! A slot that falls due is bounded work: it must be done before the next one is due. The
-//! daily `ls-remote` of each repository keeps its own time in the repository's record of
+//! A slot that falls due is bounded work: it must be done before the next one is due, and the
+//! reconciliation pass sooner, for its bound to hold. The daily `ls-remote` of each repository keeps its own time in the repository's record of
 //! its refs, when they were last checked (GIT-6).
+
+use std::fmt;
 
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::ObjectKind;
 
 use crate::config::Config;
 
-/// The reconciliation pass's cadence: within the 24-hour deletion bound (ENG-10).
-pub(crate) const RECONCILIATION_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
+/// Within how long a deletion is found, whether or not a sweep shows it (ADR 0008).
+pub(crate) const DELETION_BOUND: SignedDuration = SignedDuration::from_hours(24);
+
+/// The reconciliation pass's cadence. An issue deleted right after one pass is found by the
+/// next, so passes are less than the deletion bound apart, by the time one that fell due has
+/// to run (ENG-10).
+pub(crate) const RECONCILIATION_INTERVAL: SignedDuration = SignedDuration::from_hours(23);
+
+/// How soon the deletions of a source's issues are found, whatever its sweeps miss (ADR 0008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletionBound {
+    /// Within this long: the reconciliation pass runs.
+    Within(SignedDuration),
+    /// Those the fast paths miss never are: the instance tolerates no repeated full listing,
+    /// and its connector can't list keys only, so the reconciliation pass doesn't run
+    /// (ENG-11).
+    NotDetected,
+}
+
+impl fmt::Display for DeletionBound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DeletionBound::Within(bound) => write!(f, "{bound:#}"),
+            DeletionBound::NotDetected => f.write_str("not detected"),
+        }
+    }
+}
 
 /// How often each repository's refs are listed with `ls-remote`, whether or not its
 /// `pushedAt` moved (ENG-10, GIT-6).
@@ -53,6 +80,25 @@ impl Slot {
             Slot::CollectionListing => config.collection_listing_interval(),
             Slot::ActorCheck => config.actor_check_interval(),
             Slot::Reconciliation(_) => RECONCILIATION_INTERVAL,
+        }
+    }
+
+    /// When the work that fell due at `due` is to be done by (ENG-8): before it falls due
+    /// again, and the reconciliation pass while the deletion bound still holds.
+    pub(crate) fn deadline(self, due: Timestamp, interval: SignedDuration) -> Timestamp {
+        match self {
+            Slot::Reconciliation(_) => due + (DELETION_BOUND - interval),
+            _ => due + interval,
+        }
+    }
+
+    /// What the next-due time of a sync's work over `scope` is kept under. Each sync runs a
+    /// reconciliation pass of its own, as the relations it shows are those it read (ENG-58);
+    /// what the other cadences find is every sync's.
+    pub(crate) fn kept_under(self, sync: &str, scope: &str) -> String {
+        match self {
+            Slot::Reconciliation(_) => format!("{sync}/{scope}"),
+            _ => scope.to_string(),
         }
     }
 
@@ -102,6 +148,13 @@ mod tests {
     }
 
     #[test]
+    fn a_deletion_bound_is_stated_as_its_time_or_as_not_detected() {
+        let within = DeletionBound::Within(DELETION_BOUND);
+        assert_eq!(within.to_string(), "24h");
+        assert_eq!(DeletionBound::NotDetected.to_string(), "not detected");
+    }
+
+    #[test]
     fn every_cadence_takes_its_interval_from_the_configuration() {
         let config = Config::parse("").unwrap();
         let hours = SignedDuration::from_hours;
@@ -113,7 +166,7 @@ mod tests {
         );
         assert_eq!(
             Slot::Reconciliation(ObjectKind::Issue).interval(&config),
-            hours(24)
+            hours(23)
         );
         let config = Config::parse(
             r#"
@@ -129,6 +182,18 @@ mod tests {
         );
         assert_eq!(Slot::RelationProbe.interval(&config), hours(3));
         assert_eq!(Slot::CollectionListing.interval(&config), hours(6));
+    }
+
+    /// ENG-10: a pass done by its deadline finds what was deleted right after the one before
+    /// within the 24 hours.
+    #[test]
+    fn a_reconciliation_pass_is_to_be_done_a_day_after_the_one_before_fell_due() {
+        let config = Config::parse("").unwrap();
+        let deadline = |slot: Slot| slot.deadline(at(0), slot.interval(&config));
+        let pass = Slot::Reconciliation(ObjectKind::Issue);
+        let next = next_due(at(0), at(0), pass.interval(&config));
+        assert_eq!(pass.deadline(next, pass.interval(&config)), at(24 * 60));
+        assert_eq!(deadline(Slot::ActorCheck), at(15));
     }
 
     #[test]

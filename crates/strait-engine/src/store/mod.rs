@@ -47,7 +47,7 @@ pub(crate) use repositories::{Authority, Lookup, Replica, RepositoryStore, StopR
 pub(crate) use schedule::ScheduleStore;
 pub(crate) use selection::SelectionStore;
 pub(crate) use sqlite::Sqlite;
-pub(crate) use tombstones::{Tombstone, TombstoneStore};
+pub(crate) use tombstones::{LiveIssue, Tombstone, TombstoneStore};
 
 pub(crate) type Result<T> = std::result::Result<T, rusqlite::Error>;
 

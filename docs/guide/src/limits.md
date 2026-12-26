@@ -21,8 +21,6 @@ The preview is a checkpoint before Strait's first milestone, published so people
 - An image written in an issue or a comment as raw HTML ([#115](https://github.com/strait-sync/strait/issues/115)), and what is attached to a release's text: both [keep leading to GitHub](replicas.md#attachments). So does a file attached in a private repository, unless it is an image or a video.
 - The Git LFS objects of a replica created by 0.0.3 or an earlier preview, which holds their pointer files ([Git LFS](replicas.md#git-lfs)).
 - A deleted or transferred repository's replica isn't deleted: it is [orphaned](replicas.md#when-the-source-repository-goes), and waits for your decision.
-- A deleted issue that GitHub's count doesn't show. Strait [finds one](replicas.md#when-an-issue-is-deleted-or-transferred) in a repository where GitHub counts fewer issues than it should, and doesn't check every issue otherwise: a daily check comes with [#40](https://github.com/strait-sync/strait/issues/40).
-- A [relation](replicas.md#relations-between-issues) changed while no destination selected its repository, or while the repository was orphaned, until the issue that says so on GitHub changes for another reason.
 
 ## What isn't chosen yet
 

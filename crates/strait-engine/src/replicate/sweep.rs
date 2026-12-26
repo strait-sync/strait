@@ -19,7 +19,7 @@ use super::milestones::MilestonesRead;
 use super::queues::QueueKey;
 use super::releases::ReleasesRead;
 use super::{Connected, Destination, Run, outcome_error};
-use crate::schedule::{Costs, PassKind, Slot};
+use crate::schedule::{Costs, DeletionBound, PassKind, Slot};
 use crate::store::{NamespaceOf, ObjectStore, ScheduleStore, SelectionStore};
 use crate::{ConfiguredNamespace, ConnectorOperation, Error, NamespaceError};
 
@@ -38,6 +38,8 @@ pub(super) struct Sweep {
     /// back for the sweeps to come (ENG-9).
     pub(super) keep: Costs,
     pub(super) reads: Reads,
+    /// How soon the source's deletions are found (ENG-11).
+    pub(super) deletion_bound: DeletionBound,
     /// The repositories whose reads catch up this cycle (ENG-59).
     pub(super) catch_up: BTreeSet<String>,
     /// Why each refused destination is: they fail once the narrowing phase wrote what
@@ -195,7 +197,10 @@ impl Run<'_> {
         // Queue what the sweep found and what fell due, then work the backlog: the
         // source's refs, the objects detection reported changed, for exactly the pairs it
         // reported (ENG-16), and the cadences' work.
-        self.queue(&source, pending, &detection, &selected, swept_at)?;
+        let bound = self.deletion_bound(&source, &declared.probe);
+        self.report.deletion_bounds.insert(key.to_string(), bound);
+        let queued = (key, &source);
+        self.queue(queued, pending, &detection, &selected, swept_at, bound)?;
         pending.detected(swept_at, detection.cursor.clone());
         let reads = Reads {
             issues: IssuesRead::new(
@@ -219,6 +224,7 @@ impl Run<'_> {
             probing,
             keep,
             reads,
+            deletion_bound: bound,
             catch_up: selected.catch_up,
             refused,
             refs_waiting: BTreeSet::new(),

@@ -251,7 +251,7 @@ An issue with a copy on the destination is named by the copy's number there, wit
 
 - **A relation can name a private repository.** Strait names the issue at the other end wherever it is, as long as the token of the replica's own sync can read it, while GitHub hides it from people who can't open it. A public replica of an issue blocked by one in a private repository then says `Blocked by acme/secrets#5`: the repository's name and the issue's number, never its title. The link opens only for people with access.
 - **Only the blocked issue and the sub-issue say so.** Strait reads a blocker from the issue it blocks, and a parent from its sub-issues. When that issue is in a repository the sync doesn't read, even one another sync does, the other one doesn't show the relation.
-- **A relation can land later than an edit.** GitHub doesn't mark an issue as changed when a relation is added or removed, so Strait asks for those apart, every [`relation_probe_interval`](configuration.md#top-level): an hour by default, or `cycle` when longer. It comes with the next cycle when the issue that says so changes for another reason.
+- **A relation can land later than an edit.** GitHub doesn't mark an issue as changed when a relation is added or removed, so Strait asks for those apart, every [`relation_probe_interval`](configuration.md#top-level): an hour by default, or `cycle` when longer. It comes with the next cycle when the issue that says so changes for another reason. One added or removed while no destination selected the repository, or while the repository was [orphaned](#when-the-source-repository-goes), comes with [the daily listing of its issues](#when-an-issue-is-deleted-or-transferred) after that.
 
 ### References, mentions and links
 
@@ -279,6 +279,8 @@ A link with a text of its own, `[text](https://…)`, keeps its address, whateve
 ## When an issue is deleted or transferred
 
 Each cycle, Strait compares how many issues GitHub counts in a repository with how many it knows there. When some are missing, it asks GitHub what became of each, and turns its copy into a **stub**: the copy keeps its number, is titled "Deleted at the source", closed and locked, and loses its text, its header, its labels and its milestone. Strait's copies of its comments are deleted. A comment someone else wrote on the replica stays.
+
+Every 23 hours, at a time of its own for each repository, Strait also lists every issue GitHub has there, without its content: its id, when it was last updated and its relations. That finds what the cycles missed, so that an issue whose deletion didn't show in the count still becomes a stub within a day.
 
 - **A deleted issue's stub** says `This issue was deleted at the source.` The issues related to it stop showing it. An issue converted to a discussion counts as deleted, since Strait doesn't copy discussions. So does one transferred to a repository Strait's token can't read: GitHub answers the same for both.
 - **A transferred issue's stub** says where it went, such as `This issue was moved to acme-replicas/gadgets#12.` The issue is copied to that repository's replica as a new one, with its comments. When the repository has no replica on the destination, the stub links to the issue on GitHub instead, and shows the repository's name even where that is private, as [a relation does](#relations-between-issues). Texts and relations that named the issue name it where it is now.

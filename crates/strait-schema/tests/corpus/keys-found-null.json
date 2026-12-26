@@ -1,8 +1,10 @@
 {
   "type": "KeysFound",
-  "about": "no key, as null",
+  "about": "no key, relation or incomplete issue, as null",
   "value": {
-    "keys": null
+    "keys": null,
+    "relations": null,
+    "incomplete": null
   },
   "validator": "accept",
   "serde": "accept"

@@ -1,0 +1,16 @@
+{
+  "type": "KeysIn",
+  "about": "the arguments of a listing of the issues in a replica",
+  "value": {
+    "kind": "issue",
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

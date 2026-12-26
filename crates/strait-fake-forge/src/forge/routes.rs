@@ -15,7 +15,7 @@ use base64::Engine as _;
 
 use super::{
     Answer, Forge, Recorded, assets, attachments, capabilities, carriers, comments, git, issues,
-    labels, milestones, relations, releases, repositories,
+    keys, labels, milestones, relations, releases, repositories,
 };
 use crate::api;
 
@@ -49,6 +49,10 @@ impl Forge {
             .route(
                 "/api/repositories/{owner}/{name}/issue-ids",
                 get(issues::list_issue_ids),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/keys",
+                get(keys::list_keys),
             )
             .route(
                 "/api/repositories/{owner}/{name}/issues/{number}",

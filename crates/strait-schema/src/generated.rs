@@ -1255,6 +1255,9 @@ pub mod types {
         pub kind: ObjectKind,
         ///The repository's path on the source, as the last sweep read it.
         pub path: RepositoryPath,
+        ///For the reconciliation pass: each key comes with its update stamp, and each issue with its relations, by the keys at their ends (GH-24, ADR 0008). Absent is false: the keys alone.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub reconciling: ::std::option::Option<bool>,
         ///The repository's origin.
         pub repository: Origin,
     }
@@ -1270,12 +1273,33 @@ pub mod types {
     )]
     #[serde(deny_unknown_fields)]
     pub struct KeysFound {
+        ///For the reconciliation pass, the issues listed whose relations couldn't be read whole: those the engine holds stay as they were (GH-36).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub incomplete: ::std::vec::Vec<IncompleteObject>,
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub keys: ::std::vec::Vec<ObjectKey>,
+        ///For the reconciliation pass, the relations of each issue listed, whole (GH-24).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub relations: ::std::vec::Vec<IssueRelations>,
+    }
+    ///The arguments of a destination `keys`: a replica's objects of one kind, all of them, native ones among them, listed by key with their update stamps and never with their content (PROTO-26, FJ-39, GL-44).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct KeysIn {
+        pub kind: ObjectKind,
+        pub replica: ReplicaKey,
     }
     ///Some fields of one object kind, by their names in the model.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1707,6 +1731,9 @@ pub mod types {
     pub struct ObjectKey {
         ///Its native key.
         pub key: ::std::string::String,
+        ///Its update stamp: absent where only the keys were asked for, or where the forge gives the kind none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub updated_at: ::std::option::Option<::jiff::Timestamp>,
     }
     ///The kinds of objects Strait syncs.
     #[derive(
@@ -1975,6 +2002,9 @@ pub mod types {
             ///How many of those the engine expects to be gone, by the source's count.
             missing: u64,
             object_kind: ObjectKind,
+            ///Whether it lists for the reconciliation pass, as `keys` will be told. Absent is false.
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            reconciling: ::std::option::Option<bool>,
             ///The repository's origin.
             repository: Origin,
         },
@@ -3439,7 +3469,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 25,
+        minor: 26,
         patch: 0,
     };
     pub use super::types::{
@@ -3449,7 +3479,7 @@ pub mod protocol {
         Carrier, CarrierKind, Carriers, CarriersFound, Changed, Compose, ComposeText,
         Composed, CopyKey, CredentialKind, Cursor, CursorNow, DerivePath, DerivedPath,
         Detection, EmbeddedIn, Estimate, Fallback, FeatureAccess, FeatureAccessLevel,
-        GitRemote, HttpHeader, IncompleteObject, IssueRelations, Keys, KeysFound,
+        GitRemote, HttpHeader, IncompleteObject, IssueRelations, Keys, KeysFound, KeysIn,
         KindFields, Known, KnownCount, List, Listed, LowerCapability, Manifest,
         Namespace, NamespaceKind, ObjectKey, ObjectPath, Outcome, Parse, Parsed, Pass,
         Presentation, Probe, ProbeContainer, ProbedContainer, ProbedNamespace, Read,
@@ -3541,6 +3571,7 @@ pub fn round_trip(
             "IssueState" => through::<types::IssueState>(value),
             "Keys" => through::<types::Keys>(value),
             "KeysFound" => through::<types::KeysFound>(value),
+            "KeysIn" => through::<types::KeysIn>(value),
             "KindFields" => through::<types::KindFields>(value),
             "Known" => through::<types::Known>(value),
             "KnownCount" => through::<types::KnownCount>(value),

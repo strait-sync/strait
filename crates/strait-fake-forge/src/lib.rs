@@ -24,6 +24,7 @@ mod cursor;
 #[cfg(feature = "forge")]
 mod forge;
 mod issues;
+mod keys;
 mod labels;
 mod manifest;
 mod milestones;
@@ -45,7 +46,7 @@ use strait_sdk::protocol::{
     Account, AccountRole, Action, AttachmentLimits, BlobRequest, BlobSource, BlobUpload,
     BucketCost, CapabilityLevel, CapabilityReason, Carriers, CarriersFound, Compose, Composed,
     Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound,
-    KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
+    KeysIn, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
     ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer,
     ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject, RepositoryPath, Side,
     Unreadable, WriteItem, Written,
@@ -390,7 +391,7 @@ impl Connector for FakeForge {
             tier: role.and_then(|role| role.tier),
             bucket_limits: Vec::new(),
             version: limits.version.clone(),
-            keys_only: Some(false),
+            keys_only: Some(limits.keys_only),
             drift_check: Some(true),
             lower,
             repository_size_limit: limits.repository_size,
@@ -551,7 +552,8 @@ impl Connector for FakeForge {
         }
     }
 
-    /// The keys of a repository's issues, in one request.
+    /// The keys of a repository's issues, in one request, with their stamps and relations for
+    /// the reconciliation pass.
     async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
         self.issue_keys(arguments).await
     }
@@ -598,6 +600,10 @@ impl Connector for FakeForge {
                 .map(ReplicaObject::Asset),
             (kind, Some(_)) => Err(Outcome::refused(format!("a read of a {kind} copy"))),
         }
+    }
+
+    async fn keys_in(&self, arguments: KeysIn) -> Result<KeysFound, Outcome> {
+        self.replica_keys(arguments).await
     }
 
     async fn carriers(&self, arguments: Carriers) -> Result<CarriersFound, Outcome> {

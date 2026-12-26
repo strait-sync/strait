@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use strait_sdk::model::ObjectKind;
 
-use crate::schedule::PassCost;
+use crate::schedule::{DeletionBound, PassCost};
 
 /// What one run did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -138,6 +138,9 @@ pub struct Report {
     /// `collection_listing`, `actor_check`, `reconciliation.issue` and `ls_remote`
     /// (ENG-10).
     pub slots: BTreeMap<String, usize>,
+    /// How soon the deletions of each sync's source are found, by the sync's key: "not
+    /// detected" where the reconciliation pass can't run (ENG-11).
+    pub deletion_bounds: BTreeMap<String, DeletionBound>,
     /// Source work still waiting once the run's time was up, every sync's together: the
     /// backlog (ENG-9).
     pub backlog: usize,
@@ -248,6 +251,7 @@ impl Report {
             failures,
             passes,
             slots,
+            deletion_bounds,
             backlog,
         } = other;
         self.repositories += repositories;
@@ -311,6 +315,7 @@ impl Report {
         self.failures += failures;
         self.backlog += backlog;
         self.passes.extend(passes);
+        self.deletion_bounds.extend(deletion_bounds);
         for (slot, count) in slots {
             *self.slots.entry(slot).or_default() += count;
         }

@@ -61,19 +61,28 @@ impl FakeForge {
             cursor: cursor::Window::default().encode(),
         };
         for api::IssueRelations { issue, relations } in read {
-            match relations {
-                Some(relations) => {
-                    let read = self.issue_relations(issue, relations);
-                    listed.relations.push(read);
-                }
-                None => listed.incomplete.push(IncompleteObject {
-                    origin: self.origin(ObjectKind::Issue, issue),
-                    reason: "the forge couldn't serve its relations".into(),
-                    fields: vec!["relations".into()],
-                }),
+            match self.served_relations(issue, relations) {
+                Ok(relations) => listed.relations.push(relations),
+                Err(incomplete) => listed.incomplete.push(incomplete),
             }
         }
         Ok(listed)
+    }
+
+    /// One issue's relations as the forge served them, or what it couldn't serve.
+    pub(crate) fn served_relations(
+        &self,
+        issue: u64,
+        relations: Option<Vec<api::IssueRelation>>,
+    ) -> Result<IssueRelations, IncompleteObject> {
+        match relations {
+            Some(relations) => Ok(self.issue_relations(issue, relations)),
+            None => Err(IncompleteObject {
+                origin: self.origin(ObjectKind::Issue, issue),
+                reason: "the forge couldn't serve its relations".into(),
+                fields: vec!["relations".into()],
+            }),
+        }
     }
 
     /// An issue's relations as the forge served them from its side, in the model's

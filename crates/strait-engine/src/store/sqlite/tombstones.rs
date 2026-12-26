@@ -9,7 +9,7 @@ use strait_sdk::model::{ObjectKind, Origin};
 
 use super::objects::forget_uncredited;
 use super::{Sqlite, count, relations, stored, time};
-use crate::store::{RelationStore, Result, Tombstone, TombstoneStore};
+use crate::store::{LiveIssue, RelationStore, Result, Tombstone, TombstoneStore};
 
 impl TombstoneStore for Sqlite {
     fn record_tombstone(
@@ -109,10 +109,10 @@ impl TombstoneStore for Sqlite {
         Ok(count(live))
     }
 
-    fn live_issues(&self, repository: &Origin) -> Result<Vec<(Origin, u64)>> {
+    fn live_issues(&self, repository: &Origin) -> Result<Vec<LiveIssue>> {
         self.connection
             .prepare_cached(&format!(
-                "SELECT o.key, o.number FROM objects o
+                "SELECT o.key, o.number, o.updated_at FROM objects o
                  WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = 'issue'
                    AND o.number IS NOT NULL AND {LIVE}
                  ORDER BY o.number"
@@ -123,7 +123,13 @@ impl TombstoneStore for Sqlite {
                     kind: ObjectKind::Issue,
                     key: row.get(0)?,
                 };
-                Ok((origin, count(row.get(1)?)))
+                Ok(LiveIssue {
+                    origin,
+                    number: count(row.get(1)?),
+                    updated_at: row
+                        .get::<_, Option<i64>>(2)?
+                        .and_then(|second| Timestamp::from_second(second).ok()),
+                })
             })?
             .collect()
     }
@@ -259,6 +265,10 @@ mod tests {
 
         assert_eq!(store.live_issue_count(&repository()).unwrap(), 2);
         let live = store.live_issues(&repository()).unwrap();
+        let live: Vec<_> = live
+            .into_iter()
+            .map(|live| (live.origin, live.number))
+            .collect();
         assert_eq!(live, [(issue("2"), 2), (issue("3"), 3)]);
         let known = store.known("github").unwrap();
         let issues = known.iter().find(|known| known.kind == ObjectKind::Issue);
@@ -323,6 +333,34 @@ mod tests {
         record(&mut store, "1", 1, "f", &[]);
         assert_eq!(store.tombstone(&issue("1")).unwrap(), None);
         assert_eq!(store.live_issues(&repository()).unwrap().len(), 3);
+    }
+
+    /// ST-6: to the second, whatever the source gives.
+    #[test]
+    fn an_issue_keeps_the_stamp_it_was_last_listed_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = widgets(&dir);
+        let stamps = |store: &Sqlite| {
+            let live = store.live_issues(&repository()).unwrap();
+            live.into_iter()
+                .map(|live| live.updated_at)
+                .collect::<Vec<_>>()
+        };
+        let never = Some(Timestamp::UNIX_EPOCH);
+        assert_eq!(stamps(&store), [never; 3]);
+        let first = Timestamp::new(1_780_000_000, 500_000_000).unwrap();
+        let second = Timestamp::from_second(1_780_000_060).unwrap();
+        store
+            .record_stamps(&[(&issue("1"), first), (&issue("2"), first)])
+            .unwrap();
+        store
+            .record_stamps(&[(&issue("2"), second), (&issue("77"), second)])
+            .unwrap();
+        let first = Timestamp::from_second(1_780_000_000).unwrap();
+        assert_eq!(stamps(&store), [Some(first), Some(second), never]);
+        // What records the issue otherwise leaves it.
+        record(&mut store, "1", 1, "g", &[(&actor(1, "ada"), "author")]);
+        assert_eq!(stamps(&store)[0], Some(first));
     }
 
     /// ST-6: the successor is where the state last knows it, under its repository's name now.

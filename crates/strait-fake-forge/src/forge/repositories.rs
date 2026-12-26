@@ -345,7 +345,7 @@ impl ForgeState {
     /// A repository as the API answers it: with its issues', labels' and milestones'
     /// counts and newest updates.
     fn listed(&self, repository: &api::Repository) -> api::Repository {
-        let issues = self.issues.get(&repository.id);
+        let issues = self.issue_signals(repository.id);
         let labels = self.labels.get(&repository.id);
         let milestones = self.milestones.get(&repository.id);
         let releases = self.releases.get(&repository.id);
@@ -363,10 +363,9 @@ impl ForgeState {
                     .map(|milestone| milestone.updated_at)
                     .max()
             }),
-            issue_count: issues.map_or(0, |issues| issues.len() as u64),
-            issues_updated_at: issues
-                .and_then(|issues| issues.values().map(|issue| issue.updated_at).max()),
-            relation_change: self.newest_relation_change(repository.id),
+            issue_count: issues.count,
+            issues_updated_at: issues.updated_at,
+            relation_change: issues.relation_change,
             ..repository.clone()
         }
     }

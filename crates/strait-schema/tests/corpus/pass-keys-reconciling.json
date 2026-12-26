@@ -1,0 +1,18 @@
+{
+  "type": "Pass",
+  "about": "the reconciliation pass over a repository's 120 known issues",
+  "value": {
+    "kind": "keys",
+    "object_kind": "issue",
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "known": 120,
+    "missing": 0,
+    "reconciling": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

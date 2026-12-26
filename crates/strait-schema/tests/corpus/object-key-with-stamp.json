@@ -1,0 +1,10 @@
+{
+  "type": "ObjectKey",
+  "about": "an issue, by its key and its update stamp",
+  "value": {
+    "key": "900001",
+    "updated_at": "2026-07-01T09:00:00Z"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

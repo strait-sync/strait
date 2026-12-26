@@ -21,6 +21,7 @@ mod compose;
 mod cost;
 mod instance;
 mod issues;
+mod keys;
 mod labels;
 mod milestones;
 mod outcome;
@@ -41,9 +42,10 @@ use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
     Action, AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Carriers,
-    CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote, Manifest,
-    Namespace, ObjectPath, Outcome, Presentation, Probe, ProbeContainer, ProbedContainer, ReadCopy,
-    ReplicaKey, ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
+    CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote,
+    KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
+    ProbeContainer, ProbedContainer, ReadCopy, ReplicaKey, ReplicaObject, RepositoryPath, Role,
+    Side, WriteItem, Written,
 };
 use strait_sdk::transport::Bucket;
 use strait_sdk::{Connector, ConnectorContext};
@@ -295,6 +297,11 @@ impl Connector for GitLab {
     /// The issues and merge requests that carry a label or a milestone, in every state (GL-38).
     async fn carriers(&self, arguments: Carriers) -> Result<CarriersFound, Outcome> {
         carriers::list(&self.client, arguments).await
+    }
+
+    /// The keys of what a replica holds, native objects among them (GL-44).
+    async fn keys_in(&self, arguments: KeysIn) -> Result<KeysFound, Outcome> {
+        keys::list(&self.client, arguments).await
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {

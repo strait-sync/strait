@@ -33,8 +33,20 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
             vec![(GRAPHQL.0, 2 * calls)]
         }
         // Each issue missing is read at its old URL, then its repository (GH-22).
-        Pass::Keys { known, missing, .. } => vec![
-            (GRAPHQL.0, known.div_ceil(PER_PAGE).max(1)),
+        Pass::Keys {
+            known,
+            missing,
+            reconciling,
+            ..
+        } => vec![
+            (
+                GRAPHQL.0,
+                match reconciling {
+                    // Relations double a page's cost (GH-24).
+                    Some(true) => relation_points(*known),
+                    _ => known.div_ceil(PER_PAGE).max(1),
+                },
+            ),
             (REST.0, 2 * missing),
         ],
         Pass::List {
@@ -72,7 +84,8 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
     }
 }
 
-/// What reading the relations of `issues` issues costs: 2 points a call of 100 (ADR 0008).
+/// What reading the relations of `issues` issues costs, by their ids or as they are listed:
+/// 2 points a call of 100 (ADR 0008).
 fn relation_points(issues: u64) -> u64 {
     2 * issues.div_ceil(PER_PAGE).max(1)
 }
@@ -122,20 +135,27 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_of_keys_costs_a_point_a_page_and_two_requests_an_issue_missing() {
+    fn a_listing_of_keys_costs_a_point_or_two_a_page_and_two_requests_an_issue_missing() {
         let Pass::List { repository, .. } = list(ObjectKind::Issue, 0, false) else {
             unreachable!()
         };
-        let keys = Pass::Keys {
+        let keys = |reconciling, known, missing| Pass::Keys {
             object_kind: ObjectKind::Issue,
-            repository,
-            known: 250,
-            missing: 3,
+            repository: repository.clone(),
+            known,
+            missing,
+            reconciling,
         };
-        assert_eq!(
-            costs(keys),
-            [("graphql".to_string(), 3), ("rest".to_string(), 6)]
-        );
+        let points = |points, requests| {
+            [
+                ("graphql".to_string(), points),
+                ("rest".to_string(), requests),
+            ]
+        };
+        assert_eq!(costs(keys(None, 250, 3)), points(3, 6));
+        // Relations double a page's cost (GH-24).
+        assert_eq!(costs(keys(Some(true), 250, 3)), points(6, 6));
+        assert_eq!(costs(keys(Some(true), 0, 0)), points(2, 0));
     }
 
     #[test]

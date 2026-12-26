@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use strait_sdk::model::{ObjectKind, Origin, RelationKind};
-use strait_sdk::protocol::{IssueRelations, List, Outcome, Swept};
+use strait_sdk::protocol::{IncompleteObject, IssueRelations, List, Outcome, Swept};
 
 use super::{Connected, Run, outcome_error, path_of};
 use crate::store::{ObjectStore, RelationStore};
@@ -57,17 +57,30 @@ impl Run<'_> {
         let listed = self
             .settle(source, listed)?
             .map_err(|outcome| outcome_error(ConnectorOperation::List, outcome))?;
-        for relations in &listed.relations {
-            self.record_relations(ConnectorOperation::List, sync, relations)?;
+        let read = (&listed.relations[..], &listed.incomplete[..]);
+        self.record_listed_relations(ConnectorOperation::List, sync, read)?;
+        Ok(listed.incomplete.is_empty())
+    }
+
+    /// Records the relations of each issue as a listing gave them. One whose relations it
+    /// couldn't read whole keeps those it had (ADR 0004).
+    pub(super) fn record_listed_relations(
+        &mut self,
+        operation: ConnectorOperation,
+        sync: &str,
+        (relations, incomplete): (&[IssueRelations], &[IncompleteObject]),
+    ) -> Result<(), Error> {
+        for relations in relations {
+            self.record_relations(operation, sync, relations)?;
         }
-        for incomplete in &listed.incomplete {
+        for incomplete in incomplete {
             tracing::warn!(
                 issue = %incomplete.origin.key,
                 "the issue's relations weren't read whole, and stay as they were: {}",
                 incomplete.reason
             );
         }
-        Ok(listed.incomplete.is_empty())
+        Ok(())
     }
 
     /// Records the relations `sync` read from one issue's side, for an issue the state holds: any other

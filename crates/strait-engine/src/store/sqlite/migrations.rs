@@ -5,9 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 25] = [
+pub(super) const MIGRATIONS: [&str; 26] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25,
+    V22, V23, V24, V25, V26,
 ];
 
 pub(super) const V1: &str = "
@@ -679,6 +679,13 @@ UPDATE copies SET written_fingerprint = NULL
 UPDATE objects SET gone = 0;
 ";
 
+/// When each issue was last updated, in seconds, as of the last listing that read it with its
+/// comments: what the reconciliation pass compares with the stamps it lists (ST-6, ENG-11).
+/// None for those an earlier release read, which take the stamp the first pass lists.
+pub(super) const V26: &str = "
+ALTER TABLE objects ADD COLUMN updated_at INTEGER;
+";
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -686,7 +693,9 @@ mod tests {
     use super::*;
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
-    use crate::store::{NamespaceOf, RefStore, ReferenceStore, Refs, RepositoryStore};
+    use crate::store::{
+        NamespaceOf, RefStore, ReferenceStore, Refs, RepositoryStore, TombstoneStore,
+    };
 
     #[test]
     fn a_version_2_state_keeps_its_pushed_refs() {
@@ -929,6 +938,34 @@ mod tests {
                 behind
             ))
         );
+    }
+
+    /// ST-6: the first reconciliation pass gives it the one it lists.
+    #[test]
+    fn an_issue_an_earlier_version_read_has_no_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for version in &MIGRATIONS[..25] {
+                connection.execute_batch(version).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO objects (instance, kind, key, repository, number, fingerprint,
+                                          detected_at)
+                     VALUES ('github', 'issue', '1', '4242', 7, 'f', '2026-01-01T00:00:00Z');
+                     PRAGMA user_version = 25;",
+                )
+                .unwrap();
+        }
+        let store = Sqlite::open(&path).unwrap();
+        let live = store.live_issues(&repository()).unwrap();
+        let live: Vec<_> = live
+            .into_iter()
+            .map(|live| (live.number, live.updated_at))
+            .collect();
+        assert_eq!(live, [(7, None)]);
     }
 
     /// A repository renamed since it was read still has, in the state, the name another took.

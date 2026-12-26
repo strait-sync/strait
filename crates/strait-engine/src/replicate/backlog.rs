@@ -19,14 +19,15 @@ use super::connect::GIT_BUCKET;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
+use super::reconciliation::Reconciled;
 use super::releases::ReleasesRead;
 use super::repositories::Selected;
 use super::{Connected, Run};
 use crate::Error;
-use crate::schedule::cadence::{self, LS_REMOTE_INTERVAL};
+use crate::schedule::cadence::LS_REMOTE_INTERVAL;
 use crate::schedule::ledger::costs;
-use crate::schedule::{Backlog, Class, Costs, PassCost, PassKind, Slot};
-use crate::store::{ObjectStore, RefStore, ScheduleStore};
+use crate::schedule::{Backlog, Class, Costs, DeletionBound, PassCost, PassKind, Slot};
+use crate::store::{ObjectStore, RefStore};
 
 /// One object's work on a source.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -72,6 +73,10 @@ pub(crate) struct Pending {
     pub(super) listing: Option<CadenceRun>,
     /// A relation probe whose reads still wait, alike.
     pub(super) probing: Option<CadenceRun>,
+    /// The repositories whose reconciliation pass found changes that still wait to be read,
+    /// each with when it started: its cadence moves on once they are, so that a restart finds
+    /// them again (ENG-10).
+    pub(super) reconciling: BTreeMap<String, Timestamp>,
     /// Per repository, the issues whose relations wait to be read, by the references detection
     /// gave them.
     relations: BTreeMap<String, BTreeSet<String>>,
@@ -142,8 +147,14 @@ impl Pending {
     fn forget(&mut self, work: &Work) {
         self.backlog.remove(work);
         self.estimates.remove(work);
-        if let Work::Read(repository, ObjectKind::Relation) = work {
-            self.relations.remove(repository);
+        match work {
+            Work::Read(repository, ObjectKind::Relation) => {
+                self.relations.remove(repository);
+            }
+            Work::Read(repository, ObjectKind::Issue) => {
+                self.reconciling.remove(repository);
+            }
+            _ => {}
         }
     }
 
@@ -298,26 +309,44 @@ impl Run<'_> {
     /// fell due (ENG-10). Only the repositories a destination of the sync selects are read
     /// (ENG-58): one it didn't read for a while has its refs and every kind of its objects
     /// read again, catching up on what the source did meanwhile. Work for a repository the
-    /// sweep no longer reports, or that no destination selects, is dropped.
+    /// sweep no longer reports, or that no destination selects, is dropped, and so is the
+    /// reconciliation pass where it can't run (ENG-11).
     pub(super) fn queue(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         pending: &mut Pending,
         detection: &Detection,
         selected: &Selected,
         now: Timestamp,
+        bound: DeletionBound,
     ) -> Result<(), Error> {
         let swept: BTreeSet<&str> = detection
             .repositories
             .iter()
             .map(|swept| swept.repository.origin.key.as_str())
             .collect();
+        // A repository with its issues off lists none, and none of them is gone.
+        let reconciled: BTreeSet<&str> = detection
+            .repositories
+            .iter()
+            .map(|swept| &swept.repository)
+            .filter(|repository| {
+                bound != DeletionBound::NotDetected
+                    && repository.features.issues
+                    && selected.read.contains(&repository.origin.key)
+            })
+            .map(|repository| repository.origin.key.as_str())
+            .collect();
         let gone: Vec<Work> = pending
             .backlog
             .keys()
             .filter(|work| {
-                work.repository()
-                    .is_some_and(|key| !swept.contains(key) || !selected.read.contains(key))
+                work.repository().is_some_and(|key| {
+                    !swept.contains(key)
+                        || !selected.read.contains(key)
+                        || matches!(work, Work::Slot(Slot::Reconciliation(_), _))
+                            && !reconciled.contains(key)
+                })
             })
             .cloned()
             .collect();
@@ -402,34 +431,7 @@ impl Run<'_> {
                 self.queue_missing(pending, swept, 0, now)?;
             }
         }
-        let mut slots = vec![(Slot::ActorCheck, String::new())];
-        let reconciled = Slot::Reconciliation(ObjectKind::Issue);
-        slots.extend(
-            swept
-                .iter()
-                .filter(|key| selected.read.contains(**key))
-                .map(|key| (reconciled, key.to_string())),
-        );
-        for (slot, slot_scope) in slots {
-            let interval = slot.interval(self.config);
-            let name = slot.name();
-            let due = match self.store.due(&source.instance, &slot_scope, &name)? {
-                Some(due) => due,
-                None => {
-                    let first = slot.first_due(&source.instance, &slot_scope, now, interval);
-                    self.store
-                        .set_due(&source.instance, &slot_scope, &name, first)?;
-                    first
-                }
-            };
-            if due <= now {
-                let work = Work::Slot(slot, slot_scope);
-                pending
-                    .backlog
-                    .push(work, Class::Bounded, due, Some(due + interval));
-            }
-        }
-        Ok(())
+        self.queue_slots((sync, source), pending, &reconciled, now)
     }
 
     /// Works a sync's backlog in priority order (ENG-7, ENG-8). Each pass is estimated
@@ -482,7 +484,8 @@ impl Run<'_> {
             let Some(kind) = pass_kind(&work) else {
                 pending.backlog.remove(&work);
                 if let Work::Slot(slot, scope) = &work {
-                    self.fire(source, *slot, scope)?;
+                    let now = self.clock.now();
+                    self.fire((sync, source), *slot, scope, now)?;
                 }
                 continue;
             };
@@ -529,7 +532,12 @@ impl Run<'_> {
                     let pass = self.missing_pass(swept)?;
                     self.estimate(source, pass).await
                 }
-                _ => self.refs_estimate(source, swept)?,
+                Work::Slot(Slot::Reconciliation(_), _) => {
+                    let pass = self.reconciliation_pass(swept)?;
+                    self.estimate(source, pass).await
+                }
+                Work::Slot(..) => Costs::new(),
+                Work::Refs(_) => self.refs_estimate(source, swept)?,
             };
             let corrected = self.ledger.corrected(&source.instance, kind, &estimated);
             pending.estimates.insert(work.clone(), corrected.clone());
@@ -565,9 +573,18 @@ impl Run<'_> {
                     // What it read, or couldn't, explains how many the source counts, but for
                     // those gone.
                     let key = &swept.repository.origin.key;
-                    let unread = reads.issues.unread.get(key).copied().unwrap_or(0);
+                    let listed = reads.issues.unread.get(key).copied();
+                    let unread = listed.unwrap_or(0);
                     if self.queue_missing(pending, swept, unread, self.clock.now())? {
                         order.push_back(Work::Missing(key.clone()));
+                    }
+                    // An issue it couldn't read whole keeps its stamp, so that the next pass
+                    // finds it again: this one is done all the same.
+                    if listed.is_some()
+                        && let Some(started) = pending.reconciling.remove(key)
+                    {
+                        let slot = Slot::Reconciliation(ObjectKind::Issue);
+                        self.fire((sync, source), slot, key, started)?;
                     }
                     read
                 }
@@ -591,6 +608,27 @@ impl Run<'_> {
                     read
                 }
                 Work::Missing(_) => self.confirm_missing((sync, source), swept).await,
+                Work::Slot(slot @ Slot::Reconciliation(_), key) => {
+                    let started = self.clock.now();
+                    let reconciled = self.reconcile((sync, source), swept).await;
+                    match reconciled {
+                        Reconciled::Done => {
+                            self.fire((sync, source), *slot, key, started)?;
+                        }
+                        // What changed is read as any other change is, and in this cycle.
+                        Reconciled::Changed => {
+                            pending.reconciling.insert(key.clone(), started);
+                            let read = Work::Read(key.clone(), ObjectKind::Issue);
+                            if pending.backlog.get(&read).is_none() {
+                                let (class, now) = (Class::SourceChange, self.clock.now());
+                                pending.backlog.push(read.clone(), class, now, None);
+                                order.push_back(read);
+                            }
+                        }
+                        Reconciled::Unfinished => {}
+                    }
+                    reconciled != Reconciled::Unfinished
+                }
                 Work::Read(..) | Work::Slot(..) => true,
                 Work::Refs(_) => {
                     let now = self.clock.now();
@@ -640,37 +678,6 @@ impl Run<'_> {
             self.record_pass(source, kind, &scope, (estimated, actual), !done);
         }
         Ok(spent_on_work)
-    }
-
-    /// A cadence's work, which falls due again an interval on (ENG-10). Actor checks and the
-    /// reconciliation pass have no work of their own yet: their slots keep their cadence for
-    /// the work later releases plug in. A slot another sync
-    /// on the instance ran meanwhile isn't due any more.
-    fn fire(&mut self, source: &Connected, slot: Slot, scope: &str) -> Result<(), Error> {
-        let now = self.clock.now();
-        let due = self.store.due(&source.instance, scope, &slot.name())?;
-        if due.is_some_and(|due| due > now) {
-            return Ok(());
-        }
-        self.ran(source, slot, scope, now)
-    }
-
-    /// Records that a cadence's work ran at `at`: it falls due an interval after the time
-    /// it was due, or after `at` if it fell behind by more (ENG-10).
-    pub(super) fn ran(
-        &mut self,
-        source: &Connected,
-        slot: Slot,
-        scope: &str,
-        at: Timestamp,
-    ) -> Result<(), Error> {
-        let name = slot.name();
-        let due = self.store.due(&source.instance, scope, &name)?;
-        let next = cadence::next_due(due.unwrap_or(at), at, slot.interval(self.config));
-        self.store.set_due(&source.instance, scope, &name, next)?;
-        tracing::debug!(instance = %source.instance, slot = %name, %next, "slot ran");
-        *self.report.slots.entry(name).or_default() += 1;
-        Ok(())
     }
 
     /// What a refs pass costs, which the engine estimates as it runs Git itself: an
@@ -740,6 +747,7 @@ fn pass_kind(work: &Work) -> Option<PassKind> {
         Work::Refs(_) => Some(PassKind::Refs),
         Work::Read(_, kind) => Some(PassKind::List(*kind)),
         Work::Missing(_) => Some(PassKind::Keys(ObjectKind::Issue)),
+        Work::Slot(Slot::Reconciliation(kind), _) => Some(PassKind::Reconciliation(*kind)),
         Work::Slot(..) => None,
     }
 }

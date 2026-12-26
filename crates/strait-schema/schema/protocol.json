@@ -714,6 +714,10 @@
               "description": "How many of those the engine expects to be gone, by the source's count.",
               "type": "integer",
               "minimum": 0
+            },
+            "reconciling": {
+              "description": "Whether it lists for the reconciliation pass, as `keys` will be told. Absent is false.",
+              "type": "boolean"
             }
           }
         }
@@ -786,7 +790,21 @@
         "path": {
           "description": "The repository's path on the source, as the last sweep read it.",
           "$ref": "protocol.json#/$defs/RepositoryPath"
+        },
+        "reconciling": {
+          "description": "For the reconciliation pass: each key comes with its update stamp, and each issue with its relations, by the keys at their ends (GH-24, ADR 0008). Absent is false: the keys alone.",
+          "type": "boolean"
         }
+      }
+    },
+    "KeysIn": {
+      "description": "The arguments of a destination `keys`: a replica's objects of one kind, all of them, native ones among them, listed by key with their update stamps and never with their content (PROTO-26, FJ-39, GL-44).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "replica"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "replica": { "$ref": "protocol.json#/$defs/ReplicaKey" }
       }
     },
     "KeysFound": {
@@ -797,6 +815,20 @@
         "keys": {
           "anyOf": [
             { "type": "array", "items": { "$ref": "protocol.json#/$defs/ObjectKey" } },
+            { "type": "null" }
+          ]
+        },
+        "relations": {
+          "description": "For the reconciliation pass, the relations of each issue listed, whole (GH-24).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/IssueRelations" } },
+            { "type": "null" }
+          ]
+        },
+        "incomplete": {
+          "description": "For the reconciliation pass, the issues listed whose relations couldn't be read whole: those the engine holds stay as they were (GH-36).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/IncompleteObject" } },
             { "type": "null" }
           ]
         }
@@ -811,6 +843,10 @@
         "key": {
           "description": "Its native key.",
           "type": "string"
+        },
+        "updated_at": {
+          "description": "Its update stamp: absent where only the keys were asked for, or where the forge gives the kind none.",
+          "$ref": "model.json#/$defs/Timestamp"
         }
       }
     },

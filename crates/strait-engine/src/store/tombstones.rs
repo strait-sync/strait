@@ -30,6 +30,17 @@ impl Tombstone {
     }
 }
 
+/// An issue the state holds as its source's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveIssue {
+    pub(crate) origin: Origin,
+    pub(crate) number: u64,
+    /// When it was last updated, to the second, as of the last listing that read everything it
+    /// listed whole: the epoch before a first one, and none for an issue an earlier release
+    /// read.
+    pub(crate) updated_at: Option<Timestamp>,
+}
+
 pub(crate) trait TombstoneStore {
     /// Records what became of an issue the state holds, in one transaction, and nothing for
     /// any other. It keeps its origin, its number and its successor: it credits no Actor any
@@ -50,7 +61,7 @@ pub(crate) trait TombstoneStore {
     /// How many issues of a repository the state holds as its source's.
     fn live_issue_count(&self, repository: &Origin) -> Result<u64>;
 
-    /// The issues of a repository the state holds as its source's, with their numbers, by
-    /// number: every one but the tombstones.
-    fn live_issues(&self, repository: &Origin) -> Result<Vec<(Origin, u64)>>;
+    /// The issues of a repository the state holds as its source's, by number: every one but
+    /// the tombstones.
+    fn live_issues(&self, repository: &Origin) -> Result<Vec<LiveIssue>>;
 }

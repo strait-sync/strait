@@ -9,8 +9,8 @@
 mod support;
 
 use jiff::SignedDuration;
-use strait_engine::Report;
 use strait_engine::sync_log::Kind;
+use strait_engine::{DeletionBound, Report};
 use support::{DESTINATION_TOKEN, SOURCE_TOKEN, T0, World, refs};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -45,6 +45,12 @@ async fn an_organizations_repositories_and_refs_are_replicated_to_another_fake_f
             refs_pushed: 4,
             // Public on its source, held private by the default ceiling (ENG-60).
             capped: 1,
+            // The reconciliation pass runs on the source's instance (ENG-11).
+            deletion_bounds: [(
+                "main".to_string(),
+                DeletionBound::Within(SignedDuration::from_hours(24)),
+            )]
+            .into(),
             ..Report::default()
         }
     );
