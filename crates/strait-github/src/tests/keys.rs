@@ -21,6 +21,7 @@ fn keys() -> Keys {
             owner: "acme".into(),
             name: "widgets".into(),
         },
+        reconciling: None,
     }
 }
 

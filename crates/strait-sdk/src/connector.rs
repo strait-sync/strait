@@ -8,8 +8,8 @@ use url::Url;
 
 use crate::protocol::{
     BlobRequest, BlobSource, BlobUpload, Carriers, CarriersFound, Compose, Composed, Cursor,
-    CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound, Known,
-    List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
+    CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound, KeysIn,
+    Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe,
     ProbeContainer, ProbedContainer, Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath,
     Side, WriteItem, Written,
 };
@@ -84,7 +84,9 @@ pub trait Connector: Send + Sync {
 
     /// Source: the keys of a repository's objects of one kind, every one of them, and never
     /// their content (ADR 0011): what the engine compares with the objects it knows, to find
-    /// those the source no longer has (ENG-20). A listing cut off is `incomplete`.
+    /// those the source no longer has (ENG-20). For the reconciliation pass, each comes with its
+    /// update stamp, and each issue with its relations (ENG-11, GH-24). A listing cut off is
+    /// `incomplete`.
     async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
         let _ = arguments;
         Err(not_in_role("keys"))
@@ -115,6 +117,15 @@ pub trait Connector: Send + Sync {
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         let _ = arguments;
         Err(not_in_role("read"))
+    }
+
+    /// Destination: the keys of a replica's objects of one kind, native ones among them, each
+    /// with its update stamp where the forge gives the kind one, and never their content (ADR
+    /// 0011's destination `keys`, FJ-39, GL-44). A listing cut off is `incomplete`, and a replica
+    /// that doesn't read `no_access`.
+    async fn keys_in(&self, arguments: KeysIn) -> Result<KeysFound, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("keys"))
     }
 
     /// Destination: every issue and every merge or pull request of a replica that carries a

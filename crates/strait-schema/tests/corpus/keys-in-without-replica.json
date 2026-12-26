@@ -1,0 +1,9 @@
+{
+  "type": "KeysIn",
+  "about": "a destination listing of no replica in particular",
+  "value": {
+    "kind": "issue"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

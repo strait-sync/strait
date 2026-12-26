@@ -1179,6 +1179,10 @@
           "$ref": "#/$defs/RepositoryPath",
           "description": "The repository's path on the source, as the last sweep read it."
         },
+        "reconciling": {
+          "description": "For the reconciliation pass: each key comes with its update stamp, and each issue with its relations, by the keys at their ends (GH-24, ADR 0008). Absent is false: the keys alone.",
+          "type": "boolean"
+        },
         "repository": {
           "$ref": "#/$defs/Origin",
           "description": "The repository's origin."
@@ -1195,6 +1199,20 @@
       "additionalProperties": false,
       "description": "What `keys` listed, whole: a listing cut off is `incomplete`, never a shorter one, since the engine takes an object it leaves out for missing (ENG-20, GH-36).",
       "properties": {
+        "incomplete": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/IncompleteObject"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For the reconciliation pass, the issues listed whose relations couldn't be read whole: those the engine holds stay as they were (GH-36)."
+        },
         "keys": {
           "anyOf": [
             {
@@ -1207,8 +1225,39 @@
               "type": "null"
             }
           ]
+        },
+        "relations": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/IssueRelations"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For the reconciliation pass, the relations of each issue listed, whole (GH-24)."
         }
       },
+      "type": "object"
+    },
+    "KeysIn": {
+      "additionalProperties": false,
+      "description": "The arguments of a destination `keys`: a replica's objects of one kind, all of them, native ones among them, listed by key with their update stamps and never with their content (PROTO-26, FJ-39, GL-44).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        },
+        "replica": {
+          "$ref": "#/$defs/ReplicaKey"
+        }
+      },
+      "required": [
+        "kind",
+        "replica"
+      ],
       "type": "object"
     },
     "KindFields": {
@@ -1658,6 +1707,10 @@
         "key": {
           "description": "Its native key.",
           "type": "string"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Its update stamp: absent where only the keys were asked for, or where the forge gives the kind none."
         }
       },
       "required": [
@@ -2305,6 +2358,10 @@
             },
             "object_kind": {
               "$ref": "#/$defs/ObjectKind"
+            },
+            "reconciling": {
+              "description": "Whether it lists for the reconciliation pass, as `keys` will be told. Absent is false.",
+              "type": "boolean"
             },
             "repository": {
               "$ref": "#/$defs/Origin",

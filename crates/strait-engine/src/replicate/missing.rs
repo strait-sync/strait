@@ -59,6 +59,7 @@ impl Run<'_> {
             repository: swept.repository.origin.clone(),
             known,
             missing: missing.max(1),
+            reconciling: None,
         })
     }
 
@@ -94,6 +95,7 @@ impl Run<'_> {
                 kind: ObjectKind::Issue,
                 repository: repository.clone(),
                 path: path_of(&swept.repository),
+                reconciling: None,
             })
             .await;
         let listed = self

@@ -89,6 +89,7 @@ async fn a_repositorys_issues_are_counted_and_listed_by_key() {
         kind: ObjectKind::Issue,
         repository: world.read("0", 1).repository.unwrap(),
         path: path("widgets"),
+        reconciling: None,
     };
     let found = world.connector.keys(keys).await.unwrap().keys;
     let found: Vec<_> = found.into_iter().map(|key| key.key).collect();

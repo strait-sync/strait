@@ -294,9 +294,12 @@ impl FakeForge {
             .await?;
         let keys = ids.into_iter().map(|id| ObjectKey {
             key: id.to_string(),
+            updated_at: None,
         });
         Ok(KeysFound {
             keys: keys.collect(),
+            relations: Vec::new(),
+            incomplete: Vec::new(),
         })
     }
 

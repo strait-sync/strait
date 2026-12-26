@@ -60,13 +60,22 @@ pub(crate) async fn list(
         }
         for issue in page.issues.nodes {
             let key = issue.ok_or_else(cut_off)?.full_database_id;
-            keys.push(ObjectKey { key });
+            keys.push(ObjectKey {
+                key,
+                updated_at: None,
+            });
         }
         after = match (
             page.issues.page_info.has_next_page,
             page.issues.page_info.end_cursor,
         ) {
-            (false, _) => return Ok(KeysFound { keys }),
+            (false, _) => {
+                return Ok(KeysFound {
+                    keys,
+                    relations: Vec::new(),
+                    incomplete: Vec::new(),
+                });
+            }
             (true, Some(cursor)) => Some(cursor),
             (true, None) => return Err(cut_off()),
         };

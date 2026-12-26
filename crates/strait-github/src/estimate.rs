@@ -131,6 +131,7 @@ mod tests {
             repository,
             known: 250,
             missing: 3,
+            reconciling: None,
         };
         assert_eq!(
             costs(keys),
