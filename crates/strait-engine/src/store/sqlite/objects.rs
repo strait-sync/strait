@@ -97,8 +97,9 @@ impl ObjectStore for Sqlite {
         let transaction = self.connection.transaction()?;
         transaction.execute(
             "INSERT INTO objects (instance, kind, key, detected_at, repository, number,
-                                  fingerprint, fingerprint_at, parent, created_at, tag)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8, ?9, ?10)
+                                  fingerprint, fingerprint_at, parent, created_at, tag,
+                                  updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?4, ?8, ?9, ?10, 0)
              ON CONFLICT (instance, kind, key) DO UPDATE SET
                  repository = excluded.repository, number = excluded.number,
                  fingerprint = excluded.fingerprint, fingerprint_at = excluded.fingerprint_at,

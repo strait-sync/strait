@@ -14,7 +14,7 @@ use super::backlog::{Pending, Work};
 use super::copies::Fetched;
 use super::{Connected, Run, outcome_error, path_of};
 use crate::schedule::Class;
-use crate::schedule::cadence::RECONCILIATION_INTERVAL;
+use crate::schedule::cadence::DELETION_BOUND;
 use crate::store::{LiveIssue, Place, Tombstone, TombstoneStore};
 use crate::{ConnectorOperation, Error};
 
@@ -40,7 +40,7 @@ impl Run<'_> {
         }
         let work = Work::Missing(swept.repository.origin.key.clone());
         let new = pending.backlog.get(&work).is_none();
-        let deadline = now + RECONCILIATION_INTERVAL;
+        let deadline = now + DELETION_BOUND;
         pending
             .backlog
             .push(work, Class::Bounded, now, Some(deadline));

@@ -73,6 +73,10 @@ pub(crate) struct Pending {
     pub(super) listing: Option<CadenceRun>,
     /// A relation probe whose reads still wait, alike.
     pub(super) probing: Option<CadenceRun>,
+    /// The repositories whose reconciliation pass found changes that still wait to be read,
+    /// each with when it started: its cadence moves on once they are, so that a restart finds
+    /// them again (ENG-10).
+    pub(super) reconciling: BTreeMap<String, Timestamp>,
     /// Per repository, the issues whose relations wait to be read, by the references detection
     /// gave them.
     relations: BTreeMap<String, BTreeSet<String>>,
@@ -143,8 +147,14 @@ impl Pending {
     fn forget(&mut self, work: &Work) {
         self.backlog.remove(work);
         self.estimates.remove(work);
-        if let Work::Read(repository, ObjectKind::Relation) = work {
-            self.relations.remove(repository);
+        match work {
+            Work::Read(repository, ObjectKind::Relation) => {
+                self.relations.remove(repository);
+            }
+            Work::Read(repository, ObjectKind::Issue) => {
+                self.reconciling.remove(repository);
+            }
+            _ => {}
         }
     }
 
@@ -303,7 +313,7 @@ impl Run<'_> {
     /// reconciliation pass where it can't run (ENG-11).
     pub(super) fn queue(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         pending: &mut Pending,
         detection: &Detection,
         selected: &Selected,
@@ -421,7 +431,7 @@ impl Run<'_> {
                 self.queue_missing(pending, swept, 0, now)?;
             }
         }
-        self.queue_slots(source, pending, &reconciled, now)
+        self.queue_slots((sync, source), pending, &reconciled, now)
     }
 
     /// Works a sync's backlog in priority order (ENG-7, ENG-8). Each pass is estimated
@@ -474,7 +484,8 @@ impl Run<'_> {
             let Some(kind) = pass_kind(&work) else {
                 pending.backlog.remove(&work);
                 if let Work::Slot(slot, scope) = &work {
-                    self.fire(source, *slot, scope)?;
+                    let now = self.clock.now();
+                    self.fire((sync, source), *slot, scope, now)?;
                 }
                 continue;
             };
@@ -562,9 +573,18 @@ impl Run<'_> {
                     // What it read, or couldn't, explains how many the source counts, but for
                     // those gone.
                     let key = &swept.repository.origin.key;
-                    let unread = reads.issues.unread.get(key).copied().unwrap_or(0);
+                    let listed = reads.issues.unread.get(key).copied();
+                    let unread = listed.unwrap_or(0);
                     if self.queue_missing(pending, swept, unread, self.clock.now())? {
                         order.push_back(Work::Missing(key.clone()));
+                    }
+                    // An issue it couldn't read whole keeps its stamp, so that the next pass
+                    // finds it again: this one is done all the same.
+                    if listed.is_some()
+                        && let Some(started) = pending.reconciling.remove(key)
+                    {
+                        let slot = Slot::Reconciliation(ObjectKind::Issue);
+                        self.fire((sync, source), slot, key, started)?;
                     }
                     read
                 }
@@ -589,17 +609,23 @@ impl Run<'_> {
                 }
                 Work::Missing(_) => self.confirm_missing((sync, source), swept).await,
                 Work::Slot(slot @ Slot::Reconciliation(_), key) => {
+                    let started = self.clock.now();
                     let reconciled = self.reconcile((sync, source), swept).await;
-                    if reconciled != Reconciled::Unfinished {
-                        self.fire(source, *slot, key)?;
-                    }
-                    // What changed is read as any other change is, and in this cycle.
-                    let read = Work::Read(key.clone(), ObjectKind::Issue);
-                    if reconciled == Reconciled::Changed && pending.backlog.get(&read).is_none() {
-                        let now = self.clock.now();
-                        let class = Class::SourceChange;
-                        pending.backlog.push(read.clone(), class, now, None);
-                        order.push_back(read);
+                    match reconciled {
+                        Reconciled::Done => {
+                            self.fire((sync, source), *slot, key, started)?;
+                        }
+                        // What changed is read as any other change is, and in this cycle.
+                        Reconciled::Changed => {
+                            pending.reconciling.insert(key.clone(), started);
+                            let read = Work::Read(key.clone(), ObjectKind::Issue);
+                            if pending.backlog.get(&read).is_none() {
+                                let (class, now) = (Class::SourceChange, self.clock.now());
+                                pending.backlog.push(read.clone(), class, now, None);
+                                order.push_back(read);
+                            }
+                        }
+                        Reconciled::Unfinished => {}
                     }
                     reconciled != Reconciled::Unfinished
                 }

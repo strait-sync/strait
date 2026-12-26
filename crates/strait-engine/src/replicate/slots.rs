@@ -18,11 +18,12 @@ use crate::store::ScheduleStore;
 
 impl Run<'_> {
     /// Queues the cadences' work that fell due by `now`, but for what a sweep carries: the
-    /// Actor checks of the source, and the reconciliation pass over each of the `reconciled`
-    /// repositories.
+    /// Actor checks of the source, and the sync's reconciliation pass over each of the
+    /// `reconciled` repositories. A pass whose changes still wait to be read isn't run again
+    /// meanwhile, but for an interval at most: what was deleted since is to be found too.
     pub(super) fn queue_slots(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         pending: &mut Pending,
         reconciled: &BTreeSet<&str>,
         now: Timestamp,
@@ -33,40 +34,46 @@ impl Run<'_> {
         for (slot, slot_scope) in slots {
             let interval = slot.interval(self.config);
             let name = slot.name();
-            let due = match self.store.due(&source.instance, &slot_scope, &name)? {
+            let kept = slot.kept_under(sync, &slot_scope);
+            let due = match self.store.due(&source.instance, &kept, &name)? {
                 Some(due) => due,
                 None => {
-                    let first = slot.first_due(&source.instance, &slot_scope, now, interval);
-                    self.store
-                        .set_due(&source.instance, &slot_scope, &name, first)?;
+                    let first = slot.first_due(&source.instance, &kept, now, interval);
+                    self.store.set_due(&source.instance, &kept, &name, first)?;
                     first
                 }
             };
-            if due <= now {
+            let waits = pending
+                .reconciling
+                .get(&slot_scope)
+                .is_some_and(|started| now < *started + interval);
+            if due <= now && !waits {
+                let deadline = slot.deadline(due, interval);
                 let work = Work::Slot(slot, slot_scope);
                 pending
                     .backlog
-                    .push(work, Class::Bounded, due, Some(due + interval));
+                    .push(work, Class::Bounded, due, Some(deadline));
             }
         }
         Ok(())
     }
 
-    /// Records that a cadence's work ran: it falls due again an interval on (ENG-10). Actor
-    /// checks have no work of their own yet: their slot keeps its cadence for the work a later
+    /// Records that a cadence's work of a sync, `started` then, ran: it falls due again an
+    /// interval on (ENG-10). Actor checks have no work of their own yet: their slot keeps its cadence for the work a later
     /// release plugs in. A slot another sync on the instance ran meanwhile isn't due any more.
     pub(super) fn fire(
         &mut self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         slot: Slot,
         scope: &str,
+        started: Timestamp,
     ) -> Result<(), Error> {
-        let now = self.clock.now();
-        let due = self.store.due(&source.instance, scope, &slot.name())?;
-        if due.is_some_and(|due| due > now) {
+        let kept = slot.kept_under(sync, scope);
+        let due = self.store.due(&source.instance, &kept, &slot.name())?;
+        if due.is_some_and(|due| due > started) {
             return Ok(());
         }
-        self.ran(source, slot, scope, now)
+        self.ran(source, slot, &kept, started)
     }
 
     /// Records that a cadence's work ran at `at`: it falls due an interval after the time

@@ -199,7 +199,8 @@ impl Run<'_> {
         // reported (ENG-16), and the cadences' work.
         let bound = self.deletion_bound(&source, &declared.probe);
         self.report.deletion_bounds.insert(key.to_string(), bound);
-        self.queue(&source, pending, &detection, &selected, swept_at, bound)?;
+        let queued = (key, &source);
+        self.queue(queued, pending, &detection, &selected, swept_at, bound)?;
         pending.detected(swept_at, detection.cursor.clone());
         let reads = Reads {
             issues: IssuesRead::new(

@@ -82,6 +82,24 @@ async fn a_deletion_no_sweep_shows_is_stubbed_within_a_day() {
     assert_eq!(titles(&world), ["One", "Deleted at the source", "Three"]);
 }
 
+/// ADR 0008's bound, at its worst: the issue goes right after a pass that ran on time, and the
+/// runs to come don't fall on the next one's hour.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_right_after_a_pass_is_still_stubbed_within_a_day() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    let due = scheduled(&world).pop().unwrap();
+    let report = after(&world, due.duration_since(world.now())).await;
+    assert_eq!(report.slots.get(PASS), Some(&1), "{report:?}");
+    world.source.hide_issue_changes("acme", "widgets", true);
+    world.source.delete_issue("acme", "widgets", 2);
+    let deleted = world.now();
+    while titles(&world)[1] == "Two" {
+        after(&world, SignedDuration::from_mins(50)).await;
+        let late = world.now().duration_since(deleted);
+        assert!(late <= DAY, "not stubbed after {late:#}");
+    }
+}
+
 /// ADR 0008: an issue whose stamp moved goes to the normal read of what changed, in the same
 /// cycle, and one the state never held is read alike.
 #[tokio::test(flavor = "multi_thread")]
@@ -250,6 +268,63 @@ async fn a_pass_that_fails_runs_again_at_the_next_cycle() {
     assert_eq!(titles(&world), ["One", "Deleted at the source"]);
 }
 
+/// ENG-10: like the other cadences, the pass stays due until what it found is read, so that a
+/// restart, as each run here is, finds it again and not a day later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_read_fails_after_the_pass_is_found_again_at_the_next_run() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    world.source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "Renamed".into();
+    });
+    let forge = world.source.clone();
+    let failed = AtomicBool::new(false);
+    world.source.on_api_request(move |_, path| {
+        if path.ends_with("/widgets/issues") && !failed.swap(true, Ordering::Relaxed) {
+            forge.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    let start = world.now();
+    loop {
+        world.clock.advance(HOUR);
+        let report = world.run_once().await;
+        assert!(world.now().duration_since(start) <= DAY, "no pass in a day");
+        if report.failures > 0 {
+            break;
+        }
+    }
+    assert_eq!(titles(&world), ["One", "Two"]);
+    after(&world, CYCLE).await;
+    assert_eq!(titles(&world), ["Renamed", "Two"]);
+}
+
+/// ST-6: an issue is known as of the last listing that read it with its comments. One listed
+/// without a comment the source couldn't read is found again by the next pass, whether or not
+/// the state held it before, and the pass keeps its cadence meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_read_without_one_of_its_comments_is_found_again_by_the_next_pass() {
+    for held in [true, false] {
+        let world = copied(World::new().await, &["One", "Two"]).await;
+        let source = &world.source;
+        source.hide_issue_changes("acme", "widgets", true);
+        let number = if held {
+            2
+        } else {
+            source.open_issue("acme", "widgets", "ada", "Three", None)
+        };
+        let comment = source.comment("acme", "widgets", number, "ada", "Unread at first.");
+        source.set_comment_unreadable(comment, true);
+        let comments = || world.destination.comments("replicas", "widgets", number);
+        next_pass(&world, world.now()).await;
+        assert_eq!(comments(), [], "held: {held}");
+        source.set_comment_unreadable(comment, false);
+        let report = after(&world, CYCLE).await;
+        assert_eq!(report.slots.get(PASS), None, "{report:?}");
+        next_pass(&world, world.now()).await;
+        assert_eq!(comments().len(), 1, "held: {held}");
+    }
+}
+
 /// One that waits is dropped once the repository has its issues off.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_that_can_t_run_any_more_doesn_t_wait() {
@@ -280,6 +355,49 @@ async fn a_pass_that_can_t_run_any_more_doesn_t_wait() {
     assert_eq!((report.failures, report.backlog), (0, 0), "{report:?}");
 }
 
+/// While a read of what the pass found fails, the daemon doesn't list the repository's issues
+/// again each cycle; the pass is done once the read lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_isn_t_run_again_while_what_it_found_waits_to_be_read() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    world.source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "Renamed".into();
+    });
+    let due = scheduled(&world).pop().unwrap();
+    world.clock.advance(due.duration_since(world.now()));
+    let forge = world.source.clone();
+    let failing = Arc::new(AtomicBool::new(true));
+    let fails = failing.clone();
+    world.source.on_api_request(move |_, path| {
+        if path.ends_with("/widgets/issues") && fails.load(Ordering::Relaxed) {
+            forge.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    let registry = support::registry();
+    let (config, data, stop) = (&world.config, &world.data, Stop::default());
+    let mut daemon = Daemon::open(config, data, &registry, &world.pacing, &stop)
+        .await
+        .unwrap();
+    let passes = |report: &Report| {
+        let kinds = report.passes.iter().map(|pass| pass.kind.as_str());
+        kinds.filter(|kind| *kind == "reconciliation issue").count()
+    };
+    let mut ran = 0;
+    for _ in 0..6 {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!(report.failures, 1, "{report:?}");
+        assert_eq!(report.slots.get(PASS), None, "{report:?}");
+        ran += passes(&report);
+    }
+    assert_eq!(ran, 1);
+    failing.store(false, Ordering::Relaxed);
+    let report = daemon.next_cycle().await.unwrap();
+    assert_eq!(report.slots.get(PASS), Some(&1), "{report:?}");
+    assert_eq!(passes(&report), 0);
+    assert_eq!(titles(&world), ["Renamed", "Two"]);
+}
+
 /// The issues of a repository that turned them off are still there: none is gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repository_with_its_issues_off_isn_t_reconciled() {
@@ -296,10 +414,8 @@ async fn a_repository_with_its_issues_off_isn_t_reconciled() {
     assert_eq!(titles(&world), ["One", "Two"]);
 }
 
-/// ENG-58: the relations a sync shows are those it read itself, so each sync of a source runs
-/// its own pass, in the same cycle.
-#[tokio::test(flavor = "multi_thread")]
-async fn each_sync_of_a_source_reconciles_what_it_read() {
+/// A world whose `widgets` goes to `mirrors` too, by a sync of its own.
+async fn with_two_syncs() -> World {
     let world = World::with(
         r#"[syncs.second]
         source = { credential = "ada", org = "acme" }
@@ -311,16 +427,52 @@ async fn each_sync_of_a_source_reconciles_what_it_read() {
     .await;
     world.destination.organization("mirrors");
     world.destination.set_owner("mirrors", "strait-bot", true);
-    let world = copied(world, &["One", "Two"]).await;
+    copied(world, &["One", "Two"]).await
+}
+
+/// Whether the second issue says it is blocked by the first, on the replicas of each sync.
+fn blocked(world: &World) -> [bool; 2] {
+    ["replicas", "mirrors"].map(|namespace| {
+        let copy = &world.destination.issues(namespace, "widgets")[1];
+        copy.body.as_deref().unwrap().contains("Blocked by #1")
+    })
+}
+
+/// ENG-10, ENG-58: the relations a sync shows are those it read itself, so each sync of a source
+/// runs a pass of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_sync_of_a_source_reconciles_what_it_read() {
+    let world = with_two_syncs().await;
     world.source.hide_issue_changes("acme", "widgets", true);
     let at = |number| ("acme", "widgets", number);
     world.source.relate(RelationKind::Blocks, at(1), at(2));
-    next_pass(&world, world.now()).await;
-    for namespace in ["replicas", "mirrors"] {
-        let copy = &world.destination.issues(namespace, "widgets")[1];
-        let body = copy.body.as_deref().unwrap();
-        assert!(body.contains("Blocked by #1"), "{namespace}: {body}");
+    for _ in 0..DAY.as_hours() {
+        after(&world, HOUR).await;
     }
+    assert_eq!(blocked(&world), [true, true]);
+}
+
+/// The pass of one sync, which succeeds, doesn't put off another's, which failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_s_pass_doesn_t_stand_for_another_s() {
+    let world = with_two_syncs().await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    let at = |number| ("acme", "widgets", number);
+    world.source.relate(RelationKind::Blocks, at(1), at(2));
+    let forge = world.source.clone();
+    let failed = AtomicBool::new(false);
+    world.source.on_api_request(move |_, path| {
+        if path.ends_with("/widgets/keys") && !failed.swap(true, Ordering::Relaxed) {
+            forge.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    // Both are due by then.
+    world.clock.advance(DAY);
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 1, "{report:?}");
+    assert_eq!(blocked(&world), [false, true]);
+    after(&world, CYCLE).await;
+    assert_eq!(blocked(&world), [true, true]);
 }
 
 /// When the pass is next due, for each repository the state schedules it for.

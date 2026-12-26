@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The reconciliation pass: once a day, the keys of a repository's issues as its source lists
+//! The reconciliation pass: about once a day, the keys of a repository's issues as its source lists
 //! them, with their update stamps and their relations and never their content, compared with
 //! what the state holds, to find what the fast paths missed (ENG-11, ADR 0008). An issue it
 //! leaves out is confirmed as any other missing one, and one whose stamp moved goes to the
@@ -20,7 +20,7 @@ use strait_sdk::protocol::{KeysFound, Pass, Probe, Swept};
 
 use super::{Connected, Run};
 use crate::schedule::DeletionBound;
-use crate::schedule::cadence::RECONCILIATION_INTERVAL;
+use crate::schedule::cadence::DELETION_BOUND;
 use crate::store::{LiveIssue, ObjectStore, TombstoneStore};
 use crate::{ConnectorOperation, Error};
 
@@ -37,13 +37,13 @@ pub(super) enum Reconciled {
 }
 
 impl Run<'_> {
-    /// How soon the deletions of a source are found: within the pass's interval where it may
-    /// run, which is where the instance tolerates repeated full listings or its connector
+    /// How soon the deletions of a source are found: within the deletion bound where the pass
+    /// may run, which is where the instance tolerates repeated full listings or its connector
     /// lists keys only (ENG-11).
     pub(super) fn deletion_bound(&self, source: &Connected, probe: &Probe) -> DeletionBound {
         let tolerated = self.config.instances[&source.instance].repeated_listings();
         if tolerated || probe.keys_only == Some(true) {
-            DeletionBound::Within(RECONCILIATION_INTERVAL)
+            DeletionBound::Within(DELETION_BOUND)
         } else {
             DeletionBound::NotDetected
         }

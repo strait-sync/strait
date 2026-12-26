@@ -49,7 +49,7 @@ pub(super) struct IssuesRead {
     readable: BTreeSet<String>,
     pub(super) comment_readable: BTreeSet<String>,
     /// How many issues of each repository the source listed and couldn't read whole, of those
-    /// the state doesn't hold.
+    /// the state doesn't hold: none for one whose last listing failed.
     pub(super) unread: BTreeMap<String, u64>,
     /// What the destinations' queues read again, each object once for all of them (ENG-24).
     reread: Rereads<Issue>,
@@ -127,6 +127,7 @@ impl Run<'_> {
                 );
                 self.failure();
                 read.held.insert(repository.clone());
+                read.unread.remove(repository);
                 false
             }
         }
@@ -226,11 +227,6 @@ impl Run<'_> {
         if !unplaced {
             self.withdraw_unlisted_comments(&issues, &comments, &listed.incomplete)?;
         }
-        let stamps: Vec<_> = issues
-            .values()
-            .map(|issue| (&issue.origin, issue.updated_at))
-            .collect();
-        self.store.record_stamps(&stamps)?;
         let mut unread: BTreeSet<_> = listed
             .incomplete
             .iter()
@@ -244,6 +240,11 @@ impl Run<'_> {
         }
         let complete = listed.incomplete.is_empty() && !unplaced;
         if complete {
+            let stamps: Vec<_> = issues
+                .values()
+                .map(|issue| (&issue.origin, issue.updated_at))
+                .collect();
+            self.store.record_stamps(&stamps)?;
             self.store.set_cursor(
                 &source.instance,
                 &repository.key,

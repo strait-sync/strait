@@ -205,7 +205,7 @@ What one drain writes to one replica, with the choreography it needs around it: 
 _Avoid_: Transaction (a batch isn't atomic)
 
 **Reconciliation pass**:
-A periodic listing of the keys that exist on a source, without their content, compared with the sync state to find what was deleted.
+A periodic listing of the keys that exist on a source, without their content, compared with the sync state to find what its sweeps missed: deletions above all.
 _Avoid_: Full sync, rescan, crawl
 
 **Resync**:

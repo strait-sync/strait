@@ -346,7 +346,8 @@ mod tests {
                 .map(|live| live.updated_at)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(stamps(&store), [None; 3]);
+        let never = Some(Timestamp::UNIX_EPOCH);
+        assert_eq!(stamps(&store), [never; 3]);
         let first = Timestamp::new(1_780_000_000, 500_000_000).unwrap();
         let second = Timestamp::from_second(1_780_000_060).unwrap();
         store
@@ -356,7 +357,7 @@ mod tests {
             .record_stamps(&[(&issue("2"), second), (&issue("77"), second)])
             .unwrap();
         let first = Timestamp::from_second(1_780_000_000).unwrap();
-        assert_eq!(stamps(&store), [Some(first), Some(second), None]);
+        assert_eq!(stamps(&store), [Some(first), Some(second), never]);
         // What records the issue otherwise leaves it.
         record(&mut store, "1", 1, "g", &[(&actor(1, "ada"), "author")]);
         assert_eq!(stamps(&store)[0], Some(first));

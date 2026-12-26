@@ -35,8 +35,9 @@ impl Tombstone {
 pub(crate) struct LiveIssue {
     pub(crate) origin: Origin,
     pub(crate) number: u64,
-    /// When it was last updated, to the second, as of the last listing that read it with its
-    /// comments; none for one an earlier release read.
+    /// When it was last updated, to the second, as of the last listing that read everything it
+    /// listed whole: the epoch before a first one, and none for an issue an earlier release
+    /// read.
     pub(crate) updated_at: Option<Timestamp>,
 }
 
