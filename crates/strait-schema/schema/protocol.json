@@ -738,6 +738,22 @@
               "$ref": "protocol.json#/$defs/Cursor"
             }
           }
+        },
+        {
+          "description": "The `read` of one object on its own, such as the one that tells what became of an Actor whose account is gone (ENG-6, GH-25).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "object_kind", "repository"],
+          "properties": {
+            "kind": { "const": "read" },
+            "object_kind": {
+              "$ref": "model.json#/$defs/ObjectKind"
+            },
+            "repository": {
+              "description": "The origin of the repository that holds the object.",
+              "$ref": "model.json#/$defs/Origin"
+            }
+          }
         }
       ]
     },

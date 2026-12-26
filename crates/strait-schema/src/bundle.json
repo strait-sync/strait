@@ -2551,6 +2551,28 @@
             "known"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The `read` of one object on its own, such as the one that tells what became of an Actor whose account is gone (ENG-6, GH-25).",
+          "properties": {
+            "kind": {
+              "const": "read"
+            },
+            "object_kind": {
+              "$ref": "#/$defs/ObjectKind"
+            },
+            "repository": {
+              "$ref": "#/$defs/Origin",
+              "description": "The origin of the repository that holds the object."
+            }
+          },
+          "required": [
+            "kind",
+            "object_kind",
+            "repository"
+          ],
+          "type": "object"
         }
       ]
     },

@@ -18,7 +18,7 @@ use super::copies::Fetched;
 use super::issues::credited;
 use super::spending::Spending;
 use super::{Connected, Run, outcome_error};
-use crate::schedule::{Class, Costs, PassKind, Slot};
+use crate::schedule::{Class, PassKind, Slot};
 use crate::store::{ActorStore, Crediting, DeletionStore, ScheduleStore, ToCheck};
 use crate::{ConnectorOperation, Error};
 
@@ -46,14 +46,22 @@ impl Run<'_> {
         (sync, source): (&str, &Connected),
         repositories: &BTreeMap<&str, &Swept>,
         (pending, reads): (&mut Pending, &mut Reads),
-        work: &Work,
+        (work, kind): (&Work, PassKind),
         spending: &mut Spending<'_>,
     ) -> Result<Vec<Work>, Error> {
         let started = self.clock.now();
-        let estimated = match work {
-            Work::Actor(_) => Costs::new(),
+        let (pass, crediting) = match work {
+            Work::Actor(actor) => {
+                let read = pending.read.iter().map(String::as_str);
+                let read = read.filter(|key| repositories.contains_key(key)).collect();
+                let Some(crediting) = self.store.crediting(&source.instance, *actor, &read)? else {
+                    pending.take(work);
+                    return Ok(Vec::new());
+                };
+                (self.telling_pass(source, &crediting)?, Some(crediting))
+            }
             _ => match self.check_pass(source, started)? {
-                Some(pass) => self.estimate(source, pass).await,
+                Some(pass) => (pass, None),
                 None => {
                     pending.take(work);
                     self.fire((sync, source), Slot::ActorCheck, "", started)?;
@@ -61,7 +69,7 @@ impl Run<'_> {
                 }
             },
         };
-        let kind = PassKind::Actors;
+        let estimated = self.estimate(source, pass).await;
         let corrected = self.ledger.corrected(&source.instance, kind, &estimated);
         pending.estimated(work, corrected.clone());
         if !spending.fits(source, &corrected) {
@@ -69,10 +77,10 @@ impl Run<'_> {
         }
         let task = pending.take(work);
         let before = self.spent(source);
-        let (what, step) = match work {
-            Work::Actor(actor) => {
-                let reading = (&*pending, reads);
-                let step = self.tell_missing((sync, source), repositories, reading, *actor);
+        let (what, step) = match (work, &crediting) {
+            (Work::Actor(actor), Some(crediting)) => {
+                let swept = repositories[crediting.repository.as_str()];
+                let step = self.tell_missing((sync, source), swept, reads, (*actor, crediting));
                 ("an Actor whose account is gone wasn't told of", step.await)
             }
             _ => {
@@ -143,6 +151,31 @@ impl Run<'_> {
         let known = self.store.actors_to_check(&source.instance, now)?.ids.len() as u64;
         let cursor = self.store.actors_cursor(&source.instance)?;
         Ok((known > 0).then_some(Pass::Actors { known, cursor }))
+    }
+
+    /// The pass that reads an object to tell what became of an Actor it credits: a release is
+    /// read with its repository's others, and any other object on its own.
+    fn telling_pass(&self, source: &Connected, crediting: &Crediting) -> Result<Pass, Error> {
+        let object_kind = crediting.origin.kind;
+        let repository = Origin {
+            kind: ObjectKind::Repository,
+            key: crediting.repository.clone(),
+            ..crediting.origin.clone()
+        };
+        if object_kind != ObjectKind::Release {
+            return Ok(Pass::Read {
+                object_kind,
+                repository,
+            });
+        }
+        let known = self.known_counts(source)?;
+        let known = known.get(&(crediting.repository.clone(), object_kind));
+        Ok(Pass::List {
+            object_kind,
+            repository,
+            known: known.copied().unwrap_or(0),
+            full: Some(true),
+        })
     }
 
     /// Checks the next Actors the source answers for, and records what it says of them before
@@ -252,18 +285,12 @@ impl Run<'_> {
     async fn tell_missing(
         &mut self,
         (sync, source): (&str, &Connected),
-        repositories: &BTreeMap<&str, &Swept>,
-        (pending, reads): (&Pending, &mut Reads),
-        actor: u64,
+        swept: &Swept,
+        reads: &mut Reads,
+        (actor, crediting): (u64, &Crediting),
     ) -> Result<Step, Error> {
         let instance = &source.instance;
-        let read = pending.read.iter().map(String::as_str);
-        let within: BTreeSet<&str> = read.filter(|key| repositories.contains_key(key)).collect();
-        let Some(crediting) = self.store.crediting(instance, actor, &within)? else {
-            return Ok(Step::Done);
-        };
-        let swept = repositories[crediting.repository.as_str()];
-        let read = self.read_credits((sync, source), swept, reads, &crediting);
+        let read = self.read_credits((sync, source), swept, reads, crediting);
         let Some(credits) = read.await? else {
             self.store.record_unread(instance, actor)?;
             return Ok(Step::Failed);

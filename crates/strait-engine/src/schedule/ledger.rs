@@ -37,8 +37,10 @@ pub(crate) enum PassKind {
     Reconciliation(ObjectKind),
     /// An `ls-remote` of a repository's source, and a fetch when its refs differ.
     Refs,
-    /// An `actors`, or the read that tells what became of one whose account is gone.
+    /// An `actors`.
     Actors,
+    /// The read of an object that tells what became of an Actor whose account is gone.
+    MissingActor,
 }
 
 impl PassKind {
@@ -50,6 +52,7 @@ impl PassKind {
             PassKind::Reconciliation(kind) => format!("reconciliation {}", kind.as_str()),
             PassKind::Refs => "refs".into(),
             PassKind::Actors => "actors".into(),
+            PassKind::MissingActor => "missing actor".into(),
         }
     }
 }

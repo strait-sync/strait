@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 use strait_sdk::model::{Actor, ActorKind, Origin};
-use strait_sdk::protocol::{Actors, ActorsFound, CheckedActor, List};
+use strait_sdk::protocol::{Actors, ActorsFound, CheckedActor, List, Pass};
 
 use super::*;
 
@@ -109,6 +109,37 @@ async fn a_batch_answers_every_actor_with_a_deleted_one_among_them() {
     );
     for (_, _, _, headers) in replay.requests() {
         assert_eq!(headers["x-github-next-global-id"], "1");
+    }
+}
+
+/// ENG-6: a check waits for every bucket it may spend, those of a bot and of an account that is
+/// gone included, so its estimate names them all.
+#[tokio::test]
+async fn a_check_spends_no_bucket_its_estimate_leaves_out() {
+    let replay = Replay::new([ok(ACTORS), ok(BOT), no_user()]);
+    let pass = Pass::Actors {
+        known: RECORDED.len() as u64,
+        cursor: None,
+    };
+    let github = connector(&replay, "https://github.com");
+    let estimate = github.estimate(pass).await.unwrap();
+    github.actors(of(&RECORDED, None)).await.unwrap();
+
+    let requests = replay.requests();
+    let sent = |bucket: Bucket| {
+        requests
+            .iter()
+            .filter(|sent| sent.2 == Some(bucket))
+            .count()
+    };
+    assert_eq!((sent(GRAPHQL), sent(REST)), (1, 2));
+    for bucket in [GRAPHQL, REST] {
+        let mut costs = estimate.costs.iter();
+        let cost = costs.find(|cost| cost.bucket == bucket.0);
+        assert!(
+            cost.is_some_and(|cost| cost.cost >= sent(bucket) as u64),
+            "{estimate:?}"
+        );
     }
 }
 

@@ -500,9 +500,10 @@ impl Run<'_> {
                 pending.forget(&work);
                 continue;
             };
-            if kind == PassKind::Actors {
+            if matches!(kind, PassKind::Actors | PassKind::MissingActor) {
                 let (kept, on) = ((&mut *pending, &mut *reads), (sync, source));
-                let next = self.work_on_actors(on, repositories, kept, &work, &mut spending);
+                let next =
+                    self.work_on_actors(on, repositories, kept, (&work, kind), &mut spending);
                 order.extend(next.await?);
                 continue;
             }
@@ -706,7 +707,7 @@ impl Run<'_> {
     }
 
     /// How many objects of each kind the state holds per repository of the source.
-    fn known_counts(
+    pub(super) fn known_counts(
         &self,
         source: &Connected,
     ) -> Result<BTreeMap<(String, ObjectKind), u64>, Error> {
@@ -741,7 +742,8 @@ fn pass_kind(work: &Work) -> Option<PassKind> {
         Work::Read(_, kind) => Some(PassKind::List(*kind)),
         Work::Missing(_) => Some(PassKind::Keys(ObjectKind::Issue)),
         Work::Slot(Slot::Reconciliation(kind), _) => Some(PassKind::Reconciliation(*kind)),
-        Work::Slot(Slot::ActorCheck, _) | Work::Actor(_) => Some(PassKind::Actors),
+        Work::Slot(Slot::ActorCheck, _) => Some(PassKind::Actors),
+        Work::Actor(_) => Some(PassKind::MissingActor),
         Work::Slot(..) => None,
     }
 }

@@ -2083,6 +2083,13 @@ pub mod types {
             ///How many Actors the engine is about to ask for, those already checked included.
             known: u64,
         },
+        ///The `read` of one object on its own, such as the one that tells what became of an Actor whose account is gone (ENG-6, GH-25).
+        #[serde(rename = "read")]
+        Read {
+            object_kind: ObjectKind,
+            ///The origin of the repository that holds the object.
+            repository: Origin,
+        },
     }
     ///How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]

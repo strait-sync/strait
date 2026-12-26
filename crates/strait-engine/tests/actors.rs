@@ -12,10 +12,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::SignedDuration;
-use strait_engine::Report;
+use strait_engine::{Daemon, Report, Stop};
 use strait_fake_forge::Answer;
 use strait_sdk::model::IssueState;
-use support::World;
+use support::{World, registry};
 
 /// A quarter of the default attribution bound (ENG-10).
 const CHECK: SignedDuration = SignedDuration::from_mins(15);
@@ -326,6 +326,49 @@ async fn a_deleted_actor_is_told_from_an_object_that_can_be_read() {
     for body in bodies(&world) {
         assert!(body.contains("\na deleted user on "), "{body}");
     }
+}
+
+/// ENG-6, ENG-9: the reads that tell what became of accounts that are gone wait for the budget as
+/// any other pass does. Many gone at once take several cycles, and leave the next sweep its share.
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_deleted_at_once_are_told_of_within_the_budget() {
+    // 16 requests a cycle, past the reserve. A sweep takes 6, and as many are kept for the next.
+    let budget = r#"budgets.api = { windows = [{ limit = 20, period = "5m" }] }"#;
+    let world = World::configured("", budget, "").await;
+    let accounts: Vec<String> = (1..=12).map(|n| format!("bea-{n}")).collect();
+    for login in &accounts {
+        world.source.user(login, &format!("{login}-token"));
+        world
+            .source
+            .open_issue("acme", "widgets", login, "One", None);
+    }
+    let (registry, stop) = (registry(), Stop::default());
+    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing, &stop)
+        .await
+        .unwrap();
+    // The first hour copies them.
+    for _ in 0..12 {
+        daemon.next_cycle().await.unwrap();
+    }
+    assert_eq!(bodies(&world).len(), accounts.len());
+
+    for login in &accounts {
+        world.source.delete_user(login);
+    }
+    let mut ghosted = Vec::new();
+    for _ in 0..12 {
+        let before = world.source.requests().len();
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!(report.failures, 0, "{report:?}");
+        let asked = asked(&world.source.requests()[before..]);
+        let api = asked.iter().filter(|request| !request.contains("/git/"));
+        assert!(api.count() <= 10, "{asked:#?}");
+        for pass in &report.passes {
+            assert!(!pass.estimated.is_empty(), "{pass:?}");
+        }
+        ghosted.push(report.actors_ghosted);
+    }
+    assert_eq!(ghosted.iter().sum::<usize>(), accounts.len(), "{ghosted:?}");
 }
 
 /// ADR 0008: a deleted account's objects show the ghost in its place. One that merely credits an

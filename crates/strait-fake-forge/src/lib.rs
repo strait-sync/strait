@@ -522,7 +522,7 @@ impl Connector for FakeForge {
                 object_kind: ObjectKind::Issue,
                 ..
             } => 2,
-            Pass::List { .. } => 1,
+            Pass::List { .. } | Pass::Read { .. } => 1,
             Pass::Actors { known, cursor } => actors::requests(known, cursor.as_ref())?,
         };
         Ok(Estimate {

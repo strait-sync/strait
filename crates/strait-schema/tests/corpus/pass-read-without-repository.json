@@ -1,0 +1,10 @@
+{
+  "type": "Pass",
+  "about": "a read that says nothing of where the object is",
+  "value": {
+    "kind": "read",
+    "object_kind": "issue"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}
