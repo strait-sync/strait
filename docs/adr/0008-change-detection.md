@@ -144,10 +144,10 @@ ADR 0004's relations (`parent`, `blocks`, `relates_to`, `duplicate_of`) are the 
 ### Actors
 
 - **`nodes(ids:)`, 100 Actors per call, 1 point per call.** A changed login is a rename. A deleted account comes back as `null` at its index with a `NOT_FOUND` error, without failing the batch.
-- **Node ids are derived from the numeric id the sync state already holds:** `U_` + base64url of the MessagePack array `[0, id]`. `U_` resolves Users, Organizations and Bots alike. No new Actor field.
-- **The encoding is undocumented, so it is guarded twice.** The connector compares the derived id with the `node_id` GitHub returns whenever it reads an Actor, and the conformance kit pins the encoding. If they disagree, the connector falls back to conditional `GET /user/{id}` (a `304` is free on the primary limit, measured on 100 accounts), checked daily instead of at the Actor-check cadence, and the status output reports it.
+- **Node ids are derived from the numeric id the sync state already holds:** `U_` + base64url of the MessagePack array `[0, id]`. `U_` resolves Users, Organizations and Bots alike. No new Actor field. _Amended after [the milestone spec](../spec/README.md): a Bot is asked for with a conditional `GET /user/{id}` all the same, since GraphQL gives it another login than the one its objects carry (measured on 2026-12-26)._
+- **The encoding is undocumented, so it is guarded twice.** The connector compares the derived id with the `node_id` GitHub returns whenever it reads an Actor, and the conformance kit pins the encoding. _Amended after [the milestone spec](../spec/README.md): what is compared is what follows the prefix, since GitHub returns an organization's id with `O_` and a bot's with `BOT_` (measured on 2026-12-26)._ If they disagree, the connector falls back to conditional `GET /user/{id}` (a `304` is free on the primary limit, measured on 100 accounts), checked daily instead of at the Actor-check cadence, and the status output reports it.
 - **The Actor-check cadence is derived from the attribution bound:** a quarter of it, 15 minutes for the default 1 hour.
-- **A `null`:** Strait re-reads one object crediting that Actor.
+- **A `null`:** Strait re-reads one object crediting that Actor. _Amended after [the milestone spec](../spec/README.md): the connector asks for the account itself first, and reports it deleted on a `404` alone; an object that can't be read, or that no longer credits the Actor and shows no `ghost` in their place, says nothing, and another one is read._
   - If it shows `ghost`, every object crediting the Actor is re-rendered as `ghost` and the id is no longer checked.
   - If it still shows the original author (an untested suspended-account case), the id stays and is re-checked daily.
 
@@ -176,7 +176,7 @@ ADR 0006 made cursors opaque blobs owned by the source connector, one per (sourc
 - **The window start:** the server's time (its `Date` header, never the local clock) at which the last completed pass *started*. The next window starts there.
 - **Per repository:** high-water marks (newest `updatedAt` per kind) and counts (`totalCount` per kind, for the fast path). For the relation probe: the issue events listing's ETag and the newest event id read. _Amended after [the milestone spec](../spec/README.md): before a first probe there is none, and the server's time at which the sweep that first saw the repository started stands in for it._
 - **During a pass:** a checkpoint per repository, so a crash resumes mid-organization.
-- **Actors:** batch progress only. Logins live in the sync state.
+- **Actors:** batch progress only. Logins live in the sync state. _Amended after [the milestone spec](../spec/README.md): with it, when the last whole check started, which the conditional requests ask for changes since, and whether each Actor is checked by itself._
 
 The rules every connector follows:
 

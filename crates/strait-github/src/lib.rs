@@ -8,6 +8,7 @@
 //! and counts every request; the connector builds requests and reads responses.
 
 mod actor;
+mod actors;
 mod assets;
 mod attachments;
 mod client;
@@ -39,9 +40,10 @@ mod sweep;
 use async_trait::async_trait;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
-    BlobRequest, BlobSource, CredentialKind, Cursor, CursorNow, Detection, Estimate, GitRemote,
-    Keys, KeysFound, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed,
-    Pass, Presentation, Probe, Read, ReadObject, RepositoryPath, Role, Side,
+    Actors, ActorsFound, BlobRequest, BlobSource, CredentialKind, Cursor, CursorNow, Detection,
+    Estimate, GitRemote, Keys, KeysFound, Known, List, Listed, Manifest, Namespace, ObjectPath,
+    Outcome, Parse, Parsed, Pass, Presentation, Probe, Read, ReadObject, RepositoryPath, Role,
+    Side,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -182,6 +184,10 @@ impl Connector for GitHub {
     async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
         let (client, endpoints, instance) = (&self.client, &self.endpoints, &self.instance);
         keys::list(client, endpoints, instance, arguments).await
+    }
+
+    async fn actors(&self, arguments: Actors) -> Result<ActorsFound, Outcome> {
+        actors::check(&self.client, &self.endpoints, &self.instance, arguments).await
     }
 
     async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {

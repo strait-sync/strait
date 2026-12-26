@@ -75,6 +75,20 @@ pub(crate) async fn send_unless(
     .await
 }
 
+/// [`send`], answered `304` with no body while the resource wasn't updated after `at`, to the
+/// second (GH-26).
+pub(crate) async fn send_if_modified(
+    client: &Client,
+    uri: &str,
+    at: Option<Timestamp>,
+) -> Result<(StatusCode, HeaderMap, Answer), Outcome> {
+    let at = at.map(strait_sdk::date::http_date);
+    let header = at
+        .as_deref()
+        .map(|at| (http::header::IF_MODIFIED_SINCE, at));
+    send_with(client, uri, header).await
+}
+
 /// [`send`], with one more header.
 async fn send_with(
     client: &Client,

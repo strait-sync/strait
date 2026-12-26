@@ -8,6 +8,7 @@
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{BucketCost, Estimate, Pass};
 
+use crate::actors::{ActorsCursor, BATCH};
 use crate::client::{GRAPHQL, REST};
 
 /// Repositories per sweep call, and per collection-listing call (GH-10, GH-15).
@@ -23,7 +24,7 @@ const PER_PAGE: u64 = 100;
 /// comments; read since a cursor, a page and a changed issue's comments, about 2 requests a
 /// changed object. Either way their relations are read with them, 2 GraphQL points per 100
 /// issues, as are those of the issues a relation probe named (ADR 0008). Issue keys are listed
-/// 100 a GraphQL point.
+/// 100 a GraphQL point, and Actors are checked 100 a point, or a request each one by one.
 pub(crate) fn estimate(pass: &Pass) -> Estimate {
     let costs = match pass {
         // The relation probes are conditional requests, and a `304` is free: one that finds an
@@ -49,8 +50,17 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
             ),
             (REST.0, 2 * missing),
         ],
-        // It checks none yet.
-        Pass::Actors { .. } => Vec::new(),
+        // A bot takes a request more, free while it didn't change. One by one, each Actor
+        // does, corrected from actuals (GH-26).
+        Pass::Actors { known, cursor } => {
+            let one_by_one =
+                ActorsCursor::decode(cursor.as_ref()).is_ok_and(|cursor| cursor.one_by_one);
+            if one_by_one {
+                vec![(REST.0, (*known).min(BATCH.into()))]
+            } else {
+                vec![(GRAPHQL.0, 1)]
+            }
+        }
         Pass::List {
             object_kind: ObjectKind::Relation,
             known,
@@ -95,7 +105,7 @@ fn relation_points(issues: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use strait_sdk::model::Origin;
-    use strait_sdk::protocol::{Namespace, NamespaceKind};
+    use strait_sdk::protocol::{Cursor, Namespace, NamespaceKind};
 
     use super::*;
 
@@ -158,6 +168,22 @@ mod tests {
         // Relations double a page's cost (GH-24).
         assert_eq!(costs(keys(Some(true), 250, 3)), points(6, 6));
         assert_eq!(costs(keys(Some(true), 0, 0)), points(2, 0));
+    }
+
+    #[test]
+    fn a_hundred_actors_checked_cost_a_point_or_a_request_each_one_by_one() {
+        let check = |known, cursor: Option<&str>| Pass::Actors {
+            known,
+            cursor: cursor.map(|cursor| Cursor(cursor.into())),
+        };
+        let together = |points| vec![("graphql".to_string(), points)];
+        assert_eq!(costs(check(0, None)), together(1));
+        assert_eq!(costs(check(250, None)), together(1));
+        assert_eq!(costs(check(250, Some(r#"{"version":1}"#))), together(1));
+        let one_by_one = r#"{"version":1,"one_by_one":true}"#;
+        let requests = |requests| vec![("rest".to_string(), requests)];
+        assert_eq!(costs(check(250, Some(one_by_one))), requests(100));
+        assert_eq!(costs(check(40, Some(one_by_one))), requests(40));
     }
 
     #[test]

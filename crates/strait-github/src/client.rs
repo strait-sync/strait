@@ -22,6 +22,7 @@ use strait_sdk::transport::{Bucket, HttpService, TransportError, report};
 use tower::{BoxError, Service, ServiceExt};
 use url::Url;
 
+use crate::actor::NodeIds;
 use crate::cost;
 
 /// GitHub's REST `core` bucket.
@@ -39,6 +40,7 @@ const API_VERSION: HeaderValue = HeaderValue::from_static("2022-11-28");
 
 pub(crate) struct Client {
     pub(crate) octocrab: Octocrab,
+    pub(crate) node_ids: NodeIds,
 }
 
 impl Client {
@@ -49,7 +51,10 @@ impl Client {
             .with_auth(AuthState::None)
             .build()
             .expect("building octocrab on a custom service can't fail");
-        Client { octocrab }
+        Client {
+            octocrab,
+            node_ids: NodeIds::default(),
+        }
     }
 }
 
@@ -111,6 +116,11 @@ impl Service<Request<OctoBody>> for EngineService {
                 );
             }
             parts.headers.insert("x-github-api-version", API_VERSION);
+            // On every GraphQL call (GH-5), and on REST's too, whose answers would give Actors
+            // node ids in the form before (GH-26).
+            parts
+                .headers
+                .insert("x-github-next-global-id", HeaderValue::from_static("1"));
             let body = body.collect().await?.to_bytes();
             let response = transport.oneshot(Request::from_parts(parts, body)).await?;
             // Every response's cost is reported here, before octocrab reads it (GH-6).

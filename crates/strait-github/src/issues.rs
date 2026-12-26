@@ -154,7 +154,7 @@ pub(crate) async fn list(
         };
         let commented = item.comments.is_some_and(|comments| comments > 0);
         let carried = item.labels.clone();
-        let issue = match item.into_issue(instance, &arguments.repository, closed_by) {
+        let issue = match item.into_issue(client, instance, &arguments.repository, closed_by) {
             Ok(issue) => issue,
             Err(incomplete) => {
                 listed.incomplete.push(incomplete);
@@ -304,7 +304,7 @@ pub(crate) async fn read(
     relations
         .map_err(|reason| without_relations(instance, item.id, reason))
         .and_then(|relations| {
-            let issue = item.into_issue(instance, repository, closed_by)?;
+            let issue = item.into_issue(client, instance, repository, closed_by)?;
             Ok(ReadObject {
                 snapshot: Snapshot::Issue(issue),
                 relations: Some(relations),
@@ -454,12 +454,13 @@ impl RestIssue {
     /// The issue's snapshot, or the fields that keep it from being one (GH-36).
     fn into_issue(
         self,
+        client: &Client,
         instance: &str,
         repository: &Origin,
         closed_by: Option<RestUser>,
     ) -> Result<Issue, IncompleteObject> {
         let mut unread = Vec::new();
-        let mut actor = |user: &RestUser, field: &str| match user.actor(instance) {
+        let mut actor = |user: &RestUser, field: &str| match user.actor(client, instance) {
             Ok(actor) => Some(actor),
             Err(_) => {
                 unread.push(field.to_string());

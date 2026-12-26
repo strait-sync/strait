@@ -2908,6 +2908,7 @@ name = "strait-github"
 version = "0.0.3"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "http",
  "http-body-util",
