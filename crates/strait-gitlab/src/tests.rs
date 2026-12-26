@@ -28,6 +28,7 @@ mod carriers;
 mod comments;
 mod compose;
 mod issues;
+mod keys;
 mod labels;
 mod milestones;
 mod probe;
