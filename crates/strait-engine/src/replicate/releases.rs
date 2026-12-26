@@ -22,7 +22,7 @@ use strait_sdk::protocol::{
     List, ObjectPath, Outcome, ReadCopy, ReplicaObject, ReplicaRelease, RepositoryPath, Swept,
 };
 
-use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
+use super::copies::{CopyWrite, Fetched, Rendered, Wrote, degraded_body};
 use super::drain::Work;
 use super::references::parse;
 use super::removals::{Removal, Removed, Withdrawal};
@@ -592,31 +592,26 @@ impl Run<'_> {
     ) -> Result<Rendered<ReplicaRelease>, Error> {
         let (source, destination) = (into.source, into.destination);
         let tag = tags::name_of(&release.tag);
-        let url = source
-            .connector
-            .url_of(&ObjectPath::Release {
-                repository: into.path.clone(),
-                tag: tag.to_string(),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
-        let manifest = source.connector.manifest();
-        let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
+        let (forge, url) = source.page_of(&ObjectPath::Release {
+            repository: into.path.clone(),
+            tag: tag.to_string(),
+        })?;
         let shown = ReleaseFields {
             prerelease: destination.renders(ObjectKind::Release, "prerelease"),
             labels: destination.renders(ObjectKind::Asset, "label"),
         };
         let body = render::release(
             release,
-            &render::Source { forge, url: &url },
+            &render::Source {
+                forge: &forge,
+                url: &url,
+            },
             resolved,
             shown,
         );
         let [body] = destination.compose([body], command_ran)?;
         let name = release.name.as_deref().filter(|name| !name.is_empty());
-        let mut degraded = Vec::new();
-        if !body.degraded.is_empty() {
-            degraded.push("body".to_string());
-        }
+        let degraded = degraded_body(&body);
         Ok(Rendered {
             object: ReplicaRelease {
                 tag: tag.to_string(),

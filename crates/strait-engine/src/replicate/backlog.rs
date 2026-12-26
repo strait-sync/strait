@@ -22,6 +22,7 @@ use super::milestones::MilestonesRead;
 use super::reconciliation::Reconciled;
 use super::releases::ReleasesRead;
 use super::repositories::Selected;
+use super::spending::Spending;
 use super::{Connected, Run};
 use crate::Error;
 use crate::schedule::cadence::LS_REMOTE_INTERVAL;
@@ -460,25 +461,14 @@ impl Run<'_> {
         }
         .into();
         let known = self.known_counts(source)?;
-        let mut closed: BTreeSet<String> = BTreeSet::new();
-        let mut spent_on_work = Costs::new();
+        let mut spending = Spending::new(self.pacing, keep, cycle, until);
         while let Some(work) = order.pop_front() {
             if until.passed(self.clock.now()) || self.stopping() {
                 break;
             }
-            let spends = |costs: &Costs| -> Vec<String> {
-                costs
-                    .iter()
-                    .filter(|(_, cost)| **cost > 0)
-                    .map(|(bucket, _)| bucket.clone())
-                    .collect()
-            };
             // Work waiting on a budget already full this cycle isn't estimated again.
-            if pending
-                .estimates
-                .get(&work)
-                .is_some_and(|costs| spends(costs).iter().any(|b| closed.contains(b)))
-            {
+            let estimate = pending.estimates.get(&work);
+            if estimate.is_some_and(|costs| spending.waits(costs)) {
                 continue;
             }
             let Some(kind) = pass_kind(&work) else {
@@ -541,25 +531,8 @@ impl Run<'_> {
             };
             let corrected = self.ledger.corrected(&source.instance, kind, &estimated);
             pending.estimates.insert(work.clone(), corrected.clone());
-            if let Until::Deadline(_) = until {
-                let budgets = self.pacing.budgets();
-                let fits = corrected.iter().all(|(bucket, cost)| {
-                    let keep = keep.get(bucket).copied().unwrap_or(0);
-                    !closed.contains(bucket)
-                        && budgets
-                            .headroom(
-                                &source.instance,
-                                &source.credential_key,
-                                bucket,
-                                keep,
-                                cycle,
-                            )
-                            .is_none_or(|headroom| headroom.fits(*cost))
-                });
-                if !fits {
-                    closed.extend(spends(&corrected));
-                    continue;
-                }
+            if !spending.fits(source, &corrected) {
+                continue;
             }
             let task = pending.backlog.remove(&work);
             pending.estimates.remove(&work);
@@ -671,13 +644,11 @@ impl Run<'_> {
                     .push(work.clone(), class, detected, deadline);
             }
             let actual = spent_since(&before, &self.spent(source));
-            for (bucket, cost) in &actual {
-                *spent_on_work.entry(bucket.clone()).or_default() += cost;
-            }
+            spending.count(&actual);
             let scope = swept.repository.origin.key.clone();
             self.record_pass(source, kind, &scope, (estimated, actual), !done);
         }
-        Ok(spent_on_work)
+        Ok(spending.spent)
     }
 
     /// What a refs pass costs, which the engine estimates as it runs Git itself: an

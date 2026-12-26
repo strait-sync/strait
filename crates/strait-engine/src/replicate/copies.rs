@@ -10,7 +10,7 @@ use serde::Serialize;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
-    Action, BlobUpload, CopyKey, Outcome, ReplicaObject, WriteItem, Written,
+    Action, BlobUpload, Composed, CopyKey, Outcome, ReplicaObject, WriteItem, Written,
 };
 
 use super::capabilities::Why;
@@ -104,6 +104,12 @@ pub(super) enum Wrote {
     /// Its replica can't be read or is gone, and is `disconnected` or `missing` now: nothing
     /// more is written to it (ENG-32).
     ReplicaLost,
+}
+
+/// The fields a body's `compose` fallbacks degrade: the body, where it used one (ENG-39).
+pub(super) fn degraded_body(body: &Composed) -> Vec<String> {
+    let used = !body.degraded.is_empty();
+    used.then(|| "body".to_string()).into_iter().collect()
 }
 
 impl Wrote {

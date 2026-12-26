@@ -47,6 +47,7 @@ mod report;
 pub(crate) mod repositories;
 mod rereads;
 mod slots;
+mod spending;
 mod stubs;
 mod sweep;
 

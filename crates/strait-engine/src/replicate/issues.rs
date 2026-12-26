@@ -18,7 +18,7 @@ use strait_sdk::protocol::{
 
 use super::attachments::Embedding;
 use super::capabilities::MILESTONE;
-use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
+use super::copies::{CopyWrite, Fetched, Rendered, Wrote, degraded_body};
 use super::drain::Work;
 use super::labels::LabelsRead;
 use super::references::Resolver;
@@ -547,18 +547,16 @@ impl Run<'_> {
             issue.milestone = None;
         }
         let issue = &issue;
-        let url = source
-            .connector
-            .url_of(&ObjectPath::Issue {
-                repository: path.clone(),
-                number: issue.number,
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
-        let manifest = source.connector.manifest();
-        let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
+        let (forge, url) = source.page_of(&ObjectPath::Issue {
+            repository: path.clone(),
+            number: issue.number,
+        })?;
         let [title, body] = render::compose_issue(
             issue,
-            &render::Source { forge, url: &url },
+            &render::Source {
+                forge: &forge,
+                url: &url,
+            },
             (&resolved.texts, &resolved.relations),
             destination.title_limit,
             |texts| destination.compose([texts.title, texts.body], command_ran),
@@ -567,9 +565,7 @@ impl Run<'_> {
         if !title.degraded.is_empty() {
             fallbacks.push("title".to_string());
         }
-        if !body.degraded.is_empty() {
-            fallbacks.push("body".to_string());
-        }
+        fallbacks.extend(degraded_body(&body));
         let (locked, lock_reason) = issue_lock(issue, destination.protections.lock_issues);
         Ok(Rendered {
             object: ReplicaIssue {

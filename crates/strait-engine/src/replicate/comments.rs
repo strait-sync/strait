@@ -16,7 +16,7 @@ use strait_sdk::protocol::{
 };
 
 use super::attachments::{Embedding, Left};
-use super::copies::{CopyWrite, Fetched, Rendered, Wrote};
+use super::copies::{CopyWrite, Fetched, Rendered, Wrote, degraded_body};
 use super::drain::Work;
 use super::issues::IssuesRead;
 use super::removals::{Removal, Withdrawal};
@@ -393,23 +393,21 @@ impl Run<'_> {
         (comment, number, resolved): (&Comment, u64, &[Resolved]),
         command_ran: bool,
     ) -> Result<Rendered<ReplicaComment>, Error> {
-        let url = source
-            .connector
-            .url_of(&ObjectPath::Comment {
-                repository: path.clone(),
-                number,
-                key: comment.origin.key.clone(),
-            })
-            .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
-        let manifest = source.connector.manifest();
-        let forge = manifest.name.as_deref().unwrap_or(&manifest.id);
-        let (body, fenced) =
-            render::comment(comment, &render::Source { forge, url: &url }, resolved);
+        let (forge, url) = source.page_of(&ObjectPath::Comment {
+            repository: path.clone(),
+            number,
+            key: comment.origin.key.clone(),
+        })?;
+        let (body, fenced) = render::comment(
+            comment,
+            &render::Source {
+                forge: &forge,
+                url: &url,
+            },
+            resolved,
+        );
         let [body] = destination.compose([body], command_ran)?;
-        let mut degraded = Vec::new();
-        if !body.degraded.is_empty() {
-            degraded.push("body".to_string());
-        }
+        let mut degraded = degraded_body(&body);
         if fenced {
             degraded.push("minimized".to_string());
         }
