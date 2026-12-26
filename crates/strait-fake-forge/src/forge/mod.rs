@@ -169,9 +169,10 @@ struct ForgeState {
     /// The number each repository's next issue takes: a deleted issue's is never reused.
     next_numbers: BTreeMap<u64, u64>,
     /// Issue faults a test scripts, by repository id: listings cut off after their first
-    /// page, and issues served without their author.
+    /// page, and issues, and comments by their ids, served without their author.
     cut_off_listings: BTreeMap<u64, usize>,
     unreadable_issues: std::collections::BTreeSet<(u64, u64)>,
+    unreadable_comments: std::collections::BTreeSet<u64>,
     /// The old places of issues transferred to another repository, by repository id and number,
     /// and the id of the issue each answers a redirect to.
     issue_redirects: BTreeMap<(u64, u64), u64>,
@@ -269,6 +270,7 @@ impl Forge {
                     next_numbers: BTreeMap::new(),
                     cut_off_listings: BTreeMap::new(),
                     unreadable_issues: Default::default(),
+                    unreadable_comments: Default::default(),
                     issue_redirects: BTreeMap::new(),
                     limits: api::Limits::default(),
                     fields: api::Fields::default(),

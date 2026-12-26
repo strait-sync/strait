@@ -95,6 +95,17 @@ impl Forge {
         assert!(removed.is_some(), "no comment {id} on {owner}/{name}");
     }
 
+    /// Serves the comment `id` without its author, in listings and on its own, until set
+    /// readable again: a comment a source can't read whole.
+    pub fn set_comment_unreadable(&self, id: u64, unreadable: bool) {
+        let mut state = self.state();
+        if unreadable {
+            state.unreadable_comments.insert(id);
+        } else {
+            state.unreadable_comments.remove(&id);
+        }
+    }
+
     /// The comments on the issue `number` of `owner/name`, oldest first.
     pub fn comments(&self, owner: &str, name: &str, number: u64) -> Vec<api::Comment> {
         let state = self.state();
@@ -113,6 +124,15 @@ impl ForgeState {
             .filter(|comment| comment.issue == number)
             .cloned()
             .collect()
+    }
+
+    /// A comment as the API serves it: without its author when a test made it unreadable.
+    fn served_comment(&self, comment: &api::Comment) -> api::Comment {
+        let mut served = comment.clone();
+        if self.unreadable_comments.contains(&comment.id) {
+            served.author = None;
+        }
+        served
     }
 
     /// Writes a comment on an issue, if there is one at that number.
@@ -197,7 +217,12 @@ pub(super) async fn list_comments(
     {
         return StatusCode::NOT_FOUND.into_response();
     }
-    Json(state.comments_on(repository, number)).into_response()
+    let comments = state.comments_on(repository, number);
+    let served: Vec<_> = comments
+        .iter()
+        .map(|comment| state.served_comment(comment))
+        .collect();
+    Json(served).into_response()
 }
 
 pub(super) async fn create_comment(
@@ -240,7 +265,7 @@ pub(super) async fn get_comment(
         .get(&repository)
         .and_then(|comments| comments.get(&id))
     {
-        Some(comment) => Json(comment.clone()).into_response(),
+        Some(comment) => Json(state.served_comment(comment)).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
