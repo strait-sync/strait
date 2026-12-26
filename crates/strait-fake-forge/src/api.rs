@@ -31,6 +31,7 @@
 //! | `PATCH /api/repositories/{owner}/{name}/issues/{number}` | [`EditIssue`] → `200` [`Issue`] |
 //! | `PUT /api/repositories/{owner}/{name}/issues/{number}/lock` | [`Lock`] → `204`; `422` with no reason, as Forgejo answers |
 //! | `DELETE /api/repositories/{owner}/{name}/issues/{number}/lock` | `204`: the issue unlocked |
+//! | `GET /api/repositories/{owner}/{name}/keys?kind=…` | the [`Key`] of every object of a kind it holds, by id |
 //! | `GET /api/repositories/{owner}/{name}/issues/{number}/comments` | the issue's [`Comment`]s, oldest first |
 //! | `POST /api/repositories/{owner}/{name}/issues/{number}/comments` | [`CreateComment`] → `201` [`Comment`], by the token's account |
 //! | `GET /api/repositories/{owner}/{name}/comments/{id}` | the [`Comment`], or `404` |
@@ -445,6 +446,16 @@ pub struct IssueRelations {
     /// The issue's id.
     pub issue: u64,
     /// None for an issue a test made unreadable.
+    pub relations: Option<Vec<IssueRelation>>,
+}
+
+/// An object by its key, with nothing else of it than when it was last updated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key {
+    pub id: u64,
+    pub updated_at: Timestamp,
+    /// An issue's relations from its side; none for one a test made unreadable, nor for an
+    /// object of another kind.
     pub relations: Option<Vec<IssueRelation>>,
 }
 

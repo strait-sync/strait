@@ -57,6 +57,10 @@ pub struct Limits {
     /// 17.1: the connector then says it can't write them (SCOPE-11).
     #[serde(default)]
     pub attachments_unwritable: bool,
+    /// Whether its probe says it lists an object kind's keys without their content, as
+    /// GitHub's GraphQL does.
+    #[serde(default)]
+    pub keys_only: bool,
     /// Whether the storage answers each download with `429`.
     #[serde(skip)]
     pub storage_throttled: bool,
