@@ -51,7 +51,7 @@ Each duration here is longer than `0` and at most `"3650d"`: another is refused.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `cycle` | `"5m"` | How often `strait run` sweeps every source. Never below `"1m"`: `"30s"` is refused. Strait starts no read the cycle's share of the rate limits can't hold: it waits for the next cycle ([Running Strait](running.md#the-cycle)). |
-| `attribution_bound` | `"1h"` | Parsed; the preview doesn't act on it yet. |
+| `attribution_bound` | `"1h"` | How long a renamed or deleted GitHub account may still show under its old login on replicas. Strait checks the accounts it credits at a quarter of it ([When an account is renamed or deleted](replicas.md#when-an-account-is-renamed-or-deleted)). |
 | `relation_probe_interval` | `"1h"`, or `cycle` when longer | How often Strait asks each repository for relations between issues added or removed with no other change to either issue ([Relations](replicas.md#relations-between-issues)). Refused below `cycle`. |
 | `collection_listing_interval` | `"1h"` | How often Strait lists a repository's labels, milestones and releases in full. A change to one beyond the first 100 is seen only then. |
 | `rejected_retry_interval` | `"24h"` | How long Strait waits before it tries again an object that made the destination fail three times in a row, or a branch or tag one of its protections refused ([What Forgejo refuses](replicas.md#what-forgejo-refuses)). |

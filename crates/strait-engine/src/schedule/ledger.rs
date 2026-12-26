@@ -37,6 +37,8 @@ pub(crate) enum PassKind {
     Reconciliation(ObjectKind),
     /// An `ls-remote` of a repository's source, and a fetch when its refs differ.
     Refs,
+    /// An `actors`, or the read that tells what became of one whose account is gone.
+    Actors,
 }
 
 impl PassKind {
@@ -47,6 +49,7 @@ impl PassKind {
             PassKind::Keys(kind) => format!("keys {}", kind.as_str()),
             PassKind::Reconciliation(kind) => format!("reconciliation {}", kind.as_str()),
             PassKind::Refs => "refs".into(),
+            PassKind::Actors => "actors".into(),
         }
     }
 }
@@ -55,9 +58,9 @@ impl PassKind {
 /// actually cost, per bucket (ENG-6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassCost {
-    /// `sweep`, `list issue`, `keys issue`, `reconciliation issue`, `refs` and so on.
+    /// `sweep`, `list issue`, `keys issue`, `reconciliation issue`, `refs`, `actors` and so on.
     pub kind: String,
-    /// The namespace or repository it ran over, by its login or key.
+    /// The namespace or repository it ran over, by its login or key, or the instance.
     pub scope: String,
     pub estimated: Costs,
     pub actual: Costs,

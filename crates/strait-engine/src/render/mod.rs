@@ -27,6 +27,7 @@ use strait_sdk::protocol::{
 };
 use url::Url;
 
+pub(crate) use header::{Header, header_again};
 use header::{attribution, people};
 use layout::{After, Layout, fixed, text_span};
 pub(crate) use relations::{Shown, ShownRelation};

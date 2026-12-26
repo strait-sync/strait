@@ -49,7 +49,7 @@ Strait chooses a path once, when it provisions the replica, and again only when 
 
 **A rename on GitHub is followed** on the next cycle: Strait renames the replica, by its id, to the new name, or to the path derived from it, and points its website field to the new URL. The end of the run counts it as `renamed`. Forgejo keeps a redirect from the old path for its web pages, its API and Git over HTTP, so those links and remotes keep working until another repository is created at the old path or renamed to it, which ends the redirect. **Remotes over SSH break**: point them to the new path. When the new path is taken on Forgejo, or Forgejo refuses it, the replica keeps its old one, `path` is reported as `degraded` once, and Strait goes on copying it; an override names another path.
 
-Issues and comments copied before a rename are then written again with the new GitHub URL in their header, and so is every reference to them from another replica, [once nothing else waits](#references-mentions-and-links). GitHub redirects the old URL meanwhile.
+Issues, comments and releases copied before a rename are then written again with the new GitHub URL in their header, and so is every reference to them from another replica, [once nothing else waits](#references-mentions-and-links). GitHub redirects the old URL meanwhile.
 
 ## Repositories Forgejo can't host
 
@@ -274,7 +274,7 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 
 A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to but an attachment: any other URL is rewritten only where it is written as such. A title takes no link: what would be one is written there as text that links nowhere.
 
-**Copies follow what they refer to.** When an issue, a release or an attachment gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again: after an upgrade or the rename of a large repository, it can take several cycles.
+**Copies follow what they refer to.** When an issue, a release or an attachment gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again, unless its header is all that changes, as for most copies of a renamed repository: after an upgrade or the rename of a large repository, it can take several cycles.
 
 ## When an issue is deleted or transferred
 
@@ -318,6 +318,19 @@ Strait's account needs Owner (or Admin) to keep a replica as the source has it. 
 **Strait checks its own account** before it writes anything: its role in the organization on every cycle, and its permissions on each replica when Strait starts, daily, when Forgejo's version or the token's account changes, and when it finds a replica it didn't create. An account that is neither Owner of the organization nor allowed to create repositories in it is refused, and so is one that can't push to a replica it already has. That destination then gets nothing more: Strait still [makes private](#visibility) its replicas whose source went private, writes nothing else to it, and goes on with the sync's other destinations. The log says what the account lacks. A `--once` run exits `1`; the daemon counts the failure in its `cycle done` line and checks again on the next cycle ([Logs and exit codes](running.md#logs-and-exit-codes)). An account that may create repositories without being Owner is taken, but Forgejo refuses it [`strait replica delete`](running.md#deciding-on-a-replica). On a replica where it lacks Admin, Strait sets none of [its settings](#the-settings-strait-sets) and doesn't archive or unarchive it. It still pushes to it and copies its issues, which Write allows, unless the replica is archived: then it gets nothing. Each finding is one `capability` entry in the sync log, and Strait picks the replica up again once a check finds Admin back.
 
 In a personal namespace, the owner can do everything, and no role is above them. The protections still stop everyone else, and Strait treats the owner's edits like anyone's.
+
+## When an account is renamed or deleted
+
+The header names the people behind an issue, a comment or a release: who wrote it, who is assigned to it, who closed it. Every 15 minutes, Strait asks GitHub about the accounts it names, 100 at a time.
+
+- **An account that changed its login** is named by the new one in every header.
+- **A deleted account** reads "a deleted user", as GitHub shows it under `ghost`. Strait reads one of the account's issues, comments or releases first, to tell a deleted account from one GitHub merely hides, such as a suspended one. Whoever GitHub still names keeps their name, and is checked again a day later.
+
+**Within an hour of the change,** Strait has rewritten the copies that name the account, up to about 500 an hour on each destination, however many accounts changed. When they would be late, these go before what changed on GitHub. Beyond 500, the others follow at the pace the destination's request limit leaves, and the log warns once some are past the hour. [`attribution_bound`](configuration.md#top-level) sets that hour, and the accounts are checked at a quarter of it.
+
+Only the header is rewritten, with nothing read from GitHub, unless someone changed the copy: then Strait writes all of it again, [as it does with any edit](#edits-on-a-replica). A mention of the old login in a text stays as its author wrote it.
+
+**When GitHub's ids stop following the pattern Strait knows,** it can't ask for 100 accounts at a time any more. It then asks for each on its own, once a day, and a warning in the log says that a renamed or deleted account shows within a day instead of an hour.
 
 ## What attribution can't cover
 

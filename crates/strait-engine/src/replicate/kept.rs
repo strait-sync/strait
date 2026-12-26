@@ -338,6 +338,8 @@ fn kept_write<'a, T>(
         uses: Uses::default(),
         stands_in: false,
         file: None,
+        read: None,
+        header_alone: false,
     }
 }
 

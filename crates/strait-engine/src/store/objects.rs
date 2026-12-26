@@ -33,6 +33,20 @@ pub(crate) struct ObjectRecord<'a> {
     pub(crate) actors: Vec<(&'a Actor, &'static str)>,
 }
 
+/// Why a copy is to be written, which says when (ENG-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Work {
+    /// It doesn't hold what the source does.
+    Changes,
+    /// It holds it, and names an Actor as they were: they were renamed, or their account is gone
+    /// (ENG-56).
+    Attribution,
+    /// It holds it, and only renders otherwise now: by another rendering version, or because
+    /// something else its rendering used changed. The gradual queue takes it, below every other
+    /// work (ENG-7, ENG-53, ENG-54).
+    Gradual,
+}
+
 /// An object whose copy on a destination is missing or behind: its source fingerprint
 /// differs from the one the copy was written from, or the copy would render otherwise now
 /// (ENG-22).
@@ -50,10 +64,14 @@ pub(crate) struct Queued {
     pub(crate) copy: Option<RecordedCopy>,
     /// For an issue with no copy there, whether it left its number free (see `GapStore`).
     pub(crate) gap: bool,
-    /// Whether the copy there holds what the source does, and only renders otherwise now: by
-    /// another rendering version, or because something its rendering used changed. The
-    /// gradual queue takes it, below every source change (ENG-7, ENG-53, ENG-54).
-    pub(crate) gradual: bool,
+    pub(crate) work: Work,
+    /// Whether rewriting the copy's header alone may do what `work` says: this rendering version
+    /// laid it out, and, for gradual work, nothing its rendering used changed but the name of its
+    /// repository (ENG-55).
+    pub(crate) header_alone: bool,
+    /// The full name of its repository that the copy holds, where it isn't the one the source
+    /// has now.
+    pub(crate) former_name: Option<String>,
 }
 
 /// An object's copy on one destination, as the state records it (ST-6).
@@ -84,6 +102,9 @@ pub(crate) struct CopyRecord<'a> {
     /// Whether it is the stub standing in for an issue the destination refused, which stays
     /// queued until the issue itself is written (ENG-81).
     pub(crate) rejection_stub: bool,
+    /// Whether its header block alone was rewritten: what the rest of it used stays, and of
+    /// `uses` only the Actors and the repository's name count, where it has one (ENG-55).
+    pub(crate) header_alone: bool,
     /// What its rendering used, which replaces what the last one did (ST-10).
     pub(crate) uses: &'a Uses,
 }
@@ -161,8 +182,4 @@ pub(crate) trait ObjectStore {
         destination: &DestinationId,
         record: &CopyRecord<'_>,
     ) -> Result<()>;
-    /// The objects crediting an Actor, found through the Actor-id index alone (ST-A2).
-    /// Redaction will read it; until it is built, only the tests do.
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn credited(&self, instance: &str, actor: u64) -> Result<Vec<Origin>>;
 }

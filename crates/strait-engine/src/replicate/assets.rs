@@ -167,6 +167,8 @@ impl Run<'_> {
             uses: Uses::default(),
             stands_in: false,
             file,
+            read: None,
+            header_alone: false,
         };
         let too_big = |limit| asset.size.is_some_and(|size| size > limit);
         if file.is_some() && copy.is_none() && destination.asset_limit.is_some_and(too_big) {

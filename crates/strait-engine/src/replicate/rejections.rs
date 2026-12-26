@@ -16,7 +16,6 @@ use strait_sdk::protocol::Outcome;
 
 use super::attachments::logged;
 use super::capabilities::Why;
-use super::drain::Work;
 use super::drift::Access;
 use super::removals::{WITHDRAWN, of_withdrawn};
 use super::{Connected, Destination, Run};
@@ -24,7 +23,7 @@ use crate::Error;
 use crate::render::RENDERING_VERSION;
 use crate::store::{
     AttachmentStore, CapabilityStore, DestinationId, Gap, GapStore, Keys, ObjectStore, Queued,
-    RecordedCopy, Rejection, RejectionStore, RelationStore, Replica,
+    RecordedCopy, Rejection, RejectionStore, RelationStore, Replica, Work,
 };
 use crate::sync_log::{CopyOf, Entry, Kind};
 
@@ -151,7 +150,7 @@ impl Run<'_> {
         };
         for queued in queue {
             let rejection = rejected.remove(&queued.origin.key);
-            if queued.gradual != (work == Work::Gradual) {
+            if queued.work != work {
                 continue;
             }
             if queued.gap && queued.copy.is_none() && !numbers {

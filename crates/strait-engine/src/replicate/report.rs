@@ -3,7 +3,7 @@
 
 //! What a run counted, which a cycle logs as it ends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use strait_sdk::model::ObjectKind;
 
@@ -48,9 +48,19 @@ pub struct Report {
     /// Issues read from a source whose source fingerprint changed, new ones included
     /// (ENG-17).
     pub issues_read: usize,
+    /// Actors found renamed, and those whose account was found deleted, their objects gone to
+    /// `ghost` (GH-25).
+    pub actors_renamed: usize,
+    pub actors_ghosted: usize,
+    /// The source instances whose Actors are asked for one by one, daily, because the node ids
+    /// Strait derives aren't the forge's: a rename shows within a day there (GH-26).
+    pub actors_one_by_one: BTreeSet<String>,
     /// Issue copies created and updated on destinations, a copy that became a stub included.
     pub issues_created: usize,
     pub issues_updated: usize,
+    /// Of the copies updated, those whose header block alone was written again, with no read of
+    /// the source (ENG-55).
+    pub headers_rewritten: usize,
     /// Stubs created in place of issues with no copy, so that numbers keep the source's:
     /// issues the source no longer has, and issues the destination refused (ENG-92,
     /// ENG-81).
@@ -206,8 +216,12 @@ impl Report {
             lfs_missing,
             lfs_downloaded,
             issues_read,
+            actors_renamed,
+            actors_ghosted,
+            actors_one_by_one,
             issues_created,
             issues_updated,
+            headers_rewritten,
             stubs_created,
             rejected,
             comments_read,
@@ -270,8 +284,12 @@ impl Report {
         self.lfs_missing += lfs_missing;
         self.lfs_downloaded += lfs_downloaded;
         self.issues_read += issues_read;
+        self.actors_renamed += actors_renamed;
+        self.actors_ghosted += actors_ghosted;
+        self.actors_one_by_one.extend(actors_one_by_one);
         self.issues_created += issues_created;
         self.issues_updated += issues_updated;
+        self.headers_rewritten += headers_rewritten;
         self.stubs_created += stubs_created;
         self.rejected += rejected;
         self.comments_read += comments_read;

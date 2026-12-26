@@ -53,7 +53,7 @@ Copies and origins are addressed the same way, by (forge instance, object kind, 
 
 ### Actors
 
-- **One row per Actor that at least one synced object refers to:** `{ instance, id, login, kind }` (ADR 0004, 0005). A row that no synced object refers to any more is deleted.
+- **One row per Actor that at least one synced object refers to:** `{ instance, id, login, kind }` (ADR 0004, 0005). A row that no synced object refers to any more is deleted. _Amended after [the milestone spec](../spec/README.md): it also keeps how often the login or the kind changed and when it last did, by which the copies that name the Actor as they were are found without a read ([ADR 0008](0008-change-detection.md)), and, for an account the source doesn't find, since when and how many of its objects couldn't be read to tell why, or when to check it again._
 - **The login is kept to detect renames and ghostings.** A changed login tells Strait which objects to re-render; each of them is still re-read from the source (above). _Amended by [ADR 0008](0008-change-detection.md): a login change re-renders only the attribution header, with no source read, when the destination body hasn't drifted._
 - **A redaction reduces the row to its id.** The shared ghost Actor is never redacted (ADR 0005).
 

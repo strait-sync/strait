@@ -97,9 +97,14 @@ async fn set_aside(world: &World) -> String {
     shot
 }
 
-/// How many requests the source got since `seen`.
+/// How many requests the source got since `seen`, but for the Actor checks, which not every
+/// cycle runs.
 fn asked(world: &World, seen: &mut usize) -> usize {
-    let requests = world.source.requests().len();
+    let requests = world.source.requests();
+    let requests = requests
+        .iter()
+        .filter(|request| !request.path.starts_with("/api/users"))
+        .count();
     requests - std::mem::replace(seen, requests)
 }
 

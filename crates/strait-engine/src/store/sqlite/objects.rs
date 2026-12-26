@@ -5,37 +5,21 @@
 //! `object_actors` and `copies` (ST-5 to ST-7, ST-14).
 
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Cursor, KnownCount};
 
 use super::references::{self, CURRENT};
 use super::relations;
 use super::tombstones::LIVE;
-use super::{Sqlite, count, stored, time};
+use super::{Sqlite, actors, count, stored, time};
 use crate::store::{
-    CopyRecord, DestinationId, ObjectRecord, ObjectStore, Queued, RecordedCopy, Result,
+    CopyRecord, DestinationId, ObjectRecord, ObjectStore, Queued, RecordedCopy, Result, Work,
 };
 
 impl ObjectStore for Sqlite {
     fn cursor(&self, instance: &str, scope: &str, kind: ObjectKind) -> Result<Option<Cursor>> {
-        self.connection
-            .query_row(
-                "SELECT blob FROM cursors WHERE instance = ?1 AND scope = ?2 AND kind = ?3",
-                params![instance, scope, kind.as_str()],
-                |row| {
-                    // Kept as a blob of the cursor's UTF-8 bytes.
-                    let blob = row.get::<_, Vec<u8>>(0)?;
-                    String::from_utf8(blob).map(Cursor).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            0,
-                            rusqlite::types::Type::Blob,
-                            Box::new(error),
-                        )
-                    })
-                },
-            )
-            .optional()
+        cursor(&self.connection, instance, scope, kind.as_str())
     }
 
     fn set_cursor(
@@ -45,12 +29,7 @@ impl ObjectStore for Sqlite {
         kind: ObjectKind,
         cursor: &Cursor,
     ) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO cursors (instance, scope, kind, blob) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (instance, scope, kind) DO UPDATE SET blob = excluded.blob",
-            params![instance, scope, kind.as_str(), cursor.0.as_bytes()],
-        )?;
-        Ok(())
+        set_cursor(&self.connection, instance, scope, kind.as_str(), cursor)
     }
 
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>> {
@@ -126,30 +105,7 @@ impl ObjectStore for Sqlite {
             "DELETE FROM object_actors WHERE instance = ?1 AND kind = ?2 AND key = ?3",
             params![origin.instance, origin.kind.as_str(), origin.key],
         )?;
-        for (actor, role) in &record.actors {
-            transaction.execute(
-                "INSERT INTO actors (instance, id, login, kind) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (instance, id) DO UPDATE SET
-                     login = excluded.login, kind = excluded.kind",
-                params![
-                    actor.instance,
-                    stored(actor.id),
-                    actor.login,
-                    actor.kind.to_string()
-                ],
-            )?;
-            transaction.execute(
-                "INSERT INTO object_actors (instance, kind, key, actor, role)
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
-                params![
-                    origin.instance,
-                    origin.kind.as_str(),
-                    origin.key,
-                    stored(actor.id),
-                    role
-                ],
-            )?;
-        }
+        actors::replace_credits(&transaction, record, at)?;
         forget_uncredited(&transaction, &origin.instance)?;
         transaction.commit()
     }
@@ -178,7 +134,11 @@ impl ObjectStore for Sqlite {
         let mut statement = self.connection.prepare(&format!(
             "SELECT o.key, o.number, o.fingerprint, c.copy_key, c.copy_number,
                     c.written_fingerprint, o.parent, c.field_mask, c.rejection_stub,
-                    o.kind = 'issue' AND g.issue IS NOT NULL, NOT {behind}, o.tag
+                    o.kind = 'issue' AND g.issue IS NOT NULL, o.tag,
+                    CASE WHEN {behind} THEN 0 WHEN {names_otherwise} THEN 1 ELSE 2 END,
+                    NOT {behind} AND c.rendering_version IS ?5
+                    AND ({names_otherwise} OR NOT {depends_otherwise}),
+                    CASE WHEN {renamed} THEN c.source_name END
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?3 AND c.destination = ?4
@@ -189,10 +149,13 @@ impl ObjectStore for Sqlite {
              WHERE o.instance = ?1 AND o.repository = ?2 AND o.kind = ?6
                AND o.fingerprint IS NOT NULL
                AND (o.number IS NOT NULL OR o.kind IN ('label', 'release', 'asset'))
-               AND ({behind} OR {renders_otherwise})
+               AND ({behind} OR {names_otherwise} OR {renders_otherwise})
                AND g.deleted IS NOT 1
              ORDER BY o.number, o.created_at, o.rowid",
             behind = behind(),
+            names_otherwise = actors::names_otherwise(),
+            depends_otherwise = depends_otherwise(),
+            renamed = RENAMED,
             renders_otherwise = renders_otherwise()
         ))?;
         statement
@@ -229,8 +192,14 @@ impl ObjectStore for Sqlite {
                             None => None,
                         },
                         gap: row.get(9)?,
-                        gradual: row.get(10)?,
-                        tag: row.get(11)?,
+                        tag: row.get(10)?,
+                        work: match row.get(11)? {
+                            0 => Work::Changes,
+                            1 => Work::Attribution,
+                            _ => Work::Gradual,
+                        },
+                        header_alone: row.get(12)?,
+                        former_name: row.get(13)?,
                     })
                 },
             )?
@@ -250,8 +219,9 @@ impl ObjectStore for Sqlite {
                        ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
                       AND c.sync = ?3 AND c.destination = ?4
                      WHERE o.instance = ?1 AND o.repository = ?2 AND o.fingerprint IS NOT NULL
-                       AND NOT {behind} AND {renders_otherwise})",
+                       AND NOT {behind} AND NOT {names_otherwise} AND {renders_otherwise})",
                 behind = behind(),
+                names_otherwise = actors::names_otherwise(),
                 renders_otherwise = renders_otherwise()
             ),
             params![
@@ -370,7 +340,9 @@ impl ObjectStore for Sqlite {
                  source_fingerprint = excluded.source_fingerprint,
                  rendering_version = excluded.rendering_version,
                  rejection_stub = excluded.rejection_stub,
-                 source_name = excluded.source_name, tag = excluded.tag",
+                 source_name = CASE WHEN ?17 THEN coalesce(excluded.source_name, source_name)
+                                    ELSE excluded.source_name END,
+                 tag = excluded.tag",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -387,11 +359,15 @@ impl ObjectStore for Sqlite {
                 record.source_fingerprint,
                 stored(record.rendering_version),
                 record.rejection_stub,
-                record.uses.source_name
+                record.uses.source_name,
+                record.header_alone
             ],
         )?;
-        references::replace(&transaction, origin, destination, record.uses)?;
-        if origin.kind == ObjectKind::Issue {
+        actors::replace_named(&transaction, origin, destination, &record.uses.actors)?;
+        if !record.header_alone {
+            references::replace(&transaction, origin, destination, record.uses)?;
+        }
+        if origin.kind == ObjectKind::Issue && !record.header_alone {
             relations::replace_copies(&transaction, origin, destination, &record.uses.relations)?;
             transaction.execute(
                 "DELETE FROM issue_gaps
@@ -405,26 +381,6 @@ impl ObjectStore for Sqlite {
             )?;
         }
         transaction.commit()
-    }
-
-    fn credited(&self, instance: &str, actor: u64) -> Result<Vec<Origin>> {
-        let mut statement = self.connection.prepare(CREDITED)?;
-        statement
-            .query_map(params![instance, stored(actor)], |row| {
-                let kind: String = row.get(0)?;
-                Ok((kind, row.get::<_, String>(1)?))
-            })?
-            .filter_map(|row| match row {
-                Ok((kind, key)) => ObjectKind::parse(&kind).map(|kind| {
-                    Ok(Origin {
-                        instance: instance.to_string(),
-                        kind,
-                        key,
-                    })
-                }),
-                Err(error) => Some(Err(error)),
-            })
-            .collect()
     }
 }
 
@@ -444,7 +400,7 @@ pub(super) fn forget_uncredited(transaction: &Transaction<'_>, instance: &str) -
 /// shows other relations than the source has (ENG-52), or one that still carries a label or a
 /// milestone the source deleted, whose copy is kept for a native object or was taken over by
 /// another object since (ENG-74).
-fn behind() -> String {
+pub(super) fn behind() -> String {
     format!(
         "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
           OR c.written_fingerprint IS NULL OR c.rejection_stub OR {}
@@ -462,30 +418,80 @@ fn behind() -> String {
 }
 
 /// Whether the copy `c` of the object `o`, which the source still has, would render otherwise
-/// now: rendered by another version than `?5`, under another name of its repository, `?2` on
-/// `?1`, or from something that came to something else since (ENG-53, ENG-54). A label or a
-/// milestone deleted on both sides is no such thing: the destination took it off the copy, as the
-/// source did.
+/// now, whoever it credits: rendered by another version than `?5`, under another name of its
+/// repository, or from something that came to something else since (ENG-53, ENG-54).
 fn renders_otherwise() -> String {
     format!(
-        "(c.rendering_version IS NOT ?5
-          OR (c.source_name IS NOT NULL
-              AND c.source_name IS NOT (SELECT name FROM objects
-                                        WHERE instance = ?1 AND kind = 'repository' AND key = ?2))
-          OR EXISTS (SELECT 1 FROM render_dependencies d
-                     WHERE d.instance = c.instance AND d.kind = c.kind AND d.key = c.key
-                       AND d.sync = c.sync AND d.destination = c.destination
-                       AND d.seen IS NOT {CURRENT}
-                       AND NOT (d.target IN ('label', 'milestone')
-                                AND EXISTS (SELECT 1 FROM objects w
-                                             WHERE w.instance = d.target_instance
-                                               AND w.kind = d.target AND w.key = d.target_key
-                                               AND w.withdrawn)
-                                AND NOT EXISTS (SELECT 1 FROM copies held
-                                                 WHERE held.copy_instance = c.copy_instance
-                                                   AND held.kind = d.target
-                                                   AND held.copy_key = d.seen))))"
+        "(c.rendering_version IS NOT ?5 OR {RENAMED} OR {})",
+        depends_otherwise()
     )
+}
+
+/// Whether the copy `c` holds another name than its repository has now, `?2` on `?1`.
+const RENAMED: &str = "(c.source_name IS NOT NULL
+    AND c.source_name IS NOT (SELECT name FROM objects
+                               WHERE instance = ?1 AND kind = 'repository' AND key = ?2))";
+
+/// Whether something the rendering of the copy `c` depends on came to something else since. A
+/// label or a milestone deleted on both sides is no such thing: the destination took it off the
+/// copy, as the source did.
+fn depends_otherwise() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM render_dependencies d
+                  WHERE d.instance = c.instance AND d.kind = c.kind AND d.key = c.key
+                    AND d.sync = c.sync AND d.destination = c.destination
+                    AND d.seen IS NOT {CURRENT}
+                    AND NOT (d.target IN ('label', 'milestone')
+                             AND EXISTS (SELECT 1 FROM objects w
+                                          WHERE w.instance = d.target_instance
+                                            AND w.kind = d.target AND w.key = d.target_key
+                                            AND w.withdrawn)
+                             AND NOT EXISTS (SELECT 1 FROM copies held
+                                              WHERE held.copy_instance = c.copy_instance
+                                                AND held.kind = d.target
+                                                AND held.copy_key = d.seen)))"
+    )
+}
+
+/// A cursor of a scope of a source instance, `kind` saying of what (ST-14).
+pub(super) fn cursor(
+    connection: &Connection,
+    instance: &str,
+    scope: &str,
+    kind: &str,
+) -> Result<Option<Cursor>> {
+    connection
+        .query_row(
+            "SELECT blob FROM cursors WHERE instance = ?1 AND scope = ?2 AND kind = ?3",
+            params![instance, scope, kind],
+            |row| {
+                // Kept as a blob of the cursor's UTF-8 bytes.
+                let blob = row.get::<_, Vec<u8>>(0)?;
+                String::from_utf8(blob).map(Cursor).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Blob,
+                        Box::new(error),
+                    )
+                })
+            },
+        )
+        .optional()
+}
+
+pub(super) fn set_cursor(
+    connection: &Connection,
+    instance: &str,
+    scope: &str,
+    kind: &str,
+    cursor: &Cursor,
+) -> Result<()> {
+    connection.execute(
+        "INSERT INTO cursors (instance, scope, kind, blob) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (instance, scope, kind) DO UPDATE SET blob = excluded.blob",
+        params![instance, scope, kind, cursor.0.as_bytes()],
+    )?;
+    Ok(())
 }
 
 /// A field mask as the state stores it, comma-separated.
@@ -498,18 +504,13 @@ fn mask(stored: Option<String>) -> Vec<String> {
         .collect()
 }
 
-/// The objects crediting an Actor, through the Actor-id index (ST-A2).
-#[cfg_attr(not(test), allow(dead_code))]
-const CREDITED: &str = "SELECT DISTINCT kind, key FROM object_actors
-                        WHERE instance = ?1 AND actor = ?2 ORDER BY kind, key";
-
 #[cfg(test)]
 mod tests {
     use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
     use super::*;
-    use crate::store::Uses;
     use crate::store::sqlite::fixtures::*;
+    use crate::store::{ActorStore, Uses};
 
     #[test]
     fn an_issue_is_recorded_with_its_actors_and_counted_per_repository() {
@@ -555,28 +556,6 @@ mod tests {
     }
 
     #[test]
-    fn the_objects_crediting_an_actor_are_found_through_the_actor_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = open(&dir);
-        let plan: Vec<String> = store
-            .connection
-            .prepare(&format!("EXPLAIN QUERY PLAN {CREDITED}"))
-            .unwrap()
-            .query_map(params!["github", 1], |row| row.get::<_, String>(3))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert!(
-            plan.iter().any(|step| step.contains("object_actors_actor")),
-            "{plan:?}"
-        );
-        assert!(
-            !plan.iter().any(|step| step.contains("objects ")),
-            "{plan:?}"
-        );
-    }
-
-    #[test]
     fn the_queue_holds_issues_with_no_copy_or_a_copy_behind_by_number() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
@@ -617,6 +596,7 @@ mod tests {
                     source_fingerprint: "f3",
                     rendering_version: 1,
                     rejection_stub: false,
+                    header_alone: false,
                     uses: &Uses::default(),
                 },
             )
@@ -653,6 +633,7 @@ mod tests {
                     source_fingerprint: "f3",
                     rendering_version: 1,
                     rejection_stub: false,
+                    header_alone: false,
                     uses: &Uses::default(),
                 },
             )
@@ -752,6 +733,7 @@ mod tests {
                     source_fingerprint: "f3",
                     rendering_version: 1,
                     rejection_stub: false,
+                    header_alone: false,
                     uses: &Uses::default(),
                 },
             )
@@ -817,6 +799,7 @@ mod tests {
                         source_fingerprint: "c",
                         rendering_version: 1,
                         rejection_stub: false,
+                        header_alone: false,
                         uses: &Uses::default(),
                     },
                 )

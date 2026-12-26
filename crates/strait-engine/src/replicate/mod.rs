@@ -17,8 +17,10 @@
 //! name is resolved through `references`. What a drain writes to one replica goes as a batch,
 //! `batch`.
 
+mod actors;
 mod assets;
 mod attachments;
+mod attribution;
 mod backlog;
 mod batch;
 pub(crate) mod capabilities;
@@ -29,6 +31,7 @@ mod downloads;
 mod drain;
 mod drift;
 mod halts;
+mod headers;
 mod issues;
 mod kept;
 mod labels;
@@ -137,6 +140,8 @@ pub(crate) struct Run<'a> {
     /// repository's key: only they take gradual work, so that none goes before a repository's
     /// own steps (GIT-28).
     taking_content: BTreeSet<(String, DestinationId)>,
+    /// The drain under way of copies that name an Actor as they were (ENG-56).
+    attributing: Option<attribution::Attributing>,
     /// The attachments that couldn't be copied to a destination this cycle, by their keys: they
     /// are tried again next cycle.
     attachments_waiting: BTreeSet<(String, DestinationId)>,
@@ -212,6 +217,7 @@ impl<'a> Run<'a> {
             lfs_turn: Rc::default(),
             batch: None,
             taking_content: BTreeSet::new(),
+            attributing: None,
             attachments_waiting: BTreeSet::new(),
             source_ids: BTreeMap::new(),
             container_probes: BTreeMap::new(),
@@ -222,11 +228,17 @@ impl<'a> Run<'a> {
 }
 
 impl Run<'_> {
-    /// Whether the work ends now, between two writes: the daemon was asked to stop, or this
-    /// run's time is up. What is left stays queued in the state.
+    /// Whether the work ends now, between two writes: the daemon was asked to stop, this run's
+    /// time is up, or what goes before source changes wrote its share. What is left stays
+    /// queued in the state.
     fn stopping(&self) -> bool {
         let over = |patience: &Patience| patience.is_over(self.clock.now());
-        self.stop.is_stopped() || self.patience.as_ref().is_some_and(over)
+        self.stop.is_stopped()
+            || self.patience.as_ref().is_some_and(over)
+            || self.attributing.as_ref().is_some_and(|attributing| {
+                let (pace, now) = (self.pacing.attribution(), self.clock.now());
+                attributing.before_changes && pace.is_spent(&attributing.instance, now)
+            })
     }
 
     /// Counts a failure; not once this run's time ran out, when what fails is what wasn't

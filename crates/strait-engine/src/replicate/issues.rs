@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use strait_sdk::fingerprint;
-use strait_sdk::model::{Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
+use strait_sdk::model::{Actor, Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
     Cursor, CursorNow, EmbeddedIn, List, ObjectPath, Outcome, Parsed, Read, ReadObject,
     ReplicaIssue, ReplicaObject, RepositoryPath, Swept,
@@ -19,13 +19,13 @@ use strait_sdk::protocol::{
 use super::attachments::Embedding;
 use super::capabilities::MILESTONE;
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote, degraded_body};
-use super::drain::Work;
+use super::headers::{HeaderOf, Rewrite};
 use super::labels::LabelsRead;
 use super::references::Resolver;
 use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, Resolved, ShownRelation};
-use crate::store::{GapStore, ObjectRecord, ObjectStore, RepositoryStore, TombstoneStore};
+use crate::store::{GapStore, ObjectRecord, ObjectStore, RepositoryStore, TombstoneStore, Work};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
@@ -43,7 +43,7 @@ pub(super) const ISSUE_FIELDS: [(&str, &str); 6] = [
 /// copies keep the source's order (FJ-20). With them, the issue and comment fields the
 /// source's probe declared readable.
 pub(super) struct IssuesRead {
-    issues: BTreeMap<String, Issue>,
+    pub(super) issues: BTreeMap<String, Issue>,
     pub(super) comments: BTreeMap<String, Comment>,
     pub(super) held: BTreeSet<String>,
     readable: BTreeSet<String>,
@@ -289,9 +289,6 @@ impl Run<'_> {
         if self.store.fingerprint(&issue.origin)?.as_deref() == Some(fingerprint.as_str()) {
             return Ok(fingerprint);
         }
-        let mut actors = vec![(&issue.author, "author")];
-        actors.extend(issue.assignees.iter().map(|actor| (actor, "assignee")));
-        actors.extend(issue.closed_by.iter().map(|actor| (actor, "closed_by")));
         let record = ObjectRecord {
             origin: &issue.origin,
             repository: &issue.repository,
@@ -300,7 +297,7 @@ impl Run<'_> {
             tag: None,
             created_at: None,
             fingerprint: &fingerprint,
-            actors,
+            actors: credited(issue).collect(),
         };
         self.store.record_object(&record, self.clock.now())?;
         self.report.issues_read += 1;
@@ -360,6 +357,22 @@ impl Run<'_> {
                 }
                 continue;
             }
+            let path = path_of(&swept.repository);
+            let of = HeaderOf {
+                source,
+                repository,
+                path: &path,
+                replica: &replica,
+                queued: &queued,
+            };
+            let already_read = match self.rewrite_header(destination, of).await? {
+                Rewrite::Done(up_to_date) => {
+                    progress.complete &= up_to_date;
+                    continue;
+                }
+                Rewrite::Stopped => return Ok(false),
+                Rewrite::Whole(read) => read,
+            };
             let mut gone = self.store.tombstone(&queued.origin)?;
             let mut found = None;
             if gone.is_none() {
@@ -397,7 +410,6 @@ impl Run<'_> {
             // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
             // from the issue after the write that found it dropped.
             let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
-            let path = path_of(&swept.repository);
             let object = EmbeddedIn {
                 origin: issue.origin.clone(),
                 number: issue.number,
@@ -418,7 +430,8 @@ impl Run<'_> {
             let (copy, mut resolver) = (attached.copy, attached.resolver);
             let read = (&issue, attached.parsed);
             let resolved = resolve_issue(&mut resolver, read, milestones).await?;
-            let uses = resolver.uses;
+            let mut uses = resolver.uses;
+            uses.actors = credited(&issue).map(|(actor, _)| actor.into()).collect();
             let render = |run: &Run<'_>, command_ran| {
                 run.render_issue(source, destination, &path, (&issue, &resolved), command_ran)
             };
@@ -442,6 +455,8 @@ impl Run<'_> {
                         uses,
                         stands_in: false,
                         file: None,
+                        read: already_read,
+                        header_alone: false,
                     },
                 )
                 .await?;
@@ -582,6 +597,14 @@ impl Run<'_> {
             degraded: fallbacks,
         })
     }
+}
+
+/// Whom an issue credits, each with their role, in the order the state keeps (ST-6).
+pub(super) fn credited(issue: &Issue) -> impl Iterator<Item = (&Actor, &'static str)> {
+    let assignees = issue.assignees.iter().map(|actor| (actor, "assignee"));
+    let closer = issue.closed_by.iter().map(|actor| (actor, "closed_by"));
+    let author = std::iter::once((&issue.author, "author"));
+    author.chain(assignees).chain(closer)
 }
 
 /// What an issue refers to, resolved for one destination.

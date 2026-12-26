@@ -5,6 +5,7 @@
 //! shapes and its issues in REST, a mocked Forgejo API, and both serving local bare
 //! repositories over smart HTTP through `git http-backend`.
 
+mod actors;
 pub mod gitlab;
 pub mod releases;
 
@@ -296,6 +297,12 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
             return json(
                 StatusCode::OK,
                 github_relations(&mock, &body["variables"]["ids"]),
+            );
+        }
+        if query.starts_with("query Actors") {
+            return json(
+                StatusCode::OK,
+                actors::answer(&mock, &body["variables"]["ids"]),
             );
         }
         if query.starts_with("query IssueKeys") {

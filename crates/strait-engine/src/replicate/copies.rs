@@ -58,6 +58,12 @@ pub(super) struct CopyWrite<'a, T> {
     /// For an asset the destination holds the bytes of, where they come from: a create uploads
     /// them (PROTO-24).
     pub(super) file: Option<&'a SourceFile<'a>>,
+    /// The copy as it was just read, where something else already did: it isn't read again
+    /// before the write.
+    pub(super) read: Option<ReplicaObject>,
+    /// Whether the copy's header block is all that changes: what the rest of it uses stays
+    /// recorded (ENG-55).
+    pub(super) header_alone: bool,
 }
 
 /// An object as rendered for a destination.
@@ -239,7 +245,14 @@ impl Run<'_> {
             }
         }
         let created = copy.is_none();
-        let mut set = write.mask.to_vec();
+        // Its other fields were just read as Strait wrote them: the body alone is sent.
+        let body_alone =
+            write.header_alone && copy.is_some_and(|copy| copy.field_mask == write.mask);
+        let mut set = match body_alone {
+            true => vec!["body".to_string()],
+            false => write.mask.to_vec(),
+        };
+        let body = body_alone.then(|| FieldMask::new(&set).fingerprint(write.rendered));
         if created {
             set.extend(self.fields_at_create(destination, &replica_key, kind, write.rendered)?);
         }
@@ -321,9 +334,14 @@ impl Run<'_> {
                 ),
             }),
         };
-        let fingerprint = match unfinished {
-            Some(_) => None,
-            None => written.fingerprint.as_deref(),
+        let fingerprint = match (&unfinished, &body) {
+            (Some(_), _) => None,
+            (None, None) => written.fingerprint.as_deref(),
+            // The answer's is of the body alone. Stored as it was sent, the copy is as rendered;
+            // otherwise the next pass writes it whole, for a fingerprint of all of it.
+            (None, Some(body)) => {
+                (written.fingerprint.as_ref() == Some(body)).then_some(expected.as_str())
+            }
         };
         // Nothing says what the copy holds once a command ran in it.
         let ran = !written.failed_escapes.is_empty();
@@ -339,6 +357,7 @@ impl Run<'_> {
         let written_fingerprint = fingerprint.filter(|_| !ran);
         let record = record(destination, &write, written_copy, written_fingerprint);
         let recorded = self.record_written(destination, write.origin, &record, recreated);
+        self.count_attributed();
         if ran {
             // Whatever the state and the log answered: no later run restores it.
             self.restore(destination, &write, written_copy).await?;
@@ -486,7 +505,7 @@ async fn upload(
 
 /// What a write came to, once what the destination answered is sorted; `missing` when no
 /// copy of the object is there.
-fn wrote(sorted: Sorted, missing: bool) -> Wrote {
+pub(super) fn wrote(sorted: Sorted, missing: bool) -> Wrote {
     match sorted {
         Sorted::Waits => Wrote::Failed,
         Sorted::Rejected => Wrote::Rejected { missing },
@@ -511,6 +530,7 @@ pub(super) fn record<'a, T>(
         source_fingerprint: write.source_fingerprint,
         rendering_version: RENDERING_VERSION,
         rejection_stub: write.stands_in,
+        header_alone: write.header_alone,
         uses: &write.uses,
     }
 }

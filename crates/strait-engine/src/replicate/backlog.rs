@@ -27,7 +27,7 @@ use super::{Connected, Run};
 use crate::Error;
 use crate::schedule::cadence::LS_REMOTE_INTERVAL;
 use crate::schedule::ledger::costs;
-use crate::schedule::{Backlog, Class, Costs, DeletionBound, PassCost, PassKind, Slot};
+use crate::schedule::{Backlog, Class, Costs, DeletionBound, PassCost, PassKind, Slot, Task};
 use crate::store::{ObjectStore, RefStore};
 
 /// One object's work on a source.
@@ -43,6 +43,9 @@ pub(crate) enum Work {
     Missing(String),
     /// A cadence that fell due for its scope (ENG-10).
     Slot(Slot, String),
+    /// An Actor whose account the source no longer has, by their id: an object crediting them
+    /// says what became of it (ADR 0008).
+    Actor(u64),
 }
 
 impl Work {
@@ -52,7 +55,7 @@ impl Work {
             | Work::Read(repository, _)
             | Work::Missing(repository)
             | Work::Slot(Slot::Reconciliation(_), repository) => Some(repository),
-            Work::Slot(..) => None,
+            Work::Slot(..) | Work::Actor(_) => None,
         }
     }
 }
@@ -81,6 +84,9 @@ pub(crate) struct Pending {
     /// Per repository, the issues whose relations wait to be read, by the references detection
     /// gave them.
     relations: BTreeMap<String, BTreeSet<String>>,
+    /// The repositories the sync reads, by their keys: those a destination selected at the last
+    /// sweep (ENG-58).
+    pub(super) read: BTreeSet<String>,
     /// Where each destination's drain resumes: the repository the last cycle's end left
     /// undrained, so that each gets its turn.
     pub(super) drain_from: BTreeMap<String, String>,
@@ -144,6 +150,23 @@ impl Pending {
         self.backlog.keys().any(relations)
     }
 
+    /// Keeps the corrected estimate of a waiting task.
+    pub(super) fn estimated(&mut self, work: &Work, costs: Costs) {
+        self.estimates.insert(work.clone(), costs);
+    }
+
+    /// Takes a task that runs now, or isn't to.
+    pub(super) fn take(&mut self, work: &Work) -> Option<Task> {
+        self.estimates.remove(work);
+        self.backlog.remove(work)
+    }
+
+    /// Has a task that isn't done wait again, as it did.
+    pub(super) fn put_back(&mut self, work: &Work, task: &Task) {
+        let (class, detected, deadline) = (task.class, task.detected, task.deadline);
+        self.backlog.push(work.clone(), class, detected, deadline);
+    }
+
     /// Forgets a task that isn't to run.
     fn forget(&mut self, work: &Work) {
         self.backlog.remove(work);
@@ -180,7 +203,7 @@ impl Pending {
             .keys()
             .filter_map(|work| match work {
                 Work::Refs(waiting) | Work::Read(waiting, _) => Some(waiting.clone()),
-                Work::Missing(_) | Work::Slot(..) => None,
+                Work::Missing(_) | Work::Slot(..) | Work::Actor(_) => None,
             })
             .collect()
     }
@@ -198,7 +221,7 @@ impl Pending {
     pub(super) fn waits_for(&self, repository: &str) -> bool {
         self.backlog.keys().any(|work| match work {
             Work::Refs(waiting) | Work::Read(waiting, _) => waiting == repository,
-            Work::Missing(_) | Work::Slot(..) => false,
+            Work::Missing(_) | Work::Slot(..) | Work::Actor(_) => false,
         })
     }
 
@@ -432,6 +455,8 @@ impl Run<'_> {
                 self.queue_missing(pending, swept, 0, now)?;
             }
         }
+        pending.read.clone_from(&selected.read);
+        self.queue_missing_actors(source, pending, now)?;
         self.queue_slots((sync, source), pending, &reconciled, now)
     }
 
@@ -472,13 +497,15 @@ impl Run<'_> {
                 continue;
             }
             let Some(kind) = pass_kind(&work) else {
-                pending.backlog.remove(&work);
-                if let Work::Slot(slot, scope) = &work {
-                    let now = self.clock.now();
-                    self.fire((sync, source), *slot, scope, now)?;
-                }
+                pending.forget(&work);
                 continue;
             };
+            if kind == PassKind::Actors {
+                let (kept, on) = ((&mut *pending, &mut *reads), (sync, source));
+                let next = self.work_on_actors(on, repositories, kept, &work, &mut spending);
+                order.extend(next.await?);
+                continue;
+            }
             let swept = work
                 .repository()
                 .and_then(|key| repositories.get(key).copied());
@@ -492,8 +519,7 @@ impl Run<'_> {
                 .get(&work)
                 .is_some_and(|task| task.class == Class::Bounded);
             if matches!(work, Work::Refs(_)) && daily && !self.daily_check_due(swept)? {
-                pending.backlog.remove(&work);
-                pending.estimates.remove(&work);
+                pending.take(&work);
                 continue;
             }
             let estimated = match &work {
@@ -526,16 +552,15 @@ impl Run<'_> {
                     let pass = self.reconciliation_pass(swept)?;
                     self.estimate(source, pass).await
                 }
-                Work::Slot(..) => Costs::new(),
+                Work::Slot(..) | Work::Actor(_) => Costs::new(),
                 Work::Refs(_) => self.refs_estimate(source, swept)?,
             };
             let corrected = self.ledger.corrected(&source.instance, kind, &estimated);
-            pending.estimates.insert(work.clone(), corrected.clone());
+            pending.estimated(&work, corrected.clone());
             if !spending.fits(source, &corrected) {
                 continue;
             }
-            let task = pending.backlog.remove(&work);
-            pending.estimates.remove(&work);
+            let task = pending.take(&work);
             let before = self.spent(source);
             let done = match &work {
                 Work::Read(_, ObjectKind::Issue) => {
@@ -602,7 +627,7 @@ impl Run<'_> {
                     }
                     reconciled != Reconciled::Unfinished
                 }
-                Work::Read(..) | Work::Slot(..) => true,
+                Work::Read(..) | Work::Slot(..) | Work::Actor(_) => true,
                 Work::Refs(_) => {
                     let now = self.clock.now();
                     let refreshed = self.refresh_source((sync, source), swept, now).await;
@@ -637,11 +662,8 @@ impl Run<'_> {
                 }
             };
             // A read that failed waits for the next cycle, and the cursor with it (ENG-19).
-            if !done && let Some(task) = task {
-                let (class, detected, deadline) = (task.class, task.detected, task.deadline);
-                pending
-                    .backlog
-                    .push(work.clone(), class, detected, deadline);
+            if let Some(task) = task.filter(|_| !done) {
+                pending.put_back(&work, &task);
             }
             let actual = spent_since(&before, &self.spent(source));
             spending.count(&actual);
@@ -719,6 +741,7 @@ fn pass_kind(work: &Work) -> Option<PassKind> {
         Work::Read(_, kind) => Some(PassKind::List(*kind)),
         Work::Missing(_) => Some(PassKind::Keys(ObjectKind::Issue)),
         Work::Slot(Slot::Reconciliation(kind), _) => Some(PassKind::Reconciliation(*kind)),
+        Work::Slot(Slot::ActorCheck, _) | Work::Actor(_) => Some(PassKind::Actors),
         Work::Slot(..) => None,
     }
 }

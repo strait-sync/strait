@@ -643,6 +643,7 @@ mod tests {
                     source_fingerprint: "source",
                     rendering_version: 1,
                     rejection_stub: false,
+                    header_alone: false,
                     uses: &crate::store::Uses::default(),
                 },
             )

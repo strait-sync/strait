@@ -18,10 +18,9 @@ use strait_sdk::model::{Milestone, ObjectKind, Snapshot};
 use strait_sdk::protocol::{List, Outcome, ReplicaMilestone, ReplicaObject, Swept};
 
 use super::copies::{CopyWrite, Fetched, Wrote};
-use super::drain::Work;
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
-use crate::store::{ObjectRecord, ObjectStore, RepositoryStore, Uses};
+use crate::store::{ObjectRecord, ObjectStore, RepositoryStore, Uses, Work};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica milestone, each with the source field it is written from.
@@ -244,6 +243,8 @@ impl Run<'_> {
                         uses: Uses::default(),
                         stands_in: false,
                         file: None,
+                        read: None,
+                        header_alone: false,
                     },
                 )
                 .await?;

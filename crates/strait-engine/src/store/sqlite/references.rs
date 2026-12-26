@@ -218,6 +218,7 @@ mod tests {
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
         CopyRecord, ObjectStore, OrphanStore, Queued, RepositoryStore, Tombstone, TombstoneStore,
+        Work,
     };
 
     fn origin(kind: ObjectKind, key: &str) -> Origin {
@@ -256,6 +257,7 @@ mod tests {
             source_fingerprint: "f",
             rendering_version: 1,
             rejection_stub: false,
+            header_alone: false,
             uses,
         };
         store.record_copy(of, &destination(), &record).unwrap();
@@ -285,7 +287,7 @@ mod tests {
     fn stale(store: &Sqlite) -> Vec<u64> {
         let queue = queue(store).into_iter();
         let stale: Vec<u64> = queue
-            .filter(|queued| queued.gradual)
+            .filter(|queued| queued.work == Work::Gradual)
             .map(|queued| queued.number.unwrap())
             .collect();
         assert_eq!(
@@ -520,11 +522,14 @@ mod tests {
         let behind = store
             .queue(&repository(), ObjectKind::Issue, &destination(), 2)
             .unwrap();
-        let gradual: Vec<(u64, bool)> = behind
+        let work: Vec<(u64, Work)> = behind
             .iter()
-            .map(|queued| (queued.number.unwrap(), queued.gradual))
+            .map(|queued| (queued.number.unwrap(), queued.work))
             .collect();
-        assert_eq!(gradual, [(1, true), (2, false), (3, false)]);
+        assert_eq!(
+            work,
+            [(1, Work::Gradual), (2, Work::Changes), (3, Work::Changes)]
+        );
     }
 
     #[test]

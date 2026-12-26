@@ -16,6 +16,7 @@ use super::header::date;
 use super::*;
 use crate::replicate::references::fixture::{State, forgejo, github, gitlab};
 
+mod header;
 mod relations;
 mod releases;
 

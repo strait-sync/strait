@@ -238,6 +238,7 @@ mod tests {
             source_fingerprint: "read",
             rendering_version: 1,
             rejection_stub: false,
+            header_alone: false,
             uses: &Uses::default(),
         };
         store.record_copy(origin, &destination(), &record).unwrap();

@@ -342,6 +342,9 @@ async fn the_gradual_queue_waits_for_the_changes_of_every_sync_on_its_budget() {
     gradual_work_waits_for(&world, &names, "globex").await;
 }
 
+/// Cycles a burst takes at most: each keeps what the next sweeps and Actor check cost.
+const CYCLES: usize = 36;
+
 /// Checks that three copies of `owner`'s, which only render otherwise, are read again only
 /// once the changes of acme's `names` all were.
 async fn gradual_work_waits_for(world: &World, names: &[String], owner: &str) {
@@ -363,7 +366,7 @@ async fn gradual_work_waits_for(world: &World, names: &[String], owner: &str) {
     )
     .await
     .unwrap();
-    drain(&mut daemon, 24).await;
+    drain(&mut daemon, CYCLES).await;
 
     Connection::open(world.dir.join("data/state.sqlite"))
         .unwrap()
@@ -392,7 +395,7 @@ async fn gradual_work_waits_for(world: &World, names: &[String], owner: &str) {
             break;
         }
         waited += 1;
-        assert!(waited < 24, "the backlog never emptied");
+        assert!(waited < CYCLES, "the backlog never emptied");
         assert_eq!(reads(), before, "{waited}: {report:?}");
     }
     assert!(waited > 0, "the burst fit one cycle");

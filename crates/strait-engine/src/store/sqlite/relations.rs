@@ -339,8 +339,8 @@ mod tests {
     use super::*;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        CopyRecord, Dependency, ObjectStore, ReferenceStore, RepositoryStore, Tombstone,
-        TombstoneStore, Uses,
+        CopyRecord, Dependency, ObjectStore, Queued, ReferenceStore, RepositoryStore, Tombstone,
+        TombstoneStore, Uses, Work,
     };
 
     fn relation(kind: RelationKind, from: &str, to: &str) -> Relation {
@@ -405,6 +405,7 @@ mod tests {
             source_fingerprint: from,
             rendering_version: 1,
             rejection_stub: false,
+            header_alone: false,
             uses: &uses,
         };
         store
@@ -422,7 +423,8 @@ mod tests {
     fn queued(store: &Sqlite) -> Vec<u64> {
         let queue = store.queue(&repository(), ObjectKind::Issue, &destination(), 1);
         let queue = queue.unwrap();
-        assert!(queue.iter().all(|queued| !queued.gradual), "{queue:?}");
+        let changes = |queued: &Queued| queued.work == Work::Changes;
+        assert!(queue.iter().all(changes), "{queue:?}");
         assert!(!store.has_gradual(&repository(), &destination(), 1).unwrap());
         queue.iter().map(|queued| queued.number.unwrap()).collect()
     }

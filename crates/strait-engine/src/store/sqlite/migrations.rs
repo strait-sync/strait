@@ -5,9 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 26] = [
+pub(super) const MIGRATIONS: [&str; 27] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26,
+    V22, V23, V24, V25, V26, V27,
 ];
 
 pub(super) const V1: &str = "
@@ -686,15 +686,52 @@ pub(super) const V26: &str = "
 ALTER TABLE objects ADD COLUMN updated_at INTEGER;
 ";
 
+/// What re-renders the copies that name an Actor as they were (ST-11, ST-22): how many times
+/// each Actor's login or kind changed, and when it last did, in seconds; and for each copy, the
+/// revision of the Actors it names, but for those that never changed. `missing_at` is when the
+/// source was found to have no such account any more, until a read of an object crediting the
+/// Actor says what became of it; `unread` counts the reads that failed to, so that each is of
+/// another object. `check_after` leaves an Actor out of the checks until then.
+/// The Actors of an object take the order the source gave them, which the rows an earlier
+/// release wrote are in already.
+pub(super) const V27: &str = "
+ALTER TABLE actors ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE actors ADD COLUMN changed_at INTEGER;
+ALTER TABLE actors ADD COLUMN missing_at INTEGER;
+ALTER TABLE actors ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE actors ADD COLUMN check_after INTEGER;
+CREATE INDEX actors_changed ON actors (instance, id) WHERE revision > 0;
+CREATE INDEX actors_missing ON actors (instance, id) WHERE missing_at IS NOT NULL;
+ALTER TABLE object_actors ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+UPDATE object_actors SET position = rowid;
+CREATE TABLE copy_actors (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    actor INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY (instance, kind, key, sync, destination, actor)
+) WITHOUT ROWID;
+CREATE TRIGGER forgotten_names AFTER DELETE ON copies BEGIN
+    DELETE FROM copy_actors
+     WHERE instance = old.instance AND kind = old.kind AND key = old.key
+       AND sync = old.sync AND destination = old.destination;
+END;
+";
+
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
     use rusqlite::Connection;
+    use strait_sdk::model::{Actor, ActorKind};
 
     use super::*;
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        NamespaceOf, RefStore, ReferenceStore, Refs, RepositoryStore, TombstoneStore,
+        ActorStore, NamespaceOf, RefStore, ReferenceStore, Refs, RepositoryStore, TombstoneStore,
     };
 
     #[test]
@@ -938,6 +975,61 @@ mod tests {
                 behind
             ))
         );
+    }
+
+    /// ST-22: the copies an earlier version made name their Actors as the state knew them, in the
+    /// order the source gave them: a login that changes has them due.
+    #[test]
+    fn a_copy_an_earlier_version_made_is_due_once_an_actor_is_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for version in &MIGRATIONS[..26] {
+                connection.execute_batch(version).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO objects (instance, kind, key, repository, number, fingerprint,
+                                          detected_at)
+                     VALUES ('github', 'issue', '1', '4242', 7, 'f', '2026-01-01T00:00:00Z');
+                     INSERT INTO actors VALUES ('github', 1, 'ada', 'user'),
+                                               ('github', 2, 'bea', 'user'),
+                                               ('github', 3, 'cat', 'user');
+                     INSERT INTO object_actors
+                     VALUES ('github', 'issue', '1', 1, 'author'),
+                            ('github', 'issue', '1', 3, 'assignee'),
+                            ('github', 'issue', '1', 2, 'assignee');
+                     INSERT INTO copies (instance, kind, key, sync, destination, copy_instance,
+                                         copy_key, copy_owner, copy_name, status, field_mask,
+                                         source_fingerprint, written_fingerprint,
+                                         rendering_version)
+                     VALUES ('github', 'issue', '1', 'main', 'home', 'home', '1', 'replicas',
+                             'widgets', 'written', '[\"body\"]', 'f', 'w', 1);
+                     PRAGMA user_version = 26;",
+                )
+                .unwrap();
+        }
+        let mut store = Sqlite::open(&path).unwrap();
+        assert!(store.outdated("github", &destination()).unwrap().is_empty());
+
+        let renamed = Actor {
+            instance: "github".into(),
+            id: 2,
+            login: "beatrix".into(),
+            kind: ActorKind::User,
+            url: "https://github.com/beatrix".into(),
+        };
+        let now = Timestamp::UNIX_EPOCH;
+        assert_eq!(store.record_actors(&[&renamed], now).unwrap(), [2]);
+
+        assert_eq!(
+            store.outdated("github", &destination()).unwrap()["4242"].copies,
+            1
+        );
+        let people = store.people(&issue("1")).unwrap().unwrap();
+        let assignees = people.assignees.iter().map(|named| named.login.as_str());
+        assert_eq!(Vec::from_iter(assignees), ["cat", "beatrix"]);
     }
 
     /// ST-6: the first reconciliation pass gives it the one it lists.
