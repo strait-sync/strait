@@ -15,6 +15,7 @@ The sync state is what Strait keeps so that a sync can continue. In the mileston
 - **ST-6. Objects,** one row per origin (forge instance, object kind, native key):
   - the source fingerprint, a hash of the canonical snapshot as last read with times truncated to seconds, and its detection time;
   - the source number for issues and milestones, indexed by (repository, number);
+  - an issue's update stamp, truncated to seconds, as of the last listing that read it with its comments: what the reconciliation pass compares with those it lists (ENG-11). An issue read before it was kept takes the first one listed;
   - the Actor ids it credits (`author`, `assignees`, `closed_by`), indexed;
   - tombstone status: deleted, or moved with its successor's origin. A tombstone keeps only its origin, source number and successor, with where that is (its repository's origin and full name, its number), which the link form needs, drops its Actor ids, and is kept indefinitely;
   - of another kind, whether the source no longer has it, or has it only as a draft (ENG-73 to ENG-76).

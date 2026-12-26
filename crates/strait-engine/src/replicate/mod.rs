@@ -37,6 +37,7 @@ mod missing;
 mod namespaces;
 mod pass;
 mod queues;
+mod reconciliation;
 pub(crate) mod references;
 mod rejections;
 mod relations;

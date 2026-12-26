@@ -175,6 +175,7 @@ impl<'a> Run<'a> {
             repositories = sweep.detection.repositories.len(),
             backlog = pending.backlog.len(),
             backlog_age = %format!("{age:#}"),
+            deletion_bound = %sweep.deletion_bound,
             "sweep done"
         );
     }

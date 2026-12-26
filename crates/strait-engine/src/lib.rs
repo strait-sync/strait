@@ -36,7 +36,7 @@ pub use error::{
 pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};
 pub use replicate::Report;
-pub use schedule::{Costs, PassCost};
+pub use schedule::{Costs, DeletionBound, PassCost};
 pub use stop::Stop;
 
 /// The User-Agent of every request Strait sends, which identifies no deployment (CLI-18).

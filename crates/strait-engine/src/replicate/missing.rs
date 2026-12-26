@@ -8,14 +8,14 @@
 use std::collections::BTreeSet;
 
 use strait_sdk::model::{ObjectKind, Origin};
-use strait_sdk::protocol::{Keys, Outcome, Pass, Swept};
+use strait_sdk::protocol::{Keys, KeysFound, Outcome, Pass, Swept};
 
 use super::backlog::{Pending, Work};
 use super::copies::Fetched;
 use super::{Connected, Run, outcome_error, path_of};
 use crate::schedule::Class;
 use crate::schedule::cadence::RECONCILIATION_INTERVAL;
-use crate::store::{Place, Tombstone, TombstoneStore};
+use crate::store::{LiveIssue, Place, Tombstone, TombstoneStore};
 use crate::{ConnectorOperation, Error};
 
 impl Run<'_> {
@@ -47,9 +47,14 @@ impl Run<'_> {
         Ok(new)
     }
 
-    /// What the search for a repository's missing issues is estimated by: how many the state
-    /// holds, and how many more that is than its source counts, one at least.
+    /// What the search for a repository's missing issues is estimated by.
     pub(super) fn missing_pass(&self, swept: &Swept) -> Result<Pass, Error> {
+        self.keys_pass(swept, false)
+    }
+
+    /// What a listing of a repository's issue keys is estimated by: how many the state holds,
+    /// and how many more that is than its source counts, one at least of a search for them.
+    pub(super) fn keys_pass(&self, swept: &Swept, reconciling: bool) -> Result<Pass, Error> {
         let known = self.store.live_issue_count(&swept.repository.origin)?;
         let missing = swept
             .issue_count
@@ -58,8 +63,8 @@ impl Run<'_> {
             object_kind: ObjectKind::Issue,
             repository: swept.repository.origin.clone(),
             known,
-            missing: missing.max(1),
-            reconciling: None,
+            missing: missing.max(u64::from(!reconciling)),
+            reconciling: Some(reconciling),
         })
     }
 
@@ -88,27 +93,47 @@ impl Run<'_> {
         (sync, source): (&str, &Connected),
         swept: &Swept,
     ) -> Result<bool, Error> {
-        let repository = &swept.repository.origin;
+        let listed = self.list_keys(source, swept, false).await?;
+        let listed: BTreeSet<String> = listed.keys.into_iter().map(|found| found.key).collect();
+        let mut issues = self.store.live_issues(&swept.repository.origin)?;
+        issues.retain(|issue| !listed.contains(&issue.origin.key));
+        self.confirm_issues((sync, source), swept, issues).await
+    }
+
+    /// The keys of a repository's issues, with their stamps and relations for the
+    /// reconciliation pass.
+    pub(super) async fn list_keys(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+        reconciling: bool,
+    ) -> Result<KeysFound, Error> {
         let listed = source
             .connector
             .keys(Keys {
                 kind: ObjectKind::Issue,
-                repository: repository.clone(),
+                repository: swept.repository.origin.clone(),
                 path: path_of(&swept.repository),
-                reconciling: None,
+                reconciling: Some(reconciling),
             })
             .await;
-        let listed = self
-            .settle(source, listed)?
-            .map_err(|outcome| outcome_error(ConnectorOperation::Keys, outcome))?;
-        let listed: BTreeSet<String> = listed.keys.into_iter().map(|found| found.key).collect();
-        let mut issues = self.store.live_issues(repository)?;
-        issues.retain(|(issue, _)| !listed.contains(&issue.key));
-        for (issue, number) in issues {
+        self.settle(source, listed)?
+            .map_err(|outcome| outcome_error(ConnectorOperation::Keys, outcome))
+    }
+
+    /// Reads each of the `issues` the source didn't list, and records what became of it.
+    /// Returns whether every one was: not if the run is stopping.
+    pub(super) async fn confirm_issues(
+        &mut self,
+        (sync, source): (&str, &Connected),
+        swept: &Swept,
+        issues: Vec<LiveIssue>,
+    ) -> Result<bool, Error> {
+        for LiveIssue { origin, number, .. } in issues {
             if self.stopping() {
                 return Ok(false);
             }
-            let read = self.read_issue((sync, source), swept, (&issue, Some(number)));
+            let read = self.read_issue((sync, source), swept, (&origin, Some(number)));
             // One opened or found again since the listing is recorded as any other read.
             if let Fetched::Found(issue) = read.await? {
                 self.record_issue(&issue)?;

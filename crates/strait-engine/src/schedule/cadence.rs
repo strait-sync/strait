@@ -9,6 +9,8 @@
 //! daily `ls-remote` of each repository keeps its own time in the repository's record of
 //! its refs, when they were last checked (GIT-6).
 
+use std::fmt;
+
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::ObjectKind;
 
@@ -16,6 +18,26 @@ use crate::config::Config;
 
 /// The reconciliation pass's cadence: within the 24-hour deletion bound (ENG-10).
 pub(crate) const RECONCILIATION_INTERVAL: SignedDuration = SignedDuration::from_hours(24);
+
+/// How soon the deletions of a source's issues are found, whatever its sweeps miss (ADR 0008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletionBound {
+    /// Within this long: the reconciliation pass runs.
+    Within(SignedDuration),
+    /// Those the fast paths miss never are: the instance tolerates no repeated full listing,
+    /// and its connector can't list keys only, so the reconciliation pass doesn't run
+    /// (ENG-11).
+    NotDetected,
+}
+
+impl fmt::Display for DeletionBound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DeletionBound::Within(bound) => write!(f, "{bound:#}"),
+            DeletionBound::NotDetected => f.write_str("not detected"),
+        }
+    }
+}
 
 /// How often each repository's refs are listed with `ls-remote`, whether or not its
 /// `pushedAt` moved (ENG-10, GIT-6).
@@ -99,6 +121,13 @@ mod tests {
 
     fn at(minutes: i64) -> Timestamp {
         Timestamp::from_second(1_780_000_000 + minutes * 60).unwrap()
+    }
+
+    #[test]
+    fn a_deletion_bound_is_stated_as_its_time_or_as_not_detected() {
+        let within = DeletionBound::Within(RECONCILIATION_INTERVAL);
+        assert_eq!(within.to_string(), "24h");
+        assert_eq!(DeletionBound::NotDetected.to_string(), "not detected");
     }
 
     #[test]

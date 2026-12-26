@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The reconciliation pass (ticket #40: ENG-10, ENG-11, ENG-20, GH-24; ENG-A3, FJ-A2), over a
+//! fake-forge source whose sweeps show nothing of what became of its issues: what the pass
+//! finds, how soon, and the instances it doesn't run on.
+
+#[allow(dead_code)]
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use jiff::{SignedDuration, Timestamp};
+use strait_engine::{Daemon, Report, Stop};
+use strait_fake_forge::Answer;
+use strait_fake_forge::api::Issue;
+use strait_sdk::model::RelationKind;
+use support::World;
+
+const CYCLE: SignedDuration = SignedDuration::from_mins(5);
+const HOUR: SignedDuration = SignedDuration::from_hours(1);
+const DAY: SignedDuration = SignedDuration::from_hours(24);
+
+/// What a report counts the pass over a repository's issues as.
+const PASS: &str = "reconciliation.issue";
+
+async fn after(world: &World, time: SignedDuration) -> Report {
+    world.clock.advance(time);
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    report
+}
+
+/// Copies the issues `titles` of a world's `widgets`, numbered from 1, and runs a day: what
+/// happens next happens after a pass, as long as can be before the one that finds it.
+async fn copied(world: World, titles: &[&str]) -> World {
+    for title in titles {
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", title, Some("SENTINEL-BODY"));
+    }
+    after(&world, CYCLE).await;
+    assert_eq!(copies(&world).len(), titles.len());
+    after(&world, DAY).await;
+    world
+}
+
+fn copies(world: &World) -> Vec<Issue> {
+    world.destination.issues("replicas", "widgets")
+}
+
+fn titles(world: &World) -> Vec<String> {
+    copies(world).into_iter().map(|copy| copy.title).collect()
+}
+
+/// Runs every hour until a pass runs, and returns its report: within a day of `since`.
+async fn next_pass(world: &World, since: Timestamp) -> Report {
+    loop {
+        let report = after(world, HOUR).await;
+        assert!(world.now().duration_since(since) <= DAY, "no pass in a day");
+        if report.slots.contains_key(PASS) {
+            assert_eq!(report.slots[PASS], 1, "{report:?}");
+            return report;
+        }
+    }
+}
+
+/// The ticket's last criterion, ENG-20 and ADR 0008's deletion bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_no_sweep_shows_is_stubbed_within_a_day() {
+    let world = copied(World::new().await, &["One", "Two", "Three"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    world.source.delete_issue("acme", "widgets", 2);
+    let deleted = world.now();
+    let sweep = after(&world, CYCLE).await;
+    assert_eq!(sweep.issues_updated, 0, "{sweep:?}");
+    assert_eq!(titles(&world), ["One", "Two", "Three"]);
+
+    next_pass(&world, deleted).await;
+    assert_eq!(titles(&world), ["One", "Deleted at the source", "Three"]);
+}
+
+/// ADR 0008: an issue whose stamp moved goes to the normal read of what changed, in the same
+/// cycle, and one the state never held is read alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_and_an_issue_no_sweep_shows_are_read_after_the_pass() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    world.source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "Renamed".into();
+    });
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "Three", None);
+    let changed = world.now();
+    after(&world, CYCLE).await;
+    assert_eq!(titles(&world), ["One", "Two"]);
+
+    let report = next_pass(&world, changed).await;
+    assert_eq!(report.issues_read, 2, "{report:?}");
+    assert_eq!(titles(&world), ["Renamed", "Two", "Three"]);
+}
+
+/// ENG-11, GH-24: relations have no stamp of their own and move no issue's, so the pass lists
+/// them. An issue whose relations the source can't serve keeps those the state holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relation_no_sweep_shows_reaches_its_replicas_with_the_pass() {
+    let world = copied(World::new().await, &["One", "Two", "Three"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    let at = |number| ("acme", "widgets", number);
+    world.source.relate(RelationKind::Blocks, at(1), at(2));
+    world
+        .source
+        .set_issue_unreadable("acme", "widgets", 3, true);
+    let related = world.now();
+    let line = |world: &World| {
+        copies(world)[1]
+            .body
+            .clone()
+            .unwrap()
+            .contains("Blocked by #1")
+    };
+    after(&world, CYCLE).await;
+    assert!(!line(&world));
+
+    let report = next_pass(&world, related).await;
+    assert!(line(&world), "{:?}", copies(&world)[1].body);
+    // No issue changed, and none was read for it.
+    assert_eq!(report.issues_read, 0, "{report:?}");
+}
+
+/// ENG-11: the pass lists keys and never content, in one listing a day where nothing changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_finds_nothing_only_lists_keys() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    let mut seen;
+    let start = world.now();
+    loop {
+        seen = world.source.requests().len();
+        let report = after(&world, HOUR).await;
+        assert!(world.now().duration_since(start) <= DAY);
+        if report.slots.contains_key(PASS) {
+            break;
+        }
+    }
+    let issues: Vec<_> = world.source.requests()[seen..]
+        .iter()
+        .map(|request| request.path.clone())
+        .filter(|path| path.contains("/widgets/issue") || path.contains("/widgets/keys"))
+        .collect();
+    assert_eq!(issues, ["/api/repositories/acme/widgets/keys?kind=issue"]);
+}
+
+/// ENG-A3 (part), FJ-A2 (part): where the instance tolerates no repeated full listing and its
+/// connector can't list keys only, no pass is scheduled, and deletions the sweeps miss are
+/// said not to be detected.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_repeated_listings_no_pass_runs_and_the_bound_is_not_detected() {
+    let world = World::configured("", "repeated_listings = false", "").await;
+    let world = copied(world, &["One", "Two"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    world.source.delete_issue("acme", "widgets", 2);
+    let mut report = Report::default();
+    for _ in 0..48 {
+        report = after(&world, HOUR).await;
+        assert_eq!(report.slots.get(PASS), None, "{report:?}");
+    }
+    assert_eq!(report.deletion_bounds["main"].to_string(), "not detected");
+    assert_eq!(titles(&world), ["One", "Two"]);
+    assert_eq!(scheduled(&world), []);
+    let listed = |path: &str| path.contains("/keys?") || path.ends_with("/issue-ids");
+    let requests = world.source.requests();
+    assert!(!requests.iter().any(|request| listed(&request.path)));
+}
+
+/// ENG-11: a connector that lists keys only runs the pass wherever its instance is, as GitHub's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_lists_keys_only_is_reconciled_whatever_its_instance_tolerates() {
+    let world = World::configured("", "repeated_listings = false", "").await;
+    world.source.set_keys_only(true);
+    let world = copied(world, &["One", "Two"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    world.source.delete_issue("acme", "widgets", 1);
+    let report = next_pass(&world, world.now()).await;
+    assert_eq!(report.deletion_bounds["main"].to_string(), "24h");
+    assert_eq!(titles(&world), ["Deleted at the source", "Two"]);
+}
+
+/// A pass that fails, like any other bounded work, waits for the next cycle and not for
+/// another day.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_fails_runs_again_at_the_next_cycle() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    world.source.delete_issue("acme", "widgets", 2);
+    let lost = Arc::new(AtomicBool::new(true));
+    let (forge, losing) = (world.source.clone(), lost.clone());
+    world.source.on_api_request(move |_, path| {
+        // Its keys can't be listed, though its sweep and the rest of it answer.
+        if path.ends_with("/widgets/keys") && losing.load(Ordering::Relaxed) {
+            forge.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    let start = world.now();
+    let failed = loop {
+        world.clock.advance(HOUR);
+        let report = world.run_once().await;
+        assert!(world.now().duration_since(start) <= DAY, "no pass in a day");
+        if report.failures > 0 {
+            break report;
+        }
+    };
+    assert_eq!(failed.slots.get(PASS), None, "{failed:?}");
+    assert_eq!(titles(&world), ["One", "Two"]);
+
+    lost.store(false, Ordering::Relaxed);
+    let report = after(&world, CYCLE).await;
+    assert_eq!(report.slots.get(PASS), Some(&1), "{report:?}");
+    assert_eq!(titles(&world), ["One", "Deleted at the source"]);
+}
+
+/// One that waits is dropped once the repository has its issues off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_can_t_run_any_more_doesn_t_wait() {
+    let world = copied(World::new().await, &["One"]).await;
+    let due = scheduled(&world).pop().unwrap();
+    world.clock.advance(due.duration_since(world.now()));
+    let forge = world.source.clone();
+    world.source.on_api_request(move |_, path| {
+        if path.ends_with("/widgets/keys") {
+            forge.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    let registry = support::registry();
+    let (config, data, stop) = (&world.config, &world.data, Stop::default());
+    let mut daemon = Daemon::open(config, data, &registry, &world.pacing, &stop)
+        .await
+        .unwrap();
+    for failures in [1, 1] {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!(report.failures, failures, "{report:?}");
+    }
+    world
+        .source
+        .update_repository("acme", "widgets", |repository| {
+            repository.features_off = true
+        });
+    let report = daemon.next_cycle().await.unwrap();
+    assert_eq!((report.failures, report.backlog), (0, 0), "{report:?}");
+}
+
+/// The issues of a repository that turned them off are still there: none is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_with_its_issues_off_isn_t_reconciled() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    world
+        .source
+        .update_repository("acme", "widgets", |repository| {
+            repository.features_off = true
+        });
+    for _ in 0..25 {
+        let report = after(&world, HOUR).await;
+        assert_eq!(report.slots.get(PASS), None, "{report:?}");
+    }
+    assert_eq!(titles(&world), ["One", "Two"]);
+}
+
+/// ENG-58: the relations a sync shows are those it read itself, so each sync of a source runs
+/// its own pass, in the same cycle.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_sync_of_a_source_reconciles_what_it_read() {
+    let world = World::with(
+        r#"[syncs.second]
+        source = { credential = "ada", org = "acme" }
+
+        [syncs.second.destinations.home]
+        credential = "bot"
+        org = "mirrors""#,
+    )
+    .await;
+    world.destination.organization("mirrors");
+    world.destination.set_owner("mirrors", "strait-bot", true);
+    let world = copied(world, &["One", "Two"]).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    let at = |number| ("acme", "widgets", number);
+    world.source.relate(RelationKind::Blocks, at(1), at(2));
+    next_pass(&world, world.now()).await;
+    for namespace in ["replicas", "mirrors"] {
+        let copy = &world.destination.issues(namespace, "widgets")[1];
+        let body = copy.body.as_deref().unwrap();
+        assert!(body.contains("Blocked by #1"), "{namespace}: {body}");
+    }
+}
+
+/// When the pass is next due, for each repository the state schedules it for.
+fn scheduled(world: &World) -> Vec<Timestamp> {
+    let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
+    let mut rows = state
+        .prepare("SELECT due FROM schedule WHERE slot = ?1")
+        .unwrap();
+    rows.query_map([PASS], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|due| due.unwrap().parse().unwrap())
+        .collect()
+}

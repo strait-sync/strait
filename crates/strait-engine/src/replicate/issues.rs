@@ -226,6 +226,11 @@ impl Run<'_> {
         if !unplaced {
             self.withdraw_unlisted_comments(&issues, &comments, &listed.incomplete)?;
         }
+        let stamps: Vec<_> = issues
+            .values()
+            .map(|issue| (&issue.origin, issue.updated_at))
+            .collect();
+        self.store.record_stamps(&stamps)?;
         let mut unread: BTreeSet<_> = listed
             .incomplete
             .iter()
@@ -233,8 +238,8 @@ impl Run<'_> {
             .map(|incomplete| incomplete.origin.key.clone())
             .collect();
         if !unread.is_empty() {
-            for (issue, _) in self.store.live_issues(repository)? {
-                unread.remove(&issue.key);
+            for issue in self.store.live_issues(repository)? {
+                unread.remove(&issue.origin.key);
             }
         }
         let complete = listed.incomplete.is_empty() && !unplaced;

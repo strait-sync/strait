@@ -19,13 +19,14 @@ use super::connect::GIT_BUCKET;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
+use super::reconciliation::Reconciled;
 use super::releases::ReleasesRead;
 use super::repositories::Selected;
 use super::{Connected, Run};
 use crate::Error;
 use crate::schedule::cadence::{self, LS_REMOTE_INTERVAL};
 use crate::schedule::ledger::costs;
-use crate::schedule::{Backlog, Class, Costs, PassCost, PassKind, Slot};
+use crate::schedule::{Backlog, Class, Costs, DeletionBound, PassCost, PassKind, Slot};
 use crate::store::{ObjectStore, RefStore, ScheduleStore};
 
 /// One object's work on a source.
@@ -298,7 +299,8 @@ impl Run<'_> {
     /// fell due (ENG-10). Only the repositories a destination of the sync selects are read
     /// (ENG-58): one it didn't read for a while has its refs and every kind of its objects
     /// read again, catching up on what the source did meanwhile. Work for a repository the
-    /// sweep no longer reports, or that no destination selects, is dropped.
+    /// sweep no longer reports, or that no destination selects, is dropped, and so is the
+    /// reconciliation pass where it can't run (ENG-11).
     pub(super) fn queue(
         &mut self,
         source: &Connected,
@@ -306,18 +308,34 @@ impl Run<'_> {
         detection: &Detection,
         selected: &Selected,
         now: Timestamp,
+        bound: DeletionBound,
     ) -> Result<(), Error> {
         let swept: BTreeSet<&str> = detection
             .repositories
             .iter()
             .map(|swept| swept.repository.origin.key.as_str())
             .collect();
+        // A repository with its issues off lists none, and none of them is gone.
+        let reconciled: BTreeSet<&str> = detection
+            .repositories
+            .iter()
+            .map(|swept| &swept.repository)
+            .filter(|repository| {
+                bound != DeletionBound::NotDetected
+                    && repository.features.issues
+                    && selected.read.contains(&repository.origin.key)
+            })
+            .map(|repository| repository.origin.key.as_str())
+            .collect();
         let gone: Vec<Work> = pending
             .backlog
             .keys()
             .filter(|work| {
-                work.repository()
-                    .is_some_and(|key| !swept.contains(key) || !selected.read.contains(key))
+                work.repository().is_some_and(|key| {
+                    !swept.contains(key)
+                        || !selected.read.contains(key)
+                        || matches!(work, Work::Slot(..)) && !reconciled.contains(key)
+                })
             })
             .cloned()
             .collect();
@@ -403,13 +421,8 @@ impl Run<'_> {
             }
         }
         let mut slots = vec![(Slot::ActorCheck, String::new())];
-        let reconciled = Slot::Reconciliation(ObjectKind::Issue);
-        slots.extend(
-            swept
-                .iter()
-                .filter(|key| selected.read.contains(**key))
-                .map(|key| (reconciled, key.to_string())),
-        );
+        let issues = Slot::Reconciliation(ObjectKind::Issue);
+        slots.extend(reconciled.iter().map(|key| (issues, key.to_string())));
         for (slot, slot_scope) in slots {
             let interval = slot.interval(self.config);
             let name = slot.name();
@@ -529,6 +542,10 @@ impl Run<'_> {
                     let pass = self.missing_pass(swept)?;
                     self.estimate(source, pass).await
                 }
+                Work::Slot(..) => {
+                    let pass = self.reconciliation_pass(swept)?;
+                    self.estimate(source, pass).await
+                }
                 _ => self.refs_estimate(source, swept)?,
             };
             let corrected = self.ledger.corrected(&source.instance, kind, &estimated);
@@ -591,7 +608,22 @@ impl Run<'_> {
                     read
                 }
                 Work::Missing(_) => self.confirm_missing((sync, source), swept).await,
-                Work::Read(..) | Work::Slot(..) => true,
+                Work::Slot(slot, key) => {
+                    let reconciled = self.reconcile((sync, source), swept).await;
+                    if reconciled != Reconciled::Unfinished {
+                        self.fire(source, *slot, key)?;
+                    }
+                    // What changed is read as any other change is, and in this cycle.
+                    let read = Work::Read(key.clone(), ObjectKind::Issue);
+                    if reconciled == Reconciled::Changed && pending.backlog.get(&read).is_none() {
+                        let now = self.clock.now();
+                        let class = Class::SourceChange;
+                        pending.backlog.push(read.clone(), class, now, None);
+                        order.push_back(read);
+                    }
+                    reconciled != Reconciled::Unfinished
+                }
+                Work::Read(..) => true,
                 Work::Refs(_) => {
                     let now = self.clock.now();
                     let refreshed = self.refresh_source((sync, source), swept, now).await;
@@ -642,10 +674,9 @@ impl Run<'_> {
         Ok(spent_on_work)
     }
 
-    /// A cadence's work, which falls due again an interval on (ENG-10). Actor checks and the
-    /// reconciliation pass have no work of their own yet: their slots keep their cadence for
-    /// the work later releases plug in. A slot another sync
-    /// on the instance ran meanwhile isn't due any more.
+    /// Records that a cadence's work ran: it falls due again an interval on (ENG-10). Actor
+    /// checks have no work of their own yet: their slot keeps its cadence for the work a later
+    /// release plugs in. A slot another sync on the instance ran meanwhile isn't due any more.
     fn fire(&mut self, source: &Connected, slot: Slot, scope: &str) -> Result<(), Error> {
         let now = self.clock.now();
         let due = self.store.due(&source.instance, scope, &slot.name())?;
@@ -740,6 +771,7 @@ fn pass_kind(work: &Work) -> Option<PassKind> {
         Work::Refs(_) => Some(PassKind::Refs),
         Work::Read(_, kind) => Some(PassKind::List(*kind)),
         Work::Missing(_) => Some(PassKind::Keys(ObjectKind::Issue)),
+        Work::Slot(Slot::Reconciliation(kind), _) => Some(PassKind::Reconciliation(*kind)),
         Work::Slot(..) => None,
     }
 }
