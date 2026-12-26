@@ -79,7 +79,7 @@ Each duration here is longer than `0` and at most `"3650d"`: another is refused.
 | `instances.<id>.budgets.<bucket>.serial` | per bucket | `true` to send one request of this bucket at a time. |
 | `instances.<id>.backoff.initial` | `"30s"` | How long Strait waits before retrying an origin that failed or asked it to slow down. The wait doubles on each failure… |
 | `instances.<id>.backoff.max` | `"30m"` | …up to this. |
-| `instances.<id>.repeated_listings` | see meaning | Parsed; the preview doesn't act on it yet. |
+| `instances.<id>.repeated_listings` | see meaning | Whether a source instance tolerates a full listing of each repository's issues every day, which finds [the deletions the cycles missed](replicas.md#when-an-issue-is-deleted-or-transferred). By default `false` for `https://gitlab.com` and `https://codeberg.org`, `true` otherwise. It changes nothing for GitHub, the only source of the preview: GitHub lists issues without their content, and Strait lists them every day whatever this says. |
 | `instances.<id>.scratch_namespace` | none | Parsed; the preview doesn't act on it yet. |
 | `instances.<id>.settings.<key>` | none | A connector's own setting. None of the three connectors reads one. |
 

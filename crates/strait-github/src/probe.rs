@@ -80,7 +80,8 @@ fn parse(body: &[u8]) -> Result<Probe, Outcome> {
         tier: None,
         bucket_limits: Vec::new(),
         version: None,
-        keys_only: None,
+        // GraphQL selects fields (GH-24).
+        keys_only: Some(true),
         drift_check: None,
         lower: Vec::new(),
         visibilities: Vec::new(),

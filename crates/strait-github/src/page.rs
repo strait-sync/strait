@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! How many objects a GraphQL call asks for, which follows how long the calls take: the
-//! sweep's repositories a page (GH-11), and a relation read's issues a call (ADR 0008).
+//! sweep's repositories a page (GH-11), and the issues of a relation read and of a listing of
+//! keys (ADR 0008).
 
 use std::time::Duration;
 

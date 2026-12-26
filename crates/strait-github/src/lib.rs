@@ -180,7 +180,8 @@ impl Connector for GitHub {
     }
 
     async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
-        keys::list(&self.client, &self.endpoints, arguments).await
+        let (client, endpoints, instance) = (&self.client, &self.endpoints, &self.instance);
+        keys::list(client, endpoints, instance, arguments).await
     }
 
     async fn cursor_now(&self, arguments: CursorNow) -> Result<Cursor, Outcome> {

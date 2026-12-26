@@ -4,7 +4,8 @@
 //! Reading relations (GH-19).
 //!
 //! No relation change moves an issue's `updatedAt`, so every issue read reads its relations
-//! again, and so does a probe's for the issues it named (GH-16). One GraphQL query reads 100
+//! again, and so does a probe's for the issues it named (GH-16), and the reconciliation pass
+//! as it lists them ([`crate::keys`], GH-24). One GraphQL query reads 100
 //! issues by their node ids: the parent, the original of a duplicate, what blocks the issue
 //! and what it relates to. `blocking` and `subIssues` are the reverse views of relations the
 //! issue at the other end is read for, so they aren't asked for (ADR 0004). A connection past
@@ -43,17 +44,29 @@ macro_rules! end {
     };
 }
 
+/// What an [`IssueNode`] is read from: an issue's id, and the first page of its relations.
+macro_rules! relation_fields {
+    () => {
+        concat!(
+            "fullDatabaseId\n      parent { ",
+            $crate::relations::end!(),
+            " }\n      duplicateOf { ",
+            $crate::relations::end!(),
+            " }\n      blockedBy(first: 100) { pageInfo { hasNextPage endCursor } nodes { ",
+            $crate::relations::end!(),
+            " } }\n      relatesTo(first: 100) { pageInfo { hasNextPage endCursor } nodes { ",
+            $crate::relations::end!(),
+            " } }"
+        )
+    };
+}
+
+pub(crate) use {end, relation_fields};
+
 pub(crate) const RELATIONS_QUERY: &str = concat!(
-    "query Relations($ids: [ID!]!) {\n  nodes(ids: $ids) {\n    ... on Issue {\n",
-    "      fullDatabaseId\n      parent { ",
-    end!(),
-    " }\n      duplicateOf { ",
-    end!(),
-    " }\n      blockedBy(first: 100) { pageInfo { hasNextPage endCursor } nodes { ",
-    end!(),
-    " } }\n      relatesTo(first: 100) { pageInfo { hasNextPage endCursor } nodes { ",
-    end!(),
-    " } }\n    }\n  }\n  rateLimit { cost limit remaining resetAt }\n}"
+    "query Relations($ids: [ID!]!) {\n  nodes(ids: $ids) {\n    ... on Issue {\n      ",
+    relation_fields!(),
+    "\n    }\n  }\n  rateLimit { cost limit remaining resetAt }\n}"
 );
 
 /// The query for a later page of one connection of one issue.
@@ -163,7 +176,7 @@ pub(crate) async fn list(
 }
 
 /// Every relation of one issue, its connections read to their end.
-async fn whole(
+pub(crate) async fn whole(
     client: &Client,
     endpoints: &Endpoints,
     instance: &str,
@@ -278,11 +291,12 @@ struct PageNode {
     connection: Connection,
 }
 
+/// An issue with the first page of its relations, as [`relation_fields`] asks for them.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct IssueNode {
+pub(crate) struct IssueNode {
     #[serde(deserialize_with = "big_int")]
-    full_database_id: u64,
+    pub(crate) full_database_id: u64,
     parent: Option<End>,
     duplicate_of: Option<End>,
     blocked_by: Connection,

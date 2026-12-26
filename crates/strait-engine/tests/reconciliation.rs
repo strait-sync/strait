@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
+use strait_engine::config::Rule;
 use strait_engine::{Daemon, Report, Stop};
 use strait_fake_forge::Answer;
 use strait_fake_forge::api::Issue;
@@ -128,6 +129,35 @@ async fn a_relation_no_sweep_shows_reaches_its_replicas_with_the_pass() {
     assert!(line(&world), "{:?}", copies(&world)[1].body);
     // No issue changed, and none was read for it.
     assert_eq!(report.issues_read, 0, "{report:?}");
+}
+
+/// ENG-59: a relation changed while no destination selected its repository moved neither issue,
+/// so the catch-up doesn't read it; the first pass once it is selected again does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relation_changed_while_its_repository_was_left_out_comes_with_the_pass() {
+    let mut world = copied(World::new().await, &["One", "Two"]).await;
+    let leave_out = |world: &mut World, left_out: bool| {
+        let sync = world.config.syncs.get_mut("main").unwrap();
+        let rule = Rule {
+            name: Some("widgets".into()),
+            ..Rule::default()
+        };
+        sync.destinations.get_mut("home").unwrap().exclude = left_out.then(|| vec![rule]);
+    };
+    leave_out(&mut world, true);
+    after(&world, HOUR).await;
+    let at = |number| ("acme", "widgets", number);
+    world.source.relate(RelationKind::Blocks, at(1), at(2));
+    // The relation probes meanwhile see the change, for no one.
+    for _ in 0..DAY.as_hours() {
+        let report = after(&world, HOUR).await;
+        assert_eq!(report.slots.get(PASS), None, "{report:?}");
+    }
+    leave_out(&mut world, false);
+    let selected = world.now();
+    next_pass(&world, selected).await;
+    let body = copies(&world)[1].body.clone().unwrap();
+    assert!(body.contains("Blocked by #1"), "{body}");
 }
 
 /// ENG-11: the pass lists keys and never content, in one listing a day where nothing changed.

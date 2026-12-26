@@ -74,17 +74,27 @@ pub(crate) enum NotFound {
 }
 
 /// What a query over `nodes(ids:)` answered: its data, and the nodes, by their place among the
-/// ids asked for, that an error kept from being read whole. An error GitHub ties to no node
-/// makes the whole answer `incomplete`, as [`data`] does (GH-36).
+/// ids asked for, that an error kept from being read whole.
 pub(crate) fn nodes<T: DeserializeOwned>(body: &[u8]) -> Result<(T, BTreeSet<usize>), Outcome> {
+    nodes_at(body, &["nodes"])
+}
+
+/// What a query that lists nodes at the path `list` answered: its data, and the nodes, by
+/// their place in the list, that an error kept from being read whole. An error GitHub ties to
+/// no node makes the whole answer `incomplete`, as [`data`] does (GH-36).
+pub(crate) fn nodes_at<T: DeserializeOwned>(
+    body: &[u8],
+    list: &[&str],
+) -> Result<(T, BTreeSet<usize>), Outcome> {
     let envelope: Envelope<T> = decode(body)?;
     let mut unread = BTreeSet::new();
     for error in envelope.errors.iter().filter(|error| !error.is_not_found()) {
         let mut path = error.path.iter();
-        let (Some("nodes"), Some(place)) = (
-            path.next().and_then(serde_json::Value::as_str),
-            path.next().and_then(serde_json::Value::as_u64),
-        ) else {
+        let listed = list
+            .iter()
+            .all(|field| path.next().and_then(serde_json::Value::as_str) == Some(field));
+        let place = path.next().and_then(serde_json::Value::as_u64);
+        let Some(place) = place.filter(|_| listed) else {
             return Err(errors());
         };
         unread.insert(place as usize);

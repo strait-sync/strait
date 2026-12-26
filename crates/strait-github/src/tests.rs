@@ -639,6 +639,9 @@ async fn the_probe_reports_the_viewer_and_the_namespace_with_its_kind_and_ids() 
         })
     );
 
+    // GH-24: the reconciliation pass runs whatever the instance tolerates (ENG-11).
+    assert_eq!(probe.keys_only, Some(true));
+
     let requests = replay.requests.lock().unwrap();
     let (request, bucket) = &requests[0];
     assert_eq!(*bucket, Some(GRAPHQL));
