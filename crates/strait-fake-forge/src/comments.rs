@@ -8,13 +8,10 @@
 use http::Method;
 use strait_sdk::emoji;
 use strait_sdk::field_mask::{FieldMask, SET_AT_CREATE};
-use strait_sdk::model::{
-    Actor, ActorKind, Comment, Dialect, Markdown, ObjectKind, Origin, Reaction, Snapshot,
-};
+use strait_sdk::model::{Comment, Dialect, Markdown, ObjectKind, Origin, Reaction, Snapshot};
 use strait_sdk::protocol::{
     CopyKey, IncompleteObject, Outcome, Read, ReplicaComment, ReplicaKey, RepositoryPath, Written,
 };
-use strait_sdk::request::url_with_segments;
 use url::Url;
 
 use crate::issues::{failed_escapes, unfinished, updated};
@@ -248,13 +245,7 @@ impl FakeForge {
                     dialect: Dialect::Gfm,
                     text,
                 }),
-            author: Actor {
-                instance,
-                id: author.id,
-                url: url_with_segments(&self.url, [author.login.as_str()]).to_string(),
-                login: author.login,
-                kind: ActorKind::User,
-            },
+            author: self.actor(author),
             created_at: comment.created_at,
             updated_at: comment.updated_at,
             minimized: comment.minimized,

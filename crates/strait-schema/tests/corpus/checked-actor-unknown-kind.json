@@ -1,0 +1,10 @@
+{
+  "type": "CheckedActor",
+  "about": "a kind no check finds",
+  "value": {
+    "kind": "suspended",
+    "id": 583231
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

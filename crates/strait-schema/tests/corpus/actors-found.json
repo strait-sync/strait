@@ -1,0 +1,30 @@
+{
+  "type": "ActorsFound",
+  "about": "an Actor renamed, one unchanged and one deleted, with more to check",
+  "value": {
+    "actors": [
+      {
+        "kind": "found",
+        "actor": {
+          "instance": "github",
+          "id": 583231,
+          "login": "octocat",
+          "url": "https://github.com/octocat",
+          "kind": "user"
+        }
+      },
+      {
+        "kind": "unchanged",
+        "id": 49699333
+      },
+      {
+        "kind": "deleted",
+        "id": 900000001
+      }
+    ],
+    "cursor": "opaque",
+    "more": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

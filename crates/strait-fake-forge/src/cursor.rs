@@ -263,6 +263,42 @@ impl Window {
     }
 }
 
+/// How far an Actor check came: the last id checked, and whether the forge takes a request for
+/// each account; with when the check under way and the last whole one started, by the forge's
+/// clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Checked {
+    version: u32,
+    pub(crate) after: Option<u64>,
+    pub(crate) one_by_one: bool,
+    pub(crate) started: Option<Timestamp>,
+    pub(crate) since: Option<Timestamp>,
+}
+
+const CHECKED_VERSION: u32 = 1;
+
+impl Default for Checked {
+    fn default() -> Self {
+        Checked {
+            version: CHECKED_VERSION,
+            after: None,
+            one_by_one: false,
+            started: None,
+            since: None,
+        }
+    }
+}
+
+impl Checked {
+    pub(crate) fn decode(blob: Option<&Cursor>) -> Result<Self, Outcome> {
+        decode(blob, CHECKED_VERSION, |checked: &Checked| checked.version)
+    }
+
+    pub(crate) fn encode(&self) -> Cursor {
+        encode(self)
+    }
+}
+
 fn decode<T: DeserializeOwned + Default>(
     blob: Option<&Cursor>,
     version: u32,

@@ -33,6 +33,7 @@ use url::Url;
 
 use crate::api;
 
+mod accounts;
 mod assets;
 mod attachments;
 mod capabilities;
@@ -202,6 +203,7 @@ struct ForgeState {
     revoked: std::collections::BTreeSet<(String, String)>,
     /// The owners of each organization, by its login and theirs.
     owners: std::collections::BTreeSet<(String, String)>,
+    accounts: accounts::Accounts,
     capabilities: capabilities::Capabilities,
     requests: Vec<Recorded>,
 }
@@ -285,6 +287,7 @@ impl Forge {
                     down: false,
                     revoked: Default::default(),
                     owners: Default::default(),
+                    accounts: Default::default(),
                     capabilities: Default::default(),
                     requests: Vec::new(),
                 }),

@@ -14,8 +14,8 @@ use axum::{Json, Router};
 use base64::Engine as _;
 
 use super::{
-    Answer, Forge, Recorded, assets, attachments, capabilities, carriers, comments, git, issues,
-    keys, labels, milestones, relations, releases, repositories,
+    Answer, Forge, Recorded, accounts, assets, attachments, capabilities, carriers, comments, git,
+    issues, keys, labels, milestones, relations, releases, repositories,
 };
 use crate::api;
 
@@ -25,6 +25,8 @@ impl Forge {
             .route("/api/account", get(account))
             .route("/api/limits", get(limits))
             .route("/api/fields", get(fields))
+            .route("/api/users", get(accounts::list_users))
+            .route("/api/users/{id}", get(accounts::get_user))
             .route("/api/namespaces/{login}", get(namespace))
             .route("/api/namespaces/{login}/role", get(role))
             .route(

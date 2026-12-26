@@ -10,14 +10,11 @@
 
 use http::{Method, StatusCode};
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::{
-    Actor, ActorKind, Dialect, Markdown, ObjectKind, Origin, Release, Snapshot,
-};
+use strait_sdk::model::{Dialect, Markdown, ObjectKind, Origin, Release, Snapshot};
 use strait_sdk::protocol::{
     CopyKey, Cursor, IncompleteObject, List, Listed, Outcome, ReplicaKey, ReplicaRelease,
     RepositoryPath, Written,
 };
-use strait_sdk::request::url_with_segments;
 use url::Url;
 
 use crate::issues::id;
@@ -65,13 +62,7 @@ impl FakeForge {
                 dialect: Dialect::Gfm,
                 text,
             }),
-            author: Actor {
-                instance: self.instance.clone(),
-                id: author.id,
-                url: url_with_segments(&self.url, [author.login.as_str()]).to_string(),
-                login: author.login,
-                kind: ActorKind::User,
-            },
+            author: self.actor(author),
             draft: release.draft,
             prerelease: release.prerelease,
             latest: release.latest,

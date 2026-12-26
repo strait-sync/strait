@@ -8,14 +8,13 @@
 use http::{Method, StatusCode};
 use strait_sdk::field_mask::{FieldMask, SET_AT_CREATE};
 use strait_sdk::model::{
-    Actor, ActorKind, Dialect, Issue, IssueState, LockReason, Markdown, MilestoneReference,
-    ObjectKind, Origin, Snapshot,
+    Dialect, Issue, IssueState, LockReason, Markdown, MilestoneReference, ObjectKind, Origin,
+    Snapshot,
 };
 use strait_sdk::protocol::{
     CopyKey, Cursor, CursorNow, IncompleteObject, LOCK_SIGNPOST, List, Listed, Outcome, Read,
     ReadObject, ReplicaIssue, ReplicaKey, RepositoryPath, Successor, Written,
 };
-use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::Redirected;
 use url::Url;
 
@@ -452,16 +451,13 @@ impl FakeForge {
                 dialect: Dialect::Gfm,
                 text,
             }),
-            author: Actor {
-                instance,
-                id: author.id,
-                url: url_with_segments(&self.url, [author.login.as_str()]).to_string(),
-                login: author.login,
-                kind: ActorKind::User,
-            },
+            author: self.actor(author),
             state: issue.state,
             close_reason: None,
-            closed_by: None,
+            closed_by: issue
+                .closed_by
+                .filter(|_| issue.state == IssueState::Closed)
+                .map(|user| self.actor(user)),
             created_at: issue.created_at,
             updated_at: issue.updated_at,
             closed_at: (issue.state == IssueState::Closed)
@@ -473,7 +469,11 @@ impl FakeForge {
                 .as_deref()
                 .filter(|_| issue.locked)
                 .and_then(lock_reason),
-            assignees: Vec::new(),
+            assignees: issue
+                .assignees
+                .into_iter()
+                .map(|user| self.actor(user))
+                .collect(),
             labels: issue
                 .labels
                 .iter()

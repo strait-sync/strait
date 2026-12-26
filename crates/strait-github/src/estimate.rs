@@ -49,6 +49,8 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
             ),
             (REST.0, 2 * missing),
         ],
+        // It checks none yet.
+        Pass::Actors { .. } => Vec::new(),
         Pass::List {
             object_kind: ObjectKind::Relation,
             known,

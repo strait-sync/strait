@@ -15,6 +15,7 @@
 //! memory, its Git repositories as local bare repositories, and serves both on the loopback
 //! interface (see [`api`]).
 
+mod actors;
 pub mod api;
 mod assets;
 mod attachments;
@@ -44,13 +45,13 @@ use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
-    Account, AccountRole, Action, AttachmentLimits, BlobRequest, BlobSource, BlobUpload,
-    BucketCost, CapabilityLevel, CapabilityReason, Carriers, CarriersFound, Compose, Composed,
-    Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys, KeysFound,
-    KeysIn, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
-    ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer, ProbedContainer,
-    ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject, RepositoryPath, Side,
-    Unreadable, WriteItem, Written,
+    Account, AccountRole, Action, Actors, ActorsFound, AttachmentLimits, BlobRequest, BlobSource,
+    BlobUpload, BucketCost, CapabilityLevel, CapabilityReason, Carriers, CarriersFound, Compose,
+    Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys,
+    KeysFound, KeysIn, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace,
+    NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
+    ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject,
+    RepositoryPath, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -497,6 +498,11 @@ impl Connector for FakeForge {
         self.sweep(namespace, cursor, known).await
     }
 
+    /// A hundred Actors' accounts by their ids, in one request (see [`FakeForge::check_actors`]).
+    async fn actors(&self, arguments: Actors) -> Result<ActorsFound, Outcome> {
+        self.check_actors(arguments).await
+    }
+
     /// A sweep is one request, and one more for each repository a relation changed in, corrected
     /// from actuals; a listing of labels, milestones or releases is one; issues read since a
     /// cursor take a page and a changed issue's comments, and read in full the request that
@@ -517,6 +523,7 @@ impl Connector for FakeForge {
                 ..
             } => 2,
             Pass::List { .. } => 1,
+            Pass::Actors { known, cursor } => actors::requests(known, cursor.as_ref())?,
         };
         Ok(Estimate {
             costs: vec![BucketCost {

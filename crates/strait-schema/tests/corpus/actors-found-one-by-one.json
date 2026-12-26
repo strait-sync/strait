@@ -1,0 +1,11 @@
+{
+  "type": "ActorsFound",
+  "about": "no Actor, as null, by a connector that takes a request for each",
+  "value": {
+    "actors": null,
+    "cursor": "opaque",
+    "one_by_one": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,16 @@
+{
+  "type": "CheckedActor",
+  "about": "an Actor as its source has it",
+  "value": {
+    "kind": "found",
+    "actor": {
+      "instance": "github",
+      "id": 49699333,
+      "login": "dependabot[bot]",
+      "url": "https://github.com/apps/dependabot",
+      "kind": "bot"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

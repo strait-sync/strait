@@ -1,0 +1,11 @@
+{
+  "type": "Pass",
+  "about": "the check of 240 Actors",
+  "value": {
+    "kind": "actors",
+    "known": 240,
+    "cursor": "opaque"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

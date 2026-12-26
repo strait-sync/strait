@@ -1,0 +1,17 @@
+{
+  "type": "Actors",
+  "about": "the next batch of a check under way, one of them left out of the last check",
+  "value": {
+    "ids": [
+      9919,
+      583231,
+      49699333
+    ],
+    "cursor": "opaque",
+    "afresh": [
+      49699333
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
