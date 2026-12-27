@@ -1,0 +1,12 @@
+{
+  "type": "ProbeTechniques",
+  "about": "an instance whose version was not read, with no replica yet",
+  "value": {
+    "account": {
+      "id": 7,
+      "login": "strait-bot"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

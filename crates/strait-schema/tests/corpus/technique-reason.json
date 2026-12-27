@@ -1,0 +1,7 @@
+{
+  "type": "TechniqueReason",
+  "about": "a table the connector ships",
+  "value": "version_table",
+  "validator": "accept",
+  "serde": "accept"
+}

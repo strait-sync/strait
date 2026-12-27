@@ -287,6 +287,7 @@ impl Destination {
         command_ran: bool,
     ) -> Result<[Composed; TEXTS], Error> {
         let composed = self.connected.connector.compose(Compose {
+            techniques: Vec::new(),
             texts: texts.into(),
             external_tracker: self.tracks_issues().then_some(true),
             command_ran: command_ran.then_some(true),

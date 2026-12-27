@@ -1,0 +1,10 @@
+{
+  "type": "SyntaxPlace",
+  "about": "a mention in a title",
+  "value": {
+    "syntax": "mention",
+    "place": "title"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,12 @@
+{
+  "type": "DeclaredTechnique",
+  "about": "a technique the scratch namespace proved",
+  "value": {
+    "syntax": "number",
+    "place": "body",
+    "technique": "empty_comment",
+    "reason": "scratch"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

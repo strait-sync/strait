@@ -43,6 +43,7 @@ fn marked(kind: TextKind, marked: &str, renderings: Vec<Rendering>) -> ComposeTe
 fn compose(text: ComposeText) -> Composed {
     let mut composed = gitlab(&Replay::default())
         .compose(Compose {
+            techniques: Vec::new(),
             texts: vec![text],
             external_tracker: None,
             command_ran: None,
@@ -343,6 +344,7 @@ fn a_range_that_is_not_one_of_the_text_is_a_protocol_error() {
         (&[(0, 2)], Some((0, 3))),
     ] {
         let composed = gitlab(&Replay::default()).compose(Compose {
+            techniques: Vec::new(),
             texts: vec![text(ranges, block)],
             external_tracker: None,
             command_ran: None,
@@ -550,6 +552,7 @@ fn an_external_tracker_s_references_are_neutralised_once_one_is_set() {
     let tracked = |kind, text: &str, tracker| {
         let texts = vec![marked(kind, text, vec![])];
         let arguments = Compose {
+            techniques: Vec::new(),
             texts,
             external_tracker: tracker,
             command_ran: None,

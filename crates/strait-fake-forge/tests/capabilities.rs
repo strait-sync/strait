@@ -527,6 +527,7 @@ async fn a_command_the_forge_ran_is_a_failed_escape() {
             texts: texts.clone(),
             external_tracker: None,
             command_ran,
+            techniques: Vec::new(),
         };
         let composed = world.connector().compose(arguments).unwrap();
         composed
@@ -542,6 +543,7 @@ async fn a_command_the_forge_ran_is_a_failed_escape() {
         texts: vec![text(TextKind::Body, "ABC-1\n/close ABC-2\nSee ABC-3")],
         external_tracker: Some(true),
         command_ran: Some(true),
+        techniques: Vec::new(),
     });
     let [composed] = composed.unwrap().try_into().unwrap();
     assert_eq!(composed.text, "`ABC-1`\n`/close ABC-2`\nSee `ABC-3`");

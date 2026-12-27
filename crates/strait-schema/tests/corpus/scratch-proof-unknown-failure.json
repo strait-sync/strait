@@ -1,0 +1,10 @@
+{
+  "type": "ScratchProof",
+  "about": "a failure outside the closed set",
+  "value": {
+    "version": "18.0.0",
+    "failure": "the page said no"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

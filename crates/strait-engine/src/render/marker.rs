@@ -173,6 +173,7 @@ mod tests {
         });
         let composed = forgejo
             .compose(Compose {
+                techniques: Vec::new(),
                 texts: vec![ComposeText {
                     kind: TextKind::Body,
                     text,

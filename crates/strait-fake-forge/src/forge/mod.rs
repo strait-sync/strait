@@ -13,7 +13,7 @@
 //! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`], [`milestones`],
 //! [`releases`] and [`assets`], with the storage they are downloaded from; [`git`] serves Git's
 //! smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`] holds the writes a
-//! test has it refuse.
+//! test has it refuse, and [`rendering`] what it makes of a text it shows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -48,6 +48,7 @@ mod milestones;
 mod refusals;
 mod relations;
 mod releases;
+mod rendering;
 mod repositories;
 mod routes;
 
@@ -205,6 +206,7 @@ struct ForgeState {
     owners: std::collections::BTreeSet<(String, String)>,
     accounts: accounts::Accounts,
     capabilities: capabilities::Capabilities,
+    rendering: rendering::Rendering,
     requests: Vec<Recorded>,
 }
 
@@ -289,6 +291,7 @@ impl Forge {
                     owners: Default::default(),
                     accounts: Default::default(),
                     capabilities: Default::default(),
+                    rendering: Default::default(),
                     requests: Vec::new(),
                 }),
             }),

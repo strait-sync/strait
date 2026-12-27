@@ -1,0 +1,20 @@
+{
+  "type": "ProbedTechniques",
+  "about": "a fallback, and a scratch namespace the account may not write in",
+  "value": {
+    "techniques": [
+      {
+        "syntax": "number",
+        "place": "title",
+        "technique": "fullwidth_sigil",
+        "reason": "unproven_version"
+      }
+    ],
+    "scratch": {
+      "version": "18.0.0",
+      "failure": "no_access"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

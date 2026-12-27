@@ -8,6 +8,7 @@ use strait_sdk::protocol::{
     Compose, Composed, Fallback, Outcome, Parse, Parsed, Rendering, RepositoryPath, Span, Syntax,
     Target, Technique, TextKind,
 };
+use strait_sdk::techniques::InUse;
 use url::Url;
 
 use crate::attachments;
@@ -33,9 +34,19 @@ pub(crate) fn parse(arguments: &Parse, web: &Url) -> Vec<Parsed> {
 
 /// Each span takes its rendering as plain Markdown, a link in a title its text alone, and the
 /// rest of the text is kept byte for byte, lines the forge may run as commands included, until
-/// it ran one: each is inline code then (ENG-57), as an external tracker's `ABC-N` is once the
-/// replica has one.
+/// it ran one: each is inline code then (ENG-57). An external tracker's `ABC-N`, once the
+/// replica has one, is inline code too, degraded in a title until that is proven (NEU-13), and
+/// in a body until the comment is, which it takes then (NEU-11).
 pub(crate) fn compose(arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+    let techniques = InUse::proven(&arguments.techniques);
+    compose_with(arguments, &techniques)
+}
+
+/// [`compose`] with these techniques in use, whatever the arguments say of them.
+pub(crate) fn compose_with(
+    arguments: Compose,
+    techniques: &InUse,
+) -> Result<Vec<Composed>, Outcome> {
     let command_ran = arguments.command_ran.unwrap_or(false);
     let external_tracker = arguments.external_tracker.unwrap_or(false);
     arguments
@@ -85,8 +96,17 @@ pub(crate) fn compose(arguments: Compose) -> Result<Vec<Composed>, Outcome> {
                     if !external_tracker || !is_tracked(reference) {
                         return word.to_string();
                     }
-                    let coded = code(Syntax::ExternalReference, reference);
-                    coded + &word[reference.len()..]
+                    let proven = |technique| {
+                        techniques.holds(Syntax::ExternalReference, text.kind, technique)
+                    };
+                    let unlinked = if proven(Technique::EmptyComment) {
+                        reference.replacen('-', "-<!-- -->", 1)
+                    } else if proven(Technique::InlineCode) {
+                        inline_code(reference)
+                    } else {
+                        code(Syntax::ExternalReference, reference)
+                    };
+                    unlinked + &word[reference.len()..]
                 });
                 words.collect()
             });
@@ -153,7 +173,7 @@ fn embedded(text: &str, web: &Url) -> Vec<Span> {
 }
 
 /// Whether `word` is an external tracker's `ABC-N`.
-fn is_tracked(word: &str) -> bool {
+pub(crate) fn is_tracked(word: &str) -> bool {
     word.split_once('-').is_some_and(|(key, number)| {
         !key.is_empty()
             && !number.is_empty()

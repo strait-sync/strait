@@ -1,0 +1,30 @@
+{
+  "type": "ProbeTechniques",
+  "about": "a destination with a replica to render in and a scratch namespace whose last proof stands",
+  "value": {
+    "account": {
+      "id": 7,
+      "login": "strait-bot"
+    },
+    "version": "17.0.3+gitea-1.22.0",
+    "replica": {
+      "owner": "replicas",
+      "name": "widgets"
+    },
+    "scratch": {
+      "namespace": "strait-scratch",
+      "last": {
+        "version": "17.0.3+gitea-1.22.0",
+        "proven": [
+          {
+            "syntax": "number",
+            "place": "body"
+          }
+        ],
+        "failure": "unproven"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

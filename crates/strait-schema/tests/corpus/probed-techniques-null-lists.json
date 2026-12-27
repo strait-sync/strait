@@ -1,0 +1,13 @@
+{
+  "type": "ProbedTechniques",
+  "about": "null lists, as empty ones",
+  "value": {
+    "techniques": null,
+    "scratch": {
+      "version": "18.0.0",
+      "proven": null
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

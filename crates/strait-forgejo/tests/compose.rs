@@ -134,6 +134,7 @@ fn title(marked: &str, renderings: Vec<Rendering>) -> ComposeText {
 fn compose(texts: Vec<ComposeText>, external_tracker: bool) -> Vec<Composed> {
     connector()
         .compose(Compose {
+            techniques: Vec::new(),
             texts,
             external_tracker: Some(external_tracker),
             command_ran: None,
@@ -401,6 +402,7 @@ fn spans_out_of_order_or_inside_a_block_are_refused() {
     }];
     for text in [overlapping, in_block, off_boundary] {
         let result = connector().compose(Compose {
+            techniques: Vec::new(),
             texts: vec![text],
             external_tracker: None,
             command_ran: None,

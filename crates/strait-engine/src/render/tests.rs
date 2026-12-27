@@ -107,6 +107,7 @@ fn render_from(
     };
     let [title, body] = compose_issue(issue, &source, (&resolved, &relations), limit, |texts| {
         let composed = destination.compose(Compose {
+            techniques: Vec::new(),
             texts: vec![texts.title, texts.body],
             external_tracker: None,
             command_ran: None,
@@ -352,6 +353,7 @@ fn render_comment(comment: &Comment) -> (String, bool) {
     let (body, fenced) = super::comment(comment, &source, &resolved);
     let composed = forgejo
         .compose(Compose {
+            techniques: Vec::new(),
             texts: vec![body],
             external_tracker: None,
             command_ran: None,

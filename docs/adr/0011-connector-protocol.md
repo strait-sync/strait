@@ -58,6 +58,7 @@ Core connectors are crates of the Strait workspace, compiled into the engine. Pl
 |---|---|---|
 | Session | `handshake` | Exchanges the connector's manifest and the engine's own capabilities; settles versions (ADR 0012) |
 | Session | `probe(instance, credential)` | What is actually available there (Capabilities, below) |
+| Destination | `probe_techniques(version, replica, scratch namespace)` | The neutralisation technique in use per syntax, and how each was proven (Proving neutralisation, below). _Added after [the milestone spec](../spec/README.md): the part of the probe that takes a replica to render in, and the one part that may write, in the scratch namespace alone._ |
 | Source | `read(kind, origin)` | One object, or an outcome |
 | Source | `list(kind, scope, cursor)` | Objects changed since the cursor, and the new cursor; no cursor means a full read |
 | Source | `cursor_now(kind, scope)` | A cursor at the present, before a provisioning read (ADR 0009) |

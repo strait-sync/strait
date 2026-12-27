@@ -29,6 +29,8 @@
 //! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |
 //! | `GET /api/repositories/{owner}/{name}/issues/{number}` | the [`Issue`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/issues/{number}` | [`EditIssue`] → `200` [`Issue`] |
+//! | `GET /api/repositories/{owner}/{name}/rendered?text=…` | the [`Rendered`] text, as the repository would show it, or `404` where a test has the forge serve none |
+//! | `GET /api/repositories/{owner}/{name}/issues/{number}/rendered` | the [`RenderedIssue`], as its page shows it, or `404` |
 //! | `PUT /api/repositories/{owner}/{name}/issues/{number}/lock` | [`Lock`] → `204`; `422` with no reason, as Forgejo answers |
 //! | `DELETE /api/repositories/{owner}/{name}/issues/{number}/lock` | `204`: the issue unlocked |
 //! | `GET /api/repositories/{owner}/{name}/keys?kind=…` | the [`Key`] of every object of a kind it holds, by id |
@@ -728,6 +730,19 @@ pub struct CreateIssue {
     pub number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<Timestamp>,
+}
+
+/// A text as the forge shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rendered {
+    pub html: String,
+}
+
+/// An issue's title and body as its page shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderedIssue {
+    pub title: String,
+    pub body: String,
 }
 
 /// A lock: its reason, which the forge requires, as Forgejo does.
