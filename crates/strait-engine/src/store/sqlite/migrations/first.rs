@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The first half of the state's history: versions 1 to 15.
+
+pub(super) const V1: &str = "
+CREATE TABLE config_instances (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL
+);
+CREATE TABLE config_syncs (
+    key TEXT PRIMARY KEY,
+    source_instance TEXT NOT NULL,
+    source_org TEXT NOT NULL
+);
+CREATE TABLE config_destinations (
+    sync TEXT NOT NULL,
+    key TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    org TEXT NOT NULL,
+    PRIMARY KEY (sync, key)
+);
+CREATE TABLE objects (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    detected_at TEXT NOT NULL,
+    PRIMARY KEY (instance, kind, key)
+);
+CREATE TABLE copies (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    copy_instance TEXT NOT NULL,
+    copy_key TEXT NOT NULL,
+    copy_owner TEXT NOT NULL,
+    copy_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    PRIMARY KEY (instance, kind, key, sync, destination),
+    UNIQUE (copy_instance, kind, copy_key)
+);
+CREATE TABLE authority (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    state TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (instance, repository, sync, destination)
+);
+CREATE TABLE cursors (
+    instance TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    blob BLOB NOT NULL,
+    PRIMARY KEY (instance, scope, kind)
+);
+CREATE TABLE source_repositories (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (instance, repository)
+);
+CREATE TABLE source_refs (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    name TEXT NOT NULL,
+    tip TEXT NOT NULL,
+    PRIMARY KEY (instance, repository, name)
+);
+CREATE TABLE pushed_refs (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (instance, repository, sync, destination, name)
+);
+CREATE TABLE unreadable_responses (
+    instance TEXT PRIMARY KEY,
+    since TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+);
+";
+
+/// Each namespace with its kind and configured login, and the numeric id and GitHub node id
+/// its first probe read (ST-20, ADR 0017). A namespace of version 1 was an organization.
+pub(super) const V2: &str = "
+ALTER TABLE config_syncs RENAME COLUMN source_org TO source_login;
+ALTER TABLE config_syncs ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'organization';
+ALTER TABLE config_syncs ADD COLUMN source_id INTEGER;
+ALTER TABLE config_syncs ADD COLUMN source_node_id TEXT;
+ALTER TABLE config_destinations RENAME COLUMN org TO login;
+ALTER TABLE config_destinations ADD COLUMN kind TEXT NOT NULL DEFAULT 'organization';
+ALTER TABLE config_destinations ADD COLUMN namespace_id INTEGER;
+ALTER TABLE config_destinations ADD COLUMN node_id TEXT;
+";
+
+/// Per Git ref Strait pushes, the intended value beside the value it last pushed, and when
+/// each source tip was first seen (ST-15). A pushed value is null when Strait last deleted
+/// the ref or never pushed it; an intended value is null for a deletion, read only while
+/// `intending` is set.
+pub(super) const V3: &str = "
+CREATE TABLE ref_pushes (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    name TEXT NOT NULL,
+    pushed TEXT,
+    intending INTEGER NOT NULL DEFAULT 0,
+    intended TEXT,
+    PRIMARY KEY (instance, repository, sync, destination, name)
+);
+INSERT INTO ref_pushes (instance, repository, sync, destination, name, pushed)
+    SELECT instance, repository, sync, destination, name, value FROM pushed_refs;
+DROP TABLE pushed_refs;
+ALTER TABLE source_refs ADD COLUMN seen_at TEXT;
+UPDATE source_refs SET seen_at = (
+    SELECT checked_at FROM source_repositories r
+    WHERE r.instance = source_refs.instance AND r.repository = source_refs.repository
+);
+";
+
+/// When each replica's kept tips were last listed for expiry, once a day (GIT-18).
+pub(super) const V4: &str = "
+CREATE TABLE replica_tips (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (instance, repository, sync, destination)
+);
+";
+
+/// A repository's last-known source full name, which commands resolve a name against
+/// (CLI-23).
+pub(super) const V5: &str = "
+ALTER TABLE objects ADD COLUMN name TEXT;
+CREATE INDEX objects_name ON objects (lower(name));
+";
+
+/// When each instance origin's current run of transient failures started, and what each
+/// budget spent in its current windows with the account each credential was last probed
+/// as, so that consecutive runs share them (ST-18, ENG-1, ENG-13). An account is
+/// `user:<id>` or `installation:<id>`, a credential not yet probed `credential:<key>`.
+pub(super) const V6: &str = "
+CREATE TABLE origin_failures (
+    origin TEXT PRIMARY KEY,
+    since TEXT NOT NULL
+);
+CREATE TABLE budgets (
+    instance TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    blocked_until TEXT,
+    reported_limit INTEGER,
+    reported_remaining INTEGER,
+    reported_reset TEXT,
+    PRIMARY KEY (instance, holder, bucket)
+);
+CREATE TABLE budget_spends (
+    instance TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    at TEXT NOT NULL,
+    cost INTEGER NOT NULL
+);
+CREATE TABLE budget_accounts (
+    instance TEXT NOT NULL,
+    credential TEXT NOT NULL,
+    account TEXT NOT NULL,
+    PRIMARY KEY (instance, credential)
+);
+";
+
+/// Issues: each object's repository, number and source fingerprint with its detection time;
+/// the Actors objects credit, by id with their login and kind, and an index from each Actor
+/// to the objects crediting it; and each copy's number, written fingerprint with its field
+/// mask, the source fingerprint it was written from and its rendering version. Ids,
+/// numbers, fingerprints and logins only, never a title or a body (ST-5 to ST-7, ST-11).
+/// An issue copy's `copy_owner` and `copy_name` are its repository replica's path.
+pub(super) const V7: &str = "
+ALTER TABLE objects ADD COLUMN repository TEXT;
+ALTER TABLE objects ADD COLUMN number INTEGER;
+ALTER TABLE objects ADD COLUMN fingerprint TEXT;
+ALTER TABLE objects ADD COLUMN fingerprint_at TEXT;
+CREATE INDEX objects_number ON objects (instance, repository, kind, number);
+CREATE TABLE actors (
+    instance TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY (instance, id)
+);
+CREATE TABLE object_actors (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    actor INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    PRIMARY KEY (instance, kind, key, actor, role)
+);
+CREATE INDEX object_actors_actor ON object_actors (instance, actor, kind, key);
+ALTER TABLE copies ADD COLUMN copy_number INTEGER;
+ALTER TABLE copies ADD COLUMN written_fingerprint TEXT;
+ALTER TABLE copies ADD COLUMN field_mask TEXT;
+ALTER TABLE copies ADD COLUMN source_fingerprint TEXT;
+ALTER TABLE copies ADD COLUMN rendering_version INTEGER;
+";
+
+/// Comments: the issue each one is on, by its key on the same instance, indexed so that an
+/// issue's comments are found without a scan, and when the source created it, in Unix
+/// seconds, which orders an issue's comments. A comment's number is its issue's (ST-6).
+pub(super) const V8: &str = "
+ALTER TABLE objects ADD COLUMN parent TEXT;
+ALTER TABLE objects ADD COLUMN created_at INTEGER;
+CREATE INDEX objects_parent ON objects (instance, kind, parent);
+";
+
+/// Version 9: when each cadence last ran per (source instance, scope), such as the
+/// collection listing past the first 100 items (ENG-10).
+pub(super) const V9: &str = "
+CREATE TABLE cadences (
+    instance TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    cadence TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (instance, scope, cadence)
+);
+";
+
+/// Version 10: scheduled work by when it is next due, per (instance, scope, slot), in place
+/// of when a cadence last ran; and when each sync last completed a sweep (ST-18). A
+/// collection listing's last run isn't carried over: it falls due once after the upgrade.
+/// `cadences` stays, unused, so that 0.0.3, which reads it, still runs on this state.
+pub(super) const V10: &str = "
+CREATE TABLE schedule (
+    instance TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    due TEXT NOT NULL,
+    PRIMARY KEY (instance, scope, slot)
+);
+CREATE TABLE sweeps (
+    sync TEXT PRIMARY KEY,
+    completed TEXT NOT NULL
+);
+";
+
+/// Version 11: each replica's visibility as Strait last gave it, private for every replica
+/// before it since none was widened (ENG-60), with a widening whose outcome isn't known
+/// and an archive a narrowing has yet to restore (ENG-61); why a replica is `stopped`, and
+/// the sync-log entry that `halted` it (ST-12); when each destination first swept, which
+/// `auto_join` measures a new repository from; the repositories no destination of a sync selects,
+/// which it doesn't read (ENG-58); and capability rows (ST-16).
+pub(super) const V11: &str = "
+ALTER TABLE authority ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';
+ALTER TABLE authority ADD COLUMN reason TEXT;
+ALTER TABLE authority ADD COLUMN halted_by INTEGER;
+ALTER TABLE authority ADD COLUMN rearchive INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE authority ADD COLUMN widening TEXT;
+CREATE TABLE joined (
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (sync, destination)
+);
+CREATE TABLE unread (
+    sync TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (sync, instance, repository)
+);
+CREATE TABLE capabilities (
+    scope TEXT NOT NULL,
+    capability TEXT NOT NULL,
+    value TEXT NOT NULL,
+    source TEXT NOT NULL,
+    since TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (scope, capability)
+);
+";
+
+/// Version 12: whether each replica is archived, as Strait last left it or a read found it,
+/// unarchived for every replica before it since Strait archived none (ENG-62); the source
+/// name its path was chosen for, which a source rename moves away from, its path for every
+/// replica before it since each was created under its source's name (ENG-66); the source
+/// name its signposting names, that same name (ENG-62); and the fingerprint of the
+/// repository fields last written to it, none yet (FJ-19).
+pub(super) const V12: &str = "
+ALTER TABLE authority ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE authority ADD COLUMN named_for TEXT;
+ALTER TABLE authority ADD COLUMN signposted_for TEXT;
+ALTER TABLE authority ADD COLUMN fields TEXT;
+UPDATE authority SET named_for = (
+    SELECT c.copy_name FROM copies c
+     WHERE c.instance = authority.instance AND c.kind = 'repository'
+       AND c.key = authority.repository AND c.sync = authority.sync
+       AND c.destination = authority.destination
+);
+UPDATE authority SET signposted_for = named_for;
+";
+
+/// Version 13: an `orphaned` replica's new location, for a transfer, and the visibility its
+/// source last had (ST-12, ENG-63); and each repository's visibility as its last sweep
+/// reported it, which an orphaning records, unknown for a repository before it until the
+/// next sweep reports it.
+pub(super) const V13: &str = "
+ALTER TABLE authority ADD COLUMN location TEXT;
+ALTER TABLE authority ADD COLUMN source_visibility TEXT;
+ALTER TABLE objects ADD COLUMN visibility TEXT;
+";
+
+/// Version 14: why each selected repository isn't provisioned on a destination, and when
+/// that was first seen (ST-13, ENG-65). None before it: the next cycle checks again.
+pub(super) const V14: &str = "
+CREATE TABLE not_provisioned (
+    instance TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (instance, repository, sync, destination)
+);
+";
+
+/// Whether a replica takes LFS objects, fixed when it is created (GIT-24): `1` it does, `0`
+/// it holds its pointers as plain files, as with `lfs = false`, and `2` it holds them so
+/// because an earlier release created it, or 0.0.3 on this state, a degradation not yet
+/// logged. And the LFS allowance spent per source namespace and billing month (GIT-22).
+pub(super) const V15: &str = "
+ALTER TABLE authority ADD COLUMN lfs INTEGER NOT NULL DEFAULT 2;
+CREATE TABLE lfs_allowance (
+    instance TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    month TEXT NOT NULL,
+    spent INTEGER NOT NULL,
+    PRIMARY KEY (instance, namespace, month)
+);
+";
