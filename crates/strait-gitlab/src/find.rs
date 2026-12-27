@@ -22,7 +22,7 @@ use strait_sdk::marker;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
     Candidate, CandidatesFound, CopyKey, Find, FindFilter, NamespaceKind, Outcome, ReplicaKey,
-    ReplicaObject, ReportReason, ReportedReplica, Unreadable,
+    ReplicaObject, Unreadable,
 };
 
 use crate::client::Client;
@@ -657,7 +657,7 @@ impl Finder<'_> {
             let held = self.tracked(&replica, held.await).await?;
             for label in held.into_iter().filter(Label::is_own) {
                 let (id, object) = (label.id, ReplicaObject::Label(label.copy()));
-                found.candidates.push(unmarked(&replica, id, object));
+                found.candidates.push(told_by_fields(&replica, id, object));
             }
         }
         Ok(found)
@@ -675,7 +675,7 @@ impl Finder<'_> {
                     held.milestone.id,
                     ReplicaObject::Milestone(held.milestone.copy()),
                 );
-                found.candidates.push(unmarked(&replica, id, object));
+                found.candidates.push(told_by_fields(&replica, id, object));
             }
         }
         Ok(found)
@@ -744,25 +744,7 @@ impl Finder<'_> {
             }
             let origin = self.marker_of(held.project.id).await?;
             let ours = held.creator_id.is_some_and(|id| accounts.contains(&id));
-            let reason = match (&origin, ours) {
-                (Some(_), true) => {
-                    found.candidates.push(Candidate {
-                        copy: None,
-                        object: None,
-                        origin,
-                        replica,
-                    });
-                    continue;
-                }
-                (Some(_), false) => ReportReason::Unattributed,
-                (None, true) => ReportReason::Unmarked,
-                (None, false) => continue,
-            };
-            found.reported.push(ReportedReplica {
-                replica,
-                reason,
-                origin,
-            });
+            marker::recognise(&mut found, replica, origin, ours);
         }
         Ok(found)
     }
@@ -785,7 +767,7 @@ impl Finder<'_> {
 }
 
 /// A label or a milestone, which carries no marker: its fields tell the engine what it is.
-fn unmarked(replica: &ReplicaKey, id: u64, object: ReplicaObject) -> Candidate {
+fn told_by_fields(replica: &ReplicaKey, id: u64, object: ReplicaObject) -> Candidate {
     Candidate {
         copy: Some(CopyKey {
             key: id.to_string(),

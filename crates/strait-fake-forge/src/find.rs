@@ -10,7 +10,7 @@ use strait_sdk::marker;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
     Account, Candidate, CandidatesFound, CopyKey, Find, FindFilter, Outcome, ReplicaKey,
-    ReplicaObject, ReportReason, ReportedReplica, RepositoryPath,
+    ReplicaObject, RepositoryPath,
 };
 use strait_sdk::request::with_query;
 
@@ -168,25 +168,7 @@ impl FakeForge {
             };
             let creator = repository.creator;
             let ours = creator.is_some_and(|creator| is_ours(&arguments.accounts, creator));
-            let reason = match (&origin, ours) {
-                (Some(_), true) => {
-                    found.candidates.push(Candidate {
-                        replica,
-                        copy: None,
-                        origin,
-                        object: None,
-                    });
-                    continue;
-                }
-                (Some(_), false) => ReportReason::Unattributed,
-                (None, true) => ReportReason::Unmarked,
-                (None, false) => continue,
-            };
-            found.reported.push(ReportedReplica {
-                replica,
-                reason,
-                origin,
-            });
+            marker::recognise(&mut found, replica, origin, ours);
         }
         Ok(found)
     }

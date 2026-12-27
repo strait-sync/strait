@@ -10,6 +10,7 @@
 //! configuration keys and may hold punctuation too, so they are encoded like keys.
 
 use crate::model::{ObjectKind, Origin};
+use crate::protocol::{Candidate, CandidatesFound, ReplicaKey, ReportReason, ReportedReplica};
 use data_encoding::BASE32_NOPAD;
 
 const PREFIX: &str = "strait origin";
@@ -45,6 +46,40 @@ pub fn decode(text: &str) -> Option<Origin> {
         kind: ObjectKind::parse(kind)?,
         key: unbase32(key)?,
     })
+}
+
+/// Files a repository under what tells a replica from anyone else's repository: `origin`, which
+/// its marker holds, and whether one of Strait's accounts created it. Only both make it a
+/// candidate. Either alone is for a person to confirm (ADR 0010): whoever may push can push a
+/// marker, and an account may have created more than replicas. Neither is nobody's business.
+///
+/// Every connector's `find` answers its repositories through this, so that none takes one that
+/// another would leave.
+pub fn recognise(
+    found: &mut CandidatesFound,
+    replica: ReplicaKey,
+    origin: Option<Origin>,
+    ours: bool,
+) {
+    let reason = match (&origin, ours) {
+        (Some(_), true) => {
+            found.candidates.push(Candidate {
+                replica,
+                copy: None,
+                origin,
+                object: None,
+            });
+            return;
+        }
+        (Some(_), false) => ReportReason::Unattributed,
+        (None, true) => ReportReason::Unmarked,
+        (None, false) => return,
+    };
+    found.reported.push(ReportedReplica {
+        replica,
+        reason,
+        origin,
+    });
 }
 
 /// The marker as a body carries it: an HTML comment, on the line right after the header
@@ -106,6 +141,41 @@ mod tests {
             let origin = origin(instance, key);
             assert_eq!(decode(&encode(&origin)), Some(origin));
         }
+    }
+
+    /// FJ-A9, GL-A8: a marker alone and an account alone are reported, never returned.
+    #[test]
+    fn a_replica_is_recognised_by_its_marker_and_its_creator() {
+        let replica = |key: &str| ReplicaKey {
+            key: key.into(),
+            path: crate::protocol::RepositoryPath {
+                owner: "acme".into(),
+                name: key.into(),
+            },
+        };
+        let marked = Some(origin("github", "4242"));
+        let mut found = CandidatesFound::default();
+        recognise(&mut found, replica("both"), marked.clone(), true);
+        recognise(&mut found, replica("marked"), marked.clone(), false);
+        recognise(&mut found, replica("ours"), None, true);
+        recognise(&mut found, replica("neither"), None, false);
+        let candidates = [Candidate {
+            replica: replica("both"),
+            copy: None,
+            origin: marked.clone(),
+            object: None,
+        }];
+        assert_eq!(found.candidates, candidates);
+        let reported = [
+            ("marked", ReportReason::Unattributed, marked),
+            ("ours", ReportReason::Unmarked, None),
+        ];
+        let reported = reported.map(|(key, reason, origin)| ReportedReplica {
+            replica: replica(key),
+            reason,
+            origin,
+        });
+        assert_eq!(found.reported, reported);
     }
 
     #[test]

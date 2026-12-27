@@ -20,7 +20,7 @@ use strait_sdk::marker;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
     Account, Candidate, CandidatesFound, CopyKey, Find, FindFilter, Namespace, NamespaceKind,
-    Outcome, ReplicaKey, ReplicaObject, ReportReason, ReportedReplica, RepositoryPath,
+    Outcome, ReplicaKey, ReplicaObject, RepositoryPath,
 };
 use strait_sdk::request::with_query;
 use strait_sdk::transport::HttpService;
@@ -241,25 +241,7 @@ async fn replicas(
         }
         let origin = marker_of(at, &replica).await?;
         let ours = feeds::created_by(at, &replica, created_at, &asked.accounts).await?;
-        let reason = match (&origin, ours) {
-            (Some(_), true) => {
-                found.candidates.push(Candidate {
-                    replica,
-                    copy: None,
-                    origin,
-                    object: None,
-                });
-                continue;
-            }
-            (Some(_), false) => ReportReason::Unattributed,
-            (None, true) => ReportReason::Unmarked,
-            (None, false) => continue,
-        };
-        found.reported.push(ReportedReplica {
-            replica,
-            reason,
-            origin,
-        });
+        marker::recognise(&mut found, replica, origin, ours);
     }
     Ok(found)
 }
