@@ -99,6 +99,8 @@ pub struct Mock {
     /// Forgejo answers the next repository create with a proxy's HTML page, creating
     /// nothing.
     pub html_once: std::sync::atomic::AtomicBool,
+    /// Forgejo serves the next repository create, and a proxy that gave up answers it `504`.
+    pub lost_once: std::sync::atomic::AtomicBool,
     /// Each repository's issues, by `owner/name`, as the forge's REST API serves them:
     /// GitHub's with its pull requests among them, which the sweep's count leaves out.
     pub issues: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
@@ -165,6 +167,7 @@ impl Mock {
             repositories: Mutex::default(),
             gone_by_the_sweep: Mutex::default(),
             html_once: Default::default(),
+            lost_once: Default::default(),
             issues: Mutex::default(),
             comments: Mutex::default(),
             transferred: Mutex::default(),
@@ -200,6 +203,20 @@ fn forgejo_repository(id: usize, owner: &str, name: &str) -> serde_json::Value {
         "name": name,
         "full_name": format!("{owner}/{name}"),
         "owner": { "id": 3, "login": owner },
+        "private": true,
+        "internal": false,
+        "archived": false,
+        "object_format_name": "sha1",
+        "default_branch": "main",
+        "description": "",
+        "topics": [],
+        "has_issues": true,
+        "has_pull_requests": true,
+        "has_wiki": true,
+        "has_projects": true,
+        "has_releases": true,
+        "has_packages": true,
+        "has_actions": true,
     })
 }
 
@@ -763,8 +780,50 @@ async fn forgejo_handler(State(mock): State<Arc<Mock>>, request: Request) -> Res
             response
         }
         (&Method::POST, ["api", "v1", "orgs", org, "repos"]) => {
-            forgejo_create(&mock, org, &recorded.body)
+            let created = forgejo_create(&mock, org, &recorded.body);
+            match mock
+                .lost_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                true => status(StatusCode::GATEWAY_TIMEOUT),
+                false => created,
+            }
         }
+        // Each made a moment ago, on one page.
+        (&Method::GET, ["api", "v1", "orgs", org, "repos"]) => {
+            let created = mock.created.lock().unwrap();
+            let listed = created.iter().enumerate().filter_map(|(index, full_name)| {
+                let (owner, name) = full_name.split_once('/')?;
+                let mut repository = forgejo_repository(17 + index, owner, name);
+                repository["created_at"] = jiff::Timestamp::now().to_string().into();
+                (owner == *org).then_some(repository)
+            });
+            json(StatusCode::OK, listed.collect())
+        }
+        // Who created it: Strait's account, as everything here.
+        (
+            &Method::GET,
+            [
+                "api",
+                "v1",
+                "repos",
+                repo_owner,
+                name,
+                "activities",
+                "feeds",
+            ],
+        ) => match mock.created_id(&format!("{repo_owner}/{name}")) {
+            Some(id) => json(
+                StatusCode::OK,
+                serde_json::json!([{
+                    "id": id,
+                    "op_type": "create_repo",
+                    "act_user_id": owner.id,
+                    "created": jiff::Timestamp::now().to_string(),
+                }]),
+            ),
+            None => status(StatusCode::NOT_FOUND),
+        },
         (&Method::POST, ["api", "v1", "user", "repos"]) => {
             forgejo_create(&mock, &account, &recorded.body)
         }

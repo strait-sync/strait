@@ -25,7 +25,6 @@ use strait_sdk::protocol::{
 };
 
 use super::downloads::SourceFile;
-use super::pending::changed_nothing;
 use super::references::{Resolver, parse};
 use super::rejections::{Sorted, Subject};
 use super::removals::{Removal, Withdrawal, of_withdrawn};
@@ -369,13 +368,9 @@ impl Run<'_> {
             Ok(_) => Outcome::ProtocolError {
                 detail: "an attachment's upload answered no copy, or no URL".into(),
             },
-            Err(outcome) => {
-                if changed_nothing(&outcome) {
-                    self.store
-                        .forget_pending(&origin, Some(holder), &destination.id)?;
-                }
-                outcome
-            }
+            // Refused, it stays pending all the same: an earlier upload may have landed, and this
+            // one too, before a later call of it was refused.
+            Err(outcome) => outcome,
         };
         let sorted = self.sort(destination, &subject, &outcome, answered).await?;
         Ok(match sorted {

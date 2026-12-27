@@ -170,13 +170,17 @@ sudo systemctl enable --now strait.timer
 
 A killed process, a power cut, or a request the destination never answers or answers with an error of its own (`5xx`) can leave a write that landed without Strait knowing. Strait notes each write before it sends it, and the next run or cycle asks the destination what became of it before going on:
 
-- **Something it was creating,** such as an issue, a comment or a release, isn't created twice: Strait looks for it among what its account created since, by its origin marker, and by its fields for a label or a milestone, which carry none. While the destination can't answer, Strait creates nothing more of that kind in that replica.
+- **Something it was creating,** such as an issue, a comment or a release, isn't created twice: Strait looks for it among what its account created since, by its origin marker, and by its fields for a label or a milestone, which carry none. While the destination can't answer, it isn't created again, and the issues or the comments that come after it wait too.
 - **Something it was updating** is read first. A copy that holds neither its old text nor its new one is written again, and what it held goes to the sync log as a correction marked "after a crash": it can be Strait's own unfinished write, or someone's edit.
-- **A file it was uploading,** an attachment or a release asset, is looked for by its name and size where it was to go, and uploaded again when it isn't there whole.
+- **A file it was uploading,** an attachment or a release asset, is looked for by its name and size where it was to go, and uploaded again when it isn't there whole. GitLab doesn't say how to link to a file that is already there, so Strait deletes the one left there and uploads it again, unless it is a release asset that its release already links to.
 - **A branch or a tag it was pushing** is compared with what was being pushed.
 - **A repository it was creating** is recognised in an organization or a GitLab group as long as it is empty. In a personal namespace you may have created it yourself, so Strait never takes it: the repository isn't provisioned, `path_taken`, and the log line says so. If it is empty and isn't yours, delete it, and the next cycle creates the replica.
 
-Two things can stay behind: a file uploaded just before the interruption, when the text or the release that held it no longer does by the next run; and a second copy, when a destination takes a request after Strait gave up on it and looked. In that case Strait keeps the first copy up to date, and the log says there are others.
+Three things can stay behind, for you to delete:
+
+- a file uploaded just before the interruption, when the source has removed it by the next run;
+- on GitLab before 17.2, a file uploaded just before the interruption, which Strait can't find there: it uploads it again;
+- a second copy, when a destination takes a request after Strait gave up on it and looked. Strait keeps one of the two up to date.
 
 ## Logs and exit codes
 

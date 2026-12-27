@@ -403,16 +403,19 @@ impl Run<'_> {
         let earlier = self.store.pend(&creating, &destination.id, now)?;
         let written = write_one(&destination.connected, item).await;
         let written = self.settle(&destination.connected, written)?;
-        // The path an earlier create may have taken is asked about again next cycle.
-        let untold = matches!(written, Err(Outcome::PathTaken))
-            && earlier.is_some_and(|since| may_be_untold(since, now));
-        if written.as_ref().is_err_and(changed_nothing) && !untold {
-            self.store.forget_pending(origin, None, &destination.id)?;
+        // What an earlier create made may not be told of yet, whatever this one is refused for:
+        // it is asked about again next cycle.
+        let untold = earlier.filter(|earlier| may_be_untold(earlier.sent, now));
+        if written.as_ref().is_err_and(changed_nothing) {
+            match untold {
+                Some(earlier) => self.store.unsend(origin, &destination.id, earlier)?,
+                None => self.store.forget_pending(origin, &destination.id)?,
+            }
         }
         let written = match written {
             Ok(written) => written,
             Err(Outcome::PathTaken) => {
-                let why = match untold {
+                let why = match untold.is_some() {
                     true => {
                         "its path is taken on the destination, maybe by an earlier create of the \
                          replica that got no answer: the destination is asked again next cycle"

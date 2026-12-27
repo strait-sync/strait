@@ -2817,6 +2817,7 @@ dependencies = [
  "bytes",
  "clap",
  "fs4",
+ "jiff 0.2.46",
  "rusqlite",
  "serde_json",
  "strait-engine",

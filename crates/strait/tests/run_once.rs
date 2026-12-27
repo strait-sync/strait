@@ -834,6 +834,39 @@ async fn a_response_forgejo_cant_be_read_from_is_unavailable_until_one_reads() {
     assert_eq!(replica, branches_and_tags(&world.source()));
 }
 
+/// ENG-83, FJ-38: a create Forgejo served and a proxy answered `504` is found by the account
+/// that made it, and isn't sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_created_with_no_answer_is_found_on_the_next_run() {
+    let world = World::new().await;
+    let lost = &world.forgejo.lost_once;
+    lost.store(true, std::sync::atomic::Ordering::SeqCst);
+    let output = world.run_once().await;
+    assert!(!output.status.success(), "the repository failed this run");
+    assert!(refs(&world.replica()).is_empty(), "it is there, and empty");
+
+    world.forgejo.clear();
+    let output = world.run_once().await;
+    assert_success(&output);
+    let logged = logs(&output);
+    assert!(
+        logged.contains("found the replica a create that got no answer made"),
+        "{logged}"
+    );
+    let creates = |write: &String| write == "POST /api/v1/orgs/replicas/repos";
+    assert_eq!(
+        world
+            .forgejo_writes()
+            .iter()
+            .filter(|it| creates(it))
+            .count(),
+        0
+    );
+    let mut replica = refs(&world.replica());
+    assert!(replica.remove("refs/strait/replica").is_some());
+    assert_eq!(replica, branches_and_tags(&world.source()));
+}
+
 /// Every Forgejo API request is on the connector's route list, and none under `/user/` but
 /// `GET /user` and `POST /user/repos` (FJ-41).
 fn assert_on_the_route_list(world: &World) {

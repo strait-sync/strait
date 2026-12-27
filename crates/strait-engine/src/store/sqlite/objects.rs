@@ -401,9 +401,9 @@ pub(super) fn forget_uncredited(transaction: &Transaction<'_>, instance: &str) -
 
 /// Whether the copy `c` of the object `o` is missing, or doesn't hold what the source does:
 /// written from another source fingerprint, unfinished, `writing`, which nothing says the result
-/// of (ENG-84), a stub in its place, an issue's that shows other relations than the source has (ENG-52), or one that still carries a label or a
-/// milestone the source deleted, whose copy is kept for a native object or was taken over by
-/// another object since (ENG-74).
+/// of (ENG-84), a stub in its place, an issue's that shows other relations than the source has
+/// (ENG-52), or one that still carries a label or a milestone the source deleted, whose copy is
+/// kept for a native object or was taken over by another object since (ENG-74).
 pub(super) fn behind() -> String {
     format!(
         "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint

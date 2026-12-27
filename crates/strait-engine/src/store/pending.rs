@@ -47,15 +47,32 @@ pub(crate) struct Pending {
     pub(crate) path: Option<RepositoryPath>,
 }
 
+/// The attempts at a create that nothing answered, before the one about to be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Earlier {
+    /// When the first was sent.
+    pub(crate) since: Timestamp,
+    /// When the last was.
+    pub(crate) sent: Timestamp,
+}
+
 pub(crate) trait PendingStore {
-    /// Records a create before it is sent. One already pending keeps the time it was first
-    /// sent at, which is returned: that one may have landed too.
+    /// Records a create before it is sent. One already pending stays so, and the attempts before
+    /// this one are returned: each may have landed too.
     fn pend(
         &mut self,
         creating: &Creating<'_>,
         destination: &DestinationId,
         at: Timestamp,
-    ) -> Result<Option<Timestamp>>;
+    ) -> Result<Option<Earlier>>;
+
+    /// Takes back the last attempt at a create, which was refused: those before it stay pending.
+    fn unsend(
+        &mut self,
+        origin: &Origin,
+        destination: &DestinationId,
+        earlier: Earlier,
+    ) -> Result<()>;
 
     /// The creates of a repository's objects of `kind` pending on a destination, by number, then
     /// in the order they were sent.
@@ -69,14 +86,8 @@ pub(crate) trait PendingStore {
     /// Whether a create of an object is pending on a destination.
     fn is_pending(&self, origin: &Origin, destination: &DestinationId) -> Result<bool>;
 
-    /// Forgets a pending create, `holder` that of an attachment: the destination refused it, or
-    /// holds nothing of it.
-    fn forget_pending(
-        &mut self,
-        origin: &Origin,
-        holder: Option<&Origin>,
-        destination: &DestinationId,
-    ) -> Result<()>;
+    /// Forgets a pending create: the destination refused it, or holds nothing of it.
+    fn forget_pending(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
 
     /// Records the copy a pending create was found to have made, `within` an instance and a
     /// replica there. Nothing says that it holds all the create sent, which may have been cut
@@ -103,8 +114,9 @@ pub(crate) trait PendingStore {
     fn end_update(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
 
     /// The uploads a replica holds that an upload for `holder` might be taken for, by their name
-    /// and size: those of the same issue, comment or release, and every one the repository
-    /// itself holds, each one's native key or number telling it (ENG-85).
+    /// and size: for an attachment, those of the same issue or comment and those the repository
+    /// itself holds; for an asset, every asset of the repository. Each one's native key or number
+    /// tells it (ENG-85).
     fn uploads_beside(
         &self,
         repository: &Origin,

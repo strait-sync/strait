@@ -12,7 +12,7 @@ use strait_sdk::protocol::{Account, CopyKey, ReplicaKey, RepositoryPath};
 
 use super::objects::mask;
 use super::{Sqlite, count, parse_time, stored, time};
-use crate::store::{Creating, DestinationId, Pending, PendingStore, Result};
+use crate::store::{Creating, DestinationId, Earlier, Pending, PendingStore, Result};
 
 /// The columns that name the holder of an attachment to be: empty for any other object.
 fn holder_of(holder: Option<&Origin>) -> (&str, &str) {
@@ -25,13 +25,13 @@ impl PendingStore for Sqlite {
         creating: &Creating<'_>,
         destination: &DestinationId,
         at: Timestamp,
-    ) -> Result<Option<Timestamp>> {
+    ) -> Result<Option<Earlier>> {
         let origin = creating.origin;
         let (holder_kind, holder) = holder_of(creating.holder);
         let transaction = self.connection.transaction()?;
-        let earlier: Option<String> = transaction
+        let earlier: Option<(String, String)> = transaction
             .query_row(
-                "SELECT since FROM pending_creates
+                "SELECT since, sent FROM pending_creates
                  WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4
                    AND destination = ?5 AND holder_kind = ?6 AND holder = ?7",
                 params![
@@ -43,16 +43,17 @@ impl PendingStore for Sqlite {
                     holder_kind,
                     holder
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
         transaction.execute(
             "INSERT INTO pending_creates (instance, kind, key, sync, destination, holder_kind,
                                           holder, repository, since, account, login,
-                                          fingerprint, field_mask, rejection_stub, owner, name)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                                          fingerprint, field_mask, rejection_stub, owner, name,
+                                          sent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?9)
              ON CONFLICT DO UPDATE SET
-                 account = excluded.account, login = excluded.login,
+                 sent = excluded.sent, account = excluded.account, login = excluded.login,
                  fingerprint = excluded.fingerprint, field_mask = excluded.field_mask,
                  rejection_stub = excluded.rejection_stub,
                  owner = excluded.owner, name = excluded.name",
@@ -76,7 +77,35 @@ impl PendingStore for Sqlite {
             ],
         )?;
         transaction.commit()?;
-        earlier.map(parse_time).transpose()
+        let Some((since, sent)) = earlier else {
+            return Ok(None);
+        };
+        Ok(Some(Earlier {
+            since: parse_time(since)?,
+            sent: parse_time(sent)?,
+        }))
+    }
+
+    fn unsend(
+        &mut self,
+        origin: &Origin,
+        destination: &DestinationId,
+        earlier: Earlier,
+    ) -> Result<()> {
+        self.connection.execute(
+            "UPDATE pending_creates SET sent = ?6
+             WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4 AND destination = ?5
+               AND holder_kind = ''",
+            params![
+                origin.instance,
+                origin.kind.as_str(),
+                origin.key,
+                destination.sync,
+                destination.destination,
+                time(earlier.sent)
+            ],
+        )?;
+        Ok(())
     }
 
     fn pending(
@@ -152,25 +181,17 @@ impl PendingStore for Sqlite {
             )
     }
 
-    fn forget_pending(
-        &mut self,
-        origin: &Origin,
-        holder: Option<&Origin>,
-        destination: &DestinationId,
-    ) -> Result<()> {
-        let (holder_kind, holder) = holder_of(holder);
+    fn forget_pending(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()> {
         self.connection.execute(
             "DELETE FROM pending_creates
              WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4 AND destination = ?5
-               AND holder_kind = ?6 AND holder = ?7",
+               AND holder_kind = ''",
             params![
                 origin.instance,
                 origin.kind.as_str(),
                 origin.key,
                 destination.sync,
-                destination.destination,
-                holder_kind,
-                holder
+                destination.destination
             ],
         )?;
         Ok(())
@@ -425,7 +446,10 @@ mod tests {
         };
         assert_eq!(
             store.pend(&again, &destination, at(20)).unwrap(),
-            Some(at(10))
+            Some(Earlier {
+                since: at(10),
+                sent: at(10)
+            })
         );
         assert_eq!(
             store
@@ -445,8 +469,20 @@ mod tests {
         let others = store.pending(&repository, ObjectKind::Label, &destination);
         assert_eq!(others.unwrap(), []);
 
+        // Each one after it is refused: it stays the last that nothing answered.
+        let earlier = Earlier {
+            since: at(10),
+            sent: at(20),
+        };
+        for sent in [at(30), at(40)] {
+            let creating = creating(&origin, &repository);
+            let before = store.pend(&creating, &destination, sent).unwrap();
+            assert_eq!(before, Some(earlier));
+            store.unsend(&origin, &destination, earlier).unwrap();
+        }
+
         assert!(store.is_pending(&origin, &destination).unwrap());
-        store.forget_pending(&origin, None, &destination).unwrap();
+        store.forget_pending(&origin, &destination).unwrap();
         assert!(!store.is_pending(&origin, &destination).unwrap());
     }
 
@@ -631,9 +667,5 @@ mod tests {
         assert_eq!(left(&store), 1, "the second issue's is still pending");
         let beside = store.uploads_beside(&repository, &first, &destination);
         assert_eq!(beside.unwrap(), [key("901", None), key("903", None)]);
-        store
-            .forget_pending(&shot, Some(&second), &destination)
-            .unwrap();
-        assert_eq!(left(&store), 0);
     }
 }

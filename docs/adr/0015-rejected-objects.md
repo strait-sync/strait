@@ -145,7 +145,7 @@ Pending rows cover creates (ADR 0006), and an expected rendering is never drift 
 - **On restart, the destination's uploads for that parent are listed:** GitLab's project uploads (the API ADR 0013 deletes by id with), Forgejo's issue, comment and release asset lists. The row completes on a match of file name and size, created after the pending row, on Strait's copy, and by Strait's account where the forge reports the uploader. With no match, Strait uploads again.
 - **A release asset with the same name on Strait's release copy** completes the row if its size matches, and is replaced if it doesn't: the release is a replica, and its asset names are unique.
 - **A GitLab release asset is two writes** (a project upload, then a release link, ADR 0014). The pending row covers the upload, and the link completes by its unique name.
-- _Amended after [the milestone spec](../spec/README.md): GitLab's uploads listing says no upload's secret, which every link to it holds. An upload that landed with no link to it, an attachment's always, can't complete its row: it is deleted by its id and uploaded again, so that no duplicate stays. Before GitLab 17.2, which deletes none, it stays as an orphan._
+- _Amended after [the milestone spec](../spec/README.md): GitLab's uploads listing says no upload's secret, which every link to it holds. An upload that landed with no link to it, an attachment's always, can't complete its row: it is deleted by its id and uploaded again, so that no duplicate stays. Before GitLab 17.2, which deletes none, it stays as an orphan. On both forges a row is completed as its file is uploaded again, not on its own: where the source has removed the file meanwhile, what landed stays in the replica._
 
 ## Sync log (amends ADR 0006)
 

@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! What became of the writes nothing answered: the process was killed, or the request timed out
-//! or got a `5xx` (ADR 0006, ADR 0015). Each create has a pending row before it is sent. Before
-//! anything of its kind is created again in its replica, the destination is asked what Strait's
-//! account created there since, and a copy found by its origin marker completes the row
-//! (ENG-83). A label and a milestone carry none: theirs is the one that has exactly the fields
-//! sent. Such a copy is `writing`, as one whose update got no answer (ENG-84): the next write
-//! reads it first.
+//! or got a `5xx` (ADR 0006, ADR 0015). Each create has a pending row before it is sent. Before it
+//! is created again, the destination is asked what Strait's account created in its replica since,
+//! and a copy found by its origin marker completes the row (ENG-83). A label and a milestone
+//! carry none: theirs is the one that has exactly the fields sent. Such a copy is `writing`, as
+//! one whose update got no answer (ENG-84): the next write reads it first.
 //!
 //! An upload's row is completed by the connector that sends it again, from the files already
 //! there (ENG-85), and a repository's in `repositories`.
@@ -28,7 +27,7 @@ use super::drift::fields;
 use super::{Destination, Run};
 use crate::Error;
 use crate::store::{
-    Creating, DeletionStore, ObjectStore, Pending, PendingStore, Replica, RepositoryStore,
+    Creating, DeletionStore, Earlier, ObjectStore, Pending, PendingStore, Replica, RepositoryStore,
 };
 
 /// How far behind the engine's clock a destination's may be: what it created is looked for from
@@ -36,8 +35,9 @@ use crate::store::{
 /// taken for a create's by its time alone.
 const CLOCK_SKEW: SignedDuration = SignedDuration::from_mins(5);
 
-/// Whether an outcome says that the destination did nothing of what it was asked. Any other says
-/// nothing of it: the request may have landed, and its answer been lost.
+/// Whether an outcome says that the destination did nothing of the one request it answers. Any
+/// other says nothing of it: the request may have landed, and its answer been lost. Neither says
+/// anything of an earlier attempt, nor of the calls before it in the same write.
 pub(super) fn changed_nothing(outcome: &Outcome) -> bool {
     match outcome {
         Outcome::Unavailable
@@ -170,13 +170,19 @@ impl Run<'_> {
                 copies.push(copy);
             }
         }
-        // The first created, where a request nobody waited for any more landed after another.
+        // The first created, where a request nobody waited for any more landed after another. An
+        // object told by its fields alone may be a person's, there before the create was sent:
+        // the last one is Strait's.
         copies.sort_by_key(|copy| (copy.number, copy.key.len(), copy.key.clone()));
+        let by_fields = matches!(origin.kind, ObjectKind::Label | ObjectKind::Milestone);
+        if by_fields {
+            copies.reverse();
+        }
         let Some((copy, others)) = copies.split_first() else {
-            self.store.forget_pending(origin, None, &destination.id)?;
+            self.store.forget_pending(origin, &destination.id)?;
             return Ok(());
         };
-        if !others.is_empty() && origin.kind != ObjectKind::Label {
+        if !others.is_empty() && !by_fields {
             tracing::warn!(
                 object = %origin.key,
                 kind = %origin.kind,
@@ -244,16 +250,17 @@ impl Run<'_> {
         }
     }
 
-    /// An upload to `repository`'s replica first sent at `earlier`, as its connector resumes it:
-    /// `holder` is what is to hold it.
+    /// An upload to `repository`'s replica of which `earlier` got no answer, as its connector
+    /// resumes it. `holder` is the object whose copy is to hold an attachment, or the asset
+    /// itself, which its release holds.
     pub(super) fn resumed(
         &self,
         destination: &Destination,
         (repository, holder): (&Origin, &Origin),
-        earlier: Timestamp,
+        earlier: Earlier,
     ) -> Result<PendingUpload, Error> {
         Ok(PendingUpload {
-            since: earliest(earlier),
+            since: earliest(earlier.since),
             taken: self
                 .store
                 .uploads_beside(repository, holder, &destination.id)?,

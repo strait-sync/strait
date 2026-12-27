@@ -740,8 +740,8 @@ CREATE TABLE scratch_proofs (
 ";
 
 /// The creates and the uploads sent whose result isn't recorded (ENG-83, ENG-85), each with what
-/// tells its copy on the destination: when it was first sent and by which of Strait's accounts,
-/// the fingerprint of the fields sent, and a replica's path. `holder` is what holds an
+/// tells its copy on the destination: when it was first sent, and last, by which of Strait's
+/// accounts, the fingerprint of the fields sent, and a replica's path. `holder` is what holds an
 /// attachment's copy, empty for any other object. A row goes in the transaction that records the
 /// copy; with the replica it is in; and, for an attachment, with the copy that was to hold it.
 /// `writing_since` is when the update of a `writing` copy was sent (ENG-84).
@@ -756,6 +756,7 @@ CREATE TABLE pending_creates (
     holder TEXT NOT NULL,
     repository TEXT NOT NULL,
     since TEXT NOT NULL,
+    sent TEXT NOT NULL,
     account INTEGER,
     login TEXT,
     fingerprint TEXT,

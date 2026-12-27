@@ -257,6 +257,17 @@ async fn cut_short(world: &World, index: usize, answer: Answer) -> bool {
 /// Cuts a pass short with `answer` at each of its writes, each time in a world of its own.
 /// Returns the corrections logged since, by the write.
 async fn at_each_write(scenario: Scenario, answer: fn() -> Answer) -> Vec<(String, usize)> {
+    at_each_of(scenario, |_| true, answer, async |_| {}).await
+}
+
+/// As [`at_each_write`], for the writes `among` takes, `then` coming after each pass cut short
+/// and before those that follow it.
+async fn at_each_of(
+    scenario: Scenario,
+    among: fn(&str) -> bool,
+    answer: fn() -> Answer,
+    then: impl AsyncFn(&World),
+) -> Vec<(String, usize)> {
     let clean = world(scenario).await;
     let seen = clean.destination.requests().len();
     clean.run_once().await;
@@ -266,11 +277,12 @@ async fn at_each_write(scenario: Scenario, answer: fn() -> Answer) -> Vec<(Strin
         .enumerate()
         .filter(|(_, request)| is_write(request))
         .map(|(index, request)| (index, format!("{} {}", request.method, request.path)))
+        .filter(|(_, write)| among(write))
         .collect();
     clean.clock.advance(SignedDuration::from_mins(15));
     settle(&clean).await;
     let expected = held(&clean);
-    assert!(writes.len() >= 6, "{writes:?}");
+    assert!(writes.len() >= 4, "{writes:?}");
 
     let mut corrected = Vec::new();
     for (index, write) in writes {
@@ -279,6 +291,7 @@ async fn at_each_write(scenario: Scenario, answer: fn() -> Answer) -> Vec<(Strin
         let at = format!("{answer:?} at request {index}, {write}");
         assert!(cut_short(&world, index, answer).await, "no {at}");
         world.clock.advance(SignedDuration::from_mins(15));
+        then(&world).await;
         settle(&world).await;
         let held = held(&world);
         let missing: Vec<_> = expected.iter().filter(|it| !held.contains(it)).collect();
@@ -384,6 +397,69 @@ async fn a_pass_killed_after_an_update_landed_finds_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_that_landed_and_got_a_5xx_is_found() {
     at_each_write(UPDATES, || Answer::UnavailableAfter(502)).await;
+}
+
+/// ENG-85: a second attempt that is refused, throttled as it asks what is there, says nothing of
+/// the first, which got no answer: the file that one uploaded is still looked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_that_landed_is_found_after_its_retry_is_throttled() {
+    let throttled = async |world: &World| {
+        let throttled = Arc::new(AtomicUsize::new(0));
+        let (forge, once) = (world.destination.clone(), throttled.clone());
+        world.destination.on_api_request(move |method, path| {
+            let lists = path.ends_with("/attachments") || path.contains("/releases/");
+            if *method == Method::GET && lists && once.fetch_add(1, Ordering::SeqCst) == 0 {
+                forge.answer_api([Answer::RateLimited { retry_after: 60 }]);
+            }
+        });
+        world.run_once().await;
+        world.destination.on_api_request(|_, _| {});
+        assert!(
+            throttled.load(Ordering::SeqCst) > 0,
+            "nothing was looked for"
+        );
+        assert_eq!(pending(world), 1);
+        world.clock.advance(SignedDuration::from_mins(15));
+    };
+    let uploads = |write: &str| write.contains("/assets") || write.contains("/attachments");
+    at_each_of(CREATES, uploads, || Answer::HangAfter, throttled).await;
+}
+
+/// ENG-84: an update in several calls, of which a later one is refused, landed in part. What the
+/// copy then holds is Strait's own, whatever the answer was, and nobody's edit.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_throttled_midway_is_strait_s_own() {
+    let changed = async || {
+        let world = World::new().await;
+        let source = &world.source;
+        source.open_issue("acme", "widgets", "ada", "One", None);
+        world.run_once().await;
+        source.edit_issue("acme", "widgets", 1, |issue| issue.title = "Uno".into());
+        // A person unlocked the copy: the title is edited, then it is locked again.
+        let destination = &world.destination;
+        destination.edit_issue("replicas", "widgets", 1, |issue| issue.locked = false);
+        world.clock.advance(SignedDuration::from_mins(5));
+        world
+    };
+    let lock = index_of(changed, |method, path| {
+        *method != Method::GET && path.ends_with("/lock")
+    })
+    .await;
+    let world = changed().await;
+    assert!(cut_short(&world, lock, Answer::RateLimited { retry_after: 60 }).await);
+    let copy = || world.destination.issues("replicas", "widgets").remove(0);
+    assert_eq!((copy().title.as_str(), copy().locked), ("Uno", false));
+    world.clock.advance(SignedDuration::from_mins(15));
+    settle(&world).await;
+    assert_eq!((copy().title.as_str(), copy().locked), ("Uno", true));
+    let log = world.log().into_iter().map(|logged| logged.entry);
+    let corrections = log.filter(|entry| entry.kind == Kind::Correction);
+    let after_crash: Vec<_> = corrections.map(|entry| entry.after_crash).collect();
+    assert_eq!(
+        after_crash,
+        [false, true],
+        "the person's edit, then Strait's"
+    );
 }
 
 /// Where a destination takes its source's numbers and dates from an owner, and keeps
@@ -667,6 +743,55 @@ async fn a_replica_the_forge_tells_of_late_is_found_then() {
     let report = world.run_once().await;
     assert_eq!((report.provisioned, report.not_provisioned), (0, 1));
     assert_eq!(pending(&world), 0, "asked about no more");
+}
+
+/// The forge has as long to tell of each create that got no answer, not of the first alone: one
+/// that lands hours after it is found too, however the creates in between are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_created_long_after_the_first_attempt_is_found() {
+    let create = |method: &Method, path: &str| method == Method::POST && path == REPOSITORIES;
+    let index = index_of(World::new, create).await;
+    let lost = async || {
+        let world = World::new().await;
+        cut_short(&world, index, Answer::Hang).await;
+        world.clock.advance(SignedDuration::from_mins(59));
+        world
+    };
+    let again = index_of(lost, create).await;
+    let world = lost().await;
+    cut_short(&world, again, Answer::HangAfter).await;
+    let made = world.destination.get("replicas", "widgets").unwrap().id;
+    let creator = |id: Option<u64>| {
+        let mut was = None;
+        let destination = &world.destination;
+        destination.update_repository("replicas", "widgets", |repository| {
+            was = std::mem::replace(&mut repository.creator, id);
+        });
+        was
+    };
+    let bot = creator(None);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.provisioned, report.not_provisioned), (0, 1));
+    assert_eq!(pending(&world), 1);
+    // Throttled this time, which says nothing of the creates before it either.
+    world.clock.advance(SignedDuration::from_mins(5));
+    let forge = world.destination.clone();
+    world.destination.on_api_request(move |method, path| {
+        if *method == Method::POST && path == REPOSITORIES {
+            forge.answer_api([Answer::RateLimited { retry_after: 60 }]);
+        }
+    });
+    world.run_once().await;
+    world.destination.on_api_request(|_, _| {});
+    assert_eq!(pending(&world), 1);
+    creator(bot);
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.provisioned, report.failures), (1, 0), "{report:?}");
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(replica.id, made);
+    assert_eq!(pending(&world), 0);
 }
 
 /// ADR 0017, FJ-A11 (part): in a personal namespace, whose repositories the same account

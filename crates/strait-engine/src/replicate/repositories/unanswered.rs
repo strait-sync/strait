@@ -8,8 +8,8 @@
 //! recorded (GIT-20), so that one the state has no record of has none yet. In an organization or
 //! a group, the one Strait's account created since, at the path the create asked for, that holds
 //! nothing, is the create's: the pending row says so, and nothing is adopted. In a personal
-//! namespace the account is a person's too, who may have made it: it is never taken, and they
-//! say which it is (ADR 0017).
+//! namespace the account is a person's too, who may have made it: without its marker it is never
+//! taken, and they say which it is (ADR 0017).
 
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{ObjectKind, Origin, Visibility};
@@ -28,15 +28,16 @@ use crate::{ConnectorOperation, git::MARKER_REF};
 /// meanwhile may be the create's own.
 const UNTOLD: SignedDuration = SignedDuration::from_hours(1);
 
-/// Whether what a create sent at `since` made may not be told of yet.
-pub(super) fn may_be_untold(since: Timestamp, now: Timestamp) -> bool {
-    now.duration_since(since) < UNTOLD
+/// Whether what a create sent at `sent` made may not be told of yet.
+pub(super) fn may_be_untold(sent: Timestamp, now: Timestamp) -> bool {
+    now.duration_since(sent) < UNTOLD
 }
 
 /// What is there of a replica whose create got no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Unanswered {
-    /// No create of it is pending: it is created.
+    /// No create of it is pending, or nothing the destination tells of is what one made: it is
+    /// created.
     Nothing,
     /// This, at this visibility.
     Created(ReplicaKey, Visibility),
@@ -103,7 +104,7 @@ impl Run<'_> {
         }
         if !self.holds_nothing(destination, &key.path).await? {
             // Someone's, whatever the create did: it finds the path taken.
-            self.store.forget_pending(origin, None, &destination.id)?;
+            self.store.forget_pending(origin, &destination.id)?;
             return Ok(Unanswered::Nothing);
         }
         self.found(destination, origin, key).await

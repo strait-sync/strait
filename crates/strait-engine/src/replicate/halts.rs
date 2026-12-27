@@ -11,7 +11,6 @@ use strait_sdk::protocol::{Action, CopyKey, WriteItem};
 
 use super::capabilities::Why;
 use super::copies::{CopyWrite, record};
-use super::pending::changed_nothing;
 use super::rejections::copy_on;
 use super::repositories::copy_of;
 use super::{Destination, Run, write_one};
@@ -150,7 +149,7 @@ impl Run<'_> {
             .begin_update(write.origin, &destination.id, now)?;
         let answered = write_one(&destination.connected, item).await;
         let answered = self.settle(&destination.connected, answered)?;
-        if answered.as_ref().err().is_none_or(changed_nothing) {
+        if answered.is_ok() {
             self.store.end_update(write.origin, &destination.id)?;
         }
         let mut dropped = Vec::new();

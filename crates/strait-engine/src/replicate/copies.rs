@@ -330,8 +330,11 @@ impl Run<'_> {
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
             Err(outcome) => {
-                if changed_nothing(&outcome) {
-                    self.nothing_written(destination, write.origin, copy)?;
+                // A create's error is its first call's, since it is answered unfinished once
+                // its object exists. An update may have landed in part before the call that
+                // failed, and an upload whole: what each did is still to be found out.
+                if created && kind != ObjectKind::Asset && changed_nothing(&outcome) {
+                    self.store.forget_pending(write.origin, &destination.id)?;
                 }
                 let sorted = self.sort(destination, &subject, &outcome, answered).await?;
                 if sorted == Sorted::Rejected && recreated {
@@ -343,7 +346,7 @@ impl Run<'_> {
         };
         if written.copy.is_none() && !written.failed_escapes.is_empty() {
             // Its text was commands alone, which leave no copy: there is none to restore.
-            self.nothing_written(destination, write.origin, copy)?;
+            self.store.forget_pending(write.origin, &destination.id)?;
             self.halt_for_escape(destination, &write, None, &written.failed_escapes)??;
             return Ok(Wrote::Halted { created: false });
         }
@@ -511,23 +514,6 @@ impl Run<'_> {
                 self.store.requeue_assets(origin, &destination.id)?;
             }
             _ => {}
-        }
-        Ok(())
-    }
-
-    /// Records that the destination did nothing of a write: its create is pending no more, or
-    /// its copy no longer `writing`. One that was before this write stays so, since nothing says
-    /// what that earlier one came to.
-    fn nothing_written(
-        &mut self,
-        destination: &Destination,
-        origin: &Origin,
-        copy: Option<&RecordedCopy>,
-    ) -> Result<(), Error> {
-        match copy {
-            None => self.store.forget_pending(origin, None, &destination.id)?,
-            Some(copy) if !copy.writing => self.store.end_update(origin, &destination.id)?,
-            Some(_) => {}
         }
         Ok(())
     }
