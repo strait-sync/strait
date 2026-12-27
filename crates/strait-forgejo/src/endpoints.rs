@@ -4,11 +4,11 @@
 //! The Forgejo endpoints Strait calls, from a closed list of route templates (FJ-41).
 //!
 //! A personal destination's token reaches its owner's whole account, so what the connector
-//! can do with it holds by construction: every API request is built from a [`Route`], and
-//! every route is one of [`ROUTES`]. Under `/user`, the list holds exactly `GET /user` and
-//! `POST /user/repos`, for any credential: never the account's settings, keys, emails,
-//! applications or hooks (ADR 0017). Every value from a source goes into its own path
-//! segment (FJ-2).
+//! can do with it holds by construction: every request is built from a [`Route`], and every
+//! route is one of [`ROUTES`], or of [`PAGES`] outside the API. Under `/user`, the list holds
+//! exactly `GET /user` and `POST /user/repos`, for any credential: never the account's
+//! settings, keys, emails, applications or hooks (ADR 0017). Every value from a source goes
+//! into its own path segment (FJ-2).
 
 use bytes::Bytes;
 use http::{Method, Request, StatusCode};
@@ -20,7 +20,7 @@ use url::Url;
 use crate::API;
 
 /// A route template: a method and a path under the API root, `{name}` standing for one
-/// segment.
+/// segment. That of [`PAGES`] is under the instance's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Template {
     pub method: &'static str,
@@ -46,6 +46,8 @@ const REPOSITORY_BY_ID: Template = template("GET", "/repositories/{id}");
 const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
 const DELETE_REPOSITORY: Template = template("DELETE", "/repos/{owner}/{repo}");
 const REPLACE_TOPICS: Template = template("PUT", "/repos/{owner}/{repo}/topics");
+const RENDER: Template = template("POST", "/repos/{owner}/{repo}/markdown");
+const ISSUE_PAGE: Template = template("GET", "/{owner}/{repo}/issues/{index}");
 const ISSUES: Template = template("GET", "/repos/{owner}/{repo}/issues");
 const CREATE_ISSUE: Template = template("POST", "/repos/{owner}/{repo}/issues");
 const ISSUE: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}");
@@ -102,8 +104,12 @@ const DELETE_ASSET: Template = template(
     "/repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}",
 );
 
-/// Every route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 50] = [
+/// The one route outside the API: an issue of the scratch namespace, since nothing in the API
+/// answers a stored text as rendered (NEU-19).
+pub const PAGES: [Template; 1] = [ISSUE_PAGE];
+
+/// Every API route the connector can build, and nothing else (FJ-41).
+pub const ROUTES: [Template; 51] = [
     CURRENT_USER,
     REPOSITORY_SETTINGS,
     ATTACHMENT_SETTINGS,
@@ -118,6 +124,7 @@ pub const ROUTES: [Template; 50] = [
     EDIT_REPOSITORY,
     DELETE_REPOSITORY,
     REPLACE_TOPICS,
+    RENDER,
     ISSUES,
     CREATE_ISSUE,
     // Before the issue by its number, which its path matches too.
@@ -211,6 +218,12 @@ pub(crate) enum Route<'a> {
     DeleteRepository(&'a RepositoryPath),
     /// `PUT /repos/{owner}/{repo}/topics`: a replica's topics, all of them (FJ-19).
     ReplaceTopics(&'a RepositoryPath),
+    /// `POST /repos/{owner}/{repo}/markdown`: a text as the repository renders it, which writes
+    /// nothing (NEU-16).
+    Render(&'a RepositoryPath),
+    /// `GET /{owner}/{repo}/issues/{index}`, outside the API: the page of an issue of the
+    /// scratch namespace (NEU-19).
+    IssuePage(&'a RepositoryPath, u64),
     /// `GET /repos/{owner}/{repo}/issues`: the issues and pull requests that carry a label or a
     /// milestone, before it is deleted (FJ-34), and the keys of the issues (FJ-39).
     Issues(&'a RepositoryPath),
@@ -323,6 +336,8 @@ impl Route<'_> {
             Route::EditRepository(_) => EDIT_REPOSITORY,
             Route::DeleteRepository(_) => DELETE_REPOSITORY,
             Route::ReplaceTopics(_) => REPLACE_TOPICS,
+            Route::Render(_) => RENDER,
+            Route::IssuePage(..) => ISSUE_PAGE,
             Route::Issues(_) => ISSUES,
             Route::CreateIssue(_) => CREATE_ISSUE,
             Route::Issue(..) => ISSUE,
@@ -362,7 +377,7 @@ impl Route<'_> {
         }
     }
 
-    /// The path's segments under the API root.
+    /// The path's segments under the API root, or the instance's own for a page.
     fn segments(&self) -> Vec<String> {
         let repository = |repository: &RepositoryPath| {
             vec![
@@ -392,6 +407,14 @@ impl Route<'_> {
                 let mut segments = repository(path);
                 segments.push("topics".into());
                 segments
+            }
+            Route::Render(path) => {
+                let mut segments = repository(path);
+                segments.push("markdown".to_string());
+                segments
+            }
+            Route::IssuePage(path, index) => {
+                strings(&[&path.owner, &path.name, "issues", &index.to_string()])
             }
             Route::Issues(path) | Route::CreateIssue(path) => {
                 let mut segments = repository(path);
@@ -525,17 +548,25 @@ impl Endpoints {
 
     /// A route's URL.
     pub(crate) fn url(&self, route: &Route<'_>) -> Url {
-        url_with_segments(&self.api, route.segments().iter().map(String::as_str))
+        let root = match route {
+            Route::IssuePage(..) => &self.web,
+            _ => &self.api,
+        };
+        url_with_segments(root, route.segments().iter().map(String::as_str))
     }
 
-    /// The API request for a route, in the API bucket, with a JSON body if it has one.
+    /// The request for a route, in the API bucket, with a JSON body if it has one.
     pub(crate) fn request(&self, route: &Route<'_>, body: Option<Vec<u8>>) -> Request<Bytes> {
         let method = Method::from_bytes(route.template().method.as_bytes())
             .expect("the route list holds valid methods");
+        let accepted = match route {
+            Route::Render(_) | Route::IssuePage(..) => "text/html",
+            _ => "application/json",
+        };
         let mut builder = Request::builder()
             .method(method)
             .uri(self.url(route).as_str())
-            .header(http::header::ACCEPT, "application/json");
+            .header(http::header::ACCEPT, accepted);
         if body.is_some() {
             builder = builder.header(http::header::CONTENT_TYPE, "application/json");
         }

@@ -131,29 +131,16 @@ async fn the_probe_reports_the_version_and_what_listing_allows() {
     assert_eq!(probe.drift_check, Some(true));
 }
 
-/// SCOPE-10: a version off the proven line runs on what the probe finds, its rendering
-/// proofs lower than full for `unproven_version`; one the instance doesn't answer is
-/// unknown, and the probe stands.
+/// SCOPE-10: a version the instance doesn't answer is unknown, and the probe stands. What a
+/// version proves of the text is the techniques' (NEU-20), and lowers nothing here.
 #[tokio::test]
-async fn a_version_off_the_proven_line_is_reported_unproven() {
-    let unproven = [lower(
-        "neutralisation",
-        CapabilityLevel::Degraded,
-        CapabilityReason::UnprovenVersion,
-    )];
-    for (answer, version, lowered) in [
+async fn any_version_is_taken_and_one_that_isnt_read_leaves_the_probe_standing() {
+    for (answer, version) in [
         (
             version_json("15.0.1+gitea-1.22.0"),
             Some("15.0.1+gitea-1.22.0"),
-            true,
         ),
-        (version_json("v17.1.0"), Some("v17.1.0"), true),
-        (
-            version_json("17.0.0-dev-123"),
-            Some("17.0.0-dev-123"),
-            false,
-        ),
-        (not_found(), None, false),
+        (not_found(), None),
     ] {
         let mut answers = vec![respond(StatusCode::OK, user_json(5, "ada"))];
         answers.extend(instance_settings().into_iter().take(2));
@@ -164,8 +151,7 @@ async fn a_version_off_the_proven_line_is_reported_unproven() {
             .await
             .unwrap();
         assert_eq!(probe.version.as_deref(), version);
-        let expected: &[LowerCapability] = if lowered { &unproven } else { &[] };
-        assert_eq!(probe.lower, expected, "{version:?}");
+        assert!(probe.lower.is_empty(), "{version:?}");
     }
 }
 

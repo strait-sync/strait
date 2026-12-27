@@ -74,7 +74,7 @@ The core connector that writes replicas to a Forgejo namespace, an organization 
 
 ## Namespaces and routes
 
-- **FJ-41.** The connector builds every request from a closed list of route templates. Under `/user`, the list holds exactly `GET /user` and `POST /user/repos`; no other route under `/user/` is built, for any credential [ADR 0017](../adr/0017-personal-namespaces.md#the-closed-route-list-amends-adr-0011).
+- **FJ-41.** The connector builds every request from a closed list of route templates. Under `/user`, the list holds exactly `GET /user` and `POST /user/repos`; no other route under `/user/` is built, for any credential. Outside the API, a list of its own holds one route, the page of an issue of the scratch namespace, `GET /{owner}/{repo}/issues/{index}` (NEU-19) [ADR 0017](../adr/0017-personal-namespaces.md#the-closed-route-list-amends-adr-0011).
 - **FJ-42.** A create refused because the namespace is at its repository limit (Codeberg: 100 per account or organization; an instance's per-user creation limit) is `namespace_full`, at the status and message the kit pins, and the repository is not provisioned (ENG-65) [ADR 0017](../adr/0017-personal-namespaces.md#a-destination-namespace-that-is-full).
 - **FJ-43.** The probe looks the destination namespace up by its configured login and reports its id and current login. An answer that redirects to another login (Forgejo's `user_redirect`), or carries another id than the recorded one, is reported, and no write follows the redirect (ENG-91) [ADR 0017](../adr/0017-personal-namespaces.md#identity-of-a-namespace).
 

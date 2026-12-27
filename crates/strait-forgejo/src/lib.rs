@@ -23,6 +23,7 @@ mod probe;
 mod read;
 mod releases;
 mod repositories;
+mod techniques;
 mod uploads;
 mod write;
 
@@ -34,14 +35,15 @@ use strait_sdk::protocol::{
     AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Carriers,
     CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote,
     KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
-    ProbeContainer, ProbedContainer, ReadCopy, ReplicaObject, RepositoryPath, Role, Side,
-    Unreadable, WriteItem, Written,
+    ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques, ReadCopy, ReplicaObject,
+    RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
+use strait_sdk::techniques::{InUse, KitProofs, NEUTRALISATION};
 use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
-pub use endpoints::{ROUTES, Template, route_of};
+pub use endpoints::{PAGES, ROUTES, Template, route_of};
 
 use endpoints::Endpoints;
 
@@ -72,13 +74,13 @@ pub fn manifest() -> Manifest {
     }
 }
 
-/// The scope each capability the connector names varies at (PROTO-30, ADR 0014): widening
-/// and the rendering proofs per instance, deletion per organization by the account's role,
-/// and a replica's settings and archiving per repository, by Admin on it (FJ-6).
+/// The scope each capability the connector names varies at (PROTO-30, ADR 0014): widening and
+/// the techniques in use per instance, deletion per organization by the account's role, and a
+/// replica's settings and archiving per repository, by Admin on it (FJ-6).
 fn capabilities() -> Vec<CapabilityDeclaration> {
     [
         (VISIBILITY, CapabilityScopeKind::Instance),
-        (probe::NEUTRALISATION, CapabilityScopeKind::Instance),
+        (NEUTRALISATION, CapabilityScopeKind::Instance),
         (probe::DELETE, CapabilityScopeKind::Organization),
         (probe::SETTINGS, CapabilityScopeKind::Repository),
         (probe::ARCHIVING, CapabilityScopeKind::Repository),
@@ -99,6 +101,8 @@ const VISIBILITY: &str = "repository.visibility";
 pub struct Forgejo {
     endpoints: Endpoints,
     transport: HttpService,
+    /// What the kit proved of the techniques (NEU-17).
+    proven: KitProofs,
 }
 
 impl Forgejo {
@@ -106,6 +110,7 @@ impl Forgejo {
         Forgejo {
             endpoints: Endpoints::for_instance(&context.url),
             transport: context.transport,
+            proven: techniques::PROVEN,
         }
     }
 }
@@ -122,6 +127,19 @@ impl Connector for Forgejo {
 
     async fn probe_container(&self, arguments: ProbeContainer) -> Result<ProbedContainer, Outcome> {
         probe::container(&self.transport, &self.endpoints, arguments).await
+    }
+
+    async fn probe_techniques(
+        &self,
+        arguments: ProbeTechniques,
+    ) -> Result<ProbedTechniques, Outcome> {
+        let login = arguments.account.login.clone();
+        let proofs = techniques::Proofs {
+            transport: &self.transport,
+            endpoints: &self.endpoints,
+            login: &login,
+        };
+        strait_sdk::techniques::probe(&proofs, &self.proven, arguments).await
     }
 
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
@@ -161,11 +179,14 @@ impl Connector for Forgejo {
     }
 
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
-        let tracker = arguments.external_tracker.unwrap_or(false);
+        let options = compose::Options {
+            external_tracker: arguments.external_tracker.unwrap_or(false),
+            techniques: &InUse::proven(&arguments.techniques),
+        };
         arguments
             .texts
             .iter()
-            .map(|text| compose::compose(text, tracker))
+            .map(|text| compose::compose(text, options))
             .collect()
     }
 

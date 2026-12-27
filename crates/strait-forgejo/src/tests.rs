@@ -602,6 +602,8 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::DeleteRepository(repository),
         Route::RepositoryById("17"),
         Route::ReplaceTopics(repository),
+        Route::Render(repository),
+        Route::IssuePage(repository, 4),
         Route::Issues(repository),
         Route::CreateIssue(repository),
         Route::Issue(repository, 4),
@@ -651,17 +653,19 @@ fn every_route_builds_a_request_on_its_own_template_and_the_list_is_closed() {
         name: "widgets".into(),
     };
     let routes = every_route(&repository);
-    assert_eq!(routes.len(), ROUTES.len(), "one variant per template");
+    let templates = ROUTES.len() + PAGES.len();
+    assert_eq!(routes.len(), templates, "one variant per template");
     for route in routes {
         let request = endpoints.request(&route, None);
-        let path = request
-            .uri()
-            .path()
-            .strip_prefix("/sub/api/v1")
-            .unwrap()
-            .to_string();
+        let path = request.uri().path().strip_prefix("/sub").unwrap();
+        let Some(path) = path.strip_prefix("/api/v1") else {
+            // The one page read outside the API.
+            assert_eq!(path, "/replicas/widgets/issues/4");
+            assert_eq!([route.template()], PAGES);
+            continue;
+        };
         assert_eq!(
-            route_of(request.method().as_str(), &path),
+            route_of(request.method().as_str(), path),
             Some(route.template()),
             "{route:?}"
         );
@@ -1014,4 +1018,5 @@ mod probe;
 mod read;
 mod releases;
 mod repositories;
+mod techniques;
 mod visibility;

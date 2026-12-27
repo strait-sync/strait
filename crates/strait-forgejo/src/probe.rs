@@ -18,11 +18,11 @@
 //! lookup needs `read:organization`, which a personal namespace's whole-account token then
 //! doesn't (ADR 0017).
 //!
-//! It reads the account's role and the instance's version, and reports what they make lower
-//! than full: deletion without `is_owner`, and the rendering proofs off the proven line
-//! (SCOPE-10). The container probe reads one replica's `permissions` and `internal_tracker`
-//! (FJ-13). Token scopes aren't probed: a missing one shows on the first request that needs
-//! it, named in its refusal (FJ-6).
+//! It reads the account's role and the instance's version, and reports what the role makes lower
+//! than full: deletion without `is_owner`. What the version proves of the text's rendering is
+//! [`crate::techniques`]'s (SCOPE-10). The container probe reads one replica's `permissions`
+//! and `internal_tracker` (FJ-13). Token scopes aren't probed: a missing one shows on the first
+//! request that needs it, named in its refusal (FJ-6).
 
 use forgejo_api::structs::{
     GeneralAttachmentSettings, GeneralRepoSettings, Organization, OrganizationPermissions,
@@ -78,15 +78,6 @@ pub(crate) async fn probe(
             DELETE,
             CapabilityLevel::Degraded,
             CapabilityReason::Role,
-        ));
-    }
-    // Off the proven line, Forgejo's own linking may differ from what the kit proved: titles
-    // take the fallback that works by construction (ADR 0007, ADR 0011).
-    if version.as_deref().is_some_and(|version| !proven(version)) {
-        lower.push(lowered(
-            NEUTRALISATION,
-            CapabilityLevel::Degraded,
-            CapabilityReason::UnprovenVersion,
         ));
     }
     Ok(Probe {
@@ -149,23 +140,6 @@ pub(crate) const DELETE: &str = "repository.delete";
 pub(crate) const SETTINGS: &str = "replica_settings";
 /// The capability of archiving a replica, which takes Admin on it (FJ-18).
 pub(crate) const ARCHIVING: &str = "repository.archived";
-/// The capability of rendering copied text unlinked as the kit proved it (NEU-11).
-pub(crate) const NEUTRALISATION: &str = "neutralisation";
-
-/// The release line the conformance kit proved (FJ-7, KIT-C24): its major and minor version.
-const PROVEN_LINE: (u64, u64) = (17, 0);
-
-/// Whether a version Forgejo reports, such as `17.0.3+gitea-1.22.0`, is on the proven line.
-fn proven(version: &str) -> bool {
-    let mut parts = version
-        .trim_start_matches('v')
-        .split(['.', '+', '-'])
-        .map(|part| part.parse::<u64>().ok());
-    matches!(
-        (parts.next(), parts.next()),
-        (Some(Some(major)), Some(Some(minor))) if (major, minor) == PROVEN_LINE
-    )
-}
 
 fn lowered(capability: &str, level: CapabilityLevel, reason: CapabilityReason) -> LowerCapability {
     LowerCapability {
