@@ -5,9 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 28] = [
+pub(super) const MIGRATIONS: [&str; 29] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28,
+    V22, V23, V24, V25, V26, V27, V28, V29,
 ];
 
 pub(super) const V1: &str = "
@@ -737,6 +737,64 @@ CREATE TABLE scratch_proofs (
     proven TEXT NOT NULL,
     at TEXT NOT NULL
 );
+";
+
+/// The creates and the uploads sent whose result isn't recorded (ENG-83, ENG-85), each with what
+/// tells its copy on the destination: when it was first sent and by which of Strait's accounts,
+/// the fingerprint of the fields sent, and a replica's path. `holder` is what holds an
+/// attachment's copy, empty for any other object. A row goes in the transaction that records the
+/// copy; with the replica it is in; and, for an attachment, with the copy that was to hold it.
+/// `writing_since` is when the update of a `writing` copy was sent (ENG-84).
+pub(super) const V29: &str = "
+CREATE TABLE pending_creates (
+    instance TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    sync TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    holder_kind TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    since TEXT NOT NULL,
+    account INTEGER,
+    login TEXT,
+    fingerprint TEXT,
+    field_mask TEXT NOT NULL,
+    rejection_stub INTEGER NOT NULL,
+    owner TEXT,
+    name TEXT,
+    PRIMARY KEY (instance, kind, key, sync, destination, holder_kind, holder)
+);
+CREATE INDEX pending_creates_repository ON pending_creates (instance, repository, kind);
+ALTER TABLE copies ADD COLUMN writing_since TEXT;
+CREATE TRIGGER created_copy AFTER INSERT ON copies BEGIN
+    DELETE FROM pending_creates
+     WHERE instance = new.instance AND kind = new.kind AND key = new.key
+       AND sync = new.sync AND destination = new.destination AND holder_kind = '';
+END;
+CREATE TRIGGER created_copy_again AFTER UPDATE OF copy_key ON copies BEGIN
+    DELETE FROM pending_creates
+     WHERE instance = new.instance AND kind = new.kind AND key = new.key
+       AND sync = new.sync AND destination = new.destination AND holder_kind = '';
+END;
+CREATE TRIGGER uploaded_attachment AFTER INSERT ON attachment_copies BEGIN
+    DELETE FROM pending_creates
+     WHERE instance = new.instance AND kind = 'attachment' AND key = new.key
+       AND sync = new.sync AND destination = new.destination
+       AND holder_kind = new.holder_kind AND holder = new.holder;
+END;
+CREATE TRIGGER forgotten_upload AFTER DELETE ON copies BEGIN
+    DELETE FROM pending_creates
+     WHERE instance = old.instance AND sync = old.sync AND destination = old.destination
+       AND ((holder_kind = old.kind AND holder = old.key)
+            OR (old.kind = 'repository' AND repository = old.key));
+END;
+CREATE TRIGGER replaced_upload AFTER UPDATE OF copy_key ON copies
+ WHEN new.copy_key <> old.copy_key BEGIN
+    DELETE FROM pending_creates
+     WHERE instance = old.instance AND sync = old.sync AND destination = old.destination
+       AND holder_kind = old.kind AND holder = old.key;
+END;
 ";
 
 #[cfg(test)]

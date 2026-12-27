@@ -27,7 +27,7 @@ The sync state is what Strait keeps so that a sync can continue. In the mileston
   - the written fingerprint, a hash of the destination's response to the last write over the fields Strait writes, normalised by the destination connector, stored with the field mask it covers;
   - the rendering version and the render dependencies of the last write, and which login of each Actor its header names, by how often that Actor's changed (ST-11);
   - the source fingerprint the copy was written from;
-  - a status: `pending`, `writing` (with a timestamp), `written` or `pending-delete`;
+  - a status: `pending`, `writing` (with a timestamp), `written` or `pending-delete`. A `pending` copy has no key yet, and is a row of its own: when its create was first sent and by which account, the fingerprint of the fields sent and their mask, and a replica's path. An upload is one too, with what is to hold it. The transaction that records the copy deletes it;
   - for a label or a milestone kept for native objects (ENG-74), a hash of its name, by which a later source object takes it over, and when those objects were last listed;
   - beside the status, a rejection record when the copy is rejected (ST-8).
 

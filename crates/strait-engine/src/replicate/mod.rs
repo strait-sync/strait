@@ -13,7 +13,8 @@
 //! `milestones`, `issues`, `comments`, whose read is their issues', and `releases` with their
 //! `assets`. The `attachments` an issue's or a comment's body embeds are copied before it is
 //! rendered. The bytes of both come through `downloads`. Copies are written through `copies`, which
-//! sets a refused one aside through `rejections`, and removed through `removals`. What their texts
+//! sets a refused one aside through `rejections`, and removed through `removals`. What became of a
+//! write that got no answer is settled in `pending`. What their texts
 //! name is resolved through `references`. What a drain writes to one replica goes as a batch,
 //! `batch`.
 
@@ -39,6 +40,7 @@ mod milestones;
 mod missing;
 mod namespaces;
 mod pass;
+mod pending;
 mod queues;
 mod reconciliation;
 pub(crate) mod references;

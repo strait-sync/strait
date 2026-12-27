@@ -51,7 +51,7 @@ kind = "github-pat"
 token_file = "/run/secrets/github-acme"
 ```
 
-`docker stop strait` stops it once the write under way has landed, and `docker restart strait` makes it read an edited configuration. Docker kills a container that hasn't stopped by the stop timeout, 10 seconds unless set: a write waiting on a destination's rate limit can take longer, and one killed mid-way may be made twice on the next start, such as a duplicate issue. Other commands run in a container of their own on the same volumes, with the daemon stopped: `docker run --rm --volumes-from strait ghcr.io/strait-sync/strait:latest <command>`.
+`docker stop strait` stops it once the write under way has landed, and `docker restart strait` makes it read an edited configuration. Docker kills a container that hasn't stopped by the stop timeout, 10 seconds unless set: a write waiting on a destination's rate limit can take longer. One killed mid-way is [picked up](#when-strait-is-interrupted) by the next start. Other commands run in a container of their own on the same volumes, with the daemon stopped: `docker run --rm --volumes-from strait ghcr.io/strait-sync/strait:latest <command>`.
 
 To run it on a schedule instead, create the container with no restart policy, which would start each finished run again at once, and the command `run --once` after the image name:
 
@@ -166,9 +166,21 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now strait.timer
 ```
 
+## When Strait is interrupted
+
+A killed process, a power cut, or a request the destination never answers or answers with an error of its own (`5xx`) can leave a write that landed without Strait knowing. Strait notes each write before it sends it, and the next run or cycle asks the destination what became of it before going on:
+
+- **Something it was creating,** such as an issue, a comment or a release, isn't created twice: Strait looks for it among what its account created since, by its origin marker, and by its fields for a label or a milestone, which carry none. While the destination can't answer, Strait creates nothing more of that kind in that replica.
+- **Something it was updating** is read first. A copy that holds neither its old text nor its new one is written again, and what it held goes to the sync log as a correction marked "after a crash": it can be Strait's own unfinished write, or someone's edit.
+- **A file it was uploading,** an attachment or a release asset, is looked for by its name and size where it was to go, and uploaded again when it isn't there whole.
+- **A branch or a tag it was pushing** is compared with what was being pushed.
+- **A repository it was creating** is recognised in an organization or a GitLab group as long as it is empty. In a personal namespace you may have created it yourself, so Strait never takes it: the repository isn't provisioned, `path_taken`, and the log line says so. If it is empty and isn't yours, delete it, and the next cycle creates the replica.
+
+Two things can stay behind: a file uploaded just before the interruption, when the text or the release that held it no longer does by the next run; and a second copy, when a destination takes a request after Strait gave up on it and looked. In that case Strait keeps the first copy up to date, and the log says there are others.
+
 ## Logs and exit codes
 
-Strait logs to standard error: one line per event, a `cycle done` line at the end of each of the daemon's cycles and a `run done` line at the end of a `--once` run, each with what it did. On a SIGINT or a SIGTERM the daemon logs `daemon stopping`, lets the write under way land, logs `daemon stopped` and exits; a second signal stops it at once, and the next start resumes what it was writing. `RUST_LOG=debug` shows more, each pass's estimated and actual cost among it; `RUST_LOG=warn` less. A log never holds a token.
+Strait logs to standard error: one line per event, a `cycle done` line at the end of each of the daemon's cycles and a `run done` line at the end of a `--once` run, each with what it did. On a SIGINT or a SIGTERM the daemon logs `daemon stopping`, lets the write under way land, logs `daemon stopped` and exits; a second signal stops it at once, and the next start [resumes what it was writing](#when-strait-is-interrupted). `RUST_LOG=debug` shows more, each pass's estimated and actual cost among it; `RUST_LOG=warn` less. A log never holds a token.
 
 | Exit code | Meaning |
 | --- | --- |

@@ -138,7 +138,7 @@ impl ObjectStore for Sqlite {
                     CASE WHEN {behind} THEN 0 WHEN {names_otherwise} THEN 1 ELSE 2 END,
                     NOT {behind} AND c.rendering_version IS ?5
                     AND ({names_otherwise} OR NOT {depends_otherwise}),
-                    CASE WHEN {renamed} THEN c.source_name END
+                    CASE WHEN {renamed} THEN c.source_name END, c.status = 'writing'
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?3 AND c.destination = ?4
@@ -188,6 +188,7 @@ impl ObjectStore for Sqlite {
                                 written_fingerprint: row.get(5)?,
                                 field_mask: mask(row.get(7)?),
                                 rejection_stub: row.get(8)?,
+                                writing: row.get(14)?,
                             }),
                             None => None,
                         },
@@ -238,7 +239,8 @@ impl ObjectStore for Sqlite {
     fn copy(&self, origin: &Origin, destination: &DestinationId) -> Result<Option<RecordedCopy>> {
         self.connection
             .query_row(
-                "SELECT copy_key, copy_number, written_fingerprint, field_mask, rejection_stub
+                "SELECT copy_key, copy_number, written_fingerprint, field_mask, rejection_stub,
+                        status = 'writing'
                  FROM copies
                  WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4
                    AND destination = ?5",
@@ -258,6 +260,7 @@ impl ObjectStore for Sqlite {
                         written_fingerprint: row.get(2)?,
                         field_mask: mask(row.get(3)?),
                         rejection_stub: row.get(4)?,
+                        writing: row.get(5)?,
                     })
                 },
             )
@@ -334,7 +337,8 @@ impl ObjectStore for Sqlite {
              ON CONFLICT (instance, kind, key, sync, destination) DO UPDATE SET
                  copy_instance = excluded.copy_instance, copy_key = excluded.copy_key,
                  copy_owner = excluded.copy_owner, copy_name = excluded.copy_name,
-                 status = excluded.status, copy_number = excluded.copy_number,
+                 status = excluded.status, writing_since = NULL,
+                 copy_number = excluded.copy_number,
                  written_fingerprint = excluded.written_fingerprint,
                  field_mask = excluded.field_mask,
                  source_fingerprint = excluded.source_fingerprint,
@@ -396,14 +400,14 @@ pub(super) fn forget_uncredited(transaction: &Transaction<'_>, instance: &str) -
 }
 
 /// Whether the copy `c` of the object `o` is missing, or doesn't hold what the source does:
-/// written from another source fingerprint, unfinished, a stub in its place, an issue's that
-/// shows other relations than the source has (ENG-52), or one that still carries a label or a
+/// written from another source fingerprint, unfinished, `writing`, which nothing says the result
+/// of (ENG-84), a stub in its place, an issue's that shows other relations than the source has (ENG-52), or one that still carries a label or a
 /// milestone the source deleted, whose copy is kept for a native object or was taken over by
 /// another object since (ENG-74).
 pub(super) fn behind() -> String {
     format!(
         "(c.key IS NULL OR c.source_fingerprint IS NOT o.fingerprint
-          OR c.written_fingerprint IS NULL OR c.rejection_stub OR {}
+          OR c.written_fingerprint IS NULL OR c.rejection_stub OR c.status = 'writing' OR {}
           OR EXISTS (SELECT 1 FROM render_dependencies d
                        JOIN objects w ON w.instance = d.target_instance AND w.kind = d.target
                         AND w.key = d.target_key AND w.withdrawn
@@ -495,7 +499,7 @@ pub(super) fn set_cursor(
 }
 
 /// A field mask as the state stores it, comma-separated.
-fn mask(stored: Option<String>) -> Vec<String> {
+pub(super) fn mask(stored: Option<String>) -> Vec<String> {
     stored
         .iter()
         .flat_map(|fields| fields.split(','))
@@ -614,6 +618,7 @@ mod tests {
                 written_fingerprint: Some("w3".into()),
                 field_mask: vec!["title".into(), "body".into(), "state".into()],
                 rejection_stub: false,
+                writing: false,
             })
         );
         record(&mut store, "900003", 3, "f3", &[(&ada, "author")]);
@@ -745,6 +750,7 @@ mod tests {
                 written_fingerprint: None,
                 field_mask: vec!["title".into()],
                 rejection_stub: false,
+                writing: false,
             })
         );
     }

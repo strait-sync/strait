@@ -252,6 +252,22 @@ impl Run<'_> {
         work: Work,
     ) -> Result<bool, Error> {
         let reads = &sweep.reads;
+        if work == Work::Changes {
+            // Before anything else of them: what an unanswered create made may be a copy to
+            // remove, or hold the name or the number of the next (ENG-83).
+            for kind in [
+                ObjectKind::Label,
+                ObjectKind::Milestone,
+                ObjectKind::Issue,
+                ObjectKind::Comment,
+                ObjectKind::Release,
+            ] {
+                if self.takes(destination, kind)? {
+                    self.settle_creates(destination, &swept.repository.origin, kind)
+                        .await?;
+                }
+            }
+        }
         // Whether every text that may embed an attachment is written.
         let (mut done, mut texts) = (true, true);
         // A kind the destination doesn't take is no part of its replica.

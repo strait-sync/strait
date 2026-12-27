@@ -15,6 +15,7 @@ mod refs;
 mod refused;
 mod selection;
 mod settings;
+mod unanswered;
 mod visibility;
 
 use std::sync::atomic::Ordering;
@@ -22,19 +23,23 @@ use std::sync::atomic::Ordering;
 use jiff::Timestamp;
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{
-    Action, Outcome, ReplicaObject, ReplicaRepository, Side, Swept, WriteItem, Written,
+    Action, Outcome, ReplicaKey, ReplicaObject, ReplicaRepository, RepositoryPath, Side, Swept,
+    WriteItem, Written,
 };
 
 use super::capabilities::SETTINGS;
+use super::pending::changed_nothing;
 use super::rejections::Sorted;
 use super::{Connected, Destination, Run, outcome_error, path_of, write_one};
 use crate::store::{
-    Authority, NotProvisionedReason, RefStore, Refs, RejectionStore, Replica, RepositoryStore,
+    Authority, Creating, NotProvisionedReason, PendingStore, RefStore, Refs, RejectionStore,
+    Replica, RepositoryStore,
 };
 use crate::sync_log::CopyOf;
 use crate::{ConnectorOperation, Error};
 
 use settings::settings_of;
+use unanswered::{Unanswered, may_be_untold};
 
 pub(crate) use lfs::LfsWait;
 pub(crate) use refs::tracked;
@@ -44,6 +49,17 @@ pub(crate) use settings::Takes;
 /// limit raised, such as by asking Codeberg (FJ-42).
 const NAMESPACE_FULL: &str = "the destination namespace holds as many repositories as it may";
 pub(crate) use selection::{Selected, Standing};
+
+/// A replica created for a repository.
+struct Created {
+    key: ReplicaKey,
+    /// The source name its path was chosen for.
+    named_for: String,
+    /// The one it has, which may not be the one asked for.
+    visibility: Visibility,
+    /// Whether its path was derived from a name the destination refuses.
+    derived: bool,
+}
 
 /// How far a drain brought a replica's repository.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -286,7 +302,8 @@ impl Run<'_> {
     /// takes and its instance has no LFS server for (GIT-24). Each reason is recorded with
     /// the time it was first seen, and forgotten once the replica is created (ENG-65). A
     /// replica with `lfs = false` holds its pointers as plain files, a degradation logged
-    /// once, as it is created.
+    /// once, as it is created. One an earlier create made, whose answer never came, is
+    /// recorded as if it had (ENG-83).
     async fn create(
         &mut self,
         destination: &Destination,
@@ -305,6 +322,27 @@ impl Run<'_> {
         };
         let colliding = [NotProvisionedReason::PathColliding];
         self.forget_not_provisioned_for(destination, origin, &colliding)?;
+        match self
+            .unanswered_create(destination, swept, &path.name)
+            .await?
+        {
+            Unanswered::Nothing => {}
+            Unanswered::Waits => return Ok(None),
+            Unanswered::Created(key, visibility) => {
+                // Its source may have been renamed since: it is then to be renamed too.
+                let named_for = match key.path.name.eq_ignore_ascii_case(&path.name) {
+                    true => repository.name.clone(),
+                    false => key.path.name.clone(),
+                };
+                let created = Created {
+                    key,
+                    named_for,
+                    visibility,
+                    derived: path.derived,
+                };
+                return Ok(Some(self.created(destination, swept, created).await?));
+            }
+        }
         if let Some(why) = self.too_big(destination, origin).await? {
             self.report_not_provisioned(destination, origin, NotProvisionedReason::Size, &why)?;
             return Ok(None);
@@ -347,11 +385,40 @@ impl Run<'_> {
                 topics: Vec::new(),
             }),
         };
+        let at = RepositoryPath {
+            owner: destination.namespace.login.clone(),
+            name: path.name.clone(),
+        };
+        let creating = Creating {
+            origin,
+            repository: origin,
+            holder: None,
+            account: destination.account.as_ref(),
+            fingerprint: None,
+            field_mask: &[],
+            rejection_stub: false,
+            path: Some(&at),
+        };
+        let now = self.clock.now();
+        let earlier = self.store.pend(&creating, &destination.id, now)?;
         let written = write_one(&destination.connected, item).await;
-        let written = match self.settle(&destination.connected, written)? {
+        let written = self.settle(&destination.connected, written)?;
+        // The path an earlier create may have taken is asked about again next cycle.
+        let untold = matches!(written, Err(Outcome::PathTaken))
+            && earlier.is_some_and(|since| may_be_untold(since, now));
+        if written.as_ref().is_err_and(changed_nothing) && !untold {
+            self.store.forget_pending(origin, None, &destination.id)?;
+        }
+        let written = match written {
             Ok(written) => written,
             Err(Outcome::PathTaken) => {
-                let why = "its path is taken on the destination";
+                let why = match untold {
+                    true => {
+                        "its path is taken on the destination, maybe by an earlier create of the \
+                         replica that got no answer: the destination is asked again next cycle"
+                    }
+                    false => "its path is taken on the destination",
+                };
                 self.report_not_provisioned(
                     destination,
                     origin,
@@ -372,51 +439,75 @@ impl Run<'_> {
         // one it made public is recorded public, which the next narrowing phase narrows or
         // halts on, fail-closed.
         let dropped = visibility_dropped(&written);
-        let created = match (dropped, visibility) {
+        let kept = match (dropped, visibility) {
             (false, visibility) => visibility,
             (true, Visibility::Public) => Visibility::Private,
             (true, _) => Visibility::Public,
         };
-        let dropped = dropped && visibility == Visibility::Public;
+        let created = Created {
+            key: written.key,
+            named_for: repository.name.clone(),
+            visibility: kept,
+            derived: path.derived,
+        };
+        let replica = self.created(destination, swept, created).await?;
+        if dropped && visibility == Visibility::Public {
+            self.downgrade_widening(destination)?;
+            self.report.capped += 1;
+        }
+        Ok(Some(replica))
+    }
+
+    /// Records a replica just created, or found created, and what is set as it is.
+    async fn created(
+        &mut self,
+        destination: &Destination,
+        swept: &Swept,
+        created: Created,
+    ) -> Result<Replica, Error> {
+        let repository = &swept.repository;
+        let origin = &repository.origin;
+        let Created {
+            key,
+            named_for,
+            visibility,
+            derived,
+        } = created;
         self.store.record_replica(
-            &repository.origin,
+            origin,
             &destination.id,
             &destination.connected.instance,
-            &written.key,
-            &repository.name,
-            created,
+            &key,
+            &named_for,
+            visibility,
             destination.lfs,
             self.clock.now(),
         )?;
         self.forget_not_provisioned(destination, origin)?;
         // Its creator holds every role on it: nothing to probe before the next container
         // probes (FJ-6, ENG-36).
-        self.created_container(destination, &written.key)?;
+        self.created_container(destination, &key)?;
         // Before any text is written: the first replica is where its techniques are probed.
         self.prove(destination).await?;
         let fields = fields::created(repository.default_branch.as_ref());
         self.store
             .set_fields(&repository.origin, &destination.id, &fields)?;
-        if dropped {
-            self.downgrade_widening(destination)?;
-            self.report.capped += 1;
-        }
         self.report.provisioned += 1;
         tracing::info!(
             repository = %repository.origin.key,
-            replica = %written.key.key,
+            replica = %key.key,
             destination = %destination.id.destination,
             "replica created"
         );
         let replica = Replica {
-            key: written.key,
+            key,
             authority: Authority::Provisioning,
-            visibility: created,
+            visibility,
             widening: None,
             narrowing_refused: false,
             rearchive: false,
             archived: false,
-            named_for: Some(repository.name.clone()),
+            named_for: Some(named_for),
             signposted_for: None,
             settings: None,
             fields: Some(fields),
@@ -429,7 +520,7 @@ impl Run<'_> {
         if repository.fork_of.is_some() {
             degraded.push("fork_of".to_string());
         }
-        if path.derived {
+        if derived {
             degraded.push("path".to_string());
         }
         if !destination.lfs {
@@ -437,7 +528,7 @@ impl Run<'_> {
         }
         let copy = copy_of(destination, &replica);
         self.log_degraded(&repository.origin, destination, copy, &degraded)?;
-        Ok(Some(replica))
+        Ok(replica)
     }
 
     /// The source fingerprint of a repository's own copy, which its settings and its fields

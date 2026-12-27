@@ -130,7 +130,7 @@ Pending rows cover creates (ADR 0006), and an expected rendering is never drift 
 - **Each batch item's copy is marked `writing`, with a timestamp,** in the transaction before its write. The flag clears in the transaction that records the result.
 - **It covers a crash, and a write whose answer never came** (a timeout, a `5xx`).
 - **On the next attempt, the destination is first compared with the new render,** through the connector's normalisation, since ADR 0006 fingerprints the response, not the text sent. A match is ADR 0010's expected rendering: the fingerprint is recorded and nothing is written. A false mismatch only logs a false drift, the safe direction.
-- **Otherwise a `writing` copy's mismatch is corrected as drift,** its overwritten content logged as ADR 0002 says, with the entry marked "after a crash". It may be Strait's own unrecorded write when the source changed in the meantime, but it may also be a person's edit, and ADR 0002 never loses one without a trace.
+- **Otherwise a `writing` copy's mismatch is corrected as drift,** its overwritten content logged as ADR 0002 says, with the entry marked "after a crash". It may be Strait's own unrecorded write when the source changed in the meantime, but it may also be a person's edit, and ADR 0002 never loses one without a trace. _Amended after [the milestone spec](../spec/README.md): a copy that still holds exactly what Strait last recorded there is neither: the write never landed, and is sent again with nothing logged, as for a ref that still holds the value last pushed._
 
 ### Git refs (amends ADR 0002)
 
@@ -145,6 +145,7 @@ Pending rows cover creates (ADR 0006), and an expected rendering is never drift 
 - **On restart, the destination's uploads for that parent are listed:** GitLab's project uploads (the API ADR 0013 deletes by id with), Forgejo's issue, comment and release asset lists. The row completes on a match of file name and size, created after the pending row, on Strait's copy, and by Strait's account where the forge reports the uploader. With no match, Strait uploads again.
 - **A release asset with the same name on Strait's release copy** completes the row if its size matches, and is replaced if it doesn't: the release is a replica, and its asset names are unique.
 - **A GitLab release asset is two writes** (a project upload, then a release link, ADR 0014). The pending row covers the upload, and the link completes by its unique name.
+- _Amended after [the milestone spec](../spec/README.md): GitLab's uploads listing says no upload's secret, which every link to it holds. An upload that landed with no link to it, an attachment's always, can't complete its row: it is deleted by its id and uploaded again, so that no duplicate stays. Before GitLab 17.2, which deletes none, it stays as an orphan._
 
 ## Sync log (amends ADR 0006)
 

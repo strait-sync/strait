@@ -32,10 +32,7 @@ impl Run<'_> {
     ) -> Result<(), Error> {
         let origin = &swept.repository.origin;
         let cache = self.cache(origin);
-        let commit = self
-            .git
-            .marker_commit(&cache, &marker::encode(origin), swept.repository.created_at)
-            .await?;
+        let commit = self.marker_commit(swept).await?;
         let pushed = self.store.pushed_refs(origin, &destination.id)?;
         if pushed.get(MARKER_REF) == Some(&commit) {
             return Ok(());
@@ -63,6 +60,18 @@ impl Run<'_> {
                 }))
             }
         }
+    }
+
+    /// The commit a repository's marker is, which is the same each time it is made.
+    pub(super) async fn marker_commit(&self, swept: &Swept) -> Result<String, Error> {
+        let repository = &swept.repository;
+        let cache = self.cache(&repository.origin);
+        let marker = marker::encode(&repository.origin);
+        let commit = self
+            .git
+            .marker_commit(&cache, &marker, repository.created_at)
+            .await?;
+        Ok(commit)
     }
 
     /// Settles the pushes a crash interrupted, before anything else is pushed to the
