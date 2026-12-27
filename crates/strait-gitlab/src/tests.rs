@@ -36,6 +36,7 @@ mod protections;
 mod releases;
 mod repositories;
 mod spec;
+mod techniques;
 
 /// A fake engine transport: answers scripted responses in order, and records each request
 /// and each cost reported.

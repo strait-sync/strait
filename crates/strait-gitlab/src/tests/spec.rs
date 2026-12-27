@@ -20,6 +20,7 @@ use crate::milestones::{DeleteMilestone, EditMilestone, GetMilestone, ListMilest
 use crate::probe::{FEATURES, access_level_of};
 use crate::projects::{CreateProject, Describe, TurnOff};
 use crate::releases::{DeleteRelease, EditRelease, LatestRelease};
+use crate::techniques::RenderMarkdown;
 use crate::uploads::{DeleteUpload, ListUploads};
 
 /// The names, types, paths and enumerated values extracted from the description.
@@ -103,6 +104,11 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
     };
     check(&extract, "POST /projects", &create);
     check(&extract, "GET /metadata", &GetMetadata);
+    let render = RenderMarkdown {
+        text: "#1",
+        project: "acme/replicas/widgets",
+    };
+    check(&extract, "POST /markdown", &render);
     let turn_off = TurnOff {
         project: 17,
         features: true,

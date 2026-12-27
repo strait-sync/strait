@@ -29,6 +29,7 @@ ENDPOINTS = [
     "GET /user",
     "GET /metadata",
     "GET /personal_access_tokens/self",
+    "POST /markdown",
     "GET /namespaces/{id}",
     "GET /groups/{id}",
     "GET /groups/{id}/members/all",

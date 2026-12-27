@@ -32,10 +32,9 @@ mod protections;
 mod read;
 mod releases;
 mod repositories;
+mod techniques;
 mod uploads;
 mod written;
-
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use strait_sdk::batch::Moves;
@@ -44,9 +43,10 @@ use strait_sdk::protocol::{
     Action, AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Carriers,
     CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote,
     KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
-    ProbeContainer, ProbedContainer, ReadCopy, ReplicaKey, ReplicaObject, RepositoryPath, Role,
-    Side, WriteItem, Written,
+    ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques, ReadCopy, ReplicaKey,
+    ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
 };
+use strait_sdk::techniques::{InUse, KitProofs, NEUTRALISATION};
 use strait_sdk::transport::Bucket;
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -117,7 +117,7 @@ fn capabilities() -> Vec<CapabilityDeclaration> {
         instance::ATTACHMENTS,
         instance::UPLOAD_DELETE,
         instance::UPLOAD_LIST,
-        instance::NEUTRALISATION,
+        NEUTRALISATION,
     ]
     .map(|name| (name, CapabilityScopeKind::Instance));
     owners
@@ -135,9 +135,8 @@ fn capabilities() -> Vec<CapabilityDeclaration> {
 pub struct GitLab {
     client: Client,
     groups: Groups,
-    /// Whether the techniques of `compose` are proven on the version the last probe read:
-    /// not before one read any (NEU-17).
-    proven: AtomicBool,
+    /// What the kit proved of the techniques (NEU-17).
+    proven: KitProofs,
 }
 
 impl GitLab {
@@ -145,7 +144,7 @@ impl GitLab {
         GitLab {
             client: Client::new(&context.url, context.transport),
             groups: Groups::default(),
-            proven: AtomicBool::default(),
+            proven: techniques::PROVEN,
         }
     }
 
@@ -280,14 +279,19 @@ impl Connector for GitLab {
     }
 
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
-        let probed = probe::probe(&self.client, &self.groups, namespace).await?;
-        let proven = instance::proves_techniques(probed.version.as_deref());
-        self.proven.store(proven, Ordering::Relaxed);
-        Ok(probed)
+        probe::probe(&self.client, &self.groups, namespace).await
     }
 
     async fn probe_container(&self, arguments: ProbeContainer) -> Result<ProbedContainer, Outcome> {
         probe::container(&self.client, arguments).await
+    }
+
+    async fn probe_techniques(
+        &self,
+        arguments: ProbeTechniques,
+    ) -> Result<ProbedTechniques, Outcome> {
+        let proofs = techniques::Proofs(&self.client);
+        strait_sdk::techniques::probe(&proofs, &self.proven, arguments).await
     }
 
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
@@ -328,7 +332,7 @@ impl Connector for GitLab {
 
     fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
         let options = compose::Options {
-            proven: self.proven.load(Ordering::Relaxed),
+            techniques: &InUse::proven(&arguments.techniques),
             external_tracker: arguments.external_tracker.unwrap_or(false),
             command_ran: arguments.command_ran.unwrap_or(false),
         };

@@ -288,6 +288,12 @@
    "response": "APIEntitiesProtectedBranch",
    "status": 200
   },
+  "POST /markdown": {
+   "body": "postApiV4MarkdownRequest",
+   "query": [],
+   "response": "APIEntitiesMarkdown",
+   "status": 201
+  },
   "POST /projects": {
    "body": "postApiV4ProjectsRequest",
    "query": [],
@@ -751,6 +757,9 @@
    "name": "string",
    "nickname": "string",
    "source_url": "string"
+  },
+  "APIEntitiesMarkdown": {
+   "html": "string"
   },
   "APIEntitiesMarkdownUploadAdmin": {
    "created_at": "string",
@@ -1877,6 +1886,11 @@
      60
     ]
    }
+  },
+  "postApiV4MarkdownRequest": {
+   "gfm": "boolean",
+   "project": "string",
+   "text": "string"
   },
   "postApiV4ProjectsIdIssuesNoteableIdNotesRequest": {
    "body": "string",

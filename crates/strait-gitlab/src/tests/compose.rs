@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `compose`, with the fallbacks of a version nothing proves (NEU-9, NEU-10, NEU-14, NEU-18)
-//! and with the techniques of a proven one (NEU-8). Each expected text was checked on GitLab
+//! `compose`, with the fallbacks where nothing is proven (NEU-9, NEU-10, NEU-14, NEU-18) and
+//! with every technique proven (NEU-8). Each expected text was checked on GitLab
 //! 19.6: it stores it as written, links nothing in it, mentions nobody and runs nothing. What
 //! only its Enterprise Edition links is after GitLab's documentation.
 
 use strait_sdk::protocol::{
-    ByteRange, ComposeText, Fallback, Rendering, ResolvedSpan, Syntax, Technique, TextKind,
+    ByteRange, ComposeText, DeclaredTechnique, Fallback, Rendering, ResolvedSpan, Syntax,
+    Technique, TechniqueReason, TextKind,
 };
 
 use super::*;
-use crate::compose::Options;
 
 /// A text whose spans are marked `⟦…⟧`, each with its rendering.
 fn marked(kind: TextKind, marked: &str, renderings: Vec<Rendering>) -> ComposeText {
@@ -41,24 +41,37 @@ fn marked(kind: TextKind, marked: &str, renderings: Vec<Rendering>) -> ComposeTe
 }
 
 fn compose(text: ComposeText) -> Composed {
+    compose_with(text, vec![])
+}
+
+fn compose_with(text: ComposeText, techniques: Vec<DeclaredTechnique>) -> Composed {
     let mut composed = gitlab(&Replay::default())
         .compose(Compose {
-            techniques: Vec::new(),
             texts: vec![text],
             external_tracker: None,
             command_ran: None,
+            techniques,
         })
         .unwrap();
     composed.remove(0)
 }
 
-/// A text composed for a version whose techniques are proven.
+/// Every technique, proven in the scratch namespace.
+fn all_proven() -> Vec<DeclaredTechnique> {
+    let candidates = crate::techniques::candidates().into_iter();
+    candidates
+        .map(|candidate| DeclaredTechnique {
+            syntax: candidate.syntax,
+            place: candidate.place,
+            technique: candidate.technique,
+            reason: TechniqueReason::Scratch,
+        })
+        .collect()
+}
+
+/// A text composed for an instance on which every technique is proven.
 fn proven(kind: TextKind, text: &str) -> Composed {
-    let options = Options {
-        proven: true,
-        ..Options::default()
-    };
-    crate::compose::compose(&marked(kind, text, vec![]), options).unwrap()
+    compose_with(marked(kind, text, vec![]), all_proven())
 }
 
 fn body(text: &str) -> String {
@@ -344,17 +357,17 @@ fn a_range_that_is_not_one_of_the_text_is_a_protocol_error() {
         (&[(0, 2)], Some((0, 3))),
     ] {
         let composed = gitlab(&Replay::default()).compose(Compose {
-            techniques: Vec::new(),
             texts: vec![text(ranges, block)],
             external_tracker: None,
             command_ran: None,
+            techniques: vec![],
         });
         assert!(matches!(composed, Err(Outcome::ProtocolError { .. })));
     }
 }
 
-/// Every syntax of NEU-5, on a version nothing proves and on a proven one, with what each is
-/// recorded as. A technique that isn't a backslash is the same on both.
+/// Every syntax of NEU-5, where nothing is proven and where all is, with what each is recorded
+/// as. A technique that isn't a backslash is the same on both.
 #[test]
 fn each_syntax_gitlab_alone_links_carries_its_technique() {
     use Syntax::*;
@@ -523,10 +536,40 @@ fn a_backslash_is_written_where_it_works() {
     for (source, expected) in cases {
         assert_eq!(proven(TextKind::Body, source).text, expected, "{source:?}");
     }
-    // A title has no backslash, whatever is proven (NEU-9).
-    let titled = proven(TextKind::Title, "#1 by @all\n");
-    assert_eq!(titled.text, "`#1` by `@all`");
-    assert_eq!(titled.degraded.len(), 2);
+}
+
+/// NEU-9: a title's inline code is its technique and its fallback, recorded as degraded until it
+/// is proven.
+#[test]
+fn a_title_s_inline_code_is_degraded_until_it_is_proven() {
+    let source = "#1 by @all, a/b@0123456 and [wiki_page:a]\n";
+    let expected = "`#1` by `@all`, a/b`@0123456` and `[wiki_page:a]`";
+    let unproven = compose(marked(TextKind::Title, source, vec![]));
+    assert_eq!(unproven.text, expected);
+    assert_eq!(unproven.degraded.len(), 4);
+    let proven = proven(TextKind::Title, source);
+    assert_eq!(proven.text, expected);
+    assert_eq!(proven.degraded, []);
+}
+
+/// NEU-11, NEU-17: each syntax is proven for itself, the quick action by the scratch namespace
+/// alone. An occurrence of several takes a backslash where it is proven for them all.
+#[test]
+fn a_syntax_that_isnt_proven_keeps_its_fallback() {
+    let mut numbers = all_proven();
+    numbers.retain(|declared| declared.syntax == Syntax::Number);
+    let text = "#1 !2 #3@a\n/close #4\n\u{27e6}x\u{27e7} \u{27e6}y\u{27e7}";
+    let renderings = vec![self::text("#5"), self::text("#6 @b")];
+    let composed = compose_with(marked(TextKind::Body, text, renderings), numbers);
+    assert_eq!(composed.text, "\\#1 `!2` `#3@a`\n`/close #4`\n\\#5 `#6 @b`");
+    use Syntax::*;
+    let found: Vec<_> = composed.degraded.iter().map(|found| found.syntax).collect();
+    assert_eq!(found, [Pull, Number, Mention, QuickAction, Number, Mention]);
+
+    let mut commands = all_proven();
+    commands.retain(|declared| declared.syntax == QuickAction);
+    let composed = compose_with(marked(TextKind::Body, "/close #1", vec![]), commands);
+    assert_eq!(composed.text, "\\/close `#1`");
 }
 
 /// NEU-9: a title links no label, no milestone, no project and no wiki page in brackets.
@@ -552,10 +595,10 @@ fn an_external_tracker_s_references_are_neutralised_once_one_is_set() {
     let tracked = |kind, text: &str, tracker| {
         let texts = vec![marked(kind, text, vec![])];
         let arguments = Compose {
-            techniques: Vec::new(),
             texts,
             external_tracker: tracker,
             command_ran: None,
+            techniques: vec![],
         };
         let mut composed = gitlab(&Replay::default()).compose(arguments).unwrap();
         composed.remove(0)
@@ -721,13 +764,15 @@ fn a_span_joins_nothing_of_the_text() {
 #[test]
 fn no_line_of_a_restored_text_starts_with_a_slash() {
     let restored = |text: &str| {
-        let options = Options {
-            proven: true,
-            command_ran: true,
-            ..Options::default()
-        };
-        let composed = crate::compose::compose(&marked(TextKind::Body, text, vec![]), options);
-        composed.unwrap().text
+        let mut composed = gitlab(&Replay::default())
+            .compose(Compose {
+                texts: vec![marked(TextKind::Body, text, vec![])],
+                external_tracker: None,
+                command_ran: Some(true),
+                techniques: all_proven(),
+            })
+            .unwrap();
+        composed.remove(0).text
     };
     let cases = [
         ("a\n/close @b", "a\n`/close @b`"),

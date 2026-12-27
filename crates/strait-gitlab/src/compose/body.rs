@@ -129,9 +129,9 @@ fn lines_starting(prefix: &str, draft: &Draft, scan: &Scan) -> impl Iterator<Ite
 }
 
 /// Whether a line GitLab may run is written as code, and not with a backslash before its `/`:
-/// on a version nothing proves (NEU-10), or once one ran all the same (ENG-57).
+/// where nothing proves the backslash (NEU-10), or once one ran all the same (ENG-57).
 fn codes_commands(draft: &Draft) -> bool {
-    !draft.options.proven || draft.options.command_ran
+    !draft.backslashes(&[Syntax::QuickAction]) || draft.options.command_ran
 }
 
 /// One bracket of each `[[` that GitLab would start a wiki link at and that isn't text to
@@ -241,10 +241,11 @@ fn destinations(draft: &Draft, scan: &Scan) -> Vec<Edit> {
 }
 
 /// The characters of `found` to write a backslash before, where one unlinks it: Markdown is
-/// read there, and the kit proved it (NEU-8, NEU-17).
+/// read there, and it is proven for all that is found there (NEU-8, NEU-17).
 fn backslashed<'a>(draft: &Draft, run: &Run, found: &'a Occurrence) -> Option<&'a [usize]> {
-    let read = draft.options.proven && run.context() == Context::Markdown;
-    found.sigils.as_deref().filter(|_| read)
+    let read = run.context() == Context::Markdown;
+    let sigils = found.sigils.as_deref().filter(|_| read);
+    sigils.filter(|_| draft.backslashes(&found.syntaxes))
 }
 
 /// Whether the `:` or the `~` at `at` starts a definition on GitLab: a space after it, and
@@ -451,7 +452,9 @@ fn format(
     let formatted = match rendering {
         Rendering::Text { text } => {
             let found = draft.reader().occurrences(text);
-            let escaped = draft.options.proven && context == Context::Markdown;
+            let mut each = found.iter();
+            let escaped = context == Context::Markdown
+                && each.all(|found| draft.backslashes(&found.syntaxes));
             let sigils = found.iter().map(|found| found.sigils.clone());
             let sigils: Option<Vec<_>> = sigils.collect();
             let sigils = sigils.filter(|_| escaped || found.is_empty());
