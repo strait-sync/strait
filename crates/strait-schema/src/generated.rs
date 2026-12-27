@@ -2193,6 +2193,13 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct PendingUpload {
+        ///The accounts Strait may have sent it as, the credential's own first: where the forge says who made an upload, one of another isn't it.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub accounts: ::std::vec::Vec<Account>,
         ///When it was sent: what is older isn't it.
         pub since: ::jiff::Timestamp,
         ///The copies the engine already holds where the file goes, each of another file: none of them is it. An upload the forge keeps for a whole repository goes there with every asset and attachment of it.

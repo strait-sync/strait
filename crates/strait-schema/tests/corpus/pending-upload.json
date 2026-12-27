@@ -3,6 +3,12 @@
   "about": "an upload sent a minute ago, next to another file's",
   "value": {
     "since": "2026-05-01T10:00:00Z",
+    "accounts": [
+      {
+        "id": 7,
+        "login": "strait-bot"
+      }
+    ],
     "taken": [
       {
         "key": "55",

@@ -511,6 +511,52 @@ async fn a_create_waits_while_nothing_says_what_became_of_it() {
     assert_eq!(pending(&world), 0);
 }
 
+/// ENG-83: a forge may take off the space around a label's name or a milestone's title, as GitLab
+/// does: what it made of the one sent is still Strait's, and isn't created twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_label_and_a_milestone_whose_names_were_trimmed_are_found() {
+    let named = async || {
+        let world = World::new().await;
+        world.run_once().await;
+        let source = &world.source;
+        source.create_label("acme", "widgets", " bug ", "d73a4a");
+        source.create_milestone("acme", "widgets", " Next ");
+        world.clock.advance(SignedDuration::from_mins(5));
+        world
+    };
+    for kind in ["labels", "milestones"] {
+        let created = index_of(named, |method, path| {
+            method == Method::POST && path.ends_with(kind)
+        });
+        let created = created.await;
+        let world = named().await;
+        cut_short(&world, created, Answer::HangAfter).await;
+        let destination = &world.destination;
+        let held = || {
+            let labels = destination.labels("replicas", "widgets").into_iter();
+            let milestones = destination.milestones("replicas", "widgets").into_iter();
+            match kind {
+                "labels" => labels.map(|label| label.id).collect::<Vec<_>>(),
+                _ => milestones.map(|milestone| milestone.id).collect(),
+            }
+        };
+        let made = held();
+        assert_eq!(made.len(), 1);
+        match kind {
+            "labels" => destination.edit_label("replicas", "widgets", made[0], |label| {
+                label.name = "bug".into();
+            }),
+            _ => destination.edit_milestone("replicas", "widgets", made[0], |milestone| {
+                milestone.title = "Next".into();
+            }),
+        }
+        world.clock.advance(SignedDuration::from_mins(15));
+        settle(&world).await;
+        assert_eq!(held(), made, "{kind}");
+        assert_eq!(pending(&world), 0);
+    }
+}
+
 /// ENG-84: a copy whose update got no answer, and that holds neither what it held nor what it
 /// is to hold, is corrected as drift: it may be Strait's own write, its source changed since,
 /// or a person's.
@@ -743,6 +789,44 @@ async fn a_replica_the_forge_tells_of_late_is_found_then() {
     let report = world.run_once().await;
     assert_eq!((report.provisioned, report.not_provisioned), (0, 1));
     assert_eq!(pending(&world), 0, "asked about no more");
+}
+
+/// GIT-28: a create refused at another path, its source renamed since, says nothing of the one
+/// before it, which is still looked for where it was asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_is_found_where_it_was_created_though_its_source_was_renamed() {
+    let create = |method: &Method, path: &str| method == Method::POST && path == REPOSITORIES;
+    let index = index_of(World::new, create).await;
+    let world = World::new().await;
+    cut_short(&world, index, Answer::HangAfter).await;
+    let made = world.destination.get("replicas", "widgets").unwrap();
+    let creator = |id: Option<u64>| {
+        let destination = &world.destination;
+        destination.update_repository("replicas", "widgets", |repository| {
+            repository.creator = id;
+        });
+    };
+    creator(None);
+    world.source.rename("acme", "widgets", "gadgets");
+    world.clock.advance(SignedDuration::from_mins(5));
+    let forge = world.destination.clone();
+    world.destination.on_api_request(move |method, path| {
+        if create(method, path) {
+            forge.answer_api([Answer::RateLimited { retry_after: 60 }]);
+        }
+    });
+    world.run_once().await;
+    world.destination.on_api_request(|_, _| {});
+    assert_eq!(pending(&world), 1);
+
+    creator(made.creator);
+    world.clock.advance(SignedDuration::from_mins(15));
+    settle(&world).await;
+    let replica = world.destination.get("replicas", "gadgets").unwrap();
+    assert_eq!(replica.id, made.id);
+    assert!(
+        refs(&world.destination.path("replicas", "gadgets")).contains_key("refs/strait/replica")
+    );
 }
 
 /// The forge has as long to tell of each create that got no answer, not of the first alone: one

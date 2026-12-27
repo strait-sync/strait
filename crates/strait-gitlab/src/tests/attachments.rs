@@ -7,6 +7,7 @@
 use strait_sdk::blob::BlobBody;
 use strait_sdk::protocol::{Blob, CopyKey, PendingUpload, ReplicaAttachment};
 
+use super::find::accounts;
 use super::*;
 
 const UPLOAD: &str = "POST /projects/17/uploads";
@@ -141,6 +142,7 @@ async fn an_attachment_that_landed_is_replaced() {
     let pending = || {
         Some(PendingUpload {
             since: "2026-03-01T03:00:00Z".parse().unwrap(),
+            accounts: accounts(),
             taken: vec![CopyKey {
                 key: "0123/my_shot.png".into(),
                 number: Some(6),
@@ -157,12 +159,11 @@ async fn an_attachment_that_landed_is_replaced() {
     listed
         .headers_mut()
         .insert("x-next-page", "2".parse().unwrap());
-    let user = respond(200, json!({ "id": 7, "username": "strait" }));
-    let replay = Replay::new([listed, user, no_content(), uploaded()]);
+    let replay = Replay::new([listed, no_content(), uploaded()]);
     let written = send(&replay, "my shot.png", pending()).await.unwrap();
     let list = "GET /projects/17/uploads?page=1&per_page=100";
     let delete = "DELETE /projects/17/uploads/7";
-    assert_eq!(replay.sent(), [list, "GET /user", delete, UPLOAD]);
+    assert_eq!(replay.sent(), [list, delete, UPLOAD]);
     let copy = CopyKey {
         key: "0456/my_shot.png".into(),
         number: Some(8),

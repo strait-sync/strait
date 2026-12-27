@@ -158,8 +158,8 @@ async fn listed(
 }
 
 /// The uploads of a project that an earlier one of `file`, whose answer never came, may have
-/// left there (GL-34): of its name, as GitLab writes one, and of its size, made since by the
-/// token's own account, and no copy's the engine holds. None where GitLab lists no uploads.
+/// left there (GL-34): of its name, as GitLab writes one, and of its size, made since by one of
+/// Strait's accounts, and no copy's the engine holds. None where GitLab lists no uploads.
 ///
 /// Nothing in the listing says an upload's secret, and so its URL: one found here can only be
 /// deleted.
@@ -180,10 +180,17 @@ pub(crate) async fn left(
         let same = upload.size == size && as_uploaded(file, &upload.filename);
         same && !older(upload) && !copies.contains(&upload.id)
     });
-    if !left.is_empty() {
-        let account = Some(account(client).await?);
-        left.retain(|upload| upload.uploaded_by == account);
+    if !left.is_empty() && pending.accounts.is_empty() {
+        // Whose they are would be anyone's guess, and one that is Strait's would be left there.
+        return Err(Outcome::ProtocolError {
+            detail: "an upload sent again names none of Strait's accounts".into(),
+        });
     }
+    left.retain(|upload| {
+        let by = upload.uploaded_by.as_ref();
+        let mut accounts = pending.accounts.iter();
+        by.is_some_and(|by| accounts.any(|account| account.id == by.id))
+    });
     Ok(Some(left.iter().map(|upload| upload.id).collect()))
 }
 

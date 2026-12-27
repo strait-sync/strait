@@ -149,9 +149,6 @@ impl Run<'_> {
             .begin_update(write.origin, &destination.id, now)?;
         let answered = write_one(&destination.connected, item).await;
         let answered = self.settle(&destination.connected, answered)?;
-        if answered.is_ok() {
-            self.store.end_update(write.origin, &destination.id)?;
-        }
         let mut dropped = Vec::new();
         let failed = match answered {
             Err(outcome) => Some(outcome.to_string()),

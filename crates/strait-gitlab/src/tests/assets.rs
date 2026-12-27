@@ -10,6 +10,7 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Blob, CopyKey, PendingUpload, ReadCopy, ReplicaAsset, ReplicaRelease};
 
+use super::find::accounts;
 use super::*;
 
 const NAMES: [&str; 2] = ["name", "label"];
@@ -500,6 +501,7 @@ fn pending() -> Option<PendingUpload> {
     };
     Some(PendingUpload {
         since: "2026-03-01T03:00:00Z".parse().unwrap(),
+        accounts: accounts(),
         taken: vec![other],
     })
 }
@@ -530,10 +532,6 @@ fn links(links: &[(u64, &str, &str)]) -> Response<Bytes> {
     page(links.collect())
 }
 
-fn strait() -> Response<Bytes> {
-    respond(200, json!({ "id": 7, "username": "strait" }))
-}
-
 /// GL-34, ENG-85: an asset whose link landed is completed from it, by the link's name in its
 /// release, the label's or the file's; its upload's id is the one the listing holds of the same
 /// file, or none where GitLab lists no uploads. Nothing is sent twice.
@@ -546,11 +544,10 @@ async fn an_asset_whose_link_landed_is_completed_from_it() {
         let replay = Replay::new([
             links(&[(8, "Notes", SOURCE), (3, name, &url)]),
             page(vec![held(5, 31, "app.zip", 7, "03:00:01")]),
-            strait(),
             answer(name),
         ]);
         let written = send(&replay, sent.clone(), pending()).await.unwrap();
-        assert_eq!(replay.sent(), [LINKS, EVERY_UPLOAD, USER, GET]);
+        assert_eq!(replay.sent(), [LINKS, EVERY_UPLOAD, GET]);
         assert_eq!(written.copy, Some(copy(Some(5))));
         assert_eq!(written.degraded.is_empty(), name == "Linux build");
 
@@ -562,6 +559,37 @@ async fn an_asset_whose_link_landed_is_completed_from_it() {
             assert_eq!(written.copy, Some(copy(None)), "{status}");
         }
     }
+}
+
+/// GL-34, ST-17: the token may be another account's by the time the upload is sent again: what the
+/// former one uploaded is Strait's too, its bytes kept with their link, or deleted with none.
+#[tokio::test]
+async fn an_upload_of_a_former_account_is_strait_s() {
+    let url = at("app.zip");
+    let answer = |status| link(status, "app.zip", &url, Some("/app.zip"));
+    let [_, former] = accounts().try_into().unwrap();
+    let landed = || page(vec![held(5, 31, "app.zip", former.id, "03:00:01")]);
+    let replay = Replay::new([links(&[(3, "app.zip", &url)]), landed(), answer(200)]);
+    let written = send(&replay, asset("app.zip", None), pending()).await;
+    assert_eq!(replay.sent(), [LINKS, EVERY_UPLOAD, GET]);
+    assert_eq!(written.unwrap().copy, Some(copy(Some(5))));
+
+    let again = uploaded("app.zip");
+    let replay = Replay::new([
+        links(&[]),
+        landed(),
+        no_content(),
+        again,
+        answer(201),
+        answer(200),
+    ]);
+    let written = send(&replay, asset("app.zip", None), pending()).await;
+    let delete = "DELETE /projects/17/uploads/5";
+    assert_eq!(
+        replay.sent(),
+        [LINKS, EVERY_UPLOAD, delete, UPLOAD, LINK, GET]
+    );
+    assert_eq!(written.unwrap().copy, Some(copy(Some(5))));
 }
 
 /// GL-34: no listing says an upload's secret, so one that landed with no link can't be linked:
@@ -585,7 +613,6 @@ async fn an_upload_that_landed_with_no_link_is_replaced() {
     let replay = Replay::new([
         links(&taken),
         page(listing),
-        strait(),
         no_content(),
         uploaded("app.zip"),
         answer(201),
@@ -596,7 +623,7 @@ async fn an_upload_that_landed_with_no_link_is_replaced() {
     let delete = "DELETE /projects/17/uploads/6";
     assert_eq!(
         replay.sent(),
-        [LINKS, EVERY_UPLOAD, USER, delete, UPLOAD, LINK, GET]
+        [LINKS, EVERY_UPLOAD, delete, UPLOAD, LINK, GET]
     );
     assert_eq!(written.copy, Some(copy(Some(5))));
 
@@ -604,16 +631,12 @@ async fn an_upload_that_landed_with_no_link_is_replaced() {
     let replay = Replay::new([
         links(&[]),
         page(others[..3].to_vec()),
-        strait(),
         uploaded("app.zip"),
         answer(201),
         answer(200),
     ]);
     send(&replay, sent.clone(), pending()).await.unwrap();
-    assert_eq!(
-        replay.sent(),
-        [LINKS, EVERY_UPLOAD, USER, UPLOAD, LINK, GET]
-    );
+    assert_eq!(replay.sent(), [LINKS, EVERY_UPLOAD, UPLOAD, LINK, GET]);
 
     // GitLab 17.1 lists none: what landed stays there, which nothing can delete.
     let replay = Replay::new([
@@ -637,10 +660,6 @@ async fn a_link_whose_bytes_arent_known_is_made_again() {
         let alike = ids.iter().map(|id| held(*id, 31, "app.zip", 7, "03:00:01"));
         let mut answers = vec![links(&[(3, "app.zip", &url)]), page(alike.collect())];
         let mut sent = vec![LINKS.to_string(), EVERY_UPLOAD.to_string()];
-        if !ids.is_empty() {
-            answers.push(strait());
-            sent.push(USER.into());
-        }
         answers.push(answer(200));
         sent.push(DELETE.into());
         for id in &ids {

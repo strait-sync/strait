@@ -38,7 +38,7 @@ pub(crate) struct Pending {
     pub(crate) origin: Origin,
     /// An issue's or a milestone's number at its source, if the state still holds it.
     pub(crate) number: Option<u64>,
-    /// When it was first sent.
+    /// When it was first sent, and by which account: a later attempt is of the one Strait has now.
     pub(crate) since: Timestamp,
     pub(crate) account: Option<Account>,
     pub(crate) fingerprint: Option<String>,
@@ -48,12 +48,14 @@ pub(crate) struct Pending {
 }
 
 /// The attempts at a create that nothing answered, before the one about to be sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Earlier {
-    /// When the first was sent.
+    /// When the first was sent, and by which account.
     pub(crate) since: Timestamp,
-    /// When the last was.
+    pub(crate) account: Option<Account>,
+    /// When the last was, and, for a repository, where to.
     pub(crate) sent: Timestamp,
+    pub(crate) path: Option<RepositoryPath>,
 }
 
 pub(crate) trait PendingStore {
@@ -71,7 +73,7 @@ pub(crate) trait PendingStore {
         &mut self,
         origin: &Origin,
         destination: &DestinationId,
-        earlier: Earlier,
+        earlier: &Earlier,
     ) -> Result<()>;
 
     /// The creates of a repository's objects of `kind` pending on a destination, by number, then
@@ -108,10 +110,6 @@ pub(crate) trait PendingStore {
         destination: &DestinationId,
         at: Timestamp,
     ) -> Result<()>;
-
-    /// Ends the `writing` of a copy whose update the destination refused, which left it as it
-    /// was. Recording the copy ends it otherwise.
-    fn end_update(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
 
     /// The uploads a replica holds that an upload for `holder` might be taken for, by their name
     /// and size: for an attachment, those of the same issue or comment and those the repository

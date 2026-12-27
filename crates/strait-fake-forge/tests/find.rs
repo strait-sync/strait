@@ -429,7 +429,11 @@ async fn a_resumed_attachment_that_landed_is_not_uploaded_again() {
     let other = connector.blob_upload(upload(b"other", None)).await.unwrap();
     let pending = |taken: &[&Written]| {
         let taken = taken.iter().map(|one| one.copy.clone().unwrap()).collect();
-        Some(PendingUpload { since, taken })
+        Some(PendingUpload {
+            since,
+            accounts: Vec::new(),
+            taken,
+        })
     };
 
     // Nothing landed but another file's: it is uploaded.
@@ -453,6 +457,7 @@ async fn a_resumed_asset_is_completed_by_its_size_or_replaced() {
     let since = world.now();
     let resume = Some(PendingUpload {
         since,
+        accounts: Vec::new(),
         taken: Vec::new(),
     });
     let asset = || {

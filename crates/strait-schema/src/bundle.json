@@ -2797,6 +2797,20 @@
       "additionalProperties": false,
       "description": "An earlier upload of the same file, whose answer never came: it may have landed (ENG-85).",
       "properties": {
+        "accounts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Account"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The accounts Strait may have sent it as, the credential's own first: where the forge says who made an upload, one of another isn't it."
+        },
         "since": {
           "$ref": "#/$defs/Timestamp",
           "description": "When it was sent: what is older isn't it."

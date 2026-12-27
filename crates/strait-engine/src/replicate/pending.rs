@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
+use serde_json::Value;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{MilestoneState, ObjectKind, Origin};
 use strait_sdk::protocol::{
@@ -122,15 +123,6 @@ impl Run<'_> {
         pending: &[Pending],
         first: Timestamp,
     ) -> Result<Result<CandidatesFound, Outcome>, Error> {
-        let mut accounts: Vec<Account> = destination.account.iter().cloned().collect();
-        for account in pending
-            .iter()
-            .filter_map(|pending| pending.account.as_ref())
-        {
-            if accounts.iter().all(|known| known.id != account.id) {
-                accounts.push(account.clone());
-            }
-        }
         let found = destination
             .connected
             .connector
@@ -138,7 +130,7 @@ impl Run<'_> {
                 kind,
                 namespace: destination.namespace.clone(),
                 replica: replica.cloned(),
-                accounts,
+                accounts: accounts(destination, pending.iter().map(|one| one.account.as_ref())),
                 filter: FindFilter::CreatedBySelfSince {
                     since: earliest(first),
                 },
@@ -226,14 +218,16 @@ impl Run<'_> {
         &mut self,
         destination: &Destination,
         write: &CopyWrite<'_, T>,
-        fingerprint: &str,
     ) -> Result<Option<PendingUpload>, Error> {
+        let rendered = serde_json::to_value(write.rendered);
+        let rendered = rendered.expect("a schema value always serializes");
+        let fingerprint = as_sent(write.origin.kind, rendered, write.mask);
         let creating = Creating {
             origin: write.origin,
             repository: write.repository,
             holder: None,
             account: destination.account.as_ref(),
-            fingerprint: Some(fingerprint),
+            fingerprint: Some(&fingerprint),
             field_mask: write.mask,
             rejection_stub: write.stands_in,
             path: None,
@@ -244,7 +238,7 @@ impl Run<'_> {
         match earlier.filter(|_| write.file.is_some()) {
             Some(earlier) => {
                 let upload = (write.repository, write.origin);
-                Ok(Some(self.resumed(destination, upload, earlier)?))
+                Ok(Some(self.resumed(destination, upload, &earlier)?))
             }
             None => Ok(None),
         }
@@ -257,10 +251,11 @@ impl Run<'_> {
         &self,
         destination: &Destination,
         (repository, holder): (&Origin, &Origin),
-        earlier: Earlier,
+        earlier: &Earlier,
     ) -> Result<PendingUpload, Error> {
         Ok(PendingUpload {
             since: earliest(earlier.since),
+            accounts: accounts(destination, [earlier.account.as_ref()]),
             taken: self
                 .store
                 .uploads_beside(repository, holder, &destination.id)?,
@@ -273,6 +268,36 @@ pub(super) fn earliest(sent: Timestamp) -> Timestamp {
     sent.checked_sub(CLOCK_SKEW).unwrap_or(sent)
 }
 
+/// Strait's accounts on a destination: the one it has now, then those that `sent` a create.
+fn accounts<'a>(
+    destination: &Destination,
+    sent: impl IntoIterator<Item = Option<&'a Account>>,
+) -> Vec<Account> {
+    let mut accounts: Vec<Account> = destination.account.iter().cloned().collect();
+    for account in sent.into_iter().flatten() {
+        if accounts.iter().all(|known| known.id != account.id) {
+            accounts.push(account.clone());
+        }
+    }
+    accounts
+}
+
+/// The fingerprint of the fields a create sent, over `mask`. A label and a milestone, which
+/// carry no marker, are known by theirs: without the space around a label's name or a
+/// milestone's title, which a forge may take off, as GitLab does.
+fn as_sent(kind: ObjectKind, mut fields: Value, mask: &[String]) -> String {
+    let name = match kind {
+        ObjectKind::Label => fields.get_mut("name"),
+        ObjectKind::Milestone => fields.get_mut("title"),
+        _ => None,
+    };
+    if let Some(Value::String(name)) = name {
+        let space = |c: char| c.is_whitespace() || c == '\0';
+        *name = name.trim_matches(space).to_string();
+    }
+    FieldMask::new(mask).fingerprint(&fields)
+}
+
 /// Whether a candidate is the copy a create made: by its marker, or, for an object that carries
 /// none, by its fields.
 fn is_of(create: &Pending, candidate: &Candidate) -> bool {
@@ -280,10 +305,9 @@ fn is_of(create: &Pending, candidate: &Candidate) -> bool {
         return candidate.origin.as_ref() == Some(&create.origin);
     };
     let sent = |object: &ReplicaObject| {
-        let mask = FieldMask::new(&create.field_mask);
         fields(object).is_some_and(|(kind, value)| {
             kind == create.origin.kind
-                && create.fingerprint.as_ref() == Some(&mask.fingerprint(&value))
+                && create.fingerprint == Some(as_sent(kind, value, &create.field_mask))
         })
     };
     sent(object)

@@ -407,7 +407,7 @@ impl Run<'_> {
         // it is asked about again next cycle.
         let untold = earlier.filter(|earlier| may_be_untold(earlier.sent, now));
         if written.as_ref().is_err_and(changed_nothing) {
-            match untold {
+            match &untold {
                 Some(earlier) => self.store.unsend(origin, &destination.id, earlier)?,
                 None => self.store.forget_pending(origin, &destination.id)?,
             }

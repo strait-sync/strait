@@ -19,6 +19,16 @@ fn holder_of(holder: Option<&Origin>) -> (&str, &str) {
     holder.map_or(("", ""), |holder| (holder.kind.as_str(), &holder.key))
 }
 
+fn account(id: Option<i64>, login: Option<String>) -> Option<Account> {
+    let id = id.map(count);
+    id.zip(login).map(|(id, login)| Account { id, login })
+}
+
+fn path(owner: Option<String>, name: Option<String>) -> Option<RepositoryPath> {
+    let named = owner.zip(name);
+    named.map(|(owner, name)| RepositoryPath { owner, name })
+}
+
 impl PendingStore for Sqlite {
     fn pend(
         &mut self,
@@ -29,9 +39,9 @@ impl PendingStore for Sqlite {
         let origin = creating.origin;
         let (holder_kind, holder) = holder_of(creating.holder);
         let transaction = self.connection.transaction()?;
-        let earlier: Option<(String, String)> = transaction
+        let earlier = transaction
             .query_row(
-                "SELECT since, sent FROM pending_creates
+                "SELECT since, account, login, sent, owner, name FROM pending_creates
                  WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4
                    AND destination = ?5 AND holder_kind = ?6 AND holder = ?7",
                 params![
@@ -43,7 +53,14 @@ impl PendingStore for Sqlite {
                     holder_kind,
                     holder
                 ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok(Earlier {
+                        since: parse_time(row.get(0)?)?,
+                        account: account(row.get(1)?, row.get(2)?),
+                        sent: parse_time(row.get(3)?)?,
+                        path: path(row.get(4)?, row.get(5)?),
+                    })
+                },
             )
             .optional()?;
         transaction.execute(
@@ -53,7 +70,8 @@ impl PendingStore for Sqlite {
                                           sent)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?9)
              ON CONFLICT DO UPDATE SET
-                 sent = excluded.sent, account = excluded.account, login = excluded.login,
+                 sent = excluded.sent, account = coalesce(account, excluded.account),
+                 login = coalesce(login, excluded.login),
                  fingerprint = excluded.fingerprint, field_mask = excluded.field_mask,
                  rejection_stub = excluded.rejection_stub,
                  owner = excluded.owner, name = excluded.name",
@@ -77,23 +95,18 @@ impl PendingStore for Sqlite {
             ],
         )?;
         transaction.commit()?;
-        let Some((since, sent)) = earlier else {
-            return Ok(None);
-        };
-        Ok(Some(Earlier {
-            since: parse_time(since)?,
-            sent: parse_time(sent)?,
-        }))
+        Ok(earlier)
     }
 
     fn unsend(
         &mut self,
         origin: &Origin,
         destination: &DestinationId,
-        earlier: Earlier,
+        earlier: &Earlier,
     ) -> Result<()> {
+        let path = earlier.path.as_ref();
         self.connection.execute(
-            "UPDATE pending_creates SET sent = ?6
+            "UPDATE pending_creates SET sent = ?6, owner = ?7, name = ?8
              WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4 AND destination = ?5
                AND holder_kind = ''",
             params![
@@ -102,7 +115,9 @@ impl PendingStore for Sqlite {
                 origin.key,
                 destination.sync,
                 destination.destination,
-                time(earlier.sent)
+                time(earlier.sent),
+                path.map(|path| &path.owner),
+                path.map(|path| &path.name)
             ],
         )?;
         Ok(())
@@ -133,10 +148,6 @@ impl PendingStore for Sqlite {
                     destination.destination
                 ],
                 |row| {
-                    let account = row.get::<_, Option<i64>>(3)?;
-                    let login = row.get::<_, Option<String>>(4)?;
-                    let (owner, name) = (row.get(8)?, row.get(9)?);
-                    let path: (Option<String>, Option<String>) = (owner, name);
                     Ok(Pending {
                         origin: Origin {
                             instance: repository.instance.clone(),
@@ -145,17 +156,11 @@ impl PendingStore for Sqlite {
                         },
                         number: row.get::<_, Option<i64>>(1)?.map(count),
                         since: parse_time(row.get(2)?)?,
-                        account: account.zip(login).map(|(id, login)| Account {
-                            id: count(id),
-                            login,
-                        }),
+                        account: account(row.get(3)?, row.get(4)?),
                         fingerprint: row.get(5)?,
                         field_mask: mask(row.get(6)?),
                         rejection_stub: row.get(7)?,
-                        path: path
-                            .0
-                            .zip(path.1)
-                            .map(|(owner, name)| RepositoryPath { owner, name }),
+                        path: path(row.get(8)?, row.get(9)?),
                     })
                 },
             )?
@@ -274,22 +279,6 @@ impl PendingStore for Sqlite {
                 destination.sync,
                 destination.destination,
                 time(at)
-            ],
-        )?;
-        Ok(())
-    }
-
-    fn end_update(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()> {
-        self.connection.execute(
-            "UPDATE copies SET status = 'written', writing_since = NULL
-             WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4 AND destination = ?5
-               AND status = 'writing'",
-            params![
-                origin.instance,
-                origin.kind.as_str(),
-                origin.key,
-                destination.sync,
-                destination.destination
             ],
         )?;
         Ok(())
@@ -424,7 +413,8 @@ mod tests {
         store.copy(origin, &destination()).unwrap().unwrap()
     }
 
-    /// A create sent again keeps the time of the first: what either made is found from then on.
+    /// A create sent again keeps the time and the account of the first: what either made is found
+    /// from then on. One refused leaves what the last one nothing answered asked for.
     #[test]
     fn a_pending_create_keeps_its_first_time_and_what_was_last_sent() {
         let dir = tempfile::tempdir().unwrap();
@@ -448,7 +438,9 @@ mod tests {
             store.pend(&again, &destination, at(20)).unwrap(),
             Some(Earlier {
                 since: at(10),
-                sent: at(10)
+                account: None,
+                sent: at(10),
+                path: None,
             })
         );
         assert_eq!(
@@ -459,7 +451,7 @@ mod tests {
                 origin: origin.clone(),
                 number: Some(3),
                 since: at(10),
-                account: Some(account),
+                account: Some(account.clone()),
                 fingerprint: Some("sent again".into()),
                 field_mask: mask.to_vec(),
                 rejection_stub: true,
@@ -472,13 +464,27 @@ mod tests {
         // Each one after it is refused: it stays the last that nothing answered.
         let earlier = Earlier {
             since: at(10),
+            account: Some(account),
             sent: at(20),
+            path: Some(path.clone()),
+        };
+        let other = Account {
+            id: 8,
+            login: "strait-after".into(),
+        };
+        let elsewhere = RepositoryPath {
+            name: "renamed".into(),
+            ..path
         };
         for sent in [at(30), at(40)] {
-            let creating = creating(&origin, &repository);
+            let creating = Creating {
+                account: Some(&other),
+                path: Some(&elsewhere),
+                ..creating(&origin, &repository)
+            };
             let before = store.pend(&creating, &destination, sent).unwrap();
-            assert_eq!(before, Some(earlier));
-            store.unsend(&origin, &destination, earlier).unwrap();
+            assert_eq!(before.as_ref(), Some(&earlier));
+            store.unsend(&origin, &destination, &earlier).unwrap();
         }
 
         assert!(store.is_pending(&origin, &destination).unwrap());
@@ -568,8 +574,7 @@ mod tests {
         assert_eq!(withdrawn[0].copy, key("502", Some(2)));
     }
 
-    /// ENG-84: an update is `writing` from before it is sent until its result is recorded, or
-    /// the destination says it did nothing.
+    /// ENG-84: an update is `writing` from before it is sent until its result is recorded.
     #[test]
     fn a_copy_is_writing_while_its_update_has_no_answer() {
         let dir = tempfile::tempdir().unwrap();
@@ -585,10 +590,6 @@ mod tests {
 
         store.begin_update(&origin, &destination, at(10)).unwrap();
         assert!(copy(&store, &origin).writing);
-        store.end_update(&origin, &destination).unwrap();
-        assert!(!copy(&store, &origin).writing);
-
-        store.begin_update(&origin, &destination, at(10)).unwrap();
         store.record_copy(&origin, &destination, &written).unwrap();
         assert!(!copy(&store, &origin).writing);
         let since: Option<String> = store

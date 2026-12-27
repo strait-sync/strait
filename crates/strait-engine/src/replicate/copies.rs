@@ -315,7 +315,7 @@ impl Run<'_> {
             None => None,
         };
         let resume = if created {
-            self.begin_create(destination, &write, &expected)?
+            self.begin_create(destination, &write)?
         } else {
             let now = self.clock.now();
             self.store

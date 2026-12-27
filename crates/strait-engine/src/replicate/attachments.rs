@@ -334,7 +334,7 @@ impl Run<'_> {
             .store
             .pend(&creating, &destination.id, self.clock.now())?;
         let resume = match earlier {
-            Some(earlier) => Some(self.resumed(destination, (repository, holder), earlier)?),
+            Some(earlier) => Some(self.resumed(destination, (repository, holder), &earlier)?),
             None => None,
         };
         let last = || key.rsplit('/').next().unwrap_or(key).to_string();

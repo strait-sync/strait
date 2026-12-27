@@ -162,6 +162,8 @@ fn again(held_by: ObjectKind, taken: &[&str]) -> BlobUpload {
     BlobUpload {
         resume: Some(PendingUpload {
             since: "2026-12-13T10:00:00.4Z".parse().unwrap(),
+            // Forgejo says no upload's.
+            accounts: Vec::new(),
             taken: taken.collect(),
         }),
         ..arguments(Some(held_by))

@@ -352,6 +352,8 @@ async fn an_asset_is_renamed_under_its_release() {
 fn pending(taken: &[&str]) -> Option<PendingUpload> {
     Some(PendingUpload {
         since: "2026-12-13T10:00:00Z".parse().unwrap(),
+        // Forgejo says no upload's.
+        accounts: Vec::new(),
         taken: taken.iter().map(|key| copy(key)).collect(),
     })
 }

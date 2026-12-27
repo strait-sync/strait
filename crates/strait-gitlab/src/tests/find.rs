@@ -58,7 +58,7 @@ fn quoting(kind: ObjectKind, key: &str) -> String {
 }
 
 /// Strait's account now, and the one it was before.
-fn accounts() -> Vec<Account> {
+pub(super) fn accounts() -> Vec<Account> {
     [(7, "strait"), (6, "strait-old")]
         .map(|(id, login)| Account {
             id,

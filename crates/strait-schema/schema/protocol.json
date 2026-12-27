@@ -1794,6 +1794,13 @@
           "description": "When it was sent: what is older isn't it.",
           "$ref": "model.json#/$defs/Timestamp"
         },
+        "accounts": {
+          "description": "The accounts Strait may have sent it as, the credential's own first: where the forge says who made an upload, one of another isn't it.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Account" } },
+            { "type": "null" }
+          ]
+        },
         "taken": {
           "description": "The copies the engine already holds where the file goes, each of another file: none of them is it. An upload the forge keeps for a whole repository goes there with every asset and attachment of it.",
           "anyOf": [
