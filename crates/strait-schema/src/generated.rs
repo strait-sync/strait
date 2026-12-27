@@ -410,6 +410,9 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub parent: ::std::option::Option<CopyKey>,
         pub replica: ReplicaKey,
+        ///Set where the engine sent this file before and never learned what became of it. The connector looks for it first where the file goes, by its name and its size, and answers for the copy it finds, uploading nothing; what it finds and can't answer for, it replaces (ENG-85, FJ-31, GL-34).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub resume: ::std::option::Option<PendingUpload>,
     }
     ///A cost on one bucket of the manifest: requests, or the points a forge counts in their place.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -434,6 +437,49 @@ pub mod types {
     pub struct ByteRange {
         pub end: u64,
         pub start: u64,
+    }
+    ///An object `find` found.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Candidate {
+        ///Its copy. Absent for a repository.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub copy: ::std::option::Option<CopyKey>,
+        ///A label or a milestone as the destination stores it, normalised as a `read` of it is: it is Strait's if its fields are exactly those Strait sent (ENG-83).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub object: ::std::option::Option<ReplicaObject>,
+        ///The origin its marker holds. Absent for a label or a milestone, which carry none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub origin: ::std::option::Option<Origin>,
+        ///The replica it is in, or is.
+        pub replica: ReplicaKey,
+    }
+    ///What `find` found, whole: a listing cut off is `incomplete`, never a shorter one, since what isn't found is created again (ENG-83).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Debug,
+        Default,
+        Eq,
+        PartialEq
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct CandidatesFound {
+        ///Those that may be Strait's own, each with its marker checked exactly: an issue, a comment or a release carries one where the header block does (ENG-50), and a repository on `refs/strait/replica` (GIT-20). One with none is a native object, and isn't listed.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub candidates: ::std::vec::Vec<Candidate>,
+        ///Repositories for a person to confirm: never adopted.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub reported: ::std::vec::Vec<ReportedReplica>,
     }
     ///One capability a connector names, and the scope it varies at (PROTO-30).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1180,6 +1226,42 @@ pub mod types {
         pub issues: bool,
         pub projects: bool,
         pub wiki: bool,
+    }
+    ///The arguments of `find`: a destination's objects of one kind under one of a closed set of filters, to resolve a pending row, or to adopt what Strait did (ENG-83, FJ-38, GL-43, PROTO-26). A kind the filter doesn't list is `refused`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Find {
+        ///Every account Strait wrote as on the instance, the credential's own first: "Strait's account" (ST-17).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub accounts: ::std::vec::Vec<Account>,
+        pub filter: FindFilter,
+        pub kind: ObjectKind,
+        ///The destination's namespace, which everything found is in.
+        pub namespace: Namespace,
+        ///The one replica to look in. Absent, every repository of the namespace.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub replica: ::std::option::Option<ReplicaKey>,
+    }
+    ///What `find` looks for (ADR 0011).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum FindFilter {
+        ///What one of Strait's accounts created at `since` or later: repositories, issues, comments and releases; labels and milestones too, which no forge says the author of, and a label's date neither. A listing that can't tell a date may answer older objects.
+        #[serde(rename = "created_by_self_since")]
+        CreatedBySelfSince { since: ::jiff::Timestamp },
+        ///What carries this origin marker: issues, and comments where the forge searches them.
+        #[serde(rename = "origin_marker")]
+        OriginMarker { origin: Origin },
+        ///What anyone changed at `since` or later, among what carries an origin marker: issues and comments.
+        #[serde(rename = "activity_since")]
+        ActivitySince { since: ::jiff::Timestamp },
+        ///The repository at this path in the namespace.
+        #[serde(rename = "path")]
+        Path { name: ::std::string::String },
     }
     ///A Git remote and how to present the credential to it (GIT-3).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2107,6 +2189,27 @@ pub mod types {
             repository: Origin,
         },
     }
+    ///An earlier upload of the same file, whose answer never came: it may have landed (ENG-85).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct PendingUpload {
+        ///The accounts Strait may have sent it as, the credential's own first: where the forge says who made an upload, one of another isn't it.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub accounts: ::std::vec::Vec<Account>,
+        ///When it was sent: what is older isn't it.
+        pub since: ::jiff::Timestamp,
+        ///The copies the engine already holds where the file goes, each of another file: none of them is it. An upload the forge keeps for a whole repository goes there with every asset and attachment of it.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub taken: ::std::vec::Vec<CopyKey>,
+    }
     ///How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "kind", deny_unknown_fields)]
@@ -2749,6 +2852,71 @@ pub mod types {
         ///The source's URL, written where the destination shows a link (the website field).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub signpost: ::std::option::Option<::std::string::String>,
+    }
+    ///Why a repository is reported: `unmarked`, one of Strait's accounts created it and it holds no `refs/strait/replica`, as after a crash between the two; `unattributed`, it holds one, and nothing says that one of Strait's accounts created it, since anyone who can push there can push a marker.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum ReportReason {
+        #[serde(rename = "unmarked")]
+        Unmarked,
+        #[serde(rename = "unattributed")]
+        Unattributed,
+    }
+    impl ::std::fmt::Display for ReportReason {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Unmarked => f.write_str("unmarked"),
+                Self::Unattributed => f.write_str("unattributed"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for ReportReason {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "unmarked" => Ok(Self::Unmarked),
+                "unattributed" => Ok(Self::Unattributed),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for ReportReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for ReportReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    ///A repository of the namespace that `find` doesn't take for a replica of Strait's, though something says it may be one (ADR 0010, ADR 0017).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReportedReplica {
+        ///The origin its marker holds, when it has one.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub origin: ::std::option::Option<Origin>,
+        pub reason: ReportReason,
+        pub replica: ReplicaKey,
     }
     ///A source repository as a canonical snapshot (GH-35).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -3780,28 +3948,30 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 28,
+        minor: 29,
         patch: 0,
     };
     pub use super::types::{
         Account, AccountRole, Action, Actors, ActorsFound, AttachmentHolder,
         AttachmentLimits, Blob, BlobRequest, BlobSource, BlobUpload, BucketCost,
-        BucketLimit, ByteRange, CapabilityDeclaration, CapabilityLevel, CapabilityReason,
-        CapabilityScopeKind, Carrier, CarrierKind, Carriers, CarriersFound, Changed,
-        CheckedActor, Compose, ComposeText, Composed, CopyKey, CredentialKind, Cursor,
-        CursorNow, DeclaredTechnique, DerivePath, DerivedPath, Detection, EmbeddedIn,
-        Estimate, Fallback, FeatureAccess, FeatureAccessLevel, GitRemote, HttpHeader,
-        IncompleteObject, IssueRelations, Keys, KeysFound, KeysIn, KindFields, Known,
-        KnownCount, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
-        ObjectKey, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe,
+        BucketLimit, ByteRange, Candidate, CandidatesFound, CapabilityDeclaration,
+        CapabilityLevel, CapabilityReason, CapabilityScopeKind, Carrier, CarrierKind,
+        Carriers, CarriersFound, Changed, CheckedActor, Compose, ComposeText, Composed,
+        CopyKey, CredentialKind, Cursor, CursorNow, DeclaredTechnique, DerivePath,
+        DerivedPath, Detection, EmbeddedIn, Estimate, Fallback, FeatureAccess,
+        FeatureAccessLevel, Find, FindFilter, GitRemote, HttpHeader, IncompleteObject,
+        IssueRelations, Keys, KeysFound, KeysIn, KindFields, Known, KnownCount, List,
+        Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectKey,
+        ObjectPath, Outcome, Parse, Parsed, Pass, PendingUpload, Presentation, Probe,
         ProbeContainer, ProbeTechniques, ProbedContainer, ProbedNamespace,
         ProbedTechniques, Read, ReadCopy, ReadObject, Readable, RelationEnd, Rendering,
         ReplicaAsset, ReplicaAttachment, ReplicaComment, ReplicaIssue, ReplicaKey,
         ReplicaLabel, ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
-        ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
-        ResolvedSpan, RevisionKind, Role, ScratchFailure, ScratchNamespace, ScratchProof,
-        Side, SourceText, Span, Successor, Swept, Syntax, SyntaxPlace, Target, Technique,
-        TechniqueReason, TextKind, Unreadable, WriteItem, Written,
+        ReplicaSettings, ReportReason, ReportedReplica, RepositoryEvent,
+        RepositoryEventKind, RepositoryPath, ResolvedSpan, RevisionKind, Role,
+        ScratchFailure, ScratchNamespace, ScratchProof, Side, SourceText, Span,
+        Successor, Swept, Syntax, SyntaxPlace, Target, Technique, TechniqueReason,
+        TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -3849,6 +4019,8 @@ pub fn round_trip(
             "BucketCost" => through::<types::BucketCost>(value),
             "BucketLimit" => through::<types::BucketLimit>(value),
             "ByteRange" => through::<types::ByteRange>(value),
+            "Candidate" => through::<types::Candidate>(value),
+            "CandidatesFound" => through::<types::CandidatesFound>(value),
             "CapabilityDeclaration" => through::<types::CapabilityDeclaration>(value),
             "CapabilityLevel" => through::<types::CapabilityLevel>(value),
             "CapabilityReason" => through::<types::CapabilityReason>(value),
@@ -3880,6 +4052,8 @@ pub fn round_trip(
             "FeatureAccess" => through::<types::FeatureAccess>(value),
             "FeatureAccessLevel" => through::<types::FeatureAccessLevel>(value),
             "Features" => through::<types::Features>(value),
+            "Find" => through::<types::Find>(value),
+            "FindFilter" => through::<types::FindFilter>(value),
             "GitRemote" => through::<types::GitRemote>(value),
             "HttpHeader" => through::<types::HttpHeader>(value),
             "IncompleteObject" => through::<types::IncompleteObject>(value),
@@ -3913,6 +4087,7 @@ pub fn round_trip(
             "Parse" => through::<types::Parse>(value),
             "Parsed" => through::<types::Parsed>(value),
             "Pass" => through::<types::Pass>(value),
+            "PendingUpload" => through::<types::PendingUpload>(value),
             "Presentation" => through::<types::Presentation>(value),
             "Probe" => through::<types::Probe>(value),
             "ProbeContainer" => through::<types::ProbeContainer>(value),
@@ -3941,6 +4116,8 @@ pub fn round_trip(
             "ReplicaRelease" => through::<types::ReplicaRelease>(value),
             "ReplicaRepository" => through::<types::ReplicaRepository>(value),
             "ReplicaSettings" => through::<types::ReplicaSettings>(value),
+            "ReportReason" => through::<types::ReportReason>(value),
+            "ReportedReplica" => through::<types::ReportedReplica>(value),
             "Repository" => through::<types::Repository>(value),
             "RepositoryEvent" => through::<types::RepositoryEvent>(value),
             "RepositoryEventKind" => through::<types::RepositoryEventKind>(value),

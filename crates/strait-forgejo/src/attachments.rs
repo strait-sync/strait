@@ -43,7 +43,8 @@ fn holder(attachment: &ReplicaAttachment, parent: Option<CopyKey>) -> Result<Hol
     }
 }
 
-/// Uploads one attachment into its issue's or its comment's copy.
+/// Uploads one attachment into its issue's or its comment's copy, unless an earlier upload of
+/// it landed there: of its name and its size, and no older than when that one was sent (FJ-31).
 pub(crate) async fn upload(
     transport: &HttpService,
     endpoints: &Endpoints,
@@ -55,6 +56,7 @@ pub(crate) async fn upload(
         object: ReplicaObject::Attachment(attachment),
         mask,
         blob,
+        resume,
     } = arguments
     else {
         return Err(Outcome::ProtocolError {
@@ -62,17 +64,32 @@ pub(crate) async fn upload(
         });
     };
     let path = &replica.path;
-    let routes = match holder(&attachment, parent)? {
+    let (list, create, holder) = match holder(&attachment, parent)? {
         Holder::Issue(number) => (
+            Route::IssueAttachments(path, number),
             Route::CreateIssueAttachment(path, number),
             Route::Issue(path, number),
         ),
         Holder::Comment(id) => (
+            Route::CommentAttachments(path, id),
             Route::CreateCommentAttachment(path, id),
             Route::Comment(path, id),
         ),
     };
-    let stored = uploads::file(transport, endpoints, routes, &attachment.name, blob).await?;
+    let name = &attachment.name;
+    let mut landed = None;
+    if let Some(pending) = &resume {
+        for held in uploads::named(transport, endpoints, (list, holder), name, pending).await? {
+            if uploads::is_of_size(&held, blob.size)? && uploads::is_no_older(&held, pending)? {
+                landed = Some(held);
+                break;
+            }
+        }
+    }
+    let stored = match landed {
+        Some(landed) => landed,
+        None => uploads::file(transport, endpoints, (create, holder), name, blob).await?,
+    };
     let uuid = stored.uuid.ok_or_else(|| missing("uuid"))?;
     Ok(Written {
         copy: Some(key(index(stored.id, "id")?)),

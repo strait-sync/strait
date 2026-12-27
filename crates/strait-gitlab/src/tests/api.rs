@@ -8,11 +8,10 @@ use jiff::Timestamp;
 
 use super::*;
 use crate::milestones::{
-    DeleteMilestone, EditMilestone, GetMilestone, ListMilestones, Milestone, MilestoneState,
-    StateEvent,
+    DeleteMilestone, EditMilestone, GetMilestone, Milestone, MilestoneState, StateEvent, listing,
 };
 use crate::releases::{DeleteRelease, EditRelease, Release};
-use crate::uploads::{ListUploads, ListedUpload, upload};
+use crate::uploads::{self, ListedUpload, upload};
 
 fn milestone_json() -> Value {
     json!({
@@ -44,14 +43,7 @@ async fn milestones_are_listed_read_edited_and_deleted() {
         no_content(),
     ]);
     let client = gitlab(&replay).client;
-    let listed: Vec<Milestone> = client
-        .get(&ListMilestones {
-            project: 17,
-            page: 2,
-            per_page: 100,
-        })
-        .await
-        .unwrap();
+    let listed: Vec<Milestone> = client.get(&listing(17)).await.unwrap();
     let read: Milestone = client
         .get(&GetMilestone {
             project: 17,
@@ -91,7 +83,7 @@ async fn milestones_are_listed_read_edited_and_deleted() {
     assert_eq!(
         replay.sent(),
         [
-            "GET /projects/17/milestones?page=2&per_page=100",
+            "GET /projects/17/milestones?page=1&per_page=100",
             "GET /projects/17/milestones/12",
             "PUT /projects/17/milestones/12",
             "DELETE /projects/17/milestones/12",
@@ -171,14 +163,7 @@ async fn uploads_are_listed_and_deleted_on_the_apis_bucket() {
         no_content(),
     ]);
     let client = gitlab(&replay).client;
-    let listed: Vec<ListedUpload> = client
-        .get(&ListUploads {
-            project: 17,
-            page: 1,
-            per_page: 100,
-        })
-        .await
-        .unwrap();
+    let listed: Vec<ListedUpload> = client.get(&uploads::listing(17)).await.unwrap();
     assert_eq!((listed[0].id, listed[0].size), (5, 11));
     assert_eq!(listed[0].filename, "notes.txt");
     crate::uploads::delete(&client, 17, 5).await.unwrap();

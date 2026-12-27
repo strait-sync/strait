@@ -1,0 +1,40 @@
+{
+  "type": "CandidatesFound",
+  "about": "an issue with its marker, and a repository created by Strait's account that holds none",
+  "value": {
+    "candidates": [
+      {
+        "replica": {
+          "key": "17",
+          "path": {
+            "owner": "replicas",
+            "name": "widgets"
+          }
+        },
+        "copy": {
+          "key": "31",
+          "number": 4
+        },
+        "origin": {
+          "instance": "github",
+          "kind": "issue",
+          "key": "900001"
+        }
+      }
+    ],
+    "reported": [
+      {
+        "replica": {
+          "key": "18",
+          "path": {
+            "owner": "replicas",
+            "name": "gadgets"
+          }
+        },
+        "reason": "unmarked"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

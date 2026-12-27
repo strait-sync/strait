@@ -1,0 +1,18 @@
+{
+  "type": "Find",
+  "about": "the repository at a path of the namespace, with no account and no replica",
+  "value": {
+    "kind": "repository",
+    "namespace": {
+      "kind": "organization",
+      "login": "replicas"
+    },
+    "accounts": null,
+    "filter": {
+      "kind": "path",
+      "name": "widgets"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

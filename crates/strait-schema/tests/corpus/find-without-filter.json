@@ -1,0 +1,19 @@
+{
+  "type": "Find",
+  "about": "a listing of everything, which no filter asks for",
+  "value": {
+    "kind": "issue",
+    "namespace": {
+      "kind": "organization",
+      "login": "replicas"
+    },
+    "accounts": [
+      {
+        "id": 7,
+        "login": "strait-bot"
+      }
+    ]
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

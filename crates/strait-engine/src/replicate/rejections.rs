@@ -608,7 +608,7 @@ impl Run<'_> {
 
 /// Whether a copy is a rejection stub whose write was cut short, such as before its lock.
 fn unfinished_stub(copy: &RecordedCopy) -> bool {
-    copy.rejection_stub && copy.written_fingerprint.is_none()
+    copy.rejection_stub && (copy.written_fingerprint.is_none() || copy.writing)
 }
 
 /// A copy on a destination as a sync-log entry names it: no key yet for a refused create.

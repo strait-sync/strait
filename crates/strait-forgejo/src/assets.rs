@@ -26,7 +26,10 @@ pub(crate) struct AssetCopies {
     pub(crate) asset: Option<CopyKey>,
 }
 
-/// Uploads one asset into a release's copy, under its file name (FJ-29), then re-reads it.
+/// Uploads one asset into a release's copy, under its file name (FJ-29), then re-reads it. The
+/// release is a replica, whose assets' names are unique: when an earlier upload may have landed,
+/// the one that has the name is it if its size is the file's, and is replaced if it isn't
+/// (FJ-31).
 pub(crate) async fn upload(
     transport: &HttpService,
     endpoints: &Endpoints,
@@ -38,6 +41,7 @@ pub(crate) async fn upload(
         object: ReplicaObject::Asset(asset),
         mask,
         blob,
+        resume,
     } = arguments
     else {
         return Err(Outcome::ProtocolError {
@@ -46,18 +50,37 @@ pub(crate) async fn upload(
     };
     let mask = FieldMask::new(&mask);
     let release = named(parent.as_ref())?;
-    let created = uploads::file(
-        transport,
-        endpoints,
-        (
-            Route::CreateAsset(&replica.path, release),
-            Route::Release(&replica.path, release),
-        ),
-        &asset.name,
-        blob,
-    )
-    .await?;
-    let id = index(created.id, "id")?;
+    let path = &replica.path;
+    let holder = Route::Release(path, release);
+    let mut landed = None;
+    if let Some(pending) = &resume {
+        let list = (Route::Assets(path, release), holder);
+        let mut others = Vec::new();
+        for held in uploads::named(transport, endpoints, list, &asset.name, pending).await? {
+            if uploads::is_of_size(&held, blob.size)? {
+                landed = Some(held);
+                break;
+            }
+            others.push(index(held.id, "id")?);
+        }
+        if landed.is_none() {
+            for id in others {
+                let route = Route::DeleteAsset(path, release, id);
+                match call(transport, endpoints.request(&route, None)).await {
+                    Ok(_) | Err(Outcome::NotFound) => {}
+                    Err(outcome) => return Err(outcome),
+                }
+            }
+        }
+    }
+    let stored = match landed {
+        Some(landed) => landed,
+        None => {
+            let into = (Route::CreateAsset(path, release), holder);
+            uploads::file(transport, endpoints, into, &asset.name, blob).await?
+        }
+    };
+    let id = index(stored.id, "id")?;
     let reread = reread(
         transport,
         endpoints,

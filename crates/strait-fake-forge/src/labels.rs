@@ -145,7 +145,7 @@ impl FakeForge {
     }
 }
 
-fn stored_label(stored: api::Label) -> ReplicaLabel {
+pub(crate) fn stored_label(stored: api::Label) -> ReplicaLabel {
     ReplicaLabel {
         name: stored.name,
         color: stored.color,

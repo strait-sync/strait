@@ -408,6 +408,34 @@ async fn a_restore_that_fails_is_not_tried_again() {
     assert_eq!(authority(&world).0, "halted");
 }
 
+/// ENG-84: a restore that landed and isn't recorded, the run cut short in between, leaves its
+/// copy `writing`: what it holds by the time the repository is resumed is read first, and what a
+/// person wrote there is logged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_writing_until_its_restore_is_recorded() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.destination.set_commands(true);
+    let state = || rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
+    // The record of the restore alone holds a fingerprint.
+    state()
+        .execute_batch(
+            "CREATE TRIGGER failing BEFORE UPDATE ON copies
+             WHEN NEW.kind = 'issue' AND NEW.written_fingerprint IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'failing'); END;",
+        )
+        .unwrap();
+    open(&world, "One", "/close");
+    let report = next(&world).await;
+    assert_eq!(report.halted, 1, "{report:?}");
+    let copy = world.destination.issues("replicas", "widgets").remove(0);
+    assert!(copy.body.unwrap().ends_with("`/close`"), "restored");
+    assert_eq!(recorded(&world, "issue"), [false]);
+    let query = "SELECT status FROM copies WHERE kind = 'issue'";
+    let status: String = state().query_row(query, [], |row| row.get(0)).unwrap();
+    assert_eq!(status, "writing");
+}
+
 /// NEU-21: a command halts the repository even where the replica is lost right after it: no
 /// later write would say that it ran.
 #[tokio::test(flavor = "multi_thread")]

@@ -95,6 +95,7 @@ impl World {
             }),
             mask: vec!["name".into()],
             blob: self.forge.hold_blob(content),
+            resume: None,
         };
         connector.blob_upload(upload).await
     }

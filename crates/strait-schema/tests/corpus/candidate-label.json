@@ -1,0 +1,26 @@
+{
+  "type": "Candidate",
+  "about": "a label, which carries no marker, with its fields as stored",
+  "value": {
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "copy": {
+      "key": "12"
+    },
+    "object": {
+      "tag": "label",
+      "data": {
+        "name": "area/ui",
+        "color": "#d73a4a",
+        "description": ""
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

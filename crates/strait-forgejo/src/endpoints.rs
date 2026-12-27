@@ -12,6 +12,7 @@
 
 use bytes::Bytes;
 use http::{Method, Request, StatusCode};
+use strait_sdk::marker;
 use strait_sdk::protocol::RepositoryPath;
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::RefusedBody;
@@ -41,11 +42,18 @@ const ORGANIZATION: Template = template("GET", "/orgs/{org}");
 const ORGANIZATION_PERMISSIONS: Template =
     template("GET", "/users/{username}/orgs/{org}/permissions");
 const CREATE_ORGANIZATION_REPOSITORY: Template = template("POST", "/orgs/{org}/repos");
+const ORGANIZATION_REPOSITORIES: Template = template("GET", "/orgs/{org}/repos");
+const USER_REPOSITORIES: Template = template("GET", "/users/{username}/repos");
+const USER_FEED: Template = template("GET", "/users/{username}/activities/feeds");
 const REPOSITORY: Template = template("GET", "/repos/{owner}/{repo}");
 const REPOSITORY_BY_ID: Template = template("GET", "/repositories/{id}");
 const EDIT_REPOSITORY: Template = template("PATCH", "/repos/{owner}/{repo}");
 const DELETE_REPOSITORY: Template = template("DELETE", "/repos/{owner}/{repo}");
 const REPLACE_TOPICS: Template = template("PUT", "/repos/{owner}/{repo}/topics");
+const REPOSITORY_FEED: Template = template("GET", "/repos/{owner}/{repo}/activities/feeds");
+const REPLICA_REF: Template = template("GET", "/repos/{owner}/{repo}/git/refs/strait/replica");
+const COMMIT: Template = template("GET", "/repos/{owner}/{repo}/git/commits/{sha}");
+const SEARCH_ISSUES: Template = template("GET", "/repos/issues/search");
 const RENDER: Template = template("POST", "/repos/{owner}/{repo}/markdown");
 const ISSUE_PAGE: Template = template("GET", "/{owner}/{repo}/issues/{index}");
 const ISSUES: Template = template("GET", "/repos/{owner}/{repo}/issues");
@@ -61,6 +69,7 @@ const EDIT_COMMENT: Template = template("PATCH", "/repos/{owner}/{repo}/issues/c
 const DELETE_COMMENT: Template = template("DELETE", "/repos/{owner}/{repo}/issues/comments/{id}");
 const REPLACE_ISSUE_LABELS: Template =
     template("PUT", "/repos/{owner}/{repo}/issues/{index}/labels");
+const ISSUE_ATTACHMENTS: Template = template("GET", "/repos/{owner}/{repo}/issues/{index}/assets");
 const CREATE_ISSUE_ATTACHMENT: Template =
     template("POST", "/repos/{owner}/{repo}/issues/{index}/assets");
 const DELETE_ISSUE_ATTACHMENT: Template = template(
@@ -71,6 +80,8 @@ const DELETE_COMMENT_ATTACHMENT: Template = template(
     "DELETE",
     "/repos/{owner}/{repo}/issues/comments/{id}/assets/{attachment_id}",
 );
+const COMMENT_ATTACHMENTS: Template =
+    template("GET", "/repos/{owner}/{repo}/issues/comments/{id}/assets");
 const CREATE_COMMENT_ATTACHMENT: Template =
     template("POST", "/repos/{owner}/{repo}/issues/comments/{id}/assets");
 const LABELS: Template = template("GET", "/repos/{owner}/{repo}/labels");
@@ -90,6 +101,7 @@ const RELEASE: Template = template("GET", "/repos/{owner}/{repo}/releases/{id}")
 const LATEST_RELEASE: Template = template("GET", "/repos/{owner}/{repo}/releases/latest");
 const EDIT_RELEASE: Template = template("PATCH", "/repos/{owner}/{repo}/releases/{id}");
 const DELETE_RELEASE: Template = template("DELETE", "/repos/{owner}/{repo}/releases/{id}");
+const ASSETS: Template = template("GET", "/repos/{owner}/{repo}/releases/{id}/assets");
 const CREATE_ASSET: Template = template("POST", "/repos/{owner}/{repo}/releases/{id}/assets");
 const ASSET: Template = template(
     "GET",
@@ -109,7 +121,7 @@ const DELETE_ASSET: Template = template(
 pub const PAGES: [Template; 1] = [ISSUE_PAGE];
 
 /// Every API route the connector can build, and nothing else (FJ-41).
-pub const ROUTES: [Template; 51] = [
+pub const ROUTES: [Template; 61] = [
     CURRENT_USER,
     REPOSITORY_SETTINGS,
     ATTACHMENT_SETTINGS,
@@ -119,11 +131,19 @@ pub const ROUTES: [Template; 51] = [
     ORGANIZATION,
     ORGANIZATION_PERMISSIONS,
     CREATE_ORGANIZATION_REPOSITORY,
+    ORGANIZATION_REPOSITORIES,
+    USER_REPOSITORIES,
+    USER_FEED,
+    // Before the repository by its path, which its own matches too.
+    SEARCH_ISSUES,
     REPOSITORY,
     REPOSITORY_BY_ID,
     EDIT_REPOSITORY,
     DELETE_REPOSITORY,
     REPLACE_TOPICS,
+    REPOSITORY_FEED,
+    REPLICA_REF,
+    COMMIT,
     RENDER,
     ISSUES,
     CREATE_ISSUE,
@@ -138,8 +158,10 @@ pub const ROUTES: [Template; 51] = [
     EDIT_COMMENT,
     DELETE_COMMENT,
     REPLACE_ISSUE_LABELS,
+    ISSUE_ATTACHMENTS,
     CREATE_ISSUE_ATTACHMENT,
     DELETE_ISSUE_ATTACHMENT,
+    COMMENT_ATTACHMENTS,
     CREATE_COMMENT_ATTACHMENT,
     DELETE_COMMENT_ATTACHMENT,
     LABELS,
@@ -159,6 +181,7 @@ pub const ROUTES: [Template; 51] = [
     RELEASE,
     EDIT_RELEASE,
     DELETE_RELEASE,
+    ASSETS,
     CREATE_ASSET,
     ASSET,
     EDIT_ASSET,
@@ -206,6 +229,13 @@ pub(crate) enum Route<'a> {
     OrganizationPermissions(&'a str, &'a str),
     /// `POST /orgs/{org}/repos`.
     CreateOrganizationRepository(&'a str),
+    /// `GET /orgs/{org}/repos`: the repositories of a namespace, for `find` (FJ-38).
+    OrganizationRepositories(&'a str),
+    /// `GET /users/{username}/repos`: the same, of a personal one.
+    UserRepositories(&'a str),
+    /// `GET /users/{username}/activities/feeds`: what an account did, its comments among it
+    /// (FJ-38).
+    UserFeed(&'a str),
     /// `GET /repos/{owner}/{repo}`: the access check of read before write (FJ-36), and the
     /// container probe of a replica, its `permissions` and `internal_tracker` (FJ-6, FJ-13).
     Repository(&'a RepositoryPath),
@@ -218,6 +248,16 @@ pub(crate) enum Route<'a> {
     DeleteRepository(&'a RepositoryPath),
     /// `PUT /repos/{owner}/{repo}/topics`: a replica's topics, all of them (FJ-19).
     ReplaceTopics(&'a RepositoryPath),
+    /// `GET /repos/{owner}/{repo}/activities/feeds`: who created a repository, which nothing
+    /// else says (FJ-38).
+    RepositoryFeed(&'a RepositoryPath),
+    /// `GET /repos/{owner}/{repo}/git/refs/strait/replica`: the ref that marks a replica
+    /// (GIT-20).
+    ReplicaRef(&'a RepositoryPath),
+    /// `GET /repos/{owner}/{repo}/git/commits/{sha}`: that ref's commit, for its message.
+    Commit(&'a RepositoryPath, &'a str),
+    /// `GET /repos/issues/search`: the issues of a whole namespace (FJ-38).
+    SearchIssues,
     /// `POST /repos/{owner}/{repo}/markdown`: a text as the repository renders it, which writes
     /// nothing (NEU-16).
     Render(&'a RepositoryPath),
@@ -254,11 +294,17 @@ pub(crate) enum Route<'a> {
     /// `PUT /repos/{owner}/{repo}/issues/{index}/labels`: an issue's labels, all of them,
     /// by id (FJ-23).
     ReplaceIssueLabels(&'a RepositoryPath, u64),
+    /// `GET /repos/{owner}/{repo}/issues/{index}/assets`: where an upload may have landed
+    /// (FJ-31).
+    IssueAttachments(&'a RepositoryPath, u64),
     /// `POST /repos/{owner}/{repo}/issues/{index}/assets`: one file its body embeds (FJ-30).
     CreateIssueAttachment(&'a RepositoryPath, u64),
     /// `DELETE /repos/{owner}/{repo}/issues/{index}/assets/{attachment_id}`: one no text
     /// embeds any more (FJ-30).
     DeleteIssueAttachment(&'a RepositoryPath, u64, u64),
+    /// `GET /repos/{owner}/{repo}/issues/comments/{id}/assets`: where one may have landed, for
+    /// a comment (FJ-31).
+    CommentAttachments(&'a RepositoryPath, u64),
     /// `POST /repos/{owner}/{repo}/issues/comments/{id}/assets`: the same, for a comment
     /// (FJ-30).
     CreateCommentAttachment(&'a RepositoryPath, u64),
@@ -302,6 +348,9 @@ pub(crate) enum Route<'a> {
     /// `DELETE /repos/{owner}/{repo}/releases/{id}`: the release and its assets, never its
     /// tag, which another route deletes (FJ-26).
     DeleteRelease(&'a RepositoryPath, u64),
+    /// `GET /repos/{owner}/{repo}/releases/{id}/assets`: where an asset may have landed
+    /// (FJ-31).
+    Assets(&'a RepositoryPath, u64),
     /// `POST /repos/{owner}/{repo}/releases/{id}/assets`: one file (FJ-29).
     CreateAsset(&'a RepositoryPath, u64),
     /// `GET /repos/{owner}/{repo}/releases/{id}/assets/{attachment_id}`.
@@ -331,11 +380,18 @@ impl Route<'_> {
             Route::Organization(_) => ORGANIZATION,
             Route::OrganizationPermissions(..) => ORGANIZATION_PERMISSIONS,
             Route::CreateOrganizationRepository(_) => CREATE_ORGANIZATION_REPOSITORY,
+            Route::OrganizationRepositories(_) => ORGANIZATION_REPOSITORIES,
+            Route::UserRepositories(_) => USER_REPOSITORIES,
+            Route::UserFeed(_) => USER_FEED,
             Route::Repository(_) => REPOSITORY,
             Route::RepositoryById(_) => REPOSITORY_BY_ID,
             Route::EditRepository(_) => EDIT_REPOSITORY,
             Route::DeleteRepository(_) => DELETE_REPOSITORY,
             Route::ReplaceTopics(_) => REPLACE_TOPICS,
+            Route::RepositoryFeed(_) => REPOSITORY_FEED,
+            Route::ReplicaRef(_) => REPLICA_REF,
+            Route::Commit(..) => COMMIT,
+            Route::SearchIssues => SEARCH_ISSUES,
             Route::Render(_) => RENDER,
             Route::IssuePage(..) => ISSUE_PAGE,
             Route::Issues(_) => ISSUES,
@@ -350,8 +406,10 @@ impl Route<'_> {
             Route::EditComment(..) => EDIT_COMMENT,
             Route::DeleteComment(..) => DELETE_COMMENT,
             Route::ReplaceIssueLabels(..) => REPLACE_ISSUE_LABELS,
+            Route::IssueAttachments(..) => ISSUE_ATTACHMENTS,
             Route::CreateIssueAttachment(..) => CREATE_ISSUE_ATTACHMENT,
             Route::DeleteIssueAttachment(..) => DELETE_ISSUE_ATTACHMENT,
+            Route::CommentAttachments(..) => COMMENT_ATTACHMENTS,
             Route::CreateCommentAttachment(..) => CREATE_COMMENT_ATTACHMENT,
             Route::DeleteCommentAttachment(..) => DELETE_COMMENT_ATTACHMENT,
             Route::Labels(_) => LABELS,
@@ -370,6 +428,7 @@ impl Route<'_> {
             Route::LatestRelease(_) => LATEST_RELEASE,
             Route::EditRelease(..) => EDIT_RELEASE,
             Route::DeleteRelease(..) => DELETE_RELEASE,
+            Route::Assets(..) => ASSETS,
             Route::CreateAsset(..) => CREATE_ASSET,
             Route::Asset(..) => ASSET,
             Route::EditAsset(..) => EDIT_ASSET,
@@ -398,7 +457,12 @@ impl Route<'_> {
             Route::OrganizationPermissions(username, org) => {
                 strings(&["users", username, "orgs", org, "permissions"])
             }
-            Route::CreateOrganizationRepository(org) => strings(&["orgs", org, "repos"]),
+            Route::CreateOrganizationRepository(org) | Route::OrganizationRepositories(org) => {
+                strings(&["orgs", org, "repos"])
+            }
+            Route::UserRepositories(username) => strings(&["users", username, "repos"]),
+            Route::UserFeed(username) => strings(&["users", username, "activities", "feeds"]),
+            Route::SearchIssues => strings(&["repos", "issues", "search"]),
             Route::Repository(path)
             | Route::EditRepository(path)
             | Route::DeleteRepository(path) => repository(path),
@@ -406,6 +470,22 @@ impl Route<'_> {
             Route::ReplaceTopics(path) => {
                 let mut segments = repository(path);
                 segments.push("topics".into());
+                segments
+            }
+            Route::RepositoryFeed(path) => {
+                let mut segments = repository(path);
+                segments.extend(["activities".to_string(), "feeds".into()]);
+                segments
+            }
+            Route::ReplicaRef(path) => {
+                let mut segments = repository(path);
+                segments.push("git".into());
+                segments.extend(marker::REPLICA_REF.split('/').map(str::to_string));
+                segments
+            }
+            Route::Commit(path, sha) => {
+                let mut segments = repository(path);
+                segments.extend(["git".to_string(), "commits".into(), sha.to_string()]);
                 segments
             }
             Route::Render(path) => {
@@ -453,7 +533,7 @@ impl Route<'_> {
                 segments.extend(["issues".to_string(), index.to_string(), "labels".into()]);
                 segments
             }
-            Route::CreateIssueAttachment(path, index) => {
+            Route::IssueAttachments(path, index) | Route::CreateIssueAttachment(path, index) => {
                 let mut segments = repository(path);
                 segments.extend(["issues".to_string(), index.to_string(), "assets".into()]);
                 segments
@@ -470,7 +550,7 @@ impl Route<'_> {
                 segments.extend(["assets".to_string(), attachment.to_string()]);
                 segments
             }
-            Route::CreateCommentAttachment(path, id) => {
+            Route::CommentAttachments(path, id) | Route::CreateCommentAttachment(path, id) => {
                 let mut segments = repository(path);
                 segments.extend(["issues".to_string(), "comments".into(), id.to_string()]);
                 segments.push("assets".into());
@@ -515,7 +595,7 @@ impl Route<'_> {
                 segments.extend(["releases".to_string(), id.to_string()]);
                 segments
             }
-            Route::CreateAsset(path, id) => {
+            Route::Assets(path, id) | Route::CreateAsset(path, id) => {
                 let mut segments = repository(path);
                 segments.extend(["releases".to_string(), id.to_string(), "assets".into()]);
                 segments

@@ -15,7 +15,7 @@ use base64::Engine as _;
 
 use super::{
     Answer, Forge, Recorded, accounts, assets, attachments, capabilities, carriers, comments, git,
-    issues, keys, labels, milestones, relations, releases, rendering, repositories,
+    issues, keys, labels, milestones, relations, releases, rendering, repositories, search,
 };
 use crate::api;
 
@@ -33,12 +33,17 @@ impl Forge {
                 "/api/namespaces/{login}/repositories",
                 get(repositories::repositories).post(repositories::create),
             )
+            .route("/api/namespaces/{login}/search", get(search::search))
             .route("/api/repository-ids/{id}", get(repositories::by_id))
             .route(
                 "/api/repositories/{owner}/{name}",
                 get(repositories::get_repository)
                     .patch(repositories::edit)
                     .delete(repositories::delete_repository),
+            )
+            .route(
+                "/api/repositories/{owner}/{name}/commit",
+                get(search::commit),
             )
             .route(
                 "/api/repositories/{owner}/{name}/permissions",
@@ -144,7 +149,9 @@ impl Forge {
             )
             .route(
                 "/api/repositories/{owner}/{name}/attachments",
-                post(attachments::create_on_repository).layer(DefaultBodyLimit::disable()),
+                get(attachments::list_on_repository)
+                    .post(attachments::create_on_repository)
+                    .layer(DefaultBodyLimit::disable()),
             )
             .route(
                 "/api/repositories/{owner}/{name}/attachments/{id}",
@@ -152,7 +159,9 @@ impl Forge {
             )
             .route(
                 "/api/repositories/{owner}/{name}/issues/{number}/attachments",
-                post(attachments::create_on_issue).layer(DefaultBodyLimit::disable()),
+                get(attachments::list_on_issue)
+                    .post(attachments::create_on_issue)
+                    .layer(DefaultBodyLimit::disable()),
             )
             .route(
                 "/api/repositories/{owner}/{name}/issues/{number}/attachments/{id}",
@@ -160,7 +169,9 @@ impl Forge {
             )
             .route(
                 "/api/repositories/{owner}/{name}/comments/{id}/attachments",
-                post(attachments::create_on_comment).layer(DefaultBodyLimit::disable()),
+                get(attachments::list_on_comment)
+                    .post(attachments::create_on_comment)
+                    .layer(DefaultBodyLimit::disable()),
             )
             .route(
                 "/api/repositories/{owner}/{name}/comments/{comment}/attachments/{id}",
@@ -232,10 +243,17 @@ pub(super) async fn record(State(forge): State<Forge>, request: Request, next: N
         None | Some(Answer::Serve) if refused.is_some() => {
             refused.expect("a refusal, as the guard checked")
         }
-        None | Some(Answer::Serve) => match forge.screened(request).await {
-            Ok(request) => next.run(request).await,
-            Err(refusal) => refusal,
-        },
+        None | Some(Answer::Serve | Answer::HangAfter | Answer::UnavailableAfter(_)) => {
+            let served = match forge.screened(request).await {
+                Ok(request) => next.run(request).await,
+                Err(refusal) => refusal,
+            };
+            match answer {
+                Some(Answer::HangAfter) => std::future::pending().await,
+                Some(Answer::UnavailableAfter(status)) => failed(status),
+                _ => served,
+            }
+        }
         Some(Answer::Hang) => std::future::pending().await,
         Some(Answer::RateLimited { retry_after }) => (
             StatusCode::TOO_MANY_REQUESTS,
@@ -243,9 +261,7 @@ pub(super) async fn record(State(forge): State<Forge>, request: Request, next: N
         )
             .into_response(),
         Some(Answer::NotFound) => StatusCode::NOT_FOUND.into_response(),
-        Some(Answer::Unavailable(status) | Answer::Refused(status)) => StatusCode::from_u16(status)
-            .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
-            .into_response(),
+        Some(Answer::Unavailable(status) | Answer::Refused(status)) => failed(status),
     };
     // Every answer carries the forge's time when the request arrived, by its clock, which
     // a cursor keeps in place of the local one (GH-41).
@@ -256,6 +272,12 @@ pub(super) async fn record(State(forge): State<Forge>, request: Request, next: N
             .expect("an HTTP date is a header value"),
     );
     response
+}
+
+fn failed(status: u16) -> Response {
+    StatusCode::from_u16(status)
+        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+        .into_response()
 }
 
 /// The repository an API path is under, `/api/repositories/{owner}/{name}…`, and whether

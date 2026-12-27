@@ -167,7 +167,7 @@ impl FakeForge {
     }
 }
 
-fn stored_milestone(stored: api::Milestone) -> ReplicaMilestone {
+pub(crate) fn stored_milestone(stored: api::Milestone) -> ReplicaMilestone {
     ReplicaMilestone {
         title: stored.title,
         description: stored.description.unwrap_or_default(),

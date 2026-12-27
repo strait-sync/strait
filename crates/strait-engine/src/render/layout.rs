@@ -11,12 +11,12 @@
 //! moves to the end of the header block, and a minimized comment's text goes inside the
 //! collapse as a fenced code block (ENG-46).
 
+use strait_sdk::marker::HEADER_OPENING;
 use strait_sdk::model::Reaction;
 use strait_sdk::protocol::{ByteRange, ComposeText, Rendering, ResolvedSpan, TextKind};
 
 use super::Resolved;
 
-pub(super) const HEADER_OPENING: &str = "<!-- strait:attribution -->";
 const MINIMIZED_OPENING: &str = "<!-- strait:minimized -->";
 const REACTIONS_OPENING: &str = "<!-- strait:reactions -->";
 pub(super) const BLOCK_CLOSING: &str = "<!-- /strait -->";

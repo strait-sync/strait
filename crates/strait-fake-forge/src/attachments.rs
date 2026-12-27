@@ -7,10 +7,12 @@
 //! its repository, as on GitLab (see [`FakeForge::numbering`]).
 
 use http::{Method, StatusCode};
+use jiff::Timestamp;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
-    BlobRequest, BlobSource, BlobUpload, CopyKey, Outcome, ReplicaAttachment, ReplicaKey, Written,
+    BlobRequest, BlobSource, BlobUpload, CopyKey, Outcome, PendingUpload, ReplicaAttachment,
+    ReplicaKey, Written,
 };
 use strait_sdk::request::{url_with_segments, with_query};
 use url::Url;
@@ -26,6 +28,13 @@ pub(crate) fn key<'a>(url: &'a str, web: &Url) -> Option<&'a str> {
         .strip_prefix("attachments/")?;
     let digits = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
     digits.then_some(id)
+}
+
+/// Whether the upload `id`, made at `created_at`, may be the one `pending`: made since, and no
+/// other file's, which the engine holds.
+pub(crate) fn may_be(pending: &PendingUpload, id: u64, created_at: Timestamp) -> bool {
+    let id = id.to_string();
+    created_at >= pending.since && !pending.taken.iter().any(|copy| copy.key == id)
 }
 
 impl FakeForge {
@@ -59,7 +68,8 @@ impl FakeForge {
     }
 
     /// Uploads an attachment into the copy that holds it, or into its repository, and answers
-    /// with the URL a body links it by.
+    /// with the URL a body links it by. One to resume that landed before is there already, by its
+    /// name and its size, and isn't uploaded twice (ENG-85).
     pub(crate) async fn upload_attachment(
         &self,
         arguments: BlobUpload,
@@ -71,16 +81,33 @@ impl FakeForge {
             arguments.parent.as_ref(),
             None,
         )?;
-        let url = with_query(url, "name", &attachment.name);
-        let answer = self.send_blob(url, arguments.blob).await?;
-        match answer.status() {
-            StatusCode::PAYLOAD_TOO_LARGE => return Err(refused("size")),
-            StatusCode::UNPROCESSABLE_ENTITY if refused_for(&answer, api::ATTACHMENT_TYPE) => {
-                return Err(refused("content_type"));
+        let landed = match &arguments.resume {
+            Some(pending) => {
+                let held: Vec<api::Attachment> = self.get(url.clone()).await?;
+                held.into_iter().find(|one| {
+                    let same = one.name == attachment.name && one.size == arguments.blob.size;
+                    same && may_be(pending, one.id, one.created_at)
+                })
             }
-            _ => {}
-        }
-        let created: api::Attachment = answered(&answer)?;
+            None => None,
+        };
+        let created = match landed {
+            Some(landed) => landed,
+            None => {
+                let url = with_query(url, "name", &attachment.name);
+                let answer = self.send_blob(url, arguments.blob).await?;
+                match answer.status() {
+                    StatusCode::PAYLOAD_TOO_LARGE => return Err(refused("size")),
+                    StatusCode::UNPROCESSABLE_ENTITY
+                        if refused_for(&answer, api::ATTACHMENT_TYPE) =>
+                    {
+                        return Err(refused("content_type"));
+                    }
+                    _ => {}
+                }
+                answered(&answer)?
+            }
+        };
         let id = created.id.to_string();
         let mask = FieldMask::new(&arguments.mask);
         // Its link is on the URL the instance is configured with, never the one the forge

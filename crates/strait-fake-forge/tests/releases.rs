@@ -144,6 +144,7 @@ impl World {
             object: ReplicaObject::Asset(asset),
             mask: mask(&["name"]),
             blob: self.forge.hold_blob(content),
+            resume: None,
         }
     }
 }

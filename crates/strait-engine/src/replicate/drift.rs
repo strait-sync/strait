@@ -285,12 +285,13 @@ impl Run<'_> {
     }
 
     /// Logs a correction before the write that makes it (ENG-31, ENG-86): what the copy
-    /// held, overwritten, or nothing for a copy deleted on the destination.
+    /// held, overwritten, or nothing for a copy deleted on the destination. `after a crash`, where
+    /// an earlier write of the copy got no answer: what it held may be Strait's own (ENG-84).
     pub(super) fn log_correction(
         &mut self,
         destination: &Destination,
         origin: &Origin,
-        copy: &CopyKey,
+        copy: &RecordedCopy,
         overwritten: Option<Overwritten>,
         expected: &str,
     ) -> Result<(), Error> {
@@ -299,10 +300,11 @@ impl Run<'_> {
             .unzip();
         let entry = Entry {
             origin: Some(origin.clone()),
-            copy: Some(destination.copy_of(&copy.key)),
+            copy: Some(destination.copy_of(&copy.key.key)),
             before,
             after: Some(expected.to_string()),
             content,
+            after_crash: copy.writing,
             ..Entry::new(Kind::Correction, self.clock.now())
         };
         self.log.append(&entry).map_err(Error::Log)?;
@@ -310,6 +312,7 @@ impl Run<'_> {
             object = %origin.key,
             kind = %origin.kind,
             destination = %destination.id.destination,
+            after_a_crash = copy.writing,
             "drift: the copy is written again from the source, and what it held is logged"
         );
         self.report.corrections += 1;
@@ -344,20 +347,17 @@ impl Run<'_> {
     pub(super) fn report_number_taken(
         &mut self,
         destination: &Destination,
-        write: &Subject<'_>,
+        (repository, origin): (&Origin, &Origin),
         asked: u64,
         copy: &CopyKey,
     ) -> Result<(), Error> {
         let Some(taken) = copy.number.filter(|taken| *taken != asked) else {
             return Ok(());
         };
-        if self
-            .store
-            .copy_holds(write.repository, &destination.id, asked)?
-        {
+        if self.store.copy_holds(repository, &destination.id, asked)? {
             return Ok(());
         }
-        self.log_native_numbers(destination, write.origin, asked.to_string(), taken, copy)
+        self.log_native_numbers(destination, origin, asked.to_string(), taken, copy)
     }
 
     /// Logs the numbers native objects were found holding, and the one the copy took.
@@ -391,7 +391,7 @@ impl Run<'_> {
 }
 
 /// A replica object's kind and its fields, as JSON.
-fn fields(object: &ReplicaObject) -> Option<(ObjectKind, Value)> {
+pub(super) fn fields(object: &ReplicaObject) -> Option<(ObjectKind, Value)> {
     let (kind, value) = match object {
         ReplicaObject::Issue(issue) => (ObjectKind::Issue, serde_json::to_value(issue)),
         ReplicaObject::Comment(comment) => (ObjectKind::Comment, serde_json::to_value(comment)),
@@ -432,7 +432,8 @@ fn put_back(mut issue: Value, stripped: Vec<(ObjectKind, String)>) -> Value {
 /// (ENG-30); else as Strait last wrote it, over the recorded mask, which holds the fields of
 /// both a field entering the mask doesn't add to (it takes its baseline from this read); or
 /// drifted (ENG-29, ENG-31). A copy with no written fingerprint, an unfinished write, has
-/// nothing to compare with.
+/// nothing to compare with; but one that is `writing` may hold what a person wrote since, and
+/// has drifted (ENG-84).
 ///
 /// A field leaving the mask is still in the recorded fingerprint, which can't be split:
 /// a change to it alone counts as drift, logged with what the copy held, and the update
@@ -444,12 +445,13 @@ fn compare(rendered: &Value, stored: &Value, copy: &RecordedCopy, mask: &[String
             fingerprint: current.fingerprint(stored),
         };
     }
-    let Some(written) = &copy.written_fingerprint else {
-        return Found::AsWritten;
-    };
     let recorded = FieldMask::new(&copy.field_mask);
     let found = recorded.fingerprint(stored);
-    if found == *written {
+    let as_written = match &copy.written_fingerprint {
+        Some(written) => found == *written,
+        None => !copy.writing,
+    };
+    if as_written {
         return Found::AsWritten;
     }
     let mut content = Map::new();
@@ -484,6 +486,7 @@ mod tests {
             written_fingerprint: Some(FieldMask::new(&mask(fields)).fingerprint(written)),
             field_mask: mask(fields),
             rejection_stub: false,
+            writing: false,
         }
     }
 
@@ -571,5 +574,29 @@ mod tests {
             ),
             Found::AsWritten
         );
+    }
+
+    /// ENG-84: an update that landed, unanswered, is found as rendered; one that didn't leaves
+    /// the copy as it was; anything else is drift, whatever the state knows of it.
+    #[test]
+    fn a_copy_whose_update_got_no_answer_is_compared_with_the_new_render_first() {
+        let fields = ["title", "body"];
+        let written = json!({ "title": "Old", "body": "old" });
+        let rendered = json!({ "title": "New", "body": "new" });
+        let mut recorded = copy(&written, &fields);
+        recorded.writing = true;
+        let found = |stored: &Value, recorded: &RecordedCopy| {
+            compare(&rendered, stored, recorded, &mask(&fields))
+        };
+        assert!(matches!(
+            found(&rendered, &recorded),
+            Found::AsRendered { .. }
+        ));
+        assert_eq!(found(&written, &recorded), Found::AsWritten);
+        let half = json!({ "title": "New", "body": "old" });
+        assert!(matches!(found(&half, &recorded), Found::Drifted(_)));
+
+        recorded.written_fingerprint = None;
+        assert!(matches!(found(&half, &recorded), Found::Drifted(_)));
     }
 }

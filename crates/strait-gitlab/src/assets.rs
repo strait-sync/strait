@@ -16,15 +16,16 @@ use gitlab::api::projects::releases::links::{
 use serde::Deserialize;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
-    BlobUpload, CopyKey, Outcome, ReplicaAsset, ReplicaKey, ReplicaObject, Written,
+    BlobUpload, CopyKey, Outcome, PendingUpload, ReplicaAsset, ReplicaKey, ReplicaObject, Written,
 };
 use strait_sdk::request::path_segments;
 use url::Url;
 
 use crate::client::Client;
+use crate::listing::Listing;
 use crate::outcome::Refusal;
 use crate::projects::{id_of, identified};
-use crate::releases::tag_of;
+use crate::releases::{self, tag_of};
 use crate::repositories::built;
 use crate::uploads;
 use crate::written::{unfinished, written};
@@ -50,7 +51,8 @@ pub(crate) struct Link {
 }
 
 /// Uploads an asset's bytes, then links them in its release's copy, and re-reads the link.
-/// Bytes whose link GitLab refused are deleted: nothing would name them.
+/// Bytes whose link GitLab refused are deleted: nothing would name them. One sent before, whose
+/// answer never came, is completed when its link landed (GL-34).
 pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Written, Outcome> {
     let BlobUpload {
         replica,
@@ -58,6 +60,7 @@ pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Wri
         object: ReplicaObject::Asset(asset),
         mask,
         blob,
+        resume,
     } = arguments
     else {
         return Err(Outcome::ProtocolError {
@@ -67,10 +70,17 @@ pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Wri
     let project = id_of(&replica)?;
     let parent = parent.ok_or_else(unnamed)?;
     tag_of(&parent)?;
+    if let Some(pending) = &resume
+        && let Some(landed) = landed(client, project, &parent, (&asset, blob.size), pending).await?
+    {
+        let mask = FieldMask::new(&mask);
+        return created(client, replica, &parent, landed, &asset, mask).await;
+    }
     let uploaded = uploads::upload(client, project, &asset.name, blob).await?;
     let linked = async {
         let url = uploaded.url()?;
-        link(client, project, &parent, &url, &asset).await
+        let linked = link(client, project, &parent, &url, &asset).await;
+        linked.map_err(refused_field)
     };
     match linked.await {
         Ok(link) => {
@@ -92,7 +102,50 @@ pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Wri
     }
 }
 
-/// Links an asset to its file at the source, with no bytes, and re-reads the link.
+/// What is left of an asset's upload whose answer never came: its link and its upload's id,
+/// where GitLab lists it, when both landed. What landed alone is deleted, since nothing says an
+/// upload's secret, and it is all to do again.
+///
+/// The link is known by its name, which is its release's alone, and by its file. Its bytes are
+/// the one upload of the same file in the listing. With none, they are gone, and with several,
+/// nothing says which are its: with another asset's, a deletion of the one would take the
+/// bytes of the other.
+async fn landed(
+    client: &Client,
+    project: u64,
+    release: &CopyKey,
+    (asset, size): (&ReplicaAsset, u64),
+    pending: &PendingUpload,
+) -> Result<Option<(Link, Option<u64>)>, Outcome> {
+    let tag = tag_of(release)?;
+    let uploads = uploads::under(client, project);
+    let mut links = links(client, project, tag).await?;
+    links.retain(|link| {
+        let id = link.id.to_string();
+        let taken = pending.taken.iter().any(|copy| copy.key == id);
+        !taken && link.url.starts_with(&uploads) && as_uploaded(&asset.name, &file_name(&link.url))
+    });
+    let named = |name: &str| links.iter().find(|link| link.name == name).cloned();
+    let link = asset.label.as_deref().and_then(named);
+    let link = link.or_else(|| named(&asset.name));
+    let left = uploads::left(client, project, (&asset.name, size), pending).await?;
+    if let Some(link) = link {
+        match left.as_deref() {
+            None => return Ok(Some((link, None))),
+            Some([upload]) => return Ok(Some((link, Some(*upload)))),
+            Some(_) => delete_link(client, project, tag, link.id).await?,
+        }
+    }
+    for upload in left.unwrap_or_default() {
+        uploads::delete(client, project, upload).await?;
+    }
+    Ok(None)
+}
+
+/// Links an asset to its file at the source, with no bytes, and re-reads the link. A release
+/// has one link to a URL: when GitLab refuses this one, the link there to the same URL under the
+/// same name is an earlier create's that landed, whose answer never came, and completes the asset
+/// (GL-34).
 pub(crate) async fn create(
     client: &Client,
     replica: ReplicaKey,
@@ -104,7 +157,23 @@ pub(crate) async fn create(
     let url = asset.url.as_deref().ok_or_else(|| Outcome::ProtocolError {
         detail: "an asset to link names no URL".into(),
     })?;
-    let link = link(client, id_of(&replica)?, &release, url, &asset).await?;
+    let project = id_of(&replica)?;
+    let link = match link(client, project, &release, url, &asset).await {
+        Err(refusal)
+            if ["name", "url", "filepath"]
+                .iter()
+                .any(|of| refusal.taken(of)) =>
+        {
+            let links = links(client, project, tag_of(&release)?).await?;
+            // One to the same file under another name is someone's, or another asset's.
+            let ours = |name: &str| name == asset.name || Some(name) == asset.label.as_deref();
+            let landed = links
+                .into_iter()
+                .find(|link| link.url == url && ours(&link.name));
+            landed.ok_or_else(|| refused_field(refusal))?
+        }
+        link => link.map_err(refused_field)?,
+    };
     created(client, replica, &release, (link, None), &asset, mask).await
 }
 
@@ -132,7 +201,8 @@ pub(crate) async fn update(
         }
         built(edit.build())
     };
-    write_named(client, &asset, edit).await?;
+    let edited = write_named(client, &asset, edit).await;
+    edited.map_err(refused_field)?;
     reread(client, replica, (&release, &copy), &asset, mask).await
 }
 
@@ -150,14 +220,31 @@ pub(crate) async fn delete(
         uploads::delete(client, project, upload).await?;
     }
     if let Some(release) = copies.release {
-        let delete = DeleteReleaseLink::builder()
-            .project(project)
-            .tag_name(tag_of(&release)?)
-            .link_id(id)
-            .build();
-        client.call(&built(delete)?).await?;
+        delete_link(client, project, tag_of(&release)?, id).await?;
     }
     Ok(written(replica, Vec::new(), Vec::new()))
+}
+
+async fn delete_link(client: &Client, project: u64, tag: &str, link: u64) -> Result<(), Outcome> {
+    let delete = DeleteReleaseLink::builder()
+        .project(project)
+        .tag_name(tag)
+        .link_id(link)
+        .build();
+    client.call(&built(delete)?).await?;
+    Ok(())
+}
+
+/// `GET /projects/:id/releases/:tag_name/assets/links`.
+pub(crate) fn listing(project: u64, tag: &str) -> Listing {
+    let release = releases::path(project, tag);
+    Listing::new(format!("{release}/assets/links"))
+}
+
+/// Every link of a release.
+async fn links(client: &Client, project: u64, tag: &str) -> Result<Vec<Link>, Outcome> {
+    let links = listing(project, tag).entries(client, |link: &Link| link.id, |_| false);
+    Ok(links.await?)
 }
 
 /// An asset's copy as GitLab stores it (GL-39), by its release's copy and its own.
@@ -178,7 +265,7 @@ async fn link(
     release: &CopyKey,
     url: &str,
     asset: &ReplicaAsset,
-) -> Result<Link, Outcome> {
+) -> Result<Link, Refusal> {
     let tag = tag_of(release)?;
     let link = |name| {
         let mut link = CreateReleaseLink::builder();
@@ -201,20 +288,22 @@ async fn write_named<'a, E>(
     client: &Client,
     asset: &'a ReplicaAsset,
     request: impl Fn(&'a str) -> Result<E, Outcome>,
-) -> Result<Link, Outcome>
+) -> Result<Link, Refusal>
 where
     E: Endpoint + Sync,
 {
     let label = asset.label.as_deref().unwrap_or(&asset.name);
-    let written: Result<Link, Refusal> = match client.get(&request(label)?).await {
+    match client.get(&request(label)?).await {
         Err(refusal) if refusal.taken("name") && label != asset.name => {
             client.get(&request(&asset.name)?).await
         }
         written => written,
-    };
-    written.map_err(|refusal| {
-        refusal.of_named(&[("name", "name"), ("filepath", "name"), ("url", "url")])
-    })
+    }
+}
+
+/// The outcome of a refused link, the field GitLab names under the protocol's name.
+fn refused_field(refusal: Refusal) -> Outcome {
+    refusal.of_named(&[("name", "name"), ("filepath", "name"), ("url", "url")])
 }
 
 /// The path of an asset under its release: `/<file name>`, when GitLab takes it, which it does
@@ -309,7 +398,7 @@ pub(crate) fn file_name(url: &str) -> String {
 /// Whether `file` is what GitLab names an upload of `name`: it writes `_` for each character
 /// it takes in no file's name. Such a name fits no path either, and the link's is then the
 /// file name itself, not a label.
-fn as_uploaded(name: &str, file: &str) -> bool {
+pub(crate) fn as_uploaded(name: &str, file: &str) -> bool {
     name.chars().count() == file.chars().count()
         && name
             .chars()

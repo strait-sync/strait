@@ -20,6 +20,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaKey, ReplicaLabel, Written};
 
 use crate::client::Client;
 use crate::compose::title_as_stored;
+use crate::listing::Listing;
 use crate::outcome::Refusal;
 use crate::projects::{id_of, identified};
 use crate::repositories::built;
@@ -31,7 +32,7 @@ const ZERO_WIDTH_SPACE: char = '\u{200B}';
 /// A label, as GitLab answers one.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Label {
-    id: u64,
+    pub(crate) id: u64,
     /// As GitLab holds it, which is what an issue takes.
     pub(crate) name: String,
     color: String,
@@ -40,9 +41,19 @@ pub(crate) struct Label {
     is_project_label: bool,
 }
 
+/// `GET /projects/:id/labels`, without those of its groups.
+pub(crate) fn listing(project: u64) -> Listing {
+    Listing::new(format!("projects/{project}/labels")).with("include_ancestor_groups", false)
+}
+
 impl Label {
+    /// Whether it is the project's own.
+    pub(crate) fn is_own(&self) -> bool {
+        self.is_project_label
+    }
+
     /// The replica label a written fingerprint and a read before write take (GL-39).
-    fn copy(self) -> ReplicaLabel {
+    pub(crate) fn copy(self) -> ReplicaLabel {
         ReplicaLabel {
             name: rescoped(&self.name),
             color: self.color.to_ascii_lowercase(),
@@ -213,7 +224,7 @@ pub(crate) async fn find(client: &Client, project: u64, id: u64) -> Result<Label
     let get = GetLabel::builder().project(project).label(id).build();
     let found: Label = client.get(&built(get)?).await?;
     Some(found)
-        .filter(|label| label.id == id && label.is_project_label)
+        .filter(|label| label.id == id && label.is_own())
         .ok_or(Outcome::NotFound)
 }
 

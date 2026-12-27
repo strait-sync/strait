@@ -317,24 +317,13 @@ async fn crash_at(world: &World, forge: &Forge, index: usize) -> bool {
 
 /// ENG-A5, ST-A4 (part): a pass that stops at any source or destination request, replayed,
 /// leaves every issue copied once, nothing written twice: the cursors never passed an
-/// issue whose fingerprint wasn't recorded. A crash inside one item's own calls, after the
-/// destination took its create, is pending rows' (#43, ENG-83).
+/// issue whose fingerprint wasn't recorded. One inside an item's own calls, after the
+/// destination took its create, finds the copy it made (ENG-83).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_replayed_after_a_crash_at_any_point_writes_nothing_twice() {
     // The requests of a pass that doesn't crash, to know where one can.
     let clean = three_issues().await;
     clean.run_once().await;
-    let destination_requests = clean.destination.requests();
-    let within_an_item = |index: usize| {
-        if index == 0 {
-            return false;
-        }
-        let request = &destination_requests[index];
-        let previous = &destination_requests[index - 1];
-        let continues = request.method == Method::PUT
-            || (request.method == Method::GET && previous.method != Method::GET);
-        continues && request.path.contains("/issues/")
-    };
     let api = |requests: Vec<strait_fake_forge::Recorded>| {
         requests
             .into_iter()
@@ -342,21 +331,14 @@ async fn a_pass_replayed_after_a_crash_at_any_point_writes_nothing_twice() {
             .count()
     };
     let source_points = api(clean.source.requests());
-    let destination_api: Vec<usize> = destination_requests
-        .iter()
-        .enumerate()
-        .filter(|(_, request)| request.path.starts_with("/api/"))
-        .map(|(index, _)| index)
-        .collect();
+    let destination_points = api(clean.destination.requests());
 
     let mut crashes = Vec::new();
     for index in 0..source_points {
         crashes.push(("source", index));
     }
-    for (index, &at) in destination_api.iter().enumerate() {
-        if !within_an_item(at) {
-            crashes.push(("destination", index));
-        }
+    for index in 0..destination_points {
+        crashes.push(("destination", index));
     }
     assert!(crashes.len() > 10, "{crashes:?}");
 

@@ -369,6 +369,10 @@
         },
         "replica": {
           "$ref": "#/$defs/ReplicaKey"
+        },
+        "resume": {
+          "$ref": "#/$defs/PendingUpload",
+          "description": "Set where the engine sent this file before and never learned what became of it. The connector looks for it first where the file goes, by its name and its size, and answers for the copy it finds, uploading nothing; what it finds and can't answer for, it replaces (ENG-85, FJ-31, GL-34)."
         }
       },
       "required": [
@@ -438,6 +442,67 @@
         "start",
         "end"
       ],
+      "type": "object"
+    },
+    "Candidate": {
+      "additionalProperties": false,
+      "description": "An object `find` found.",
+      "properties": {
+        "copy": {
+          "$ref": "#/$defs/CopyKey",
+          "description": "Its copy. Absent for a repository."
+        },
+        "object": {
+          "$ref": "#/$defs/ReplicaObject",
+          "description": "A label or a milestone as the destination stores it, normalised as a `read` of it is: it is Strait's if its fields are exactly those Strait sent (ENG-83)."
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "The origin its marker holds. Absent for a label or a milestone, which carry none."
+        },
+        "replica": {
+          "$ref": "#/$defs/ReplicaKey",
+          "description": "The replica it is in, or is."
+        }
+      },
+      "required": [
+        "replica"
+      ],
+      "type": "object"
+    },
+    "CandidatesFound": {
+      "additionalProperties": false,
+      "description": "What `find` found, whole: a listing cut off is `incomplete`, never a shorter one, since what isn't found is created again (ENG-83).",
+      "properties": {
+        "candidates": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Candidate"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Those that may be Strait's own, each with its marker checked exactly: an issue, a comment or a release carries one where the header block does (ENG-50), and a repository on `refs/strait/replica` (GIT-20). One with none is a native object, and isn't listed."
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ReportedReplica"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Repositories for a person to confirm: never adopted."
+        }
+      },
       "type": "object"
     },
     "CapabilityDeclaration": {
@@ -1137,6 +1202,119 @@
         "discussions"
       ],
       "type": "object"
+    },
+    "Find": {
+      "additionalProperties": false,
+      "description": "The arguments of `find`: a destination's objects of one kind under one of a closed set of filters, to resolve a pending row, or to adopt what Strait did (ENG-83, FJ-38, GL-43, PROTO-26). A kind the filter doesn't list is `refused`.",
+      "properties": {
+        "accounts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Account"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Every account Strait wrote as on the instance, the credential's own first: \"Strait's account\" (ST-17)."
+        },
+        "filter": {
+          "$ref": "#/$defs/FindFilter"
+        },
+        "kind": {
+          "$ref": "#/$defs/ObjectKind"
+        },
+        "namespace": {
+          "$ref": "#/$defs/Namespace",
+          "description": "The destination's namespace, which everything found is in."
+        },
+        "replica": {
+          "$ref": "#/$defs/ReplicaKey",
+          "description": "The one replica to look in. Absent, every repository of the namespace."
+        }
+      },
+      "required": [
+        "kind",
+        "namespace",
+        "filter"
+      ],
+      "type": "object"
+    },
+    "FindFilter": {
+      "description": "What `find` looks for (ADR 0011).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "What one of Strait's accounts created at `since` or later: repositories, issues, comments and releases; labels and milestones too, which no forge says the author of, and a label's date neither. A listing that can't tell a date may answer older objects.",
+          "properties": {
+            "kind": {
+              "const": "created_by_self_since"
+            },
+            "since": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "kind",
+            "since"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What carries this origin marker: issues, and comments where the forge searches them.",
+          "properties": {
+            "kind": {
+              "const": "origin_marker"
+            },
+            "origin": {
+              "$ref": "#/$defs/Origin"
+            }
+          },
+          "required": [
+            "kind",
+            "origin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What anyone changed at `since` or later, among what carries an origin marker: issues and comments.",
+          "properties": {
+            "kind": {
+              "const": "activity_since"
+            },
+            "since": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          },
+          "required": [
+            "kind",
+            "since"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The repository at this path in the namespace.",
+          "properties": {
+            "kind": {
+              "const": "path"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "GitRemote": {
       "additionalProperties": false,
@@ -2615,6 +2793,48 @@
         }
       ]
     },
+    "PendingUpload": {
+      "additionalProperties": false,
+      "description": "An earlier upload of the same file, whose answer never came: it may have landed (ENG-85).",
+      "properties": {
+        "accounts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Account"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The accounts Strait may have sent it as, the credential's own first: where the forge says who made an upload, one of another isn't it."
+        },
+        "since": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was sent: what is older isn't it."
+        },
+        "taken": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CopyKey"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The copies the engine already holds where the file goes, each of another file: none of them is it. An upload the forge keeps for a whole repository goes there with every asset and attachment of it."
+        }
+      },
+      "required": [
+        "since"
+      ],
+      "type": "object"
+    },
     "Presentation": {
       "description": "How the engine presents a credential, from a closed set (PROTO-23). The connector declares it; the engine fills in the secret.",
       "oneOf": [
@@ -3799,6 +4019,35 @@
       },
       "required": [
         "features_off"
+      ],
+      "type": "object"
+    },
+    "ReportReason": {
+      "description": "Why a repository is reported: `unmarked`, one of Strait's accounts created it and it holds no `refs/strait/replica`, as after a crash between the two; `unattributed`, it holds one, and nothing says that one of Strait's accounts created it, since anyone who can push there can push a marker.",
+      "enum": [
+        "unmarked",
+        "unattributed"
+      ],
+      "type": "string"
+    },
+    "ReportedReplica": {
+      "additionalProperties": false,
+      "description": "A repository of the namespace that `find` doesn't take for a replica of Strait's, though something says it may be one (ADR 0010, ADR 0017).",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "The origin its marker holds, when it has one."
+        },
+        "reason": {
+          "$ref": "#/$defs/ReportReason"
+        },
+        "replica": {
+          "$ref": "#/$defs/ReplicaKey"
+        }
+      },
+      "required": [
+        "replica",
+        "reason"
       ],
       "type": "object"
     },

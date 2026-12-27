@@ -1,0 +1,10 @@
+{
+  "type": "CandidatesFound",
+  "about": "nothing found, as nulls",
+  "value": {
+    "candidates": null,
+    "reported": null
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

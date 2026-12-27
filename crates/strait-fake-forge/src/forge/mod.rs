@@ -51,6 +51,7 @@ mod releases;
 mod rendering;
 mod repositories;
 mod routes;
+mod search;
 
 use routes::{authenticated, token, under_repository};
 
@@ -92,6 +93,10 @@ pub enum Answer {
     /// Never answered, nor served: stands for a client that stopped, a crash, before the
     /// forge did anything with the request.
     Hang,
+    /// Served, and never answered: a client that stopped after the forge did what it asked.
+    HangAfter,
+    /// Served, then answered with a `5xx` status, as by a proxy that gave up waiting.
+    UnavailableAfter(u16),
 }
 
 /// What a test runs as an API request arrives, before the forge serves it or reads its

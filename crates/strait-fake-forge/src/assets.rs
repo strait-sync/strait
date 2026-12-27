@@ -18,6 +18,7 @@ use strait_sdk::request::with_query;
 use strait_sdk::transport::send;
 use url::Url;
 
+use crate::attachments::may_be;
 use crate::issues::id;
 use crate::releases::{deleted, named, refused, written};
 use crate::{API, FakeForge, answered, api};
@@ -65,7 +66,8 @@ impl FakeForge {
     }
 
     /// Uploads an asset to its release's copy, its bytes the engine's to send, and answers
-    /// with what the forge holds.
+    /// with what the forge holds. One to resume may hold its name already: it is that upload
+    /// where its size is the same, and is replaced otherwise (ENG-85).
     pub(crate) async fn upload_asset(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
         let ReplicaObject::Asset(asset) = arguments.object else {
             return Err(Outcome::refused("an upload of an asset's bytes"));
@@ -74,6 +76,20 @@ impl FakeForge {
         let Some(parent) = &arguments.parent else {
             return Err(Outcome::refused("an asset's upload with no release"));
         };
+        if let Some(pending) = &arguments.resume
+            && let Some(held) = self.asset_named(&arguments.replica, parent, &asset).await?
+        {
+            let same = held.size == Some(arguments.blob.size);
+            if same && may_be(pending, held.id, held.created_at) {
+                let id = held.id;
+                let stored = stored_asset(held);
+                return Ok(written(arguments.replica, id, &asset, &stored, mask));
+            }
+            // Cut short, or another file's: it holds the name.
+            let release = named(Some(parent))?;
+            let url = self.asset_url(&arguments.replica.path, release, held.id);
+            self.send(Method::DELETE, url, None::<&()>).await?;
+        }
         let url = self.new_asset_url(&arguments.replica, parent, &asset, mask)?;
         let created = self.send_blob(url, arguments.blob).await?;
         asset_created(arguments.replica, &created, &asset, mask)
@@ -117,7 +133,30 @@ impl FakeForge {
         let url = self.new_asset_url(&replica, &parent, &asset, mask)?;
         let url = with_query(url, "url", target);
         let created = self.exchange(Method::POST, url, None::<&()>).await?;
+        if created.status() == StatusCode::CONFLICT
+            && let Some(held) = self.asset_named(&replica, &parent, &asset).await?
+            && held.url == asset.url
+        {
+            // The same link, under its unique name: an earlier create of it landed.
+            let id = held.id;
+            return Ok(written(replica, id, &asset, &stored_asset(held), mask));
+        }
         asset_created(replica, &created, &asset, mask)
+    }
+
+    /// The asset of a release's copy that has the name of `asset`, which no other of it has.
+    async fn asset_named(
+        &self,
+        replica: &ReplicaKey,
+        release: &CopyKey,
+        asset: &ReplicaAsset,
+    ) -> Result<Option<api::Asset>, Outcome> {
+        let url = self.releases_url(&replica.path, &[id(&release.key)?]);
+        let release: api::Release = self.get(url).await?;
+        Ok(release
+            .assets
+            .into_iter()
+            .find(|one| one.name == asset.name))
     }
 
     /// Edits an asset by its release's copy and its own, the fields in the mask only.

@@ -1023,6 +1023,140 @@
       "type": "string",
       "enum": ["issue", "change_request"]
     },
+    "Find": {
+      "description": "The arguments of `find`: a destination's objects of one kind under one of a closed set of filters, to resolve a pending row, or to adopt what Strait did (ENG-83, FJ-38, GL-43, PROTO-26). A kind the filter doesn't list is `refused`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "namespace", "filter"],
+      "properties": {
+        "kind": { "$ref": "model.json#/$defs/ObjectKind" },
+        "namespace": {
+          "description": "The destination's namespace, which everything found is in.",
+          "$ref": "protocol.json#/$defs/Namespace"
+        },
+        "replica": {
+          "description": "The one replica to look in. Absent, every repository of the namespace.",
+          "$ref": "protocol.json#/$defs/ReplicaKey"
+        },
+        "accounts": {
+          "description": "Every account Strait wrote as on the instance, the credential's own first: \"Strait's account\" (ST-17).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Account" } },
+            { "type": "null" }
+          ]
+        },
+        "filter": { "$ref": "protocol.json#/$defs/FindFilter" }
+      }
+    },
+    "FindFilter": {
+      "description": "What `find` looks for (ADR 0011).",
+      "oneOf": [
+        {
+          "description": "What one of Strait's accounts created at `since` or later: repositories, issues, comments and releases; labels and milestones too, which no forge says the author of, and a label's date neither. A listing that can't tell a date may answer older objects.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "since"],
+          "properties": {
+            "kind": { "const": "created_by_self_since" },
+            "since": { "$ref": "model.json#/$defs/Timestamp" }
+          }
+        },
+        {
+          "description": "What carries this origin marker: issues, and comments where the forge searches them.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "origin"],
+          "properties": {
+            "kind": { "const": "origin_marker" },
+            "origin": { "$ref": "model.json#/$defs/Origin" }
+          }
+        },
+        {
+          "description": "What anyone changed at `since` or later, among what carries an origin marker: issues and comments.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "since"],
+          "properties": {
+            "kind": { "const": "activity_since" },
+            "since": { "$ref": "model.json#/$defs/Timestamp" }
+          }
+        },
+        {
+          "description": "The repository at this path in the namespace.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "name"],
+          "properties": { "kind": { "const": "path" }, "name": { "type": "string" } }
+        }
+      ]
+    },
+    "CandidatesFound": {
+      "description": "What `find` found, whole: a listing cut off is `incomplete`, never a shorter one, since what isn't found is created again (ENG-83).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidates": {
+          "description": "Those that may be Strait's own, each with its marker checked exactly: an issue, a comment or a release carries one where the header block does (ENG-50), and a repository on `refs/strait/replica` (GIT-20). One with none is a native object, and isn't listed.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Candidate" } },
+            { "type": "null" }
+          ]
+        },
+        "reported": {
+          "description": "Repositories for a person to confirm: never adopted.",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": { "$ref": "protocol.json#/$defs/ReportedReplica" }
+            },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "Candidate": {
+      "description": "An object `find` found.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replica"],
+      "properties": {
+        "replica": {
+          "description": "The replica it is in, or is.",
+          "$ref": "protocol.json#/$defs/ReplicaKey"
+        },
+        "copy": {
+          "description": "Its copy. Absent for a repository.",
+          "$ref": "protocol.json#/$defs/CopyKey"
+        },
+        "origin": {
+          "description": "The origin its marker holds. Absent for a label or a milestone, which carry none.",
+          "$ref": "model.json#/$defs/Origin"
+        },
+        "object": {
+          "description": "A label or a milestone as the destination stores it, normalised as a `read` of it is: it is Strait's if its fields are exactly those Strait sent (ENG-83).",
+          "$ref": "protocol.json#/$defs/ReplicaObject"
+        }
+      }
+    },
+    "ReportedReplica": {
+      "description": "A repository of the namespace that `find` doesn't take for a replica of Strait's, though something says it may be one (ADR 0010, ADR 0017).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replica", "reason"],
+      "properties": {
+        "replica": { "$ref": "protocol.json#/$defs/ReplicaKey" },
+        "reason": { "$ref": "protocol.json#/$defs/ReportReason" },
+        "origin": {
+          "description": "The origin its marker holds, when it has one.",
+          "$ref": "model.json#/$defs/Origin"
+        }
+      }
+    },
+    "ReportReason": {
+      "description": "Why a repository is reported: `unmarked`, one of Strait's accounts created it and it holds no `refs/strait/replica`, as after a crash between the two; `unattributed`, it holds one, and nothing says that one of Strait's accounts created it, since anyone who can push there can push a marker.",
+      "type": "string",
+      "enum": ["unmarked", "unattributed"]
+    },
     "ReadObject": {
       "description": "What a source `read` found: the object, and for an issue its relations.",
       "type": "object",
@@ -1643,7 +1777,37 @@
             { "type": "null" }
           ]
         },
-        "blob": { "$ref": "protocol.json#/$defs/Blob" }
+        "blob": { "$ref": "protocol.json#/$defs/Blob" },
+        "resume": {
+          "description": "Set where the engine sent this file before and never learned what became of it. The connector looks for it first where the file goes, by its name and its size, and answers for the copy it finds, uploading nothing; what it finds and can't answer for, it replaces (ENG-85, FJ-31, GL-34).",
+          "$ref": "protocol.json#/$defs/PendingUpload"
+        }
+      }
+    },
+    "PendingUpload": {
+      "description": "An earlier upload of the same file, whose answer never came: it may have landed (ENG-85).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["since"],
+      "properties": {
+        "since": {
+          "description": "When it was sent: what is older isn't it.",
+          "$ref": "model.json#/$defs/Timestamp"
+        },
+        "accounts": {
+          "description": "The accounts Strait may have sent it as, the credential's own first: where the forge says who made an upload, one of another isn't it.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/Account" } },
+            { "type": "null" }
+          ]
+        },
+        "taken": {
+          "description": "The copies the engine already holds where the file goes, each of another file: none of them is it. An upload the forge keeps for a whole repository goes there with every asset and attachment of it.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/CopyKey" } },
+            { "type": "null" }
+          ]
+        }
       }
     },
     "ReplicaObject": {

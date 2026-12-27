@@ -19,6 +19,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReplicaKey, ReplicaMilestone, Writt
 
 use crate::client::Client;
 use crate::compose::title_as_stored;
+use crate::listing::Listing;
 use crate::outcome::Refusal;
 use crate::projects::{id_of, identified};
 use crate::repositories::built;
@@ -48,31 +49,9 @@ pub(crate) enum StateEvent {
     Activate,
 }
 
-/// `GET /projects/:id/milestones`, one page.
-#[cfg_attr(not(test), expect(dead_code, reason = "#43 completes a lost create"))]
-#[derive(Debug)]
-pub(crate) struct ListMilestones {
-    pub(crate) project: u64,
-    pub(crate) page: u64,
-    pub(crate) per_page: u64,
-}
-
-impl Endpoint for ListMilestones {
-    fn method(&self) -> Method {
-        Method::GET
-    }
-
-    fn endpoint(&self) -> Cow<'static, str> {
-        format!("projects/{}/milestones", self.project).into()
-    }
-
-    fn parameters(&self) -> QueryParams<'_> {
-        let mut parameters = QueryParams::default();
-        parameters
-            .push("page", self.page)
-            .push("per_page", self.per_page);
-        parameters
-    }
+/// `GET /projects/:id/milestones`: the project's own, in every state.
+pub(crate) fn listing(project: u64) -> Listing {
+    Listing::new(format!("projects/{project}/milestones"))
 }
 
 /// `GET /projects/:id/milestones/:milestone_id`.
@@ -153,7 +132,7 @@ impl Endpoint for DeleteMilestone {
 
 impl Milestone {
     /// The replica milestone a written fingerprint and a read before write take (GL-39).
-    fn copy(self) -> ReplicaMilestone {
+    pub(crate) fn copy(self) -> ReplicaMilestone {
         ReplicaMilestone {
             title: self.title,
             description: self.description.unwrap_or_default(),

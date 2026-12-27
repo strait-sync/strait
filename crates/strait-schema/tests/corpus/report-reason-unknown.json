@@ -1,0 +1,7 @@
+{
+  "type": "ReportReason",
+  "about": "a reason outside the closed set",
+  "value": "forged",
+  "validator": "reject",
+  "serde": "reject"
+}

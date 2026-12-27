@@ -31,8 +31,9 @@ use super::removals::{Removal, Withdrawal, of_withdrawn};
 use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::store::{
-    AttachmentCopy, AttachmentStore, DeletionStore, Dependency, HeldAttachment, ObjectStore,
-    RecordedCopy, ReferenceStore, RejectionStore, Replica, RepositoryStore,
+    AttachmentCopy, AttachmentStore, Creating, DeletionStore, Dependency, HeldAttachment,
+    ObjectStore, PendingStore, RecordedCopy, ReferenceStore, RejectionStore, Replica,
+    RepositoryStore,
 };
 
 /// The capability of writing attachments, which a GitLab without lasting URLs lacks (GL-32,
@@ -319,6 +320,23 @@ impl Run<'_> {
         if !self.ready(destination).await? {
             return Ok(Attachment::Waits);
         }
+        let creating = Creating {
+            origin: &origin,
+            repository,
+            holder: Some(holder),
+            account: destination.account.as_ref(),
+            fingerprint: None,
+            field_mask: &mask,
+            rejection_stub: false,
+            path: None,
+        };
+        let earlier = self
+            .store
+            .pend(&creating, &destination.id, self.clock.now())?;
+        let resume = match earlier {
+            Some(earlier) => Some(self.resumed(destination, (repository, holder), &earlier)?),
+            None => None,
+        };
         let last = || key.rsplit('/').next().unwrap_or(key).to_string();
         let upload = BlobUpload {
             replica: replica.key.clone(),
@@ -329,6 +347,7 @@ impl Run<'_> {
             parent,
             mask: mask.to_vec(),
             blob: held.blob.blob.clone(),
+            resume,
         };
         let answered = self.answers(&destination.connected);
         let written = destination.connected.connector.blob_upload(upload).await;
@@ -349,6 +368,8 @@ impl Run<'_> {
             Ok(_) => Outcome::ProtocolError {
                 detail: "an attachment's upload answered no copy, or no URL".into(),
             },
+            // Refused, it stays pending all the same: an earlier upload may have landed, and this
+            // one too, before a later call of it was refused.
             Err(outcome) => outcome,
         };
         let sorted = self.sort(destination, &subject, &outcome, answered).await?;

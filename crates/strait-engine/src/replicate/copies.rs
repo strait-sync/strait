@@ -10,19 +10,23 @@ use serde::Serialize;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{
-    Action, BlobUpload, Composed, CopyKey, Outcome, ReplicaObject, WriteItem, Written,
+    Action, BlobUpload, Composed, CopyKey, Outcome, PendingUpload, ReplicaObject, WriteItem,
+    Written,
 };
 
 use super::capabilities::Why;
 use super::downloads::SourceFile;
 use super::drift::Found;
+use super::pending::changed_nothing;
 use super::rejections::{Sorted, Subject};
 use super::removals::{Removal, Removed};
 use super::{Connected, Destination, Run, write_one};
 use crate::Error;
 use crate::pacing::blobs::HeldBlob;
 use crate::render::RENDERING_VERSION;
-use crate::store::{CopyRecord, ObjectStore, RecordedCopy, ReleaseStore, Replica, Uses};
+use crate::store::{
+    CopyRecord, ObjectStore, PendingStore, RecordedCopy, ReleaseStore, Replica, Uses,
+};
 
 /// One copy to bring up to date.
 pub(super) struct CopyWrite<'a, T> {
@@ -183,6 +187,7 @@ impl Run<'_> {
         };
         let expected = FieldMask::new(write.mask).fingerprint(write.rendered);
         if let Some(copy) = write.copy
+            && !copy.writing
             && copy.written_fingerprint.as_deref() == Some(expected.as_str())
             && copy.field_mask == write.mask
         {
@@ -226,12 +231,12 @@ impl Run<'_> {
                 Found::Drifted(overwritten) => self.log_correction(
                     destination,
                     write.origin,
-                    &recorded.key,
+                    recorded,
                     Some(overwritten),
                     &expected,
                 )?,
                 Found::Deleted => {
-                    self.log_correction(destination, write.origin, &recorded.key, None, &expected)?;
+                    self.log_correction(destination, write.origin, recorded, None, &expected)?;
                     if !self
                         .remove_apart(destination, &write, &recorded.key)
                         .await?
@@ -245,6 +250,21 @@ impl Run<'_> {
             }
         }
         let created = copy.is_none();
+        if created
+            && write.origin.kind != ObjectKind::Asset
+            && self.store.is_pending(write.origin, &destination.id)?
+        {
+            // An earlier create of it got no answer, and what stands in its place is to be
+            // created in turn: the destination is asked what became of it first. What it made is
+            // written next cycle, and while nothing says, nothing is created (ENG-83).
+            self.settle_creates(destination, write.repository, kind)
+                .await?;
+            if self.store.is_pending(write.origin, &destination.id)?
+                || self.store.copy(write.origin, &destination.id)?.is_some()
+            {
+                return Ok(Wrote::Failed);
+            }
+        }
         // Its other fields were just read as Strait wrote them: the body alone is sent.
         let body_alone =
             write.header_alone && copy.is_some_and(|copy| copy.field_mask == write.mask);
@@ -294,14 +314,28 @@ impl Run<'_> {
             },
             None => None,
         };
+        let resume = if created {
+            self.begin_create(destination, &write)?
+        } else {
+            let now = self.clock.now();
+            self.store
+                .begin_update(write.origin, &destination.id, now)?;
+            None
+        };
         let answered = self.answers(&destination.connected);
         let written = match &bytes {
-            Some(held) => upload(&destination.connected, item, held).await,
+            Some(held) => upload(&destination.connected, item, held, resume).await,
             None => write_one(&destination.connected, item).await,
         };
         let written = match self.settle(&destination.connected, written)? {
             Ok(written) => written,
             Err(outcome) => {
+                // A create's error is its first call's, since it is answered unfinished once
+                // its object exists. An update may have landed in part before the call that
+                // failed, and an upload whole: what each did is still to be found out.
+                if created && kind != ObjectKind::Asset && changed_nothing(&outcome) {
+                    self.store.forget_pending(write.origin, &destination.id)?;
+                }
                 let sorted = self.sort(destination, &subject, &outcome, answered).await?;
                 if sorted == Sorted::Rejected && recreated {
                     // Deleted there and refused again: no copy of it is left.
@@ -312,6 +346,7 @@ impl Run<'_> {
         };
         if written.copy.is_none() && !written.failed_escapes.is_empty() {
             // Its text was commands alone, which leave no copy: there is none to restore.
+            self.store.forget_pending(write.origin, &destination.id)?;
             self.halt_for_escape(destination, &write, None, &written.failed_escapes)??;
             return Ok(Wrote::Halted { created: false });
         }
@@ -367,7 +402,8 @@ impl Run<'_> {
         let asked = asked.filter(|_| !written.dropped.iter().any(|field| field == "number"));
         match (asked, highest) {
             (Some(asked), _) => {
-                self.report_number_taken(destination, &write.subject(), asked, written_copy)?;
+                let of = (write.repository, write.origin);
+                self.report_number_taken(destination, of, asked, written_copy)?;
             }
             (None, Some(highest)) => {
                 self.report_native_numbers(destination, write.origin, highest, written_copy)?;
@@ -457,11 +493,24 @@ impl Run<'_> {
         recreated: bool,
     ) -> Result<(), Error> {
         self.store.record_copy(origin, &destination.id, record)?;
+        if recreated {
+            self.forget_held(destination, origin)?;
+        }
+        Ok(())
+    }
+
+    /// Forgets what lived in a copy that another replaced: an issue's comments, and a release's
+    /// assets, which are written again.
+    pub(super) fn forget_held(
+        &mut self,
+        destination: &Destination,
+        origin: &Origin,
+    ) -> Result<(), Error> {
         match origin.kind {
-            ObjectKind::Issue if recreated => {
+            ObjectKind::Issue => {
                 self.store.forget_comment_copies(origin, &destination.id)?;
             }
-            ObjectKind::Release if recreated => {
+            ObjectKind::Release => {
                 self.store.requeue_assets(origin, &destination.id)?;
             }
             _ => {}
@@ -480,11 +529,13 @@ impl Run<'_> {
     }
 }
 
-/// Creates an asset with its bytes, as `item` describes it.
+/// Creates an asset with its bytes, as `item` describes it; `resume` says what to look for of an
+/// earlier attempt that got no answer (ENG-85).
 async fn upload(
     connected: &Connected,
     item: WriteItem,
     held: &HeldBlob,
+    resume: Option<PendingUpload>,
 ) -> Result<Written, Outcome> {
     let (Some(replica), Some(parent)) = (item.replica, item.parent) else {
         return Err(Outcome::ProtocolError {
@@ -499,6 +550,7 @@ async fn upload(
             object: item.object,
             mask: item.mask,
             blob: held.blob.clone(),
+            resume,
         })
         .await
 }

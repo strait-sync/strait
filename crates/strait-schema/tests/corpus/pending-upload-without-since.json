@@ -1,0 +1,9 @@
+{
+  "type": "PendingUpload",
+  "about": "an earlier upload sent at no time in particular",
+  "value": {
+    "taken": null
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

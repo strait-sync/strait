@@ -7,11 +7,12 @@ use async_trait::async_trait;
 use url::Url;
 
 use crate::protocol::{
-    Actors, ActorsFound, BlobRequest, BlobSource, BlobUpload, Carriers, CarriersFound, Compose,
-    Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys,
-    KeysFound, KeysIn, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse,
-    Parsed, Pass, Probe, ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques, Read,
-    ReadCopy, ReadObject, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
+    Actors, ActorsFound, BlobRequest, BlobSource, BlobUpload, CandidatesFound, Carriers,
+    CarriersFound, Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection,
+    Estimate, Find, GitRemote, Keys, KeysFound, KeysIn, Known, List, Listed, Manifest, Namespace,
+    ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer, ProbeTechniques,
+    ProbedContainer, ProbedTechniques, Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath,
+    Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -159,6 +160,18 @@ pub trait Connector: Send + Sync {
         Err(not_in_role("carriers"))
     }
 
+    /// Destination: what Strait may have written there, under one of a closed set of filters
+    /// (FJ-38, GL-43): what its accounts created since a time, to resolve a pending row (ENG-83);
+    /// what carries an origin's marker, what changed since a time, and the repository at a path,
+    /// to adopt replicas. Every candidate had its marker checked exactly, with
+    /// [`crate::marker`]: a search that finds one, or a listing, is never enough. A repository
+    /// that may be a replica and that nothing proves Strait created is reported apart, for a
+    /// person to confirm. A listing cut off is `incomplete`.
+    async fn find(&self, arguments: Find) -> Result<CandidatesFound, Outcome> {
+        let _ = arguments;
+        Err(not_in_role("find"))
+    }
+
     /// Destination: writes one repository's batch, one result per item, in order. A
     /// replayed batch converges on the same end state. An item after a rename names the
     /// replica by its old path: [`crate::batch::Moves`] writes it at the new one.
@@ -175,7 +188,8 @@ pub trait Connector: Send + Sync {
 
     /// Destination: creates an object with its bytes inside another's copy, a release's asset,
     /// from the engine's handle to them, and answers as for a write item (PROTO-24, FJ-29,
-    /// GL-30). The upload's body is a [`crate::blob::BlobBody`].
+    /// GL-30). The upload's body is a [`crate::blob::BlobBody`]. One to `resume` may have landed
+    /// before: it is looked for first (ENG-85).
     async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
         let _ = arguments;
         Err(not_in_role("blob_upload"))

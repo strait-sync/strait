@@ -15,7 +15,7 @@ use super::rejections::copy_on;
 use super::repositories::copy_of;
 use super::{Destination, Run, write_one};
 use crate::Error;
-use crate::store::{CopyRecord, ObjectStore, Replica, RepositoryStore};
+use crate::store::{CopyRecord, ObjectStore, PendingStore, Replica, RepositoryStore};
 use crate::sync_log::{Entry, Kind};
 
 /// What a restore writes of a copy, of the fields its write names: what holds the line the
@@ -144,9 +144,13 @@ impl Run<'_> {
             object: (write.object)(rendered),
             mask: mask.clone(),
         };
+        let now = self.clock.now();
+        self.store
+            .begin_update(write.origin, &destination.id, now)?;
         let answered = write_one(&destination.connected, item).await;
+        let answered = self.settle(&destination.connected, answered)?;
         let mut dropped = Vec::new();
-        let failed = match self.settle(&destination.connected, answered)? {
+        let failed = match answered {
             Err(outcome) => Some(outcome.to_string()),
             Ok(written) if !written.failed_escapes.is_empty() => {
                 Some("the destination ran a command in it too".to_string())

@@ -414,7 +414,7 @@ async fn rename(
 }
 
 /// A repository's path, as Forgejo answers it.
-fn path_of(repository: Repository) -> Result<RepositoryPath, Outcome> {
+pub(crate) fn path_of(repository: Repository) -> Result<RepositoryPath, Outcome> {
     Ok(RepositoryPath {
         owner: repository
             .owner

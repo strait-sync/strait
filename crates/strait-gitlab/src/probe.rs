@@ -145,6 +145,11 @@ impl Groups {
         group.map(|group| group.id).ok_or(Outcome::NotFound)
     }
 
+    /// Whether the group at `path` answers now.
+    pub(crate) async fn seen(&self, client: &Client, path: &str) -> Result<bool, Outcome> {
+        Ok(self.find(client, path).await?.is_some())
+    }
+
     /// The group at `path`, or none. GitLab takes a path of digits alone for an id: a group
     /// it answers at another path isn't the one asked for.
     async fn find(&self, client: &Client, path: &str) -> Result<Option<Group>, Outcome> {

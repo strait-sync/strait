@@ -317,6 +317,7 @@ impl Forge {
             default_branch: Some(branch.to_string()),
             description: None,
             created_at: now,
+            creator: None,
             pushed_at: None,
             size: None,
             features_off: false,
@@ -442,7 +443,14 @@ pub(super) async fn create(
         return (StatusCode::FORBIDDEN, Json(refusal)).into_response();
     }
     match forge.create(&login, &create) {
-        Ok(repository) => (StatusCode::CREATED, Json(repository)).into_response(),
+        Ok(mut repository) => {
+            repository.creator = Some(account.id);
+            let key = (login, repository.name.clone());
+            if let Some(held) = forge.state().repositories.get_mut(&key) {
+                held.creator = repository.creator;
+            }
+            (StatusCode::CREATED, Json(repository)).into_response()
+        }
         Err(status) => status.into_response(),
     }
 }

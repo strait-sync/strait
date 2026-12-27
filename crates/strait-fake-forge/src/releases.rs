@@ -157,7 +157,7 @@ impl FakeForge {
     }
 
     /// `/api/repositories/{owner}/{name}/releases`, or one release's under it.
-    fn releases_url(&self, repository: &RepositoryPath, release: &[u64]) -> Url {
+    pub(crate) fn releases_url(&self, repository: &RepositoryPath, release: &[u64]) -> Url {
         let release: Vec<String> = release.iter().map(u64::to_string).collect();
         self.api(
             [

@@ -5,19 +5,28 @@
 //! never by its path.
 
 use strait_sdk::blob::BlobBody;
-use strait_sdk::protocol::{Blob, CopyKey, ReplicaAttachment};
+use strait_sdk::protocol::{Blob, CopyKey, PendingUpload, ReplicaAttachment};
 
+use super::find::accounts;
 use super::*;
 
 const UPLOAD: &str = "POST /projects/17/uploads";
 
 async fn upload(replay: &Replay) -> Result<Written, Outcome> {
+    send(replay, "shot.png", None).await
+}
+
+async fn send(
+    replay: &Replay,
+    name: &str,
+    resume: Option<PendingUpload>,
+) -> Result<Written, Outcome> {
     gitlab(replay)
         .blob_upload(BlobUpload {
             replica: widgets(),
             parent: None,
             object: ReplicaObject::Attachment(ReplicaAttachment {
-                name: "shot.png".into(),
+                name: name.into(),
                 held_by: None,
             }),
             mask: vec!["name".into()],
@@ -25,6 +34,7 @@ async fn upload(replay: &Replay) -> Result<Written, Outcome> {
                 id: "5f0c9a".into(),
                 size: 31,
             },
+            resume,
         })
         .await
 }
@@ -108,4 +118,59 @@ async fn an_attachment_is_deleted_by_its_upload_s_id() {
     let replay = Replay::default();
     write_one(&replay, delete(None)).await.unwrap();
     assert!(replay.sent().is_empty());
+}
+
+/// GL-34, ENG-85: an attachment that landed can't be linked, for want of its secret: it is
+/// deleted, under the name GitLab gave its file, and uploaded again, so that the project holds
+/// it once. Another attachment of the same name and size that a copy holds stays, and so does
+/// what landed where GitLab lists no uploads.
+#[tokio::test]
+async fn an_attachment_that_landed_is_replaced() {
+    let uploaded = || {
+        let full_path = "/-/project/17/uploads/0456/my_shot.png";
+        respond(201, json!({ "id": 8, "full_path": full_path }))
+    };
+    let held = |id: u64, created_at: &str| {
+        json!({
+            "id": id,
+            "size": 31,
+            "filename": "my_shot.png",
+            "created_at": created_at,
+            "uploaded_by": { "id": 7 },
+        })
+    };
+    let pending = || {
+        Some(PendingUpload {
+            since: "2026-03-01T03:00:00Z".parse().unwrap(),
+            accounts: accounts(),
+            taken: vec![CopyKey {
+                key: "0123/my_shot.png".into(),
+                number: Some(6),
+            }],
+        })
+    };
+    // The newest first, to the page that holds an older one.
+    let listing = json!([
+        held(7, "2026-03-01T03:00:02.000Z"),
+        held(6, "2026-03-01T03:00:01.000Z"),
+        held(5, "2026-03-01T02:59:59.999Z"),
+    ]);
+    let mut listed = respond(200, listing);
+    listed
+        .headers_mut()
+        .insert("x-next-page", "2".parse().unwrap());
+    let replay = Replay::new([listed, no_content(), uploaded()]);
+    let written = send(&replay, "my shot.png", pending()).await.unwrap();
+    let list = "GET /projects/17/uploads?page=1&per_page=100";
+    let delete = "DELETE /projects/17/uploads/7";
+    assert_eq!(replay.sent(), [list, delete, UPLOAD]);
+    let copy = CopyKey {
+        key: "0456/my_shot.png".into(),
+        number: Some(8),
+    };
+    assert_eq!(written.copy, Some(copy));
+
+    let replay = Replay::new([not_found(), uploaded()]);
+    send(&replay, "my shot.png", pending()).await.unwrap();
+    assert_eq!(replay.sent(), [list, UPLOAD]);
 }

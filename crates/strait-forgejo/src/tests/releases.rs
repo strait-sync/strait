@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Release and asset writes (FJ-26 to FJ-29, FJ-35): published and never a draft, by id, each
-//! re-read, an asset's bytes the engine's behind a handle.
+//! Release and asset writes (FJ-26 to FJ-29, FJ-31, FJ-35): published and never a draft, by id,
+//! each re-read, an asset's bytes the engine's behind a handle.
 
 use strait_sdk::blob::BlobBody;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
-    Blob, BlobUpload, CopyKey, ReadCopy, ReplicaAsset, ReplicaRelease, Written,
+    Blob, BlobUpload, CopyKey, PendingUpload, ReadCopy, ReplicaAsset, ReplicaRelease, Written,
 };
 
 use super::*;
@@ -102,6 +102,10 @@ async fn write(replay: &Replay, item: WriteItem) -> Result<Written, Outcome> {
 }
 
 async fn upload(replay: &Replay) -> Result<Written, Outcome> {
+    resumed(replay, None).await
+}
+
+async fn resumed(replay: &Replay, resume: Option<PendingUpload>) -> Result<Written, Outcome> {
     forgejo(replay)
         .blob_upload(BlobUpload {
             replica: replica(),
@@ -112,6 +116,7 @@ async fn upload(replay: &Replay) -> Result<Written, Outcome> {
                 id: "5f0c9a".into(),
                 size: 31,
             },
+            resume,
         })
         .await
 }
@@ -341,4 +346,84 @@ async fn an_asset_is_renamed_under_its_release() {
         })
         .await;
     assert_eq!(read, Ok(ReplicaObject::Asset(asset())));
+}
+
+/// An upload sent again, its first answer never read.
+fn pending(taken: &[&str]) -> Option<PendingUpload> {
+    Some(PendingUpload {
+        since: "2026-12-13T10:00:00Z".parse().unwrap(),
+        // Forgejo says no upload's.
+        accounts: Vec::new(),
+        taken: taken.iter().map(|key| copy(key)).collect(),
+    })
+}
+
+/// The method and the path of each request, under the releases'.
+fn requested(replay: &Replay) -> Vec<String> {
+    let count = replay.requests.lock().unwrap().len();
+    (0..count)
+        .map(|index| sent(replay, index).0.replace(RELEASES, ""))
+        .collect()
+}
+
+/// FJ-31, FJ-A6 (part): the asset of its name on Strait's release is the upload if its size is
+/// the file's, whatever its date, and answers what a fresh upload does.
+#[tokio::test]
+async fn an_asset_that_landed_completes_by_its_name_and_its_size() {
+    let fresh = Replay::new([
+        respond(StatusCode::CREATED, asset_json(61)),
+        respond(StatusCode::OK, asset_json(61)),
+    ]);
+    let fresh = upload(&fresh).await;
+    let mut landed = asset_json(61);
+    landed["created_at"] = "2026-12-01T10:00:00Z".into();
+    let mut another = asset_json(60);
+    another["name"] = "widgets.zip".into();
+    let replay = Replay::new([
+        respond(StatusCode::OK, serde_json::json!([another, landed])),
+        respond(StatusCode::OK, landed),
+    ]);
+    let written = resumed(&replay, pending(&[])).await;
+    assert!(written.is_ok());
+    assert_eq!(written, fresh);
+    assert_eq!(requested(&replay), ["GET /51/assets", "GET /51/assets/61"]);
+}
+
+/// One of its name and another size is replaced, never one the engine holds as another file's.
+#[tokio::test]
+async fn an_asset_of_another_size_is_replaced() {
+    let mut cut = asset_json(60);
+    cut["size"] = 12.into();
+    let mut held = asset_json(59);
+    held["size"] = 12.into();
+    let ok = |body| respond(StatusCode::OK, body);
+    for deleted in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
+        let replay = Replay::new([
+            ok(serde_json::json!([held, cut])),
+            respond(deleted, serde_json::json!({})),
+            respond(StatusCode::CREATED, asset_json(61)),
+            ok(asset_json(61)),
+        ]);
+        let written = resumed(&replay, pending(&["59"])).await.unwrap();
+        assert_eq!(written.copy, Some(copy("61")));
+        assert_eq!(
+            requested(&replay),
+            [
+                "GET /51/assets",
+                "DELETE /51/assets/60",
+                "POST /51/assets?name=widgets+%22%C3%A9%22.tar.gz",
+                "GET /51/assets/61",
+            ]
+        );
+    }
+
+    // One that can't be deleted is no reason for a second of its name.
+    let refused = respond(StatusCode::FORBIDDEN, serde_json::json!({}));
+    let replay = Replay::new([ok(serde_json::json!([cut])), refused]);
+    let written = resumed(&replay, pending(&[])).await;
+    assert!(
+        matches!(written, Err(Outcome::Refused { .. })),
+        "{written:?}"
+    );
+    assert_eq!(requested(&replay).len(), 2);
 }

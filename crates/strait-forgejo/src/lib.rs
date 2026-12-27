@@ -13,6 +13,8 @@ mod carriers;
 mod comments;
 mod compose;
 mod endpoints;
+mod feeds;
+mod find;
 mod keys;
 mod labels;
 mod listing;
@@ -29,12 +31,12 @@ mod write;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use http::Request;
+use http::{Request, Response};
 use strait_sdk::batch::Moves;
 use strait_sdk::protocol::{
-    AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Carriers,
-    CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote,
-    KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
+    AttachmentHolder, BlobUpload, CandidatesFound, CapabilityDeclaration, CapabilityScopeKind,
+    Carriers, CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, Find,
+    GitRemote, KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
     ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques, ReadCopy, ReplicaObject,
     RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
 };
@@ -156,6 +158,12 @@ impl Connector for Forgejo {
         keys::list(&self.transport, &self.endpoints, arguments).await
     }
 
+    /// What Strait may have written in the namespace, each candidate's marker checked exactly,
+    /// and the repositories nothing proves are replicas (FJ-38).
+    async fn find(&self, arguments: Find) -> Result<CandidatesFound, Outcome> {
+        find::candidates(&self.transport, &self.endpoints, arguments).await
+    }
+
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         let mut results = Vec::with_capacity(batch.len());
         let mut moves = Moves::default();
@@ -168,7 +176,8 @@ impl Connector for Forgejo {
     }
 
     /// Adds an asset to a release's copy, or an attachment to an issue's or a comment's, its
-    /// bytes the engine's (FJ-29, FJ-30, PROTO-24).
+    /// bytes the engine's (FJ-29, FJ-30, PROTO-24), unless an earlier upload of it landed there
+    /// (FJ-31).
     async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
         match arguments.object {
             ReplicaObject::Attachment(_) => {
@@ -217,12 +226,20 @@ impl Connector for Forgejo {
     }
 }
 
-/// Sends a request; any 2xx is success.
+/// Sends a request, for the body of its answer; any 2xx is success.
 async fn call(transport: &HttpService, request: Request<Bytes>) -> Result<Bytes, Outcome> {
+    exchange(transport, request).await.map(Response::into_body)
+}
+
+/// Sends a request, for its whole answer; any 2xx is success.
+async fn exchange(
+    transport: &HttpService,
+    request: Request<Bytes>,
+) -> Result<Response<Bytes>, Outcome> {
     let pinned = request.extensions().get::<RefusedBody>().copied();
     let response = send(transport, request).await?;
     if response.status().is_success() {
-        Ok(response.into_body())
+        Ok(response)
     } else if pinned.is_some_and(|pinned| pinned.0.contains(&response.status())) {
         Err(Outcome::Validation { field: None })
     } else {

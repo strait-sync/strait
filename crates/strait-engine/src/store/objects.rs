@@ -84,6 +84,9 @@ pub(crate) struct RecordedCopy {
     pub(crate) field_mask: Vec<String>,
     /// Whether it is the stub standing in for an issue the destination refused (ENG-81).
     pub(crate) rejection_stub: bool,
+    /// Whether an update of it was sent, or its create found, and nothing says what it holds
+    /// (ENG-84).
+    pub(crate) writing: bool,
 }
 
 /// A copy to record, after a write or a check that found it as Strait renders it.

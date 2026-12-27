@@ -1,0 +1,10 @@
+{
+  "type": "FindFilter",
+  "about": "what changed since a time",
+  "value": {
+    "kind": "activity_since",
+    "since": "2026-05-01T10:00:00Z"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

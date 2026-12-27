@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use strait_sdk::marker;
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Outcome, Side, Swept};
 
@@ -16,7 +17,6 @@ use super::copy_of;
 use super::kept_tips::keeps_rewritten;
 use super::lfs::LfsWait;
 use crate::git::{MARKER_REF, Pushed, RefUpdate, refused_for_size};
-use crate::render::marker;
 use crate::replicate::{Connected, Destination, Run, outcome_error};
 use crate::store::{RefStore, Refs, Replica};
 use crate::sync_log::{Entry, Kind};
@@ -32,10 +32,7 @@ impl Run<'_> {
     ) -> Result<(), Error> {
         let origin = &swept.repository.origin;
         let cache = self.cache(origin);
-        let commit = self
-            .git
-            .marker_commit(&cache, &marker::encode(origin), swept.repository.created_at)
-            .await?;
+        let commit = self.marker_commit(swept).await?;
         let pushed = self.store.pushed_refs(origin, &destination.id)?;
         if pushed.get(MARKER_REF) == Some(&commit) {
             return Ok(());
@@ -63,6 +60,18 @@ impl Run<'_> {
                 }))
             }
         }
+    }
+
+    /// The commit a repository's marker is, which is the same each time it is made.
+    pub(super) async fn marker_commit(&self, swept: &Swept) -> Result<String, Error> {
+        let repository = &swept.repository;
+        let cache = self.cache(&repository.origin);
+        let marker = marker::encode(&repository.origin);
+        let commit = self
+            .git
+            .marker_commit(&cache, &marker, repository.created_at)
+            .await?;
+        Ok(commit)
     }
 
     /// Settles the pushes a crash interrupted, before anything else is pushed to the

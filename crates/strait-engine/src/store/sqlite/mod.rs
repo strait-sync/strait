@@ -16,6 +16,7 @@ mod not_provisioned;
 mod objects;
 mod orphans;
 mod pacing;
+mod pending;
 mod references;
 mod refs;
 mod rejections;
