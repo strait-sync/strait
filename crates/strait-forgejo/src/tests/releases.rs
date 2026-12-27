@@ -112,6 +112,7 @@ async fn upload(replay: &Replay) -> Result<Written, Outcome> {
                 id: "5f0c9a".into(),
                 size: 31,
             },
+            resume: None,
         })
         .await
 }

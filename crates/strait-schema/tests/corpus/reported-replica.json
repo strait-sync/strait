@@ -1,0 +1,21 @@
+{
+  "type": "ReportedReplica",
+  "about": "a marker that nothing says Strait's account pushed",
+  "value": {
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "reason": "unattributed",
+    "origin": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

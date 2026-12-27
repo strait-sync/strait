@@ -3,6 +3,7 @@
 
 //! Attachments, as the forge answers them.
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// A file the forge holds for the bodies that embed it, by its URL.
@@ -11,6 +12,7 @@ pub struct Attachment {
     pub id: u64,
     pub name: String,
     pub size: u64,
+    pub created_at: Timestamp,
     /// The issue, by its number, or the comment whose list it is in; neither for one its
     /// repository holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]

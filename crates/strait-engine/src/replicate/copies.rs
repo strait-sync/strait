@@ -499,6 +499,7 @@ async fn upload(
             object: item.object,
             mask: item.mask,
             blob: held.blob.clone(),
+            resume: None,
         })
         .await
 }

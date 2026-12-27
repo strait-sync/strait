@@ -1,0 +1,10 @@
+{
+  "type": "FindFilter",
+  "about": "a filter outside the closed set",
+  "value": {
+    "kind": "title",
+    "title": "Bug"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

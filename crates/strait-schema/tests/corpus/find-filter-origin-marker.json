@@ -1,0 +1,14 @@
+{
+  "type": "FindFilter",
+  "about": "what carries one origin's marker",
+  "value": {
+    "kind": "origin_marker",
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900001"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

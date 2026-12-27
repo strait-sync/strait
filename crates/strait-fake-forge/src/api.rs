@@ -21,9 +21,11 @@
 //! | `GET /api/namespaces/{login}/role` | the token's account's [`Role`] there, or `404` |
 //! | `GET /api/namespaces/{login}/repositories` | [`Repositories`]: those it owns |
 //! | `POST /api/namespaces/{login}/repositories` | [`CreateRepository`] → `201` [`Repository`], `409` path taken, `403` another user's namespace, an organization whose [`Role`] doesn't let the account create, or the namespace full with a [`Refusal`] naming [`NAMESPACE_FULL`], `422` a name it refuses or an object format it can't create |
+//! | `GET /api/namespaces/{login}/search?kind=…&updated_since=…&text=…` | [`Found`]: the issues, the comments or the releases its repositories hold, updated since then, whose body holds the text |
 //! | `GET /api/repository-ids/{id}` | the [`Repository`] with that id, wherever its path is now, or `404` |
 //! | `GET /api/repositories/{owner}/{name}` | the [`Repository`], or `404` |
 //! | `GET /api/repositories/{owner}/{name}/permissions` | [`Access`]: the repository's id, whether its tracker is on, and the token's account's [`Permissions`] there; or `404` |
+//! | `GET /api/repositories/{owner}/{name}/commit?ref=…` | the [`Commit`] that ref points at, or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}` | [`EditRepository`] → `200` [`Repository`]; a website longer than [`WEBSITE_LIMIT`] and a topic [`valid_topic`] refuses are dropped; `409` a name another repository holds, `422` a name it refuses, a default branch the repository doesn't hold, or any change but its unarchiving to an archived repository |
 //! | `GET /api/repositories/{owner}/{name}/issues?since=…&page=…` | an [`IssuePage`]: the issues updated at or after `since`, oldest update first, a page at a time |
 //! | `POST /api/repositories/{owner}/{name}/issues` | [`CreateIssue`] → `201` [`Issue`], by the token's account |
@@ -57,6 +59,7 @@
 //! | `DELETE /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | `204` |
 //! | `GET /api/repositories/{owner}/{name}/assets/{asset}` | `302` to the asset's bytes on the storage, another origin, at a signed URL: a request there that carries an `Authorization` is `400`, as S3 answers one |
 //! | `POST /api/repositories/{owner}/{name}/attachments?name=…`, or under `…/issues/{number}/` or `…/comments/{id}/`, whose list then holds it | the file's bytes → `201` [`Attachment`]; `413` over [`Limits::attachment_size`], `422` with a [`Refusal`] naming [`ATTACHMENT_TYPE`] a type it refuses, or any file to a forge that takes none |
+//! | `GET` on the same three | the [`Attachment`]s it holds, oldest first |
 //! | `GET /api/repositories/{owner}/{name}/issues/{number}/attachments/{id}`, or `…/comments/{id}/…` | the [`SignedAttachment`] of a file that issue's or comment's body embeds, or `404`: its bytes on the storage, as an asset's are |
 //! | `/attachments/{id}` | an attachment, as a body embeds it: never served here |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository or one the account has no push to |
@@ -76,11 +79,13 @@ use strait_sdk::protocol::NamespaceKind;
 
 mod attachments;
 mod limits;
+mod search;
 
 pub use attachments::{Attachment, CreateAttachment, SignedAttachment};
 pub use limits::{
     ASSET_TYPE, ATTACHMENT_TYPE, Limits, MISSING_SCOPE, NAMESPACE_FULL, Refusal, TOKEN_SCOPES,
 };
+pub use search::{Commit, Found};
 
 /// The longest website a repository keeps, in characters. A longer one is dropped: the
 /// repository keeps none.
@@ -292,6 +297,9 @@ pub struct Repository {
     pub default_branch: Option<String>,
     pub description: Option<String>,
     pub created_at: Timestamp,
+    /// The account that created it through the API, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<u64>,
     /// The last push, or none for a repository never pushed to.
     pub pushed_at: Option<Timestamp>,
     /// The size the forge reports for it, in bytes, as GitHub's `size`: whatever a test

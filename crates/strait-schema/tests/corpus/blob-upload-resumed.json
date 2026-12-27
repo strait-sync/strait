@@ -1,0 +1,36 @@
+{
+  "type": "BlobUpload",
+  "about": "an asset sent before, whose answer never came",
+  "value": {
+    "replica": {
+      "key": "4242",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "parent": {
+      "key": "12"
+    },
+    "object": {
+      "tag": "asset",
+      "data": {
+        "name": "app-linux.tar.gz",
+        "label": "Linux build"
+      }
+    },
+    "mask": [
+      "name",
+      "label"
+    ],
+    "blob": {
+      "id": "5f0c",
+      "size": 1048576
+    },
+    "resume": {
+      "since": "2026-05-01T10:00:00Z"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

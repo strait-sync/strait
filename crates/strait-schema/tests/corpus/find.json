@@ -1,0 +1,30 @@
+{
+  "type": "Find",
+  "about": "the issues Strait's account created in one replica since a pending row",
+  "value": {
+    "kind": "issue",
+    "namespace": {
+      "kind": "organization",
+      "login": "replicas"
+    },
+    "replica": {
+      "key": "17",
+      "path": {
+        "owner": "replicas",
+        "name": "widgets"
+      }
+    },
+    "accounts": [
+      {
+        "id": 7,
+        "login": "strait-bot"
+      }
+    ],
+    "filter": {
+      "kind": "created_by_self_since",
+      "since": "2026-05-01T10:00:00Z"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

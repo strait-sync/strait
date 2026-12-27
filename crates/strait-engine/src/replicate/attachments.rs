@@ -329,6 +329,7 @@ impl Run<'_> {
             parent,
             mask: mask.to_vec(),
             blob: held.blob.blob.clone(),
+            resume: None,
         };
         let answered = self.answers(&destination.connected);
         let written = destination.connected.connector.blob_upload(upload).await;

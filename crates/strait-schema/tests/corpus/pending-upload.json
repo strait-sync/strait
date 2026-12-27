@@ -1,0 +1,15 @@
+{
+  "type": "PendingUpload",
+  "about": "an upload sent a minute ago, next to another file's",
+  "value": {
+    "since": "2026-05-01T10:00:00Z",
+    "taken": [
+      {
+        "key": "55",
+        "number": 9
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

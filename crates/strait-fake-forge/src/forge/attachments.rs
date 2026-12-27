@@ -10,6 +10,7 @@ use axum::extract::{Path as Segments, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use jiff::Timestamp;
 use strait_sdk::request::url_with_segments;
 
 use super::assets::{refusal, signed};
@@ -28,6 +29,16 @@ pub(super) struct Held {
     content: Option<Bytes>,
 }
 
+impl Held {
+    fn list(&self) -> List {
+        match (self.attachment.issue, self.attachment.comment) {
+            (Some(number), _) => List::Issue(number),
+            (None, Some(comment)) => List::Comment(comment),
+            (None, None) => List::Own,
+        }
+    }
+}
+
 /// The list an attachment is in.
 #[derive(Clone, Copy, PartialEq)]
 enum List {
@@ -41,8 +52,9 @@ impl Forge {
     /// Uploads a file as a person writing a body does, and returns the URL to embed it by.
     pub fn attach(&self, file: &str, content: &[u8]) -> String {
         let content = Bytes::copy_from_slice(content);
+        let now = self.now();
         let mut state = self.state();
-        let attachment = state.hold(None, file, List::Own, content);
+        let attachment = state.hold(None, file, List::Own, (content, now));
         let id = attachment.id.to_string();
         url_with_segments(self.url(), ["attachments", &id]).into()
     }
@@ -114,13 +126,14 @@ impl ForgeState {
         repository: Option<u64>,
         name: &str,
         list: List,
-        content: Bytes,
+        (content, now): (Bytes, Timestamp),
     ) -> api::Attachment {
         let id = self.next_id();
         let attachment = api::Attachment {
             id,
             name: name.to_string(),
             size: content.len() as u64,
+            created_at: now,
             issue: match list {
                 List::Issue(number) => Some(number),
                 _ => None,
@@ -195,6 +208,7 @@ fn create_in(
     list: List,
     content: Bytes,
 ) -> Response {
+    let now = forge.now();
     let mut state = forge.state();
     if state.limits.attachments_disabled {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
@@ -207,8 +221,53 @@ fn create_in(
     if state.refused_attachment_types.iter().any(refused) {
         return refusal(StatusCode::UNPROCESSABLE_ENTITY, api::ATTACHMENT_TYPE);
     }
-    let attachment = state.hold(Some(repository), &create.name, list, content);
+    let attachment = state.hold(Some(repository), &create.name, list, (content, now));
     (StatusCode::CREATED, Json(attachment)).into_response()
+}
+
+pub(super) async fn list_on_repository(
+    State(forge): State<Forge>,
+    Segments((owner, name)): Segments<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => listed(&forge, repository, List::Own),
+        Err(response) => response,
+    }
+}
+
+pub(super) async fn list_on_issue(
+    State(forge): State<Forge>,
+    Segments((owner, name, number)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => listed(&forge, repository, List::Issue(number)),
+        Err(response) => response,
+    }
+}
+
+pub(super) async fn list_on_comment(
+    State(forge): State<Forge>,
+    Segments((owner, name, id)): Segments<(String, String, u64)>,
+    headers: HeaderMap,
+) -> Response {
+    match issues_of(&forge, &headers, &owner, &name) {
+        Ok((_, repository)) => listed(&forge, repository, List::Comment(id)),
+        Err(response) => response,
+    }
+}
+
+/// The attachments of a list, oldest first, or `404` once what holds it is gone.
+fn listed(forge: &Forge, repository: u64, list: List) -> Response {
+    if !forge.holds(repository, list) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let state = forge.state();
+    let held = state.attachments.values();
+    let held = held.filter(|held| held.repository == Some(repository) && held.list() == list);
+    let attachments: Vec<&api::Attachment> = held.map(|held| &held.attachment).collect();
+    Json(attachments).into_response()
 }
 
 pub(super) async fn delete_from_repository(
@@ -248,22 +307,10 @@ pub(super) async fn delete_from_comment(
 /// a comment held outlives the comment, as on Forgejo: only its deletion takes it, through a
 /// comment that still is.
 fn delete_from(forge: &Forge, repository: u64, list: List, id: u64) -> Response {
-    let holder = match list {
-        List::Comment(comment) => forge.comment_body(repository, comment).is_some(),
-        List::Issue(number) => forge.issue_body(repository, number).is_some(),
-        List::Own => true,
-    };
+    let holder = forge.holds(repository, list);
     let mut state = forge.state();
     let held = state.attachments.get(&id);
-    let held = held.is_some_and(|held| {
-        let attachment = &held.attachment;
-        let of = match (attachment.issue, attachment.comment) {
-            (Some(number), _) => List::Issue(number),
-            (None, Some(comment)) => List::Comment(comment),
-            (None, None) => List::Own,
-        };
-        held.repository == Some(repository) && of == list
-    });
+    let held = held.is_some_and(|held| held.repository == Some(repository) && held.list() == list);
     if !(holder && held) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -311,6 +358,15 @@ fn embedded(forge: &Forge, body: Option<String>, id: u64) -> Response {
 }
 
 impl Forge {
+    /// Whether what holds a list is there.
+    fn holds(&self, repository: u64, list: List) -> bool {
+        match list {
+            List::Comment(comment) => self.comment_body(repository, comment).is_some(),
+            List::Issue(number) => self.issue_body(repository, number).is_some(),
+            List::Own => true,
+        }
+    }
+
     /// The body of an issue, empty for one without any, or none with no such issue.
     fn issue_body(&self, repository: u64, number: u64) -> Option<String> {
         let state = self.state();

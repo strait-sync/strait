@@ -43,6 +43,7 @@ fn arguments(held_by: Option<ObjectKind>) -> BlobUpload {
             id: "5f0c9a".into(),
             size: 31,
         },
+        resume: None,
     }
 }
 

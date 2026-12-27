@@ -22,6 +22,7 @@ mod attachments;
 mod carriers;
 mod comments;
 mod cursor;
+mod find;
 #[cfg(feature = "forge")]
 mod forge;
 mod issues;
@@ -47,12 +48,13 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, Action, Actors, ActorsFound, AttachmentLimits, BlobRequest, BlobSource,
-    BlobUpload, BucketCost, CapabilityLevel, CapabilityReason, Carriers, CarriersFound, Compose,
-    Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys,
-    KeysFound, KeysIn, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace,
-    NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
-    ProbeTechniques, ProbedContainer, ProbedNamespace, ProbedTechniques, Read, ReadCopy,
-    ReadObject, Readable, ReplicaObject, RepositoryPath, Side, Unreadable, WriteItem, Written,
+    BlobUpload, BucketCost, CandidatesFound, CapabilityLevel, CapabilityReason, Carriers,
+    CarriersFound, Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection,
+    Estimate, Find, GitRemote, Keys, KeysFound, KeysIn, KindFields, Known, List, Listed,
+    LowerCapability, Manifest, Namespace, NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass,
+    Presentation, Probe, ProbeContainer, ProbeTechniques, ProbedContainer, ProbedNamespace,
+    ProbedTechniques, Read, ReadCopy, ReadObject, Readable, ReplicaObject, RepositoryPath, Side,
+    Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -626,6 +628,10 @@ impl Connector for FakeForge {
 
     async fn carriers(&self, arguments: Carriers) -> Result<CarriersFound, Outcome> {
         self.list_carriers(arguments).await
+    }
+
+    async fn find(&self, arguments: Find) -> Result<CandidatesFound, Outcome> {
+        self.find_written(arguments).await
     }
 
     async fn blob_source(&self, arguments: BlobSource) -> Result<BlobRequest, Outcome> {

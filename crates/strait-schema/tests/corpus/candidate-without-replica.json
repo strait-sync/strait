@@ -1,0 +1,17 @@
+{
+  "type": "Candidate",
+  "about": "an object found nowhere",
+  "value": {
+    "copy": {
+      "key": "31",
+      "number": 4
+    },
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900001"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

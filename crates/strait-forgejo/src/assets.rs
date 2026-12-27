@@ -38,6 +38,7 @@ pub(crate) async fn upload(
         object: ReplicaObject::Asset(asset),
         mask,
         blob,
+        resume: _,
     } = arguments
     else {
         return Err(Outcome::ProtocolError {

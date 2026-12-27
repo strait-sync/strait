@@ -96,6 +96,7 @@ async fn upload(replay: &Replay, asset: ReplicaAsset) -> Result<Written, Outcome
                 id: "5f0c9a".into(),
                 size: 31,
             },
+            resume: None,
         })
         .await
 }
@@ -374,6 +375,7 @@ async fn an_instance_under_a_path_links_its_uploads_there() {
             id: "5f0c9a".into(),
             size: 31,
         },
+        resume: None,
     });
     assert_eq!(upload.await, Err(Outcome::Unavailable));
     let url = url::form_urlencoded::parse(replay.request(1).body())
