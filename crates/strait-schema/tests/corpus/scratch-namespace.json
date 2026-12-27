@@ -1,0 +1,9 @@
+{
+  "type": "ScratchNamespace",
+  "about": "a namespace nothing was proven in yet",
+  "value": {
+    "namespace": "acme/scratch"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

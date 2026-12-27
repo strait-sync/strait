@@ -1541,6 +1541,7 @@ async fn a_title_takes_a_link_s_text_alone() {
             texts: vec![text(TextKind::Title), text(TextKind::Body)],
             external_tracker: None,
             command_ran: None,
+            techniques: Vec::new(),
         })
         .unwrap();
     let composed: Vec<_> = composed.iter().map(|composed| &*composed.text).collect();

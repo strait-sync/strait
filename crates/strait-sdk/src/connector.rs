@@ -10,8 +10,8 @@ use crate::protocol::{
     Actors, ActorsFound, BlobRequest, BlobSource, BlobUpload, Carriers, CarriersFound, Compose,
     Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys,
     KeysFound, KeysIn, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, Parse,
-    Parsed, Pass, Probe, ProbeContainer, ProbedContainer, Read, ReadCopy, ReadObject,
-    ReplicaObject, RepositoryPath, Side, WriteItem, Written,
+    Parsed, Pass, Probe, ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques, Read,
+    ReadCopy, ReadObject, ReplicaObject, RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -39,6 +39,18 @@ pub trait Connector: Send + Sync {
     /// nothing: the engine applies the rules.
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
         let _ = namespace;
+        Err(not_in_role("probe"))
+    }
+
+    /// Destination: the technique in use for each syntax the destination links and the source
+    /// may not, in bodies and in titles, with how it was proven (NEU-15): the part of the probe
+    /// after [`Connector::probe`], whose version it takes. It writes nowhere but in the scratch
+    /// namespace (NEU-19). [`crate::techniques::probe`] answers it.
+    async fn probe_techniques(
+        &self,
+        arguments: ProbeTechniques,
+    ) -> Result<ProbedTechniques, Outcome> {
+        let _ = arguments;
         Err(not_in_role("probe"))
     }
 

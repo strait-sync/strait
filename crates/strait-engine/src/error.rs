@@ -359,6 +359,11 @@ pub enum ConfigRule {
     TooLong,
     #[error("set exactly one of org and user")]
     OneNamespace,
+    #[error(
+        "scratch_namespace {0:?} isn't a namespace outside every source and destination of the \
+         syncs, where Strait may write its proofs"
+    )]
+    ScratchNamespace(String),
     #[error("a user namespace on a GitLab destination isn't supported yet; use a group with org")]
     GitLabUser,
     #[error(

@@ -1346,6 +1346,43 @@ async fn run_once_carries_issues_in_order_with_their_edits() {
     );
 }
 
+/// ENG-53, NEU-13: a title an earlier release wrote, whose wiki link still holds a reference
+/// Forgejo links, is written again after the upgrade though its issue didn't change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_of_an_earlier_rendering_is_written_again() {
+    let world = World::new().await;
+    world.open_issue(1, "On [[Page !4 notes]]", "", "2026-12-02T10:00:00Z");
+    assert_success(&world.run_once().await);
+    let written = "On ［[Page ！4 notes]]";
+    assert_eq!(world.copies()[0].1, written);
+
+    // As the release of rendering 8 left it: no technique is recorded before the first probe.
+    let earlier = "On ［[Page !4 notes]]";
+    world
+        .forgejo
+        .issues
+        .lock()
+        .unwrap()
+        .get_mut("replicas/widgets")
+        .unwrap()[0]["title"] = earlier.into();
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE copies SET rendering_version = 8, written_fingerprint = 'earlier'
+              WHERE kind = 'issue';
+             DELETE FROM capabilities WHERE capability GLOB 'neutralisation.*';",
+        )
+        .unwrap();
+    assert_eq!(world.copies()[0].1, earlier);
+
+    *world.github.date.lock().unwrap() = "Thu, 03 Dec 2026 10:00:00 GMT".into();
+    assert_success(&world.run_once().await);
+    assert_eq!(world.copies()[0].1, written);
+    world.forgejo.clear();
+    assert_success(&world.run_once().await);
+    assert_eq!(world.forgejo_writes(), Vec::<String>::new());
+}
+
 /// Ticket #24 (FJ-A7, GH-A11, part): an issue carrying a label and a milestone shows both
 /// natively on its Forgejo copy, the label written as it is, never `exclusive`, its colour
 /// normalised, and the milestone's due date by the pinned rule; a cleared due date is

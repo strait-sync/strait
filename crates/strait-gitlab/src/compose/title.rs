@@ -5,14 +5,15 @@
 
 use std::ops::Range;
 
-use strait_sdk::protocol::{Composed, Fallback, Rendering, Technique};
+use strait_sdk::protocol::{Composed, Fallback, Rendering, Technique, TextKind};
 
 use super::draft::{Draft, overlaps};
 use super::syntax::{Kept, Occurrence};
 use super::{native, title_as_stored};
 
 /// A title: its spans written, then what GitLab would link or notify in it as inline code
-/// (NEU-9). A span the engine gave as text or as a link takes it whole.
+/// (NEU-9), a fallback until it is proven. A span the engine gave as text or as a link takes it
+/// whole.
 pub(super) fn title(draft: &Draft) -> Composed {
     let source = &draft.text;
     let reader = draft.reader();
@@ -85,11 +86,13 @@ pub(super) fn title(draft: &Draft) -> Composed {
         at = last.range.end;
     }
     composed.push_str(&text[at..]);
+    let techniques = draft.options.techniques;
     Composed {
         text: title_as_stored(&composed),
         degraded: found
             .into_iter()
             .flat_map(|found| found.syntaxes)
+            .filter(|syntax| !techniques.holds(*syntax, TextKind::Title, Technique::InlineCode))
             .map(|syntax| Fallback {
                 syntax,
                 technique: Technique::InlineCode,

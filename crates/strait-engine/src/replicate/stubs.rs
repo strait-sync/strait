@@ -59,7 +59,7 @@ impl Run<'_> {
                     ..resolver.uses
                 };
                 let text = render::moved_issue_text(&queued.origin, pointer);
-                let [body] = destination.compose([text], false)?;
+                let [body] = self.compose(destination, [text], false)?;
                 (render::moved_issue_stub(body), uses)
             }
         };

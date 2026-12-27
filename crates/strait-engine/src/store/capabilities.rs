@@ -4,7 +4,8 @@
 //! Capability rows, one per (capability scope, capability), each lower than full: its
 //! value, its source, since when and why, as an enum, never forge text; and per scope the
 //! hash of its last probe result, which the lift rule compares (ST-16, ADR 0016). A
-//! capability without a row is full.
+//! capability without a row is full. The rows of the neutralisation techniques are
+//! [`super::techniques`]'s, and no result recorded here changes them.
 
 use jiff::Timestamp;
 use strait_sdk::model::ObjectKind;

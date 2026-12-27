@@ -3,7 +3,7 @@
   "about": "a technique outside the closed set",
   "value": {
     "syntax": "pull",
-    "technique": "backslash"
+    "technique": "zero_width_space"
   },
   "validator": "reject",
   "serde": "reject"

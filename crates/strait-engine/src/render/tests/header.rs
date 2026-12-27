@@ -57,6 +57,7 @@ fn again(
             texts: vec![text],
             external_tracker: None,
             command_ran: None,
+            techniques: Vec::new(),
         })?;
         Ok::<_, Outcome>(composed.into_iter().next().unwrap())
     });

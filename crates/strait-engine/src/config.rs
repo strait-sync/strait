@@ -26,6 +26,7 @@ use crate::secret::Secret;
 use crate::{ConfigError, ConfigRule, Error};
 
 pub mod deployment;
+mod scratch;
 pub mod selection;
 
 pub use deployment::LogFormat;
@@ -103,7 +104,8 @@ pub struct Instance {
     /// The backoff of the instance's origins, `30s` doubling to `30m` by default (ENG-13).
     #[serde(default)]
     pub backoff: BackoffKeys,
-    /// Where neutralisation is proven: none by default, so no scratch proofs (NEU-19).
+    /// The namespace neutralisation is proven in, outside every source and destination: none by
+    /// default, so no scratch proofs (NEU-19).
     pub scratch_namespace: Option<String>,
     /// A plugin's own settings (PROTO-16): empty by default.
     #[serde(default)]
@@ -562,7 +564,7 @@ impl Config {
                 }
             }
         }
-        Ok(())
+        self.validate_scratch_namespaces()
     }
 
     /// The instance a credential belongs to.

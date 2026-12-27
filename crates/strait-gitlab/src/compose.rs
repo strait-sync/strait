@@ -4,12 +4,13 @@
 //! `compose`: a text in GitLab's dialect, its resolved spans formatted, and what GitLab would
 //! link, notify or run in the rest of it neutralised (NEU-2, NEU-3).
 //!
-//! On a version nothing proves, it writes only what works by construction, each recorded as
-//! degraded (NEU-18): inline code for a mention and a reference, in bodies (NEU-14) and in
-//! titles (NEU-9), and for a whole line that starts with `/`, which GitLab may run (NEU-10).
-//! On a proven one, it writes a backslash in bodies: before the sigil, before the `:` of a
-//! bracket form, and before the `/` (NEU-8). Titles, and the forms a backslash doesn't unlink
-//! (`GL-N`, `ABC-N`, `ns/project>`, `project@sha`, `sha...sha`), are inline code on both.
+//! For a syntax whose technique nothing proves, it writes only what works by construction, each
+//! recorded as degraded (NEU-18): inline code for a mention and a reference, in bodies (NEU-14)
+//! and in titles (NEU-9), and for a whole line that starts with `/`, which GitLab may run
+//! (NEU-10). For one whose technique the probe proved, it writes a backslash in bodies: before
+//! the sigil, before the `:` of a bracket form, and before the `/` (NEU-8). Titles, and the
+//! forms a backslash doesn't unlink (`GL-N`, `ABC-N`, `ns/project>`, `project@sha`,
+//! `sha...sha`), are inline code on both; a proven title's isn't degraded.
 //!
 //! What GitLab reads differently from CommonMark, measured on 19.6, decides how:
 //!
@@ -36,6 +37,7 @@ mod syntax;
 mod title;
 
 use strait_sdk::protocol::{ComposeText, Composed, Outcome, Rendering, RepositoryPath, TextKind};
+use strait_sdk::techniques::InUse;
 
 use draft::Draft;
 
@@ -43,10 +45,10 @@ use draft::Draft;
 const STRIPPED: [char; 7] = [' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\0'];
 
 /// What decides how a text is composed, beside the text.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Options {
-    /// Whether the kit proved the backslash on the instance's version (NEU-17).
-    pub(crate) proven: bool,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Options<'a> {
+    /// The techniques proven on the instance (NEU-20).
+    pub(crate) techniques: &'a InUse,
     /// Whether the project has an external tracker, whose `ABC-N` GitLab links (GL-45).
     pub(crate) external_tracker: bool,
     /// Whether GitLab ran a command in the text before (ENG-57): what kept its lines from
@@ -55,7 +57,7 @@ pub(crate) struct Options {
 }
 
 /// What `compose` makes of one text.
-pub(crate) fn compose(text: &ComposeText, options: Options) -> Result<Composed, Outcome> {
+pub(crate) fn compose(text: &ComposeText, options: Options<'_>) -> Result<Composed, Outcome> {
     let draft = Draft::new(text, options)?;
     Ok(match text.kind {
         TextKind::Title => title::title(&draft),

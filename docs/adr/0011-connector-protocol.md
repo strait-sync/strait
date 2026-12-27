@@ -58,6 +58,7 @@ Core connectors are crates of the Strait workspace, compiled into the engine. Pl
 |---|---|---|
 | Session | `handshake` | Exchanges the connector's manifest and the engine's own capabilities; settles versions (ADR 0012) |
 | Session | `probe(instance, credential)` | What is actually available there (Capabilities, below) |
+| Destination | `probe_techniques(version, replica, scratch namespace)` | The neutralisation technique in use per syntax, and how each was proven (Proving neutralisation, below). _Added after [the milestone spec](../spec/README.md): the part of the probe that takes a replica to render in, and the one part that may write, in the scratch namespace alone._ |
 | Source | `read(kind, origin)` | One object, or an outcome |
 | Source | `list(kind, scope, cursor)` | Objects changed since the cursor, and the new cursor; no cursor means a full read |
 | Source | `cursor_now(kind, scope)` | A cursor at the present, before a provisioning read (ADR 0009) |
@@ -137,7 +138,7 @@ Any 2xx is success (Forgejo answers some `PATCH`es with `201`).
 A probe never writes to a destination. Proof comes in three layers.
 
 1. **Bodies and comments, through a read-only render endpoint.** The probe renders each declared technique through the destination's render endpoint: Forgejo's repository-scoped `POST /repos/{owner}/{repo}/markdown` in `comment` mode, GitLab's `POST /api/v4/markdown` with `gfm` and `project`. This holds only on a **release line** (a Forgejo major, a GitLab major.minor) where the kit has proven that the endpoint renders like the storage pipeline. On Forgejo 17.0.3 they matched for 42 strings and the endpoint created no notification; GitLab's equivalence is read from source. The top-level Forgejo `/markdown` has no repository context and proves nothing.
-2. **A table of proven versions** ships with each connector release: the versions the kit proved each technique on, titles and quick actions included, which no render endpoint can prove. On a version in the table, its technique is used. Otherwise each syntax takes a fallback that works by construction, whatever the parser, and is recorded as degraded:
+2. **A table of proven versions** ships with each connector release: the versions the kit proved each technique on, titles and quick actions included, which no render endpoint can prove. On a version in the table, its technique is used. _Amended after [the milestone spec](../spec/README.md): unless the render endpoint, on a line where it proves bodies (layer 1), shows the technique failing on the instance: what the instance does now wins over what the kit saw._ Otherwise each syntax takes a fallback that works by construction, whatever the parser, and is recorded as degraded:
    - **bodies on an unproven line:** inline code (ADR 0007);
    - **titles on GitLab:** inline code, as ADR 0007 already uses there: GitLab's title pipeline converts code spans before its reference filters run, and those filters skip code;
    - **titles on Forgejo:** a fullwidth sigil (`＃`, `！`, `＠`), which is no longer the character Forgejo links;

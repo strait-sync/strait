@@ -2180,6 +2180,13 @@
         "command_ran": {
           "description": "Whether the destination ran a command in an earlier write of these texts (NEU-21): the write restores the copy, and no line of what it holds may start with `/`, in code included (ENG-57). Absent means it didn't.",
           "type": "boolean"
+        },
+        "techniques": {
+          "description": "The techniques in use on the destination's instance, as the engine recorded them from the connector's probes (NEU-20). A syntax none of them names takes its fallback (NEU-18).",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/DeclaredTechnique" } },
+            { "type": "null" }
+          ]
         }
       }
     },
@@ -2284,7 +2291,7 @@
       "properties": {
         "text": { "type": "string" },
         "degraded": {
-          "description": "Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18).",
+          "description": "Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18). In a body, inline code is one whatever was proven (NEU-14).",
           "anyOf": [
             { "type": "array", "items": { "$ref": "protocol.json#/$defs/Fallback" } },
             { "type": "null" }
@@ -2333,7 +2340,114 @@
     "Technique": {
       "description": "How a syntax is neutralised (NEU-8 to NEU-14).",
       "type": "string",
-      "enum": ["inline_code", "fullwidth_sigil"]
+      "enum": ["inline_code", "fullwidth_sigil", "backslash", "empty_comment"]
+    },
+    "TechniqueReason": {
+      "description": "How a technique in use was proven, or why its fallback is used instead (NEU-20): the destination's render endpoint showed it, on a release line where the kit proved that it renders as storage does; the proven-versions table the connector ships lists the instance's version; a write in the scratch namespace showed it; nothing covers the version; or the render endpoint could have, and wasn't reached.",
+      "type": "string",
+      "enum": ["render_endpoint", "version_table", "scratch", "unproven_version", "no_render_endpoint"]
+    },
+    "DeclaredTechnique": {
+      "description": "The technique in use for one syntax, in bodies or in titles, with how it was proven (NEU-15).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["syntax", "place", "technique", "reason"],
+      "properties": {
+        "syntax": { "$ref": "protocol.json#/$defs/Syntax" },
+        "place": { "$ref": "protocol.json#/$defs/TextKind" },
+        "technique": { "$ref": "protocol.json#/$defs/Technique" },
+        "reason": { "$ref": "protocol.json#/$defs/TechniqueReason" }
+      }
+    },
+    "ProbeTechniques": {
+      "description": "The arguments of `probe_techniques`, the part of a destination's probe that proves its neutralisation techniques (NEU-16 to NEU-19). It writes nothing outside the scratch namespace.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["account"],
+      "properties": {
+        "account": { "$ref": "protocol.json#/$defs/Account" },
+        "version": {
+          "description": "The instance's version, as `probe` just read it. Absent, nothing is proven.",
+          "type": "string"
+        },
+        "replica": {
+          "description": "A replica the destination holds, for a render endpoint that renders inside a repository. Absent, there is none yet.",
+          "$ref": "protocol.json#/$defs/RepositoryPath"
+        },
+        "scratch": {
+          "description": "The scratch namespace, when one is configured.",
+          "$ref": "protocol.json#/$defs/ScratchNamespace"
+        }
+      }
+    },
+    "ScratchNamespace": {
+      "description": "The namespace the probe may write in to prove techniques, outside every destination (NEU-19).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace"],
+      "properties": {
+        "namespace": {
+          "description": "Its login, or a GitLab group's full path, as configured.",
+          "type": "string"
+        },
+        "last": {
+          "description": "The last proof there, while the engine lets it stand: the connector writes again only for another version of the instance.",
+          "$ref": "protocol.json#/$defs/ScratchProof"
+        }
+      }
+    },
+    "ScratchProof": {
+      "description": "What a proof in the scratch namespace showed (NEU-19). Without a failure, every technique the connector has was proven.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": {
+          "description": "The instance's version it ran on.",
+          "type": "string"
+        },
+        "proven": {
+          "description": "The syntaxes whose technique held, each in its place.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/SyntaxPlace" } },
+            { "type": "null" }
+          ]
+        },
+        "failure": { "$ref": "protocol.json#/$defs/ScratchFailure" }
+      }
+    },
+    "SyntaxPlace": {
+      "description": "A syntax in bodies, or in titles.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["syntax", "place"],
+      "properties": {
+        "syntax": { "$ref": "protocol.json#/$defs/Syntax" },
+        "place": { "$ref": "protocol.json#/$defs/TextKind" }
+      }
+    },
+    "ScratchFailure": {
+      "description": "Why a proof in the scratch namespace failed, from a closed set, never a forge's text (ADR 0016): no namespace answers to its name, the account may not write there or the name leads to another one by now, the forge refused what was written, what it stored couldn't be read as rendered, or a technique didn't hold.",
+      "type": "string",
+      "enum": ["not_found", "no_access", "refused", "unreadable", "unproven"]
+    },
+    "ProbedTechniques": {
+      "description": "What `probe_techniques` found (NEU-15).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "techniques": {
+          "description": "The technique in use for each syntax the destination links that the source may not, in each place it does.",
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/DeclaredTechnique" } },
+            { "type": "null" }
+          ]
+        },
+        "scratch": {
+          "description": "The proof in the scratch namespace that stands: the last one given, or a new one. Absent, none was needed.",
+          "$ref": "protocol.json#/$defs/ScratchProof"
+        }
+      }
     }
   }
 }

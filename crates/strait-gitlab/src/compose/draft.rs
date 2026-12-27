@@ -15,7 +15,7 @@ use super::syntax::{Kept, Occurrence, Reader};
 
 /// A text being composed: its spans and its block lines follow each change to it.
 pub(super) struct Draft<'a> {
-    pub(super) options: Options,
+    pub(super) options: Options<'a>,
     kind: TextKind,
     pub(super) text: String,
     pub(super) spans: Vec<(Range<usize>, &'a Rendering)>,
@@ -32,7 +32,7 @@ pub(super) struct Edit {
 impl<'a> Draft<'a> {
     /// The text and its ranges, checked: inside the text, on character boundaries, in order,
     /// and none overlapping another.
-    pub(super) fn new(text: &'a ComposeText, options: Options) -> Result<Self, Outcome> {
+    pub(super) fn new(text: &'a ComposeText, options: Options<'a>) -> Result<Self, Outcome> {
         let source = &text.text;
         let spans = text.spans.iter().map(|span| (span.start, span.end));
         let blocks = text.blocks.iter().map(|block| (block.start, block.end));
@@ -132,6 +132,13 @@ impl<'a> Draft<'a> {
     /// Whether a span holds some of `range`.
     pub(super) fn in_span(&self, range: &Range<usize>) -> bool {
         self.span_over(range).is_some()
+    }
+
+    /// Whether a backslash is proven to unlink each of `syntaxes` in a body (NEU-8).
+    pub(super) fn backslashes(&self, syntaxes: &[Syntax]) -> bool {
+        let techniques = self.options.techniques;
+        let mut syntaxes = syntaxes.iter();
+        syntaxes.all(|syntax| techniques.holds(*syntax, TextKind::Body, Technique::Backslash))
     }
 
     pub(super) fn in_block(&self, offset: usize) -> bool {

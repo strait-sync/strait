@@ -1,0 +1,19 @@
+{
+  "type": "ScratchProof",
+  "about": "a proof in which every technique held",
+  "value": {
+    "version": "19.6.3",
+    "proven": [
+      {
+        "syntax": "quick_action",
+        "place": "body"
+      },
+      {
+        "syntax": "mention",
+        "place": "title"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

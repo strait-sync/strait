@@ -7,6 +7,7 @@ use strait_sdk::protocol::{
     AttachmentHolder, CapabilityDeclaration, CapabilityScopeKind, CredentialKind, Manifest,
     Presentation, Role,
 };
+use strait_sdk::techniques::NEUTRALISATION;
 
 #[cfg(doc)]
 use crate::FakeForge;
@@ -62,6 +63,10 @@ pub fn numbering_manifest() -> Manifest {
     });
     manifest.capabilities.push(CapabilityDeclaration {
         name: ATTACHMENTS.to_string(),
+        scope: CapabilityScopeKind::Instance,
+    });
+    manifest.capabilities.push(CapabilityDeclaration {
+        name: NEUTRALISATION.to_string(),
         scope: CapabilityScopeKind::Instance,
     });
     manifest.attachments = Some(AttachmentHolder::Repository);

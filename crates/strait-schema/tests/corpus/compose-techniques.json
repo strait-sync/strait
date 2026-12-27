@@ -1,0 +1,22 @@
+{
+  "type": "Compose",
+  "about": "a body to compose with a proven technique",
+  "value": {
+    "texts": [
+      {
+        "kind": "body",
+        "text": "see #1"
+      }
+    ],
+    "techniques": [
+      {
+        "syntax": "number",
+        "place": "body",
+        "technique": "empty_comment",
+        "reason": "version_table"
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

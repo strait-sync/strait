@@ -574,7 +574,7 @@ impl Run<'_> {
             },
             (&resolved.texts, &resolved.relations),
             destination.title_limit,
-            |texts| destination.compose([texts.title, texts.body], command_ran),
+            |texts| self.compose(destination, [texts.title, texts.body], command_ran),
         )?;
         let mut fallbacks = Vec::new();
         if !title.degraded.is_empty() {

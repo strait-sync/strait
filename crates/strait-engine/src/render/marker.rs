@@ -181,6 +181,7 @@ mod tests {
                 }],
                 external_tracker: None,
                 command_ran: None,
+                techniques: Vec::new(),
             })
             .unwrap();
         composed.into_iter().next().unwrap().text

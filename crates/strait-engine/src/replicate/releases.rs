@@ -640,7 +640,7 @@ impl Run<'_> {
             resolved,
             shown,
         );
-        let [body] = destination.compose([body], command_ran)?;
+        let [body] = self.compose(destination, [body], command_ran)?;
         let name = release.name.as_deref().filter(|name| !name.is_empty());
         let degraded = degraded_body(&body);
         Ok(Rendered {

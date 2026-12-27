@@ -746,6 +746,20 @@
           "description": "Whether the destination repository links an external tracker's `ABC-N` references (NEU-5, NEU-6). Absent means it doesn't.",
           "type": "boolean"
         },
+        "techniques": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DeclaredTechnique"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The techniques in use on the destination's instance, as the engine recorded them from the connector's probes (NEU-20). A syntax none of them names takes its fallback (NEU-18)."
+        },
         "texts": {
           "items": {
             "$ref": "#/$defs/ComposeText"
@@ -819,7 +833,7 @@
               "type": "null"
             }
           ],
-          "description": "Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18)."
+          "description": "Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18). In a body, inline code is one whatever was proven (NEU-14)."
         },
         "text": {
           "type": "string"
@@ -889,6 +903,31 @@
         "kind",
         "repository",
         "path"
+      ],
+      "type": "object"
+    },
+    "DeclaredTechnique": {
+      "additionalProperties": false,
+      "description": "The technique in use for one syntax, in bodies or in titles, with how it was proven (NEU-15).",
+      "properties": {
+        "place": {
+          "$ref": "#/$defs/TextKind"
+        },
+        "reason": {
+          "$ref": "#/$defs/TechniqueReason"
+        },
+        "syntax": {
+          "$ref": "#/$defs/Syntax"
+        },
+        "technique": {
+          "$ref": "#/$defs/Technique"
+        }
+      },
+      "required": [
+        "syntax",
+        "place",
+        "technique",
+        "reason"
       ],
       "type": "object"
     },
@@ -2820,6 +2859,31 @@
       ],
       "type": "object"
     },
+    "ProbeTechniques": {
+      "additionalProperties": false,
+      "description": "The arguments of `probe_techniques`, the part of a destination's probe that proves its neutralisation techniques (NEU-16 to NEU-19). It writes nothing outside the scratch namespace.",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/Account"
+        },
+        "replica": {
+          "$ref": "#/$defs/RepositoryPath",
+          "description": "A replica the destination holds, for a render endpoint that renders inside a repository. Absent, there is none yet."
+        },
+        "scratch": {
+          "$ref": "#/$defs/ScratchNamespace",
+          "description": "The scratch namespace, when one is configured."
+        },
+        "version": {
+          "description": "The instance's version, as `probe` just read it. Absent, nothing is proven.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account"
+      ],
+      "type": "object"
+    },
     "ProbedContainer": {
       "additionalProperties": false,
       "description": "What `probe_container` found for one replica (FJ-6, FJ-13): only what the forge exposes cheaply about it.",
@@ -2899,6 +2963,31 @@
         "login",
         "id"
       ],
+      "type": "object"
+    },
+    "ProbedTechniques": {
+      "additionalProperties": false,
+      "description": "What `probe_techniques` found (NEU-15).",
+      "properties": {
+        "scratch": {
+          "$ref": "#/$defs/ScratchProof",
+          "description": "The proof in the scratch namespace that stands: the last one given, or a new one. Absent, none was needed."
+        },
+        "techniques": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DeclaredTechnique"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The technique in use for each syntax the destination links that the source may not, in each place it does."
+        }
+      },
       "type": "object"
     },
     "Reaction": {
@@ -3871,6 +3960,66 @@
       ],
       "type": "string"
     },
+    "ScratchFailure": {
+      "description": "Why a proof in the scratch namespace failed, from a closed set, never a forge's text (ADR 0016): no namespace answers to its name, the account may not write there or the name leads to another one by now, the forge refused what was written, what it stored couldn't be read as rendered, or a technique didn't hold.",
+      "enum": [
+        "not_found",
+        "no_access",
+        "refused",
+        "unreadable",
+        "unproven"
+      ],
+      "type": "string"
+    },
+    "ScratchNamespace": {
+      "additionalProperties": false,
+      "description": "The namespace the probe may write in to prove techniques, outside every destination (NEU-19).",
+      "properties": {
+        "last": {
+          "$ref": "#/$defs/ScratchProof",
+          "description": "The last proof there, while the engine lets it stand: the connector writes again only for another version of the instance."
+        },
+        "namespace": {
+          "description": "Its login, or a GitLab group's full path, as configured.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "namespace"
+      ],
+      "type": "object"
+    },
+    "ScratchProof": {
+      "additionalProperties": false,
+      "description": "What a proof in the scratch namespace showed (NEU-19). Without a failure, every technique the connector has was proven.",
+      "properties": {
+        "failure": {
+          "$ref": "#/$defs/ScratchFailure"
+        },
+        "proven": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SyntaxPlace"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The syntaxes whose technique held, each in its place."
+        },
+        "version": {
+          "description": "The instance's version it ran on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
     "Side": {
       "description": "The side of a sync a repository is on.",
       "enum": [
@@ -4108,6 +4257,23 @@
       ],
       "type": "string"
     },
+    "SyntaxPlace": {
+      "additionalProperties": false,
+      "description": "A syntax in bodies, or in titles.",
+      "properties": {
+        "place": {
+          "$ref": "#/$defs/TextKind"
+        },
+        "syntax": {
+          "$ref": "#/$defs/Syntax"
+        }
+      },
+      "required": [
+        "syntax",
+        "place"
+      ],
+      "type": "object"
+    },
     "Target": {
       "description": "What a span points at on the source (ADR 0007).",
       "oneOf": [
@@ -4243,7 +4409,20 @@
       "description": "How a syntax is neutralised (NEU-8 to NEU-14).",
       "enum": [
         "inline_code",
-        "fullwidth_sigil"
+        "fullwidth_sigil",
+        "backslash",
+        "empty_comment"
+      ],
+      "type": "string"
+    },
+    "TechniqueReason": {
+      "description": "How a technique in use was proven, or why its fallback is used instead (NEU-20): the destination's render endpoint showed it, on a release line where the kit proved that it renders as storage does; the proven-versions table the connector ships lists the instance's version; a write in the scratch namespace showed it; nothing covers the version; or the render endpoint could have, and wasn't reached.",
+      "enum": [
+        "render_endpoint",
+        "version_table",
+        "scratch",
+        "unproven_version",
+        "no_render_endpoint"
       ],
       "type": "string"
     },

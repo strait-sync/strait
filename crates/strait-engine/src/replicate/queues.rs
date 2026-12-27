@@ -271,6 +271,7 @@ impl<'a> Run<'a> {
             attachments_waiting: BTreeSet::new(),
             source_ids: self.source_ids.clone(),
             container_probes: Default::default(),
+            technique_probes: self.technique_probes.clone(),
             state_file: self.state_file.clone(),
             log_file: self.log_file.clone(),
         })
@@ -328,23 +329,32 @@ impl<'a> Run<'a> {
             let answer = front.map(|_| self.clock.now() + PROBE.max(config.cycle() / FRONT));
             let clock = self.clock;
             probes.push(async move {
-                let late = async {
+                let mut late = pin!(async {
                     match answer {
                         Some(answer) => clock.deadline(answer).await,
                         None => std::future::pending().await,
                     }
-                };
+                });
                 let probed = tokio::select! {
                     biased;
                     probed = queue.probe_destination(&mut destination) => Some(probed),
-                    () = late => None,
+                    () = &mut late => None,
                 };
-                let probed = probed.unwrap_or_else(|| {
+                let mut probed = probed.unwrap_or_else(|| {
                     // Its instance backs off, for the other syncs that write to it too.
                     destination.connected.unreadable();
                     let late = NamespaceError::NotProbed(destination.named(), Outcome::Unavailable);
                     Err(Error::Namespace(late))
                 });
+                if probed.is_ok() {
+                    let proved = tokio::select! {
+                        biased;
+                        proved = queue.prove(&destination) => Some(proved),
+                        () = &mut late => None,
+                    };
+                    probed = proved
+                        .unwrap_or_else(|| queue.unprobed(&destination, &Outcome::Unavailable));
+                }
                 (queue, destination, busy, probed)
             });
         }

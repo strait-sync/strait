@@ -846,6 +846,13 @@ pub mod types {
         ///Whether the destination repository links an external tracker's `ABC-N` references (NEU-5, NEU-6). Absent means it doesn't.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub external_tracker: ::std::option::Option<bool>,
+        ///The techniques in use on the destination's instance, as the engine recorded them from the connector's probes (NEU-20). A syntax none of them names takes its fallback (NEU-18).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub techniques: ::std::vec::Vec<DeclaredTechnique>,
         pub texts: ::std::vec::Vec<ComposeText>,
     }
     ///One text to compose: the source text with Strait's blocks around it, its resolved spans, and where its blocks' own lines are.
@@ -873,7 +880,7 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Composed {
-        ///Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18).
+        ///Each occurrence that took a fallback, in text order: the engine records it as degraded for the object (NEU-18). In a body, inline code is one whatever was proven (NEU-14).
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -948,6 +955,15 @@ pub mod types {
         pub path: RepositoryPath,
         ///The repository's origin.
         pub repository: Origin,
+    }
+    ///The technique in use for one syntax, in bodies or in titles, with how it was proven (NEU-15).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct DeclaredTechnique {
+        pub place: TextKind,
+        pub reason: TechniqueReason,
+        pub syntax: Syntax,
+        pub technique: Technique,
     }
     ///The arguments of `derive_path`: a source repository's name, for a replica path at provisioning and on a source rename only, never recomputed otherwise (ADR 0009, ENG-66).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2212,6 +2228,21 @@ pub mod types {
         pub namespace: Namespace,
         pub replica: ReplicaKey,
     }
+    ///The arguments of `probe_techniques`, the part of a destination's probe that proves its neutralisation techniques (NEU-16 to NEU-19). It writes nothing outside the scratch namespace.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ProbeTechniques {
+        pub account: Account,
+        ///A replica the destination holds, for a render endpoint that renders inside a repository. Absent, there is none yet.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub replica: ::std::option::Option<RepositoryPath>,
+        ///The scratch namespace, when one is configured.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub scratch: ::std::option::Option<ScratchNamespace>,
+        ///The instance's version, as `probe` just read it. Absent, nothing is proven.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub version: ::std::option::Option<::std::string::String>,
+    }
     ///What `probe_container` found for one replica (FJ-6, FJ-13): only what the forge exposes cheaply about it.
     #[derive(
         ::serde::Deserialize,
@@ -2264,6 +2295,29 @@ pub mod types {
         ///GitHub's node id, which still resolves after a rename.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub node_id: ::std::option::Option<::std::string::String>,
+    }
+    ///What `probe_techniques` found (NEU-15).
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Debug,
+        Default,
+        Eq,
+        PartialEq
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct ProbedTechniques {
+        ///The proof in the scratch namespace that stands: the last one given, or a new one. Absent, none was needed.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub scratch: ::std::option::Option<ScratchProof>,
+        ///The technique in use for each syntax the destination links that the source may not, in each place it does.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub techniques: ::std::vec::Vec<DeclaredTechnique>,
     }
     ///How many reacted with one emoji: no actors (ADR 0004). The key is the Unicode emoji sequence with U+FE0F removed, skin tones kept apart, a forge's shortcodes mapped to it; a custom emoji is `custom:<name>` (GH-32).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2933,6 +2987,99 @@ pub mod types {
             value.parse()
         }
     }
+    ///Why a proof in the scratch namespace failed, from a closed set, never a forge's text (ADR 0016): no namespace answers to its name, the account may not write there or the name leads to another one by now, the forge refused what was written, what it stored couldn't be read as rendered, or a technique didn't hold.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum ScratchFailure {
+        #[serde(rename = "not_found")]
+        NotFound,
+        #[serde(rename = "no_access")]
+        NoAccess,
+        #[serde(rename = "refused")]
+        Refused,
+        #[serde(rename = "unreadable")]
+        Unreadable,
+        #[serde(rename = "unproven")]
+        Unproven,
+    }
+    impl ::std::fmt::Display for ScratchFailure {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::NotFound => f.write_str("not_found"),
+                Self::NoAccess => f.write_str("no_access"),
+                Self::Refused => f.write_str("refused"),
+                Self::Unreadable => f.write_str("unreadable"),
+                Self::Unproven => f.write_str("unproven"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for ScratchFailure {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "not_found" => Ok(Self::NotFound),
+                "no_access" => Ok(Self::NoAccess),
+                "refused" => Ok(Self::Refused),
+                "unreadable" => Ok(Self::Unreadable),
+                "unproven" => Ok(Self::Unproven),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for ScratchFailure {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for ScratchFailure {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    ///The namespace the probe may write in to prove techniques, outside every destination (NEU-19).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ScratchNamespace {
+        ///The last proof there, while the engine lets it stand: the connector writes again only for another version of the instance.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub last: ::std::option::Option<ScratchProof>,
+        ///Its login, or a GitLab group's full path, as configured.
+        pub namespace: ::std::string::String,
+    }
+    ///What a proof in the scratch namespace showed (NEU-19). Without a failure, every technique the connector has was proven.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ScratchProof {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub failure: ::std::option::Option<ScratchFailure>,
+        ///The syntaxes whose technique held, each in its place.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub proven: ::std::vec::Vec<SyntaxPlace>,
+        ///The instance's version it ran on.
+        pub version: ::std::string::String,
+    }
     ///The side of a sync a repository is on.
     #[derive(
         ::serde::Deserialize,
@@ -3213,6 +3360,13 @@ pub mod types {
             value.parse()
         }
     }
+    ///A syntax in bodies, or in titles.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct SyntaxPlace {
+        pub place: TextKind,
+        pub syntax: Syntax,
+    }
     ///What a span points at on the source (ADR 0007).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "kind", deny_unknown_fields)]
@@ -3264,12 +3418,18 @@ pub mod types {
         InlineCode,
         #[serde(rename = "fullwidth_sigil")]
         FullwidthSigil,
+        #[serde(rename = "backslash")]
+        Backslash,
+        #[serde(rename = "empty_comment")]
+        EmptyComment,
     }
     impl ::std::fmt::Display for Technique {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
             match *self {
                 Self::InlineCode => f.write_str("inline_code"),
                 Self::FullwidthSigil => f.write_str("fullwidth_sigil"),
+                Self::Backslash => f.write_str("backslash"),
+                Self::EmptyComment => f.write_str("empty_comment"),
             }
         }
     }
@@ -3281,6 +3441,8 @@ pub mod types {
             match value {
                 "inline_code" => Ok(Self::InlineCode),
                 "fullwidth_sigil" => Ok(Self::FullwidthSigil),
+                "backslash" => Ok(Self::Backslash),
+                "empty_comment" => Ok(Self::EmptyComment),
                 _ => Err("invalid value".into()),
             }
         }
@@ -3294,6 +3456,73 @@ pub mod types {
         }
     }
     impl ::std::convert::TryFrom<::std::string::String> for Technique {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    ///How a technique in use was proven, or why its fallback is used instead (NEU-20): the destination's render endpoint showed it, on a release line where the kit proved that it renders as storage does; the proven-versions table the connector ships lists the instance's version; a write in the scratch namespace showed it; nothing covers the version; or the render endpoint could have, and wasn't reached.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum TechniqueReason {
+        #[serde(rename = "render_endpoint")]
+        RenderEndpoint,
+        #[serde(rename = "version_table")]
+        VersionTable,
+        #[serde(rename = "scratch")]
+        Scratch,
+        #[serde(rename = "unproven_version")]
+        UnprovenVersion,
+        #[serde(rename = "no_render_endpoint")]
+        NoRenderEndpoint,
+    }
+    impl ::std::fmt::Display for TechniqueReason {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::RenderEndpoint => f.write_str("render_endpoint"),
+                Self::VersionTable => f.write_str("version_table"),
+                Self::Scratch => f.write_str("scratch"),
+                Self::UnprovenVersion => f.write_str("unproven_version"),
+                Self::NoRenderEndpoint => f.write_str("no_render_endpoint"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for TechniqueReason {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "render_endpoint" => Ok(Self::RenderEndpoint),
+                "version_table" => Ok(Self::VersionTable),
+                "scratch" => Ok(Self::Scratch),
+                "unproven_version" => Ok(Self::UnprovenVersion),
+                "no_render_endpoint" => Ok(Self::NoRenderEndpoint),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for TechniqueReason {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for TechniqueReason {
         type Error = self::error::ConversionError;
         fn try_from(
             value: ::std::string::String,
@@ -3551,7 +3780,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 27,
+        minor: 28,
         patch: 0,
     };
     pub use super::types::{
@@ -3560,18 +3789,19 @@ pub mod protocol {
         BucketLimit, ByteRange, CapabilityDeclaration, CapabilityLevel, CapabilityReason,
         CapabilityScopeKind, Carrier, CarrierKind, Carriers, CarriersFound, Changed,
         CheckedActor, Compose, ComposeText, Composed, CopyKey, CredentialKind, Cursor,
-        CursorNow, DerivePath, DerivedPath, Detection, EmbeddedIn, Estimate, Fallback,
-        FeatureAccess, FeatureAccessLevel, GitRemote, HttpHeader, IncompleteObject,
-        IssueRelations, Keys, KeysFound, KeysIn, KindFields, Known, KnownCount, List,
-        Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectKey,
-        ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
-        ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable,
-        RelationEnd, Rendering, ReplicaAsset, ReplicaAttachment, ReplicaComment,
-        ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone, ReplicaObject,
-        ReplicaRelease, ReplicaRepository, ReplicaSettings, RepositoryEvent,
-        RepositoryEventKind, RepositoryPath, ResolvedSpan, RevisionKind, Role, Side,
-        SourceText, Span, Successor, Swept, Syntax, Target, Technique, TextKind,
-        Unreadable, WriteItem, Written,
+        CursorNow, DeclaredTechnique, DerivePath, DerivedPath, Detection, EmbeddedIn,
+        Estimate, Fallback, FeatureAccess, FeatureAccessLevel, GitRemote, HttpHeader,
+        IncompleteObject, IssueRelations, Keys, KeysFound, KeysIn, KindFields, Known,
+        KnownCount, List, Listed, LowerCapability, Manifest, Namespace, NamespaceKind,
+        ObjectKey, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe,
+        ProbeContainer, ProbeTechniques, ProbedContainer, ProbedNamespace,
+        ProbedTechniques, Read, ReadCopy, ReadObject, Readable, RelationEnd, Rendering,
+        ReplicaAsset, ReplicaAttachment, ReplicaComment, ReplicaIssue, ReplicaKey,
+        ReplicaLabel, ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
+        ReplicaSettings, RepositoryEvent, RepositoryEventKind, RepositoryPath,
+        ResolvedSpan, RevisionKind, Role, ScratchFailure, ScratchNamespace, ScratchProof,
+        Side, SourceText, Span, Successor, Swept, Syntax, SyntaxPlace, Target, Technique,
+        TechniqueReason, TextKind, Unreadable, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -3639,6 +3869,7 @@ pub fn round_trip(
             "CredentialKind" => through::<types::CredentialKind>(value),
             "Cursor" => through::<types::Cursor>(value),
             "CursorNow" => through::<types::CursorNow>(value),
+            "DeclaredTechnique" => through::<types::DeclaredTechnique>(value),
             "DerivePath" => through::<types::DerivePath>(value),
             "DerivedPath" => through::<types::DerivedPath>(value),
             "Detection" => through::<types::Detection>(value),
@@ -3685,8 +3916,10 @@ pub fn round_trip(
             "Presentation" => through::<types::Presentation>(value),
             "Probe" => through::<types::Probe>(value),
             "ProbeContainer" => through::<types::ProbeContainer>(value),
+            "ProbeTechniques" => through::<types::ProbeTechniques>(value),
             "ProbedContainer" => through::<types::ProbedContainer>(value),
             "ProbedNamespace" => through::<types::ProbedNamespace>(value),
+            "ProbedTechniques" => through::<types::ProbedTechniques>(value),
             "Reaction" => through::<types::Reaction>(value),
             "Read" => through::<types::Read>(value),
             "ReadCopy" => through::<types::ReadCopy>(value),
@@ -3715,6 +3948,9 @@ pub fn round_trip(
             "ResolvedSpan" => through::<types::ResolvedSpan>(value),
             "RevisionKind" => through::<types::RevisionKind>(value),
             "Role" => through::<types::Role>(value),
+            "ScratchFailure" => through::<types::ScratchFailure>(value),
+            "ScratchNamespace" => through::<types::ScratchNamespace>(value),
+            "ScratchProof" => through::<types::ScratchProof>(value),
             "Side" => through::<types::Side>(value),
             "Snapshot" => through::<types::Snapshot>(value),
             "SourceText" => through::<types::SourceText>(value),
@@ -3722,8 +3958,10 @@ pub fn round_trip(
             "Successor" => through::<types::Successor>(value),
             "Swept" => through::<types::Swept>(value),
             "Syntax" => through::<types::Syntax>(value),
+            "SyntaxPlace" => through::<types::SyntaxPlace>(value),
             "Target" => through::<types::Target>(value),
             "Technique" => through::<types::Technique>(value),
+            "TechniqueReason" => through::<types::TechniqueReason>(value),
             "TextKind" => through::<types::TextKind>(value),
             "Timestamp" => through::<::jiff::Timestamp>(value),
             "Unreadable" => through::<types::Unreadable>(value),

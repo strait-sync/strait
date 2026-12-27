@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Forgejo's `compose` with the fallbacks only: NEU-A2 (Forgejo half), NEU-A4 (Forgejo
-//! titles and inline-code fences) and NEU-A7.
+//! Forgejo's `compose`, with the fallbacks only and with every technique proven: NEU-A2
+//! (Forgejo half), NEU-A3, NEU-A4 (Forgejo titles and inline-code fences) and NEU-A7.
 //!
 //! A corpus marks each span the engine resolved between `⟦` and `⟧`; the test lists their
 //! renderings in order. Set `STRAIT_BLESS=1` to rewrite a golden file, then review its diff.
@@ -13,8 +13,8 @@ use bytes::Bytes;
 use http::Request;
 use strait_forgejo::Forgejo;
 use strait_sdk::protocol::{
-    ByteRange, Compose, ComposeText, Composed, Fallback, Outcome, Rendering, RepositoryPath,
-    ResolvedSpan, Syntax, Technique, TextKind,
+    ByteRange, Compose, ComposeText, Composed, DeclaredTechnique, Fallback, Outcome, Rendering,
+    RepositoryPath, ResolvedSpan, Syntax, Technique, TechniqueReason, TextKind,
 };
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
@@ -132,13 +132,50 @@ fn title(marked: &str, renderings: Vec<Rendering>) -> ComposeText {
 }
 
 fn compose(texts: Vec<ComposeText>, external_tracker: bool) -> Vec<Composed> {
+    compose_with(texts, external_tracker, vec![])
+}
+
+fn compose_with(
+    texts: Vec<ComposeText>,
+    external_tracker: bool,
+    techniques: Vec<DeclaredTechnique>,
+) -> Vec<Composed> {
     connector()
         .compose(Compose {
             texts,
             external_tracker: Some(external_tracker),
             command_ran: None,
+            techniques,
         })
         .unwrap()
+}
+
+/// `technique` in `place` for each of `syntaxes`, proven in the scratch namespace.
+fn proven<const SYNTAXES: usize>(
+    place: TextKind,
+    technique: Technique,
+    syntaxes: [Syntax; SYNTAXES],
+) -> Vec<DeclaredTechnique> {
+    let declared = syntaxes.map(|syntax| DeclaredTechnique {
+        syntax,
+        place,
+        technique,
+        reason: TechniqueReason::Scratch,
+    });
+    declared.to_vec()
+}
+
+/// The forms that start with their sigil, whose technique in a body is the comment (NEU-11).
+const SIGILS: [Syntax; 5] = [
+    Syntax::Number,
+    Syntax::Pull,
+    Syntax::Mention,
+    Syntax::FederatedMention,
+    Syntax::FederatedPull,
+];
+
+fn comments() -> Vec<DeclaredTechnique> {
+    proven(TextKind::Body, Technique::EmptyComment, SIGILS)
 }
 
 fn repository(owner: &str, name: &str) -> RepositoryPath {
@@ -197,10 +234,10 @@ fn an_entity_in_raw_html_is_neutralised_as_the_character_it_stands_for() {
     assert!(composed.text.contains(expected), "{}", composed.text);
 }
 
-#[test]
-fn a_body_composes_to_its_golden_output() {
+/// The corpus, its spans resolved.
+fn corpus() -> ComposeText {
     let corpus = std::fs::read_to_string(fixture("corpus.md")).unwrap();
-    let text = body(
+    body(
         &corpus,
         vec![
             reference(7),
@@ -227,7 +264,12 @@ fn a_body_composes_to_its_golden_output() {
                 "https://github.com/octo/gadgets/issues/16",
             ),
         ],
-    );
+    )
+}
+
+#[test]
+fn a_body_composes_to_its_golden_output() {
+    let text = corpus();
     let blocks: Vec<String> = text
         .blocks
         .iter()
@@ -276,6 +318,168 @@ fn a_body_composes_to_its_golden_output() {
             code(WikiLink),
         ]
     );
+}
+
+/// NEU-A2 where the comment is proven: each form that starts with its sigil takes it, and the
+/// others stay inline code, degraded (NEU-12).
+#[test]
+fn a_body_composes_with_the_proven_techniques_to_its_golden_output() {
+    let text = corpus();
+    let composed = &compose_with(vec![text.clone()], true, comments())[0];
+    golden("corpus.proven.golden.md", &composed.text);
+    assert_eq!(
+        composed.text.matches("<!-- strait:").count(),
+        text.text.matches("<!-- strait:").count()
+    );
+    use Syntax::*;
+    let code = |syntax| fallback(syntax, Technique::InlineCode);
+    assert_eq!(
+        composed.degraded,
+        [
+            CrossNumber,
+            CrossPull,
+            WikiLink,
+            ExternalReference,
+            CrossNumber,
+            CrossCommit,
+            WikiLink,
+            WikiLink
+        ]
+        .map(code)
+    );
+}
+
+/// NEU-A3: the comment shows nothing and is all that is added, so that its removal gives the
+/// source text back exactly, in every context a sigil may stand in.
+#[test]
+fn removing_the_comments_gives_the_source_text_back() {
+    let source = "#1 and !2, @erin_x, @dana@social.example and !team@forge.example.\n\
+                  \n\
+                  *#3* (!4) \"@bob_c\" \\#5 &#33;6 &commat;alice_b, on `#7` alone.\n\
+                  \n\
+                  - [ ] #8\n\
+                  > @finn_y: #9\n\
+                  \n\
+                  | a | b |\n\
+                  | --- | --- |\n\
+                  | #10 | !11 |\n\
+                  \n\
+                  <details>\n<summary>#12 and &#64;gina_z</summary>\n<p>!13</p>\n</details>";
+    let written = body(source, vec![]);
+    let composed = &compose_with(vec![written.clone()], false, comments())[0];
+    assert!(composed.degraded.is_empty(), "{:?}", composed.degraded);
+    for technique in [
+        "#<!-- -->1 and !<!-- -->2, @<!-- -->erin_x, ",
+        // A mail address is left where the host's own `@` isn't parted too.
+        "@<!-- -->dana@<!-- -->social.example and !<!-- -->team@<!-- -->forge.example.",
+        "\\#<!-- -->5 &#33;<!-- -->6 &commat;<!-- -->alice_b, on `#7` alone.",
+        "- [ ] #<!-- -->8\n> @<!-- -->finn_y: #<!-- -->9\n",
+        "| #<!-- -->10 | !<!-- -->11 |",
+        "<summary>#<!-- -->12 and &#64;<!-- -->gina_z</summary>\n<p>!<!-- -->13</p>",
+    ] {
+        assert!(composed.text.contains(technique), "{}", composed.text);
+    }
+    assert_eq!(composed.text.replace("<!-- -->", ""), written.text);
+}
+
+/// The comment parts a sigil from a name Forgejo would then read by itself.
+#[test]
+fn a_mention_that_holds_an_external_reference_keeps_the_fallback() {
+    let texts = |marked, renderings| vec![body(marked, renderings)];
+    let composed = compose_with(texts("Ask @ABC-1", vec![]), true, comments()).remove(0);
+    assert!(composed.text.contains("Ask `@ABC-1`"), "{}", composed.text);
+    let composed = compose_with(texts("Ask ⟦@x⟧", vec![text("@ABC-1")]), true, comments());
+    assert!(composed[0].text.contains("Ask `@ABC-1`"));
+    let composed = compose_with(texts("Ask @ABC-1", vec![]), false, comments()).remove(0);
+    assert!(composed.text.contains("Ask @<!-- -->ABC-1"));
+}
+
+/// Each sigil is proven for itself (NEU-11).
+#[test]
+fn a_sigil_that_isnt_proven_keeps_the_fallback() {
+    let hash = proven(TextKind::Body, Technique::EmptyComment, [Syntax::Number]);
+    let composed = &compose_with(vec![body("#1 !2 @erin_x", vec![])], false, hash)[0];
+    assert!(composed.text.contains("#<!-- -->1 `!2` `@erin_x`"));
+    let code = |syntax| fallback(syntax, Technique::InlineCode);
+    assert_eq!(composed.degraded, [Syntax::Pull, Syntax::Mention].map(code));
+
+    // Nor does a technique the engine names with no proof of it.
+    let unproven = comments().into_iter().map(|declared| DeclaredTechnique {
+        reason: TechniqueReason::UnprovenVersion,
+        ..declared
+    });
+    let composed = &compose_with(vec![body("#1", vec![])], false, unproven.collect())[0];
+    assert!(composed.text.contains("`#1`"));
+}
+
+/// NEU-4: the login of the attribution header is a text the engine gives, as a deleted issue's
+/// reference is.
+#[test]
+fn a_text_the_engine_gives_takes_the_comment_where_all_of_it_does() {
+    let texts = vec![
+        text("@ada_b"),
+        text("octo/gadgets#15"),
+        text("see [#4] of @ada_b"),
+        text("#4 of octo/gadgets#15"),
+    ];
+    let composed = &compose_with(
+        vec![body("⟦a⟧ ⟦b⟧ ⟦c⟧ ⟦d⟧\n\n<p>⟦e⟧</p>", {
+            let mut texts = texts;
+            texts.push(text("@ada & <#4>"));
+            texts
+        })],
+        false,
+        comments(),
+    )[0];
+    assert!(
+        composed.text.contains(
+            "@<!-- -->ada\\_b `octo/gadgets#15` see \\[#<!-- -->4\\] of @<!-- -->ada\\_b \
+             `#4 of octo/gadgets#15`\n\n<p>@<!-- -->ada &amp; &lt;#<!-- -->4&gt;</p>"
+        ),
+        "{}",
+        composed.text
+    );
+}
+
+/// NEU-13: inline code where the kit, or the scratch namespace, proved it for titles.
+#[test]
+fn a_title_takes_inline_code_where_it_is_proven() {
+    use Syntax::*;
+    let techniques = proven(
+        TextKind::Title,
+        Technique::InlineCode,
+        [Number, Pull, CrossNumber, CrossPull, WikiLink, Mention],
+    );
+    let compose = |marked, renderings| {
+        let texts = vec![title(marked, renderings)];
+        compose_with(texts, true, techniques.clone()).remove(0)
+    };
+    let composed = compose(
+        "Fix ⟦#1⟧, (#4), octo/gadgets!5, [[Page]], @erin and ⟦octo/widgets#9⟧",
+        vec![reference(7), text("octo/widgets#9")],
+    );
+    assert_eq!(
+        composed.text,
+        "Fix #7, (`#4`), `octo/gadgets!5`, `[[Page]]`, `@erin` and `octo/widgets#9`"
+    );
+    assert!(composed.degraded.is_empty());
+
+    // A syntax with no proof of its own keeps its fallback.
+    let wide = |syntax| fallback(syntax, Technique::FullwidthSigil);
+    let composed = compose("ABC-1 and #4", vec![]);
+    assert_eq!(composed.text, "ABC－1 and `#4`");
+    assert_eq!(composed.degraded, [wide(ExternalReference)]);
+
+    // Forgejo reads a reference between spaces before it reads the code around it, and another
+    // backtick would pair with one of the title's own.
+    let composed = compose("Why `see #4 now` and #5", vec![]);
+    assert_eq!(composed.text, "Why `see ＃4 now` and ＃5");
+    assert_eq!(composed.degraded, [wide(Number), wide(Number)]);
+
+    // Nor does code hide what a wiki link holds between spaces.
+    let composed = compose("On [[Page #4 notes]] and [[Page 4]]", vec![]);
+    assert_eq!(composed.text, "On ［[Page ＃4 notes]] and `[[Page 4]]`");
+    assert_eq!(composed.degraded, [wide(WikiLink), wide(Number)]);
 }
 
 #[test]
@@ -404,6 +608,7 @@ fn spans_out_of_order_or_inside_a_block_are_refused() {
             texts: vec![text],
             external_tracker: None,
             command_ran: None,
+            techniques: vec![],
         });
         assert!(
             matches!(result, Err(Outcome::ProtocolError { .. })),

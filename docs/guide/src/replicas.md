@@ -232,7 +232,7 @@ Neither Forgejo nor GitLab can post as someone else, so every issue, comment and
 - a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy; for a [release](#releases), its assets' labels on Forgejo and that it is a pre-release on GitLab;
 - its [relations to other issues](#relations-between-issues).
 
-These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. What it refers to is [resolved for the replica](#references-mentions-and-links). On GitLab, a line that starts with `/` is written as code, since GitLab runs one such as `/close` as a command. So are a `#123` that GitHub doesn't link, as in `v2#123`, and the short forms GitLab has and GitHub doesn't: `!123`, `GL-12`, `~bug`, `%"v1"`, `&12`, `$12`, `[issue:12]`, `[[Page]]`, `group/project>` and the like, and `ABC-12` where the source's issues are the replica's issue tracker. Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
+These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. What it refers to is [resolved for the replica](#references-mentions-and-links). What the replica's forge alone would link, or run, is [written so that it doesn't](#what-only-the-replica-would-link). Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
 
 **Reaction counts can lag.** GitHub doesn't mark an issue as changed when someone reacts to it, so a copy's counts refresh only when something else on the issue or comment changes, or when Strait [writes the copy again](#references-mentions-and-links) for another reason.
 
@@ -275,6 +275,45 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to but an attachment: any other URL is rewritten only where it is written as such. A title takes no link: what would be one is written there as text that links nowhere.
 
 **Copies follow what they refer to.** When an issue, a release or an attachment gets its copy, when a repository is renamed, or when a label or milestone the destination refused is finally taken, Strait writes again the issues, comments and releases that use it. So does a release of Strait that renders texts otherwise, for every copy. This work comes after everything that changed on GitHub, at the pace the destination's request limit leaves, and reads each issue, comment and release from GitHub again, unless its header is all that changes, as for most copies of a renamed repository: after an upgrade or the rename of a large repository, it can take several cycles.
+
+### What only the replica would link
+
+A text can hold what GitHub left as text and the replica's forge would take for a reference, a mention or a command:
+
+- **on Forgejo,** a `#123` or an `@name` that GitHub doesn't link, as in `v2#123`, `!123`, `@name@host`, `!name@host`, `[[Page]]`, `acme/widgets!7`;
+- **on GitLab,** a line that starts with `/`, such as `/close`, which GitLab runs, that same `#123`, and its short forms: `!123`, `GL-12`, `~bug`, `%"v1"`, `&12`, `$12`, `[issue:12]`, `[[Page]]`, `group/project>` and the like, and `ABC-12` where the source's issues are the replica's issue tracker.
+
+Strait writes each so that the forge leaves it alone. The ways that read as on GitHub depend on the forge's version, so Strait uses them only where they are proven, and otherwise one that works on any version and shows:
+
+| | Proven on your forge's version | Otherwise |
+|---|---|---|
+| a text on Forgejo, for what starts with `#`, `!` or `@` | an empty comment after the sign, `#<!-- -->123`, which doesn't show | inline code |
+| a text on GitLab | a backslash, `\!123` or `\/close`, which doesn't show | inline code |
+| an issue's title on Forgejo | inline code | a wide sign, `＃123` |
+| an issue's title on GitLab | inline code | inline code |
+
+A form no such way works for, such as `[[Page]]` on Forgejo or `GL-12` on GitLab, is inline code everywhere. An issue, a comment or a release with a text in the last column has a `degraded` entry in the sync log.
+
+#### Proving it on your forge
+
+**This release holds no forge version as proven,** so by default every text takes the last column. You can have Strait prove the other ways on your own forge:
+
+1. Create an organization on Forgejo, or a group on GitLab, for this alone: a sync's source or destination, or a group under one, is refused.
+2. Give Strait's account the right to create repositories there. The token's [permissions](credentials.md) stay the same.
+3. Name it in the instance's [`scratch_namespace`](configuration.md#instances):
+
+```toml
+[instances.forgejo]
+kind = "forgejo"
+url = "https://forgejo.example"
+scratch_namespace = "strait-proofs"
+```
+
+When it next starts, Strait creates the repository `strait-scratch` there, writes an issue that holds a sample of each form, and reads back what the forge makes of it. The samples hold nothing of your repositories; the account's own login is in one of them on Forgejo. **On Forgejo, Codeberg included, that repository is public:** Forgejo shows how it renders a private one only to someone signed in. On GitLab it is private. A Forgejo that shows its pages only to people signed in proves nothing this way.
+
+The copies whose text changes are then written again, [once nothing else waits](#references-mentions-and-links). Strait writes a new issue there when the forge's version or Strait's changes, and a day after samples that didn't hold or that it couldn't read; you can delete the old ones. It writes the samples nowhere else. When it can't write them, or some don't hold, a warning in the log says so, and those forms keep the last column.
+
+The sync log says which way is in use, one `capability` entry per form, for texts and for titles, such as `neutralisation.body.number` going from `inline_code` to `empty_comment`. Take `scratch_namespace` out, and the copies go back to the last column.
 
 ## When an issue is deleted or transferred
 

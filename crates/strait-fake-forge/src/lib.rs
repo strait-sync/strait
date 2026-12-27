@@ -33,6 +33,7 @@ mod outcome;
 mod relations;
 mod releases;
 mod repositories;
+mod techniques;
 mod text;
 
 use async_trait::async_trait;
@@ -50,8 +51,8 @@ use strait_sdk::protocol::{
     Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection, Estimate, GitRemote, Keys,
     KeysFound, KeysIn, KindFields, Known, List, Listed, LowerCapability, Manifest, Namespace,
     NamespaceKind, ObjectPath, Outcome, Parse, Parsed, Pass, Presentation, Probe, ProbeContainer,
-    ProbedContainer, ProbedNamespace, Read, ReadCopy, ReadObject, Readable, ReplicaObject,
-    RepositoryPath, Side, Unreadable, WriteItem, Written,
+    ProbeTechniques, ProbedContainer, ProbedNamespace, ProbedTechniques, Read, ReadCopy,
+    ReadObject, Readable, ReplicaObject, RepositoryPath, Side, Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::{Bucket, HttpService, send};
@@ -485,6 +486,14 @@ impl Connector for FakeForge {
             issue_dependencies: Some(permissions.issue_dependencies),
             lower,
         })
+    }
+
+    /// The technique for what its tracker links, where it has one (see [`techniques`]).
+    async fn probe_techniques(
+        &self,
+        arguments: ProbeTechniques,
+    ) -> Result<ProbedTechniques, Outcome> {
+        strait_sdk::techniques::probe(self, &techniques::PROVEN, arguments).await
     }
 
     /// Lists the repositories the namespace owns, and what changed in them since the

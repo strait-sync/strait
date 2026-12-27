@@ -67,6 +67,17 @@ fn entries(world: &World, kind: Kind) -> Vec<Entry> {
         .collect()
 }
 
+/// The capability entries, but those of the neutralisation techniques, which are none of what
+/// a write found.
+fn lowered(world: &World) -> Vec<Entry> {
+    let mut entries = entries(world, Kind::Capability);
+    entries.retain(|entry| {
+        let capability = entry.field.as_deref().unwrap_or_default();
+        !capability.starts_with("neutralisation.")
+    });
+    entries
+}
+
 fn refuse(world: &World, title: &'static str) {
     world.destination.refuse_writes(422, move |_, at, body| {
         at.ends_with("/issues") && body.contains(title)
@@ -114,7 +125,7 @@ async fn copies_keep_their_sources_numbers_and_dates() {
         "{report:?}"
     );
     assert_eq!(numbered(&world), expected(&[(1, "One"), (3, "Third")]));
-    assert!(entries(&world, Kind::Capability).is_empty());
+    assert_eq!(lowered(&world), []);
     assert!(entries(&world, Kind::Degraded).is_empty());
 }
 
@@ -153,7 +164,7 @@ async fn a_native_issue_holding_the_number_moves_the_copy_to_the_next_free_one()
         (found.before.as_deref(), found.after.as_deref()),
         (Some("1"), Some("2"))
     );
-    assert!(entries(&world, Kind::Capability).is_empty());
+    assert_eq!(lowered(&world), []);
 }
 
 /// ENG-32: a copy deleted on the destination is created again at its source's number.

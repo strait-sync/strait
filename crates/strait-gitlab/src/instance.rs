@@ -43,20 +43,12 @@ pub(crate) const UPLOAD_DELETE: &str = "upload.delete";
 /// The capability of listing a project's uploads, to complete the pending row of one
 /// (SCOPE-11, ADR 0015). The kit pins its version and role (KIT-C15).
 pub(crate) const UPLOAD_LIST: &str = "upload.list";
-/// The capability of rendering copied text unlinked as the kit proved it (NEU-11).
-pub(crate) const NEUTRALISATION: &str = "neutralisation";
 
 /// The first version whose upload answers a URL built from the project's id: an older one
 /// builds it from the project's path, which a rename breaks.
 const UPLOAD_URL_BY_ID: Version = Version(17, 1);
 /// The first version that lists a project's uploads, and deletes one by its id.
 const UPLOADS_API: Version = Version(17, 2);
-/// The release line the conformance kit proves (SCOPE-9).
-const PROVEN_LINE: Version = Version(19, 6);
-/// The release lines on which the kit proved the backslash in bodies and before a quick
-/// action (NEU-17). A line enters it from a passing run alone (KIT-4), and none ran yet: until
-/// one does (#42, #55), `compose` writes what works on any version.
-const PROVEN_TECHNIQUES: [Version; 0] = [];
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -245,12 +237,10 @@ impl Instance {
     }
 
     /// The capabilities its version makes lower than full (SCOPE-10, SCOPE-11). A version
-    /// that couldn't be read reaches none and is on no proven line: a capability it has is
-    /// held once a probe reads it.
+    /// that couldn't be read reaches none: a capability it has is held once a probe reads it.
     pub(crate) fn lower(&self) -> Vec<LowerCapability> {
         use CapabilityLevel::{Degraded, NotHeld};
         let below = CapabilityReason::Version;
-        let unproven = CapabilityReason::UnprovenVersion;
         [
             (
                 self.reaches(UPLOAD_URL_BY_ID),
@@ -262,10 +252,6 @@ impl Instance {
             ),
             (self.reaches(UPLOADS_API), (UPLOAD_DELETE, Degraded, below)),
             (self.reaches(UPLOADS_API), (UPLOAD_LIST, NotHeld, below)),
-            (
-                self.line() == Some(PROVEN_LINE),
-                (NEUTRALISATION, Degraded, unproven),
-            ),
         ]
         .into_iter()
         .filter(|(full, _)| !full)
@@ -282,11 +268,10 @@ impl Instance {
     }
 }
 
-/// Whether the kit proved the techniques of `compose` on an instance's version, as it
-/// reports it.
-pub(crate) fn proves_techniques(version: Option<&str>) -> bool {
-    let line = version.and_then(Version::parse);
-    line.is_some_and(|line| PROVEN_TECHNIQUES.contains(&line))
+/// The release line of a version GitLab reports, such as `19.6`: its major and its minor.
+pub(crate) fn release_line(version: &str) -> Option<String> {
+    let Version(major, minor) = Version::parse(version)?;
+    Some(format!("{major}.{minor}"))
 }
 
 /// What GitLab told, or nothing where it refused to. An instance that failed to answer, or a

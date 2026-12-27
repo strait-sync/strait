@@ -1,0 +1,12 @@
+{
+  "type": "DeclaredTechnique",
+  "about": "a reason outside the closed set",
+  "value": {
+    "syntax": "number",
+    "place": "body",
+    "technique": "empty_comment",
+    "reason": "measured"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

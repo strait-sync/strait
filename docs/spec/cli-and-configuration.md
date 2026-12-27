@@ -41,7 +41,7 @@ The deployment, its configuration file, the commands, the data directory, the st
   | `reserve` | `0.2` of every window | ENG-3 [ADR 0008](../adr/0008-change-detection.md#budgets) |
   | `[instances.<id>.budgets.<bucket>]`: `windows = [{ limit, period }]`, `serial` | read from the forge's headers; Forgejo's `api`: `[{ limit = 5000, period = "1h" }]`, `serial = true`; Forgejo's `git`: no limit; GitHub's `git`: `[{ limit = 15, period = "1s" }]` | ENG-2, FJ-4, GIT-7 [ADR 0008](../adr/0008-change-detection.md#budgets) |
   | `[instances.<id>.backoff]`: `initial`, `max` | `30s`, `30m` | ENG-13 [ADR 0015](../adr/0015-rejected-objects.md#transient-failures) |
-  | `scratch_namespace` | none: no scratch proofs | NEU-19 [ADR 0011](../adr/0011-connector-protocol.md#proving-neutralisation) |
+  | `scratch_namespace` | none: no scratch proofs. Refused in or under a namespace a sync names on the instance | NEU-19 [ADR 0011](../adr/0011-connector-protocol.md#proving-neutralisation) |
   | `[instances.<id>.settings]` | a plugin's own settings (PROTO-16) | [ADR 0012](../adr/0012-schema-and-model-evolution.md#one-schema-three-versioned-surfaces) |
 
   `kind` and `url` are ADR names; the others are the spec's.

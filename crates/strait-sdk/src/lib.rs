@@ -21,6 +21,7 @@ pub mod fingerprint;
 pub mod model;
 pub mod protocol;
 pub mod request;
+pub mod techniques;
 pub mod transport;
 
 pub use connector::{Connector, ConnectorContext};

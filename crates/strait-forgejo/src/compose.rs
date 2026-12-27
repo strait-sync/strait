@@ -4,10 +4,16 @@
 //! `compose`: a text in Forgejo's dialect, its resolved spans formatted and the syntax only
 //! Forgejo links neutralised (NEU-2, NEU-6, FJ-40).
 //!
-//! Only the fallbacks that work by construction are used, each recorded as degraded
-//! (NEU-18): inline code in bodies (NEU-14), `<code>` inside a raw HTML block, where Markdown
-//! isn't read, and the fullwidth sigil in titles (NEU-13). The kit proves better techniques
-//! per version later (NEU-11, NEU-17).
+//! A syntax takes its technique where the probe proved it, as the engine recorded it: in a body,
+//! an empty HTML comment after each sigil of a form that starts with one (NEU-11), which shows
+//! nothing and whose removal gives the source back; in a title, inline code (NEU-13). Any other
+//! takes the fallback that works by construction, recorded as degraded (NEU-18): inline code in
+//! bodies (NEU-14), `<code>` inside a raw HTML block, where Markdown isn't read, and the
+//! fullwidth sigil in titles (NEU-13).
+//!
+//! Forgejo reads a title's references before its code (measured on 17.0.3): one between spaces
+//! in code the source has is found all the same, and noted on the issue it names. Such a title
+//! takes the fullwidth sigil on every version.
 //!
 //! The patterns are Forgejo's: a reference starts after the start of a text node, a space,
 //! `(`, `[`, `'` or `"`, and ends before its end, a space, `)`, `]`, `'`, `"`, or a `:`, `;`,
@@ -20,11 +26,25 @@ use std::ops::Range;
 use strait_sdk::dialect::{self, Context};
 use strait_sdk::protocol::{
     ComposeText, Composed, Fallback, Outcome, Rendering, RepositoryPath, ResolvedSpan, Syntax,
-    Technique,
+    Technique, TextKind,
 };
+use strait_sdk::techniques::InUse;
+
+/// The empty comment after a sigil: Forgejo reads no reference across it, and shows nothing
+/// (NEU-11).
+const COMMENT: &str = "<!-- -->";
+
+/// What decides how a text is composed, beside the text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Options<'a> {
+    /// Whether the replica links an external tracker's `ABC-N`.
+    pub(crate) external_tracker: bool,
+    /// The techniques proven on the instance (NEU-20).
+    pub(crate) techniques: &'a InUse,
+}
 
 /// What `compose` makes of one text.
-pub(crate) fn compose(text: &ComposeText, external_tracker: bool) -> Result<Composed, Outcome> {
+pub(crate) fn compose(text: &ComposeText, options: Options<'_>) -> Result<Composed, Outcome> {
     let source = text.text.as_str();
     let spans = ranges(source, &text.spans, |span| (span.start, span.end), "span")?;
     let blocks = ranges(
@@ -43,6 +63,14 @@ pub(crate) fn compose(text: &ComposeText, external_tracker: bool) -> Result<Comp
         )));
     }
 
+    let external_tracker = options.external_tracker;
+    // Next to a backtick of the title's own, inline code would end another, or start one.
+    let has_code = text.kind == TextKind::Title && source.contains('`');
+    let neutraliser = Neutraliser {
+        techniques: options.techniques,
+        external_tracker,
+        has_code,
+    };
     let scan = dialect::scan(source, text.kind);
     let mut edits: Vec<Edit> = Vec::new();
     for (span, range) in text.spans.iter().zip(&spans) {
@@ -53,7 +81,7 @@ pub(crate) fn compose(text: &ComposeText, external_tracker: bool) -> Result<Comp
             range.clone(),
             context,
             around,
-            external_tracker,
+            neutraliser,
         ));
     }
     let taken: Vec<Range<usize>> = spans.iter().chain(&blocks).cloned().collect();
@@ -63,17 +91,30 @@ pub(crate) fn compose(text: &ComposeText, external_tracker: bool) -> Result<Comp
             if taken.iter().any(|taken| overlaps(&range, taken)) {
                 continue;
             }
+            if neutraliser.comments(run.text(), run.context(), std::slice::from_ref(&found)) {
+                // The source as it is, its escapes and entities included.
+                edits.extend(found.sigils(run.text()).map(|sigil| {
+                    let end = run.source(sigil).end;
+                    Edit {
+                        range: end..end,
+                        replacement: COMMENT.to_string(),
+                        degraded: vec![],
+                    }
+                }));
+                continue;
+            }
             let rendered = &run.text()[found.range.clone()];
             let around = Around::of(source, &range);
-            let (replacement, technique) =
-                neutralise(rendered, [found.sigil], run.context(), around);
+            let found = Occurrence {
+                range: 0..rendered.len(),
+                ..found
+            };
+            let (replacement, degraded) =
+                neutraliser.neutralise(rendered, &[found], run.context(), around);
             edits.push(Edit {
                 range,
                 replacement,
-                degraded: vec![Fallback {
-                    syntax: found.syntax,
-                    technique,
-                }],
+                degraded,
             });
         }
     }
@@ -164,7 +205,7 @@ fn format_span(
     range: Range<usize>,
     context: Context,
     around: Around,
-    tracker: bool,
+    neutraliser: Neutraliser<'_>,
 ) -> Edit {
     let plain = |replacement: String| Edit {
         range: range.clone(),
@@ -181,7 +222,7 @@ fn format_span(
         }),
         Rendering::Url { url } => plain(url.clone()),
         Rendering::Link { text, url } => match context {
-            Context::Title => neutralised_text(text, range, context, around, tracker),
+            Context::Title => neutralised_text(text, range, context, around, neutraliser),
             // After a `!`, a Markdown link would be an image.
             Context::Markdown if around.before != Some('!') => {
                 plain(format!("[{}]({})", escape_markdown(text), link_target(url)))
@@ -192,7 +233,7 @@ fn format_span(
                 dialect::escape_html(text)
             )),
         },
-        Rendering::Text { text } => neutralised_text(text, range, context, around, tracker),
+        Rendering::Text { text } => neutralised_text(text, range, context, around, neutraliser),
     }
 }
 
@@ -205,68 +246,132 @@ fn prefix(repository: Option<&RepositoryPath>) -> String {
 
 /// Text the engine asks for in place of a span, which is a reference by nature: wherever a
 /// syntax Forgejo links appears in it, whatever is around it, it is neutralised. In a body the
-/// whole span becomes inline code (ADR 0007); in a title each sigil becomes fullwidth.
+/// whole span becomes inline code (ADR 0007), unless every syntax in it takes the comment; in a
+/// title it is inline code where that is proven, and otherwise each sigil becomes fullwidth.
 fn neutralised_text(
     text: &str,
     range: Range<usize>,
     context: Context,
     around: Around,
-    tracker: bool,
+    neutraliser: Neutraliser<'_>,
 ) -> Edit {
-    let found = occurrences(text, tracker, Boundaries::Anywhere);
-    if found.is_empty() {
-        let replacement = match context {
-            Context::Title => text.to_string(),
-            Context::Markdown => escape_markdown(text),
-            Context::Html => dialect::escape_html(text),
-        };
+    let escaped = |text: &str| match context {
+        Context::Title => text.to_string(),
+        Context::Markdown => escape_markdown(text),
+        Context::Html => dialect::escape_html(text),
+    };
+    let found = occurrences(text, neutraliser.external_tracker, Boundaries::Anywhere);
+    if found.is_empty() || neutraliser.comments(text, context, &found) {
+        let mut replacement = String::with_capacity(text.len());
+        let mut at = 0;
+        for sigil in found.iter().flat_map(|found| found.sigils(text)) {
+            replacement.push_str(&escaped(&text[at..sigil.end]));
+            replacement.push_str(COMMENT);
+            at = sigil.end;
+        }
+        replacement.push_str(&escaped(&text[at..]));
         return Edit {
             range,
             replacement,
             degraded: vec![],
         };
     }
-    let sigils = found
-        .iter()
-        .map(|occurrence| occurrence.range.start + occurrence.sigil);
-    let (replacement, technique) = neutralise(text, sigils, context, around);
+    let (replacement, degraded) = neutraliser.neutralise(text, &found, context, around);
     Edit {
         range,
         replacement,
-        degraded: found
-            .iter()
-            .map(|occurrence| Fallback {
-                syntax: occurrence.syntax,
-                technique,
-            })
-            .collect(),
+        degraded,
     }
 }
 
-/// Text holding syntax Forgejo links, neutralised with its fallback: `text` is what the forge
-/// shows, and `sigils` where the sigil of each occurrence in it is. In a title each sigil
-/// becomes fullwidth; elsewhere the whole text becomes inline code.
-fn neutralise(
-    text: &str,
-    sigils: impl IntoIterator<Item = usize>,
-    context: Context,
-    around: Around,
-) -> (String, Technique) {
-    match context {
-        Context::Markdown | Context::Html => (code(text, context, around), Technique::InlineCode),
-        Context::Title => {
-            let mut sigils: Vec<usize> = sigils.into_iter().collect();
-            sigils.sort_unstable();
-            let mut replaced = text.to_string();
-            // From the end, so earlier offsets hold.
-            for sigil in sigils.into_iter().rev() {
-                let width = text[sigil..].chars().next().map_or(1, char::len_utf8);
-                replaced
-                    .replace_range(sigil..sigil + width, fullwidth(&text[sigil..sigil + width]));
-            }
-            (replaced, Technique::FullwidthSigil)
-        }
+/// How the text Forgejo would link is written.
+#[derive(Debug, Clone, Copy)]
+struct Neutraliser<'a> {
+    techniques: &'a InUse,
+    /// Whether the replica links an external tracker's `ABC-N`.
+    external_tracker: bool,
+    /// Whether the text is a title that holds a backtick of its own.
+    has_code: bool,
+}
+
+impl Neutraliser<'_> {
+    fn holds(&self, found: &[Occurrence], place: TextKind, technique: Technique) -> bool {
+        let mut syntaxes = found.iter().map(|found| found.syntax);
+        syntaxes.all(|syntax| self.techniques.holds(syntax, place, technique))
     }
+
+    /// Whether everything `found` in `text` takes the comment, which leaves the text as it is:
+    /// not a name that Forgejo links once its sigil is parted from it, as in `@ABC-1`.
+    fn comments(&self, text: &str, context: Context, found: &[Occurrence]) -> bool {
+        let names = |sigil: Range<usize>| {
+            let name = occurrence(
+                &text[sigil.end..],
+                0,
+                self.external_tracker,
+                Boundaries::Anywhere,
+            );
+            name.is_some_and(|name| name.syntax == Syntax::ExternalReference)
+        };
+        context != Context::Title
+            && self.holds(found, TextKind::Body, Technique::EmptyComment)
+            && !found.iter().flat_map(|found| found.sigils(text)).any(names)
+    }
+
+    /// `text` holding the syntax `found`, neutralised where the comment isn't proven, and what
+    /// is recorded of it: `text` is what the forge shows. In a title, inline code where it is
+    /// proven, and otherwise each sigil becomes fullwidth; elsewhere the whole text becomes
+    /// inline code, which is a fallback there on every version (NEU-14).
+    fn neutralise(
+        &self,
+        text: &str,
+        found: &[Occurrence],
+        context: Context,
+        around: Around,
+    ) -> (String, Vec<Fallback>) {
+        let recorded = |found: &[Occurrence], technique| {
+            let syntaxes = found.iter().map(|found| found.syntax);
+            let fallbacks = syntaxes.map(|syntax| Fallback { syntax, technique });
+            fallbacks.collect()
+        };
+        if context != Context::Title {
+            let recorded = recorded(found, Technique::InlineCode);
+            return (code(text, context, around), recorded);
+        }
+        let hidden = hidden(text, found, self.external_tracker);
+        let code = !self.has_code && hidden.is_empty();
+        if code && self.holds(found, TextKind::Title, Technique::InlineCode) {
+            return (dialect::inline_code(text), vec![]);
+        }
+        let mut found = [found, &hidden].concat();
+        found.sort_by_key(|found| found.range.start);
+        let recorded = recorded(&found, Technique::FullwidthSigil);
+        let mut replaced = text.to_string();
+        // From the end, so earlier offsets hold.
+        for found in found.iter().rev() {
+            let sigil = found.range.start + found.sigil;
+            let width = text[sigil..].chars().next().map_or(1, char::len_utf8);
+            let sigil = sigil..sigil + width;
+            replaced.replace_range(sigil.clone(), fullwidth(&text[sigil]));
+        }
+        (replaced, recorded)
+    }
+}
+
+/// What the wiki links of `found` hold of the other syntaxes, as in `[[Page #1 notes]]`: in a
+/// title, a reference between spaces makes a cross-reference even in code (NEU-13).
+fn hidden(text: &str, found: &[Occurrence], tracker: bool) -> Vec<Occurrence> {
+    let links = found
+        .iter()
+        .filter(|found| found.syntax == Syntax::WikiLink);
+    let held = links.flat_map(|link| {
+        let start = link.range.start + "[[".len();
+        let inside = occurrences(&text[start..link.range.end], tracker, Boundaries::Anywhere);
+        inside.into_iter().map(move |found| Occurrence {
+            range: found.range.start + start..found.range.end + start,
+            ..found
+        })
+    });
+    held.collect()
 }
 
 /// `text` as inline code (NEU-14). Inside a raw HTML block, where Markdown isn't read, and
@@ -322,6 +427,21 @@ struct Occurrence {
     syntax: Syntax,
     /// Where its sigil is, from the occurrence's start.
     sigil: usize,
+}
+
+impl Occurrence {
+    /// Where the sigils to part from what follows them are in `text`: its own, and the `@`
+    /// before a host, which leaves a mail address Forgejo links otherwise.
+    fn sigils(&self, text: &str) -> impl Iterator<Item = Range<usize>> + use<> {
+        let own = self.range.start + self.sigil;
+        let federated = matches!(
+            self.syntax,
+            Syntax::FederatedMention | Syntax::FederatedPull
+        );
+        let host = federated.then(|| text[self.range.clone()].rfind('@'));
+        let host = host.flatten().map(|at| self.range.start + at);
+        std::iter::once(own).chain(host).map(|at| at..at + 1)
+    }
 }
 
 /// Whether an occurrence must stand where Forgejo would find it, or anywhere.

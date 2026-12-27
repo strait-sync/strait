@@ -1,0 +1,7 @@
+{
+  "type": "ScratchFailure",
+  "about": "a technique that did not hold",
+  "value": "unproven",
+  "validator": "accept",
+  "serde": "accept"
+}

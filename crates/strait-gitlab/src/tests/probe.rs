@@ -325,8 +325,8 @@ async fn the_limits_of_each_bucket_are_what_gitlab_states_and_its_free_plans() {
 }
 
 /// GL-10, SCOPE-11: asset bytes and attachments need the upload URL GitLab builds from the
-/// project's id, from 17.1 on; deleting and listing uploads, 17.2; and the neutralisation is
-/// proven on the line the kit proves.
+/// project's id, from 17.1 on; deleting and listing uploads, 17.2. What a version proves of the
+/// text is the techniques' (NEU-20), and lowers nothing here.
 #[tokio::test]
 async fn what_depends_on_the_version_is_lower_below_it() {
     let at = |version: &str| {
@@ -357,16 +357,11 @@ async fn what_depends_on_the_version_is_lower_below_it() {
             CapabilityReason::Version,
         ),
     ];
-    let unproven = (
-        "neutralisation",
-        CapabilityLevel::Degraded,
-        CapabilityReason::UnprovenVersion,
-    );
     let mib = 1024 * 1024;
 
     for version in ["17.0.8-ee", "16.11.0"] {
         let probe = at(version).await;
-        let expected = [&unwritable[..], &kept[..], &[unproven]].concat();
+        let expected = [&unwritable[..], &kept[..]].concat();
         assert_eq!(lower(&probe), expected, "{version}");
         assert_eq!(probe.asset_size_limit, None);
         let none = AttachmentLimits {
@@ -377,7 +372,7 @@ async fn what_depends_on_the_version_is_lower_below_it() {
         assert_eq!(probe.attachments, Some(none));
     }
     let probe = at("17.1.0-ee").await;
-    assert_eq!(lower(&probe), [&kept[..], &[unproven]].concat());
+    assert_eq!(lower(&probe), kept);
     assert_eq!(probe.asset_size_limit.unwrap().get(), 100 * mib);
     let writable = AttachmentLimits {
         enabled: true,
@@ -385,9 +380,9 @@ async fn what_depends_on_the_version_is_lower_below_it() {
         allowed_types: Vec::new(),
     };
     assert_eq!(probe.attachments, Some(writable));
-    assert_eq!(lower(&at("17.2.0").await), [unproven]);
-    assert_eq!(lower(&at("19.7.0-pre").await), [unproven]);
-    assert_eq!(lower(&at("19.6.0").await), []);
+    for version in ["17.2.0", "19.6.0", "19.7.0-pre"] {
+        assert_eq!(lower(&at(version).await), [], "{version}");
+    }
 }
 
 /// GIT-26, ENG-38: a request GitLab failed to answer says nothing, unlike a refused one: the
@@ -442,13 +437,7 @@ async fn what_gitlab_doesnt_answer_is_unknown() {
         .collect();
     assert_eq!(
         lowered,
-        [
-            "asset.bytes",
-            "attachment",
-            "upload.delete",
-            "upload.list",
-            "neutralisation"
-        ]
+        ["asset.bytes", "attachment", "upload.delete", "upload.list"]
     );
 }
 

@@ -1,0 +1,7 @@
+{
+  "type": "Technique",
+  "about": "Forgejo's proven one in a body",
+  "value": "empty_comment",
+  "validator": "accept",
+  "serde": "accept"
+}

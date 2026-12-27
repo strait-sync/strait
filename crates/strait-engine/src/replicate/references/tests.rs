@@ -95,6 +95,7 @@ async fn rendered(
         texts,
         external_tracker: None,
         command_ran: None,
+        techniques: Vec::new(),
     };
     destination.compose(compose).unwrap().remove(0).text
 }

@@ -392,6 +392,8 @@ impl Run<'_> {
         // Its creator holds every role on it: nothing to probe before the next container
         // probes (FJ-6, ENG-36).
         self.created_container(destination, &written.key)?;
+        // Before any text is written: the first replica is where its techniques are probed.
+        self.prove(destination).await?;
         let fields = fields::created(repository.default_branch.as_ref());
         self.store
             .set_fields(&repository.origin, &destination.id, &fields)?;
