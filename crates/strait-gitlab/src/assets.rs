@@ -143,8 +143,9 @@ async fn landed(
 }
 
 /// Links an asset to its file at the source, with no bytes, and re-reads the link. A release
-/// has one link to a URL: when GitLab refuses this one for it, an earlier create landed whose
-/// answer never came, and the asset is completed from it (GL-34).
+/// has one link to a URL: when GitLab refuses this one, the link there to the same URL under the
+/// same name is an earlier create's that landed, whose answer never came, and completes the asset
+/// (GL-34).
 pub(crate) async fn create(
     client: &Client,
     replica: ReplicaKey,
@@ -164,7 +165,11 @@ pub(crate) async fn create(
                 .any(|of| refusal.taken(of)) =>
         {
             let links = links(client, project, tag_of(&release)?).await?;
-            let landed = links.into_iter().find(|link| link.url == url);
+            // One to the same file under another name is someone's, or another asset's.
+            let ours = |name: &str| name == asset.name || Some(name) == asset.label.as_deref();
+            let landed = links
+                .into_iter()
+                .find(|link| link.url == url && ours(&link.name));
             landed.ok_or_else(|| refused_field(refusal))?
         }
         link => link.map_err(refused_field)?,

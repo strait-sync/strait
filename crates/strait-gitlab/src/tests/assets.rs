@@ -707,6 +707,17 @@ async fn a_link_to_the_source_that_landed_is_completed() {
     assert_eq!(written.copy, Some(copy(None)));
     assert_eq!(written.degraded, Vec::<String>::new());
 
+    // Another's link to the same file, which a person named.
+    let replay = Replay::new([
+        refused(&["Url"]),
+        links(&[(8, "app.zip", &uploads), (3, "Mirror", SOURCE)]),
+    ]);
+    let create = item(Action::Create, None, linked.clone(), &mask);
+    let url = Outcome::Validation {
+        field: Some("url".into()),
+    };
+    assert_eq!(write_one(&replay, create).await, Err(url));
+
     let replay = Replay::new([
         refused(&["Name"]),
         refused(&["Name"]),
