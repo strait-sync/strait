@@ -18,6 +18,7 @@ pub mod dialect;
 pub mod emoji;
 pub mod field_mask;
 pub mod fingerprint;
+pub mod marker;
 pub mod model;
 pub mod protocol;
 pub mod request;

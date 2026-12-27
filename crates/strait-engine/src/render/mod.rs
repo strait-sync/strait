@@ -17,10 +17,10 @@
 
 mod header;
 mod layout;
-pub(crate) mod marker;
 mod relations;
 mod releases;
 
+use strait_sdk::marker;
 use strait_sdk::model::{CloseReason, Comment, Issue, IssueState, LockReason, ObjectKind, Origin};
 use strait_sdk::protocol::{
     ComposeText, Composed, Rendering, ReplicaIssue, ResolvedSpan, SourceText, TextKind,

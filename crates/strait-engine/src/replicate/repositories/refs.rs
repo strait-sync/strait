@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use strait_sdk::marker;
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Outcome, Side, Swept};
 
@@ -16,7 +17,6 @@ use super::copy_of;
 use super::kept_tips::keeps_rewritten;
 use super::lfs::LfsWait;
 use crate::git::{MARKER_REF, Pushed, RefUpdate, refused_for_size};
-use crate::render::marker;
 use crate::replicate::{Connected, Destination, Run, outcome_error};
 use crate::store::{RefStore, Refs, Replica};
 use crate::sync_log::{Entry, Kind};

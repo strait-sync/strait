@@ -601,7 +601,7 @@ pub(super) fn revisions(tips: &[&str], excluded: &[&str]) -> String {
 }
 
 /// The ref Strait pushes first to every replica (GIT-20).
-pub(crate) const MARKER_REF: &str = "refs/strait/replica";
+pub(crate) const MARKER_REF: &str = strait_sdk::marker::REPLICA_REF;
 
 /// Whether a hook of the destination refused the ref, for a protection or a push rule: Git
 /// names the hook that `declined`, such as `pre-receive hook declined`. Any other refusal
