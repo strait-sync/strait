@@ -9,6 +9,7 @@
 //! read here, into an [`Outcome`] that holds none of GitLab's words (ADR 0016).
 
 use std::num::NonZeroU64;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
@@ -31,6 +32,9 @@ pub(crate) const REST: [&str; 2] = ["api", "v4"];
 
 /// GitLab's GraphQL API, under an instance's root.
 const GRAPHQL: [&str; 2] = ["api", "graphql"];
+
+/// The header a page of a listing names the next in: empty on the last.
+const NEXT_PAGE: &str = "x-next-page";
 
 /// One GitLab instance, reached through the engine's transport.
 pub(crate) struct Client {
@@ -81,19 +85,40 @@ impl Client {
     where
         E: Endpoint + Sync,
     {
+        Ok(self.answer(endpoint).await?.0)
+    }
+
+    /// The answer to the request of `endpoint`, and whether GitLab says that another page
+    /// follows it, where it says.
+    async fn answer<E>(&self, endpoint: &E) -> Result<(Vec<u8>, Option<bool>), Refusal>
+    where
+        E: Endpoint + Sync,
+    {
         let drawing = Drawing {
             client: self,
             bucket: API,
+            follows: OnceLock::new(),
         };
         let answered = api::raw(endpoint).query_async(&drawing).await;
-        answered.map_err(|error| match error {
+        let body = answered.map_err(|error| match error {
             ApiError::Client { source } => source,
             // Every response is read before the crate sees it: what is left is a request
             // that couldn't be built. Its text may quote a value, and is never kept.
             _ => Refusal::from(Outcome::ProtocolError {
                 detail: "a GitLab request couldn't be built".into(),
             }),
-        })
+        })?;
+        Ok((body, drawing.follows.into_inner()))
+    }
+
+    /// One page of a listing, and whether GitLab says that another follows it, where it says.
+    pub(crate) async fn page<T, E>(&self, endpoint: &E) -> Result<(T, Option<bool>), Refusal>
+    where
+        T: DeserializeOwned,
+        E: Endpoint + Sync,
+    {
+        let (body, follows) = self.answer(endpoint).await?;
+        Ok((decode(&body)?, follows))
     }
 
     /// Sends the request of `endpoint` on the `api` bucket, and reads its answer into one
@@ -185,6 +210,8 @@ struct Answer<T> {
 struct Drawing<'a> {
     client: &'a Client,
     bucket: Bucket,
+    /// Whether the answer says that another page follows it: the crate keeps no header.
+    follows: OnceLock<bool>,
 }
 
 impl RestClient for Drawing<'_> {
@@ -211,10 +238,13 @@ impl AsyncClient for Drawing<'_> {
                 detail: "a GitLab request couldn't be built".into(),
             }))
         })?;
-        self.client
-            .send(self.bucket, request)
-            .await
-            .map_err(ApiError::client)
+        let response = self.client.send(self.bucket, request).await;
+        let response = response.map_err(ApiError::client)?;
+        if let Some(next) = response.headers().get(NEXT_PAGE) {
+            // One request is sent on it, and so it is set once.
+            let _ = self.follows.set(!next.is_empty());
+        }
+        Ok(response)
     }
 }
 

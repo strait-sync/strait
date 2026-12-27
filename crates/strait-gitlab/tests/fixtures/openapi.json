@@ -46,6 +46,58 @@
    "response": "APIEntitiesGroupDetail",
    "status": 200
   },
+  "GET /groups/{id}/issues": {
+   "query": [
+    "assignee_id",
+    "assignee_username",
+    "author_id",
+    "author_username",
+    "closed_by_id",
+    "confidential",
+    "created_after",
+    "created_before",
+    "due_date",
+    "epic_id",
+    "health_status",
+    "iids",
+    "in",
+    "issue_type",
+    "iteration_id",
+    "iteration_title",
+    "labels",
+    "milestone",
+    "milestone_id",
+    "my_reaction_emoji",
+    "non_archived",
+    "not",
+    "not[assignee_id]",
+    "not[assignee_username]",
+    "not[author_id]",
+    "not[author_username]",
+    "not[iids]",
+    "not[iteration_id]",
+    "not[iteration_title]",
+    "not[labels]",
+    "not[milestone]",
+    "not[milestone_id]",
+    "not[weight]",
+    "order_by",
+    "page",
+    "per_page",
+    "scope",
+    "search",
+    "sort",
+    "state",
+    "updated_after",
+    "updated_before",
+    "weight",
+    "with_labels_details"
+   ],
+   "response": [
+    "APIEntitiesIssue"
+   ],
+   "status": 200
+  },
   "GET /groups/{id}/members/all": {
    "query": [
     "page",
@@ -57,6 +109,46 @@
    ],
    "response": [
     "APIEntitiesMember"
+   ],
+   "status": 200
+  },
+  "GET /groups/{id}/projects": {
+   "query": [
+    "active",
+    "archived",
+    "custom_attributes",
+    "include_ancestor_groups",
+    "include_subgroups",
+    "min_access_level",
+    "order_by",
+    "owned",
+    "page",
+    "per_page",
+    "search",
+    "simple",
+    "sort",
+    "starred",
+    "visibility",
+    "with_custom_attributes",
+    "with_issues_enabled",
+    "with_merge_requests_enabled",
+    "with_security_reports",
+    "with_shared"
+   ],
+   "response": [
+    "APIEntitiesProject"
+   ],
+   "status": 200
+  },
+  "GET /groups/{id}/releases": {
+   "query": [
+    "page",
+    "per_page",
+    "simple",
+    "sort"
+   ],
+   "response": [
+    "APIEntitiesRelease"
    ],
    "status": 200
   },
@@ -83,6 +175,30 @@
     "with_custom_attributes"
    ],
    "response": "APIEntitiesProjectsWithAccessAndCatalogSetting",
+   "status": 200
+  },
+  "GET /projects/{id}/(-/)search": {
+   "query": [
+    "author_username",
+    "confidential",
+    "fields",
+    "label_name",
+    "not",
+    "not[author_username]",
+    "not[source_branch]",
+    "not[target_branch]",
+    "num_context_lines",
+    "page",
+    "per_page",
+    "ref",
+    "regex",
+    "scope",
+    "search",
+    "source_branch",
+    "state",
+    "target_branch",
+    "type"
+   ],
    "status": 200
   },
   "GET /projects/{id}/issues": {
@@ -137,9 +253,36 @@
    ],
    "status": 200
   },
+  "GET /projects/{id}/issues/{noteable_id}/notes": {
+   "query": [
+    "activity_filter",
+    "order_by",
+    "page",
+    "per_page",
+    "sort"
+   ],
+   "response": [
+    "APIEntitiesNote"
+   ],
+   "status": 200
+  },
   "GET /projects/{id}/issues/{noteable_id}/notes/{note_id}": {
    "query": [],
    "response": "APIEntitiesNote",
+   "status": 200
+  },
+  "GET /projects/{id}/labels": {
+   "query": [
+    "archived",
+    "include_ancestor_groups",
+    "page",
+    "per_page",
+    "search",
+    "with_counts"
+   ],
+   "response": [
+    "APIEntitiesProjectLabel"
+   ],
    "status": 200
   },
   "GET /projects/{id}/labels/{name}": {
@@ -262,9 +405,26 @@
    "response": "APIEntitiesRelease",
    "status": 200
   },
+  "GET /projects/{id}/releases/{tag_name}/assets/links": {
+   "query": [
+    "page",
+    "per_page"
+   ],
+   "response": [
+    "APIEntitiesReleasesLink"
+   ],
+   "status": 200
+  },
   "GET /projects/{id}/releases/{tag_name}/assets/links/{link_id}": {
    "query": [],
    "response": "APIEntitiesReleasesLink",
+   "status": 200
+  },
+  "GET /projects/{id}/repository/commits/{sha}": {
+   "query": [
+    "stats"
+   ],
+   "response": "APIEntitiesCommitDetail",
    "status": 200
   },
   "GET /projects/{id}/uploads": {
@@ -280,6 +440,21 @@
   "GET /user": {
    "query": [],
    "response": "APIEntitiesUserPublic",
+   "status": 200
+  },
+  "GET /users/{id}/events": {
+   "query": [
+    "action",
+    "after",
+    "before",
+    "page",
+    "per_page",
+    "sort",
+    "target_type"
+   ],
+   "response": [
+    "APIEntitiesEvent"
+   ],
    "status": 200
   },
   "PATCH /projects/{id}/protected_branches/{name}": {
@@ -480,6 +655,34 @@
    "trailers": "object",
    "web_url": "string"
   },
+  "APIEntitiesCommitDetail": {
+   "author_email": "string",
+   "author_name": "string",
+   "authored_date": "string",
+   "committed_date": "string",
+   "committer_email": "string",
+   "committer_name": "string",
+   "created_at": "string",
+   "extended_trailers": "object",
+   "id": "string",
+   "last_pipeline": "object",
+   "message": "string",
+   "parent_ids": [
+    "string"
+   ],
+   "project_id": "integer",
+   "short_id": "string",
+   "stats": "APIEntitiesCommitStats",
+   "status": "string",
+   "title": "string",
+   "trailers": "object",
+   "web_url": "string"
+  },
+  "APIEntitiesCommitStats": {
+   "additions": "integer",
+   "deletions": "integer",
+   "total": "integer"
+  },
   "APIEntitiesContainerExpirationPolicy": {
    "cadence": "string",
    "enabled": "boolean",
@@ -492,6 +695,24 @@
   "APIEntitiesCustomAttribute": {
    "key": "string",
    "value": "string"
+  },
+  "APIEntitiesEvent": {
+   "action_name": "string",
+   "author": "APIEntitiesUserBasic",
+   "author_id": "integer",
+   "author_username": "string",
+   "created_at": "string",
+   "id": "integer",
+   "imported": "boolean",
+   "imported_from": "string",
+   "note": "APIEntitiesNote",
+   "project_id": "integer",
+   "push_data": "APIEntitiesPushEventPayload",
+   "target_id": "integer",
+   "target_iid": "integer",
+   "target_title": "string",
+   "target_type": "string",
+   "wiki_page": "APIEntitiesWikiPageBasic"
   },
   "APIEntitiesGranularScope": {
    "access": "string",
@@ -1704,6 +1925,16 @@
    "member_role_name": "string",
    "user_id": "integer"
   },
+  "APIEntitiesPushEventPayload": {
+   "action": "string",
+   "commit_count": "integer",
+   "commit_from": "string",
+   "commit_title": "string",
+   "commit_to": "string",
+   "ref": "string",
+   "ref_count": "integer",
+   "ref_type": "string"
+  },
   "APIEntitiesRelease": {
    "_links": {
     "closed_issues_url": "string",
@@ -1857,6 +2088,12 @@
    "name": "string",
    "public_email": "string",
    "username": "string"
+  },
+  "APIEntitiesWikiPageBasic": {
+   "format": "string",
+   "slug": "string",
+   "title": "string",
+   "wiki_page_meta_id": "integer"
   },
   "EpicBaseEntity": {
    "group_id": "string",

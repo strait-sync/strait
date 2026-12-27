@@ -110,7 +110,7 @@ impl Endpoint for DeleteRelease<'_> {
 }
 
 /// A release's path: its tag is one segment, encoded for it (GL-3).
-fn path(project: u64, tag_name: &str) -> Cow<'static, str> {
+pub(crate) fn path(project: u64, tag_name: &str) -> Cow<'static, str> {
     format!("projects/{project}/releases/{}", path_escaped(tag_name)).into()
 }
 

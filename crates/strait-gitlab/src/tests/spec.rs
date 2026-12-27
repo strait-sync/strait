@@ -11,17 +11,18 @@ use gitlab::api::Endpoint;
 use strait_sdk::protocol::CarrierKind;
 
 use super::*;
+use crate::assets;
 use crate::carriers::ListCarriers;
 use crate::comments::GetNote;
 use crate::instance::GetMetadata;
 use crate::issues::{CreateIssue, FindIssue};
-use crate::labels::EditLabel;
-use crate::milestones::{DeleteMilestone, EditMilestone, GetMilestone, ListMilestones, StateEvent};
+use crate::labels::{self, EditLabel};
+use crate::milestones::{self, DeleteMilestone, EditMilestone, GetMilestone, StateEvent};
 use crate::probe::{FEATURES, access_level_of};
 use crate::projects::{CreateProject, Describe, TurnOff};
 use crate::releases::{DeleteRelease, EditRelease, LatestRelease};
 use crate::techniques::RenderMarkdown;
-use crate::uploads::{DeleteUpload, ListUploads};
+use crate::uploads::{self, DeleteUpload};
 
 /// The names, types, paths and enumerated values extracted from the description.
 const EXTRACT: &str = include_str!("../../tests/fixtures/openapi.json");
@@ -35,6 +36,31 @@ fn extract() -> Value {
 fn schema<'a>(extract: &'a Value, name: &Value) -> &'a Value {
     let name = name.as_str().unwrap_or_else(|| panic!("no schema: {name}"));
     &extract["schemas"][name]
+}
+
+/// Checks that a `GET` a test saw sent is one GitLab describes, and that it takes every
+/// parameter in it.
+pub(super) fn check_sent(request: &str) {
+    let extract = extract();
+    let (sent, query) = request.split_once('?').unwrap_or((request, ""));
+    let mut endpoints = extract["endpoints"].as_object().unwrap().iter();
+    let described = endpoints.find(|(template, _)| {
+        // GitLab routes a search with that part and without it.
+        let template = template.replace("(-/)", "");
+        let (sent, template) = (sent.split('/'), template.split('/'));
+        sent.clone().count() == template.clone().count()
+            && sent
+                .zip(template)
+                .all(|(sent, described)| described.starts_with('{') || sent == described)
+    });
+    let (template, described) = described.unwrap_or_else(|| panic!("{sent} isn't described"));
+    assert!(template.starts_with("GET "), "{template}");
+    for parameter in query.split('&').filter(|parameter| !parameter.is_empty()) {
+        let (name, _) = parameter.split_once('=').unwrap();
+        let taken = described["query"].as_array().unwrap();
+        let name = name.trim_end_matches("%5B%5D").trim_end_matches("[]");
+        assert!(taken.contains(&json!(name)), "{template}: ?{name}");
+    }
 }
 
 /// Checks that an endpoint is one GitLab describes, at `template`, and that every parameter
@@ -131,7 +157,7 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
         check(&extract, template, endpoint.as_ref());
     }
 
-    let (project, milestone, page, per_page) = (17, 12, 1, 100);
+    let (project, milestone, page) = (17, 12, 1);
     let labels = ["bug".to_string()];
     let create = CreateIssue {
         project,
@@ -168,11 +194,7 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
     let note = "GET /projects/{id}/issues/{noteable_id}/notes/{note_id}";
     check(&extract, note, &get);
 
-    let list = ListMilestones {
-        project,
-        page,
-        per_page,
-    };
+    let list = milestones::listing(project);
     check(&extract, "GET /projects/{id}/milestones", &list);
     let edit = EditLabel {
         project,
@@ -199,6 +221,12 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
     let delete = DeleteMilestone { project, milestone };
     check(&extract, &format!("DELETE {one}"), &delete);
 
+    let list = labels::listing(project);
+    check(&extract, "GET /projects/{id}/labels", &list);
+    let list = assets::listing(project, "v1");
+    let links = "GET /projects/{id}/releases/{tag_name}/assets/links";
+    check(&extract, links, &list);
+
     let latest = LatestRelease { project };
     check(&extract, "GET /projects/{id}/releases", &latest);
     let release = "/projects/{id}/releases/{tag_name}";
@@ -214,11 +242,7 @@ fn the_endpoints_written_by_hand_are_ones_gitlab_describes() {
     let delete = DeleteRelease { project, tag_name };
     check(&extract, &format!("DELETE {release}"), &delete);
 
-    let list = ListUploads {
-        project,
-        page,
-        per_page,
-    };
+    let list = uploads::listing(project);
     check(&extract, "GET /projects/{id}/uploads", &list);
     let delete = DeleteUpload { project, upload: 5 };
     check(
@@ -320,6 +344,42 @@ fn the_structs_read_fields_gitlab_describes() {
     ] {
         reads(&extract, template, &issue);
     }
+    let created = [("created_at", "string"), ("creator_id", "integer")];
+    for template in ["GET /groups/{id}/projects", "GET /projects/{id}"] {
+        reads(&extract, template, &project);
+        reads(&extract, template, &created);
+    }
+    let found = [
+        ("id", "integer"),
+        ("iid", "integer"),
+        ("project_id", "integer"),
+        ("description", "string"),
+        ("author", "APIEntitiesUserBasic"),
+    ];
+    for template in ["GET /groups/{id}/issues", "GET /projects/{id}/issues"] {
+        reads(&extract, template, &found);
+    }
+    assert_eq!(extract["schemas"]["APIEntitiesUserBasic"]["id"], "integer");
+    let event = [
+        ("id", "integer"),
+        ("created_at", "string"),
+        ("note", "APIEntitiesNote"),
+    ];
+    reads(&extract, "GET /users/{id}/events", &event);
+    // The description says no answer of a search: GitLab's source has one of notes as these.
+    let found = [
+        ("id", "integer"),
+        ("body", "string"),
+        ("project_id", "integer"),
+        ("noteable_type", "string"),
+        ("noteable_iid", "integer"),
+        ("updated_at", "string"),
+        ("system", "boolean"),
+    ];
+    let notes = "GET /projects/{id}/issues/{noteable_id}/notes";
+    reads(&extract, notes, &found);
+    let commit = "GET /projects/{id}/repository/commits/{sha}";
+    reads(&extract, commit, &[("message", "string")]);
     let carrier = [
         ("id", "integer"),
         ("iid", "integer"),
@@ -354,6 +414,7 @@ fn the_structs_read_fields_gitlab_describes() {
     for template in [
         "POST /projects/{id}/labels",
         "GET /projects/{id}/labels/{name}",
+        "GET /projects/{id}/labels",
     ] {
         reads(&extract, template, &label);
     }
@@ -371,6 +432,8 @@ fn the_structs_read_fields_gitlab_describes() {
     ] {
         reads(&extract, template, &milestone);
     }
+    let dated = [("created_at", "string")];
+    reads(&extract, "GET /projects/{id}/milestones", &dated);
     let release = [
         ("tag_name", "string"),
         ("name", "string"),
@@ -383,6 +446,16 @@ fn the_structs_read_fields_gitlab_describes() {
     ] {
         reads(&extract, template, &release);
     }
+    let found = [
+        ("tag_name", "string"),
+        ("description", "string"),
+        ("created_at", "string"),
+        ("author", "APIEntitiesUserBasic"),
+        ("tag_path", "string"),
+    ];
+    for template in ["GET /groups/{id}/releases", "GET /projects/{id}/releases"] {
+        reads(&extract, template, &found);
+    }
     let link = [
         ("id", "integer"),
         ("name", "string"),
@@ -391,6 +464,7 @@ fn the_structs_read_fields_gitlab_describes() {
     ];
     for template in [
         "POST /projects/{id}/releases/{tag_name}/assets/links",
+        "GET /projects/{id}/releases/{tag_name}/assets/links",
         "GET /projects/{id}/releases/{tag_name}/assets/links/{link_id}",
         "PUT /projects/{id}/releases/{tag_name}/assets/links/{link_id}",
     ] {
@@ -402,6 +476,7 @@ fn the_structs_read_fields_gitlab_describes() {
         ("id", "integer"),
         ("size", "integer"),
         ("filename", "string"),
+        ("created_at", "string"),
         ("uploaded_by", "APIEntitiesUserSafe"),
     ];
     reads(&extract, "GET /projects/{id}/uploads", &listed);

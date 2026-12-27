@@ -16,13 +16,16 @@ use crate::projects::id_of;
 use crate::uploads;
 use crate::written::written;
 
-/// Uploads one attachment into its project.
+/// Uploads one attachment into its project. One sent before, whose answer never came, may be
+/// there: nothing says its secret, so it is deleted first, where GitLab deletes one, and a body
+/// links to the new one (GL-34).
 pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Written, Outcome> {
     let BlobUpload {
         replica,
         object: ReplicaObject::Attachment(attachment),
         mask,
         blob,
+        resume,
         ..
     } = arguments
     else {
@@ -31,6 +34,13 @@ pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Wri
         });
     };
     let project = id_of(&replica)?;
+    if let Some(pending) = &resume {
+        let file = (attachment.name.as_str(), blob.size);
+        let left = uploads::left(client, project, file, pending).await?;
+        for upload in left.unwrap_or_default() {
+            uploads::delete(client, project, upload).await?;
+        }
+    }
     let uploaded = uploads::upload(client, project, &attachment.name, blob).await?;
     let url = uploaded.url()?;
     let under = uploads::under(client, project);

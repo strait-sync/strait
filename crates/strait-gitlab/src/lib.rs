@@ -19,10 +19,12 @@ mod client;
 mod comments;
 mod compose;
 mod cost;
+mod find;
 mod instance;
 mod issues;
 mod keys;
 mod labels;
+mod listing;
 mod milestones;
 mod outcome;
 mod pages;
@@ -40,11 +42,11 @@ use async_trait::async_trait;
 use strait_sdk::batch::Moves;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
-    Action, AttachmentHolder, BlobUpload, CapabilityDeclaration, CapabilityScopeKind, Carriers,
-    CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, GitRemote,
-    KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
-    ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques, ReadCopy, ReplicaKey,
-    ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
+    Action, AttachmentHolder, BlobUpload, CandidatesFound, CapabilityDeclaration,
+    CapabilityScopeKind, Carriers, CarriersFound, Compose, Composed, CredentialKind, DerivePath,
+    DerivedPath, Find, GitRemote, KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome,
+    Presentation, Probe, ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques,
+    ReadCopy, ReplicaKey, ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
 };
 use strait_sdk::techniques::{InUse, KitProofs, NEUTRALISATION};
 use strait_sdk::transport::Bucket;
@@ -306,6 +308,11 @@ impl Connector for GitLab {
     /// The keys of what a replica holds, native objects among them (GL-44).
     async fn keys_in(&self, arguments: KeysIn) -> Result<KeysFound, Outcome> {
         keys::list(&self.client, arguments).await
+    }
+
+    /// What Strait may have written in a group, each marker checked where Strait puts it (GL-43).
+    async fn find(&self, arguments: Find) -> Result<CandidatesFound, Outcome> {
+        find::find(&self.client, &self.groups, arguments).await
     }
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {

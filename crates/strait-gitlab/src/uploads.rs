@@ -5,17 +5,22 @@
 //! one request that draws on the `uploads` bucket (GL-5), and its bytes are the engine's
 //! (PROTO-24). A release's assets go through them, and so do the attachments of bodies.
 
+use std::collections::BTreeSet;
+
 use bytes::Bytes;
 use gitlab::api::endpoint_prelude::*;
 use gitlab::api::users::CurrentUser;
 use http::{Request, StatusCode, header};
+use jiff::Timestamp;
 use serde::Deserialize;
 use strait_sdk::blob::BlobBody;
-use strait_sdk::protocol::{Blob, Outcome, Unreadable};
+use strait_sdk::protocol::{Blob, Outcome, PendingUpload, Unreadable};
 
 use crate::UPLOADS;
-use crate::assets::file_name;
+use crate::assets::{as_uploaded, file_name};
 use crate::client::{Client, REST, decode};
+use crate::listing::Listing;
+use crate::outcome::Refusal;
 use crate::repositories::built;
 
 /// The refusal of a method no route of a path has.
@@ -60,6 +65,7 @@ pub(crate) struct ListedUpload {
     pub(crate) id: u64,
     pub(crate) size: u64,
     pub(crate) filename: String,
+    pub(crate) created_at: Timestamp,
     pub(crate) uploaded_by: Option<Uploader>,
 }
 
@@ -129,27 +135,16 @@ pub(crate) fn under(client: &Client, project: u64) -> String {
 /// The id of the `file` just uploaded, from the listing: GitLab 17.2 deletes an upload by its
 /// id, and doesn't answer it. It is the newest of that file the token's own account made: a
 /// person may have uploaded one of the same name and size since. None where nothing deletes
-/// its bytes: an older GitLab lists no uploads, and one an account may not list, it may not
-/// delete either.
+/// its bytes.
 async fn listed(
     client: &Client,
     project: u64,
     file: &str,
     size: u64,
 ) -> Result<Option<u64>, Outcome> {
-    let list = ListUploads {
-        project,
-        page: 1,
-        per_page: NEWEST,
-    };
-    let mut newest: Vec<ListedUpload> = match client.get(&list).await {
-        Ok(newest) => newest,
-        Err(refusal) => {
-            return match refusal.outcome {
-                Outcome::NotFound | Outcome::Refused { .. } | NO_SUCH_METHOD => Ok(None),
-                outcome => Err(outcome),
-            };
-        }
+    let newest = listing(project).first(NEWEST);
+    let Some(mut newest): Option<Vec<ListedUpload>> = known(client.get(&newest).await)? else {
+        return Ok(None);
     };
     newest.retain(|upload| upload.filename == file && upload.size == size);
     if newest.is_empty() {
@@ -160,6 +155,48 @@ async fn listed(
         .iter()
         .find(|upload| upload.uploaded_by.as_ref() == account.as_ref());
     Ok(own.map(|upload| upload.id))
+}
+
+/// The uploads of a project that an earlier one of `file`, whose answer never came, may have
+/// left there (GL-34): of its name, as GitLab writes one, and of its size, made since by the
+/// token's own account, and no copy's the engine holds. None where GitLab lists no uploads.
+///
+/// Nothing in the listing says an upload's secret, and so its URL: one found here can only be
+/// deleted.
+pub(crate) async fn left(
+    client: &Client,
+    project: u64,
+    (file, size): (&str, u64),
+    pending: &PendingUpload,
+) -> Result<Option<Vec<u64>>, Outcome> {
+    let older = |upload: &ListedUpload| upload.created_at < pending.since;
+    let listed = listing(project).entries(client, |upload: &ListedUpload| upload.id, older);
+    let Some(mut left) = known(listed.await)? else {
+        return Ok(None);
+    };
+    let copies = pending.taken.iter().filter_map(|copy| copy.number);
+    let copies: BTreeSet<u64> = copies.collect();
+    left.retain(|upload| {
+        let same = upload.size == size && as_uploaded(file, &upload.filename);
+        same && !older(upload) && !copies.contains(&upload.id)
+    });
+    if !left.is_empty() {
+        let account = Some(account(client).await?);
+        left.retain(|upload| upload.uploaded_by == account);
+    }
+    Ok(Some(left.iter().map(|upload| upload.id).collect()))
+}
+
+/// What a listing of uploads answered, or none where nothing deletes one: an older GitLab lists
+/// none, and those an account may not list, it may not delete either.
+fn known<T>(listed: Result<T, Refusal>) -> Result<Option<T>, Outcome> {
+    match listed {
+        Ok(listed) => Ok(Some(listed)),
+        Err(refusal) => match refusal.outcome {
+            Outcome::NotFound | Outcome::Refused { .. } | NO_SUCH_METHOD => Ok(None),
+            outcome => Err(outcome),
+        },
+    }
 }
 
 /// The account the token is.
@@ -179,30 +216,9 @@ pub(crate) async fn delete(client: &Client, project: u64, upload: u64) -> Result
     }
 }
 
-/// `GET /projects/:id/uploads`, one page, the newest first.
-#[derive(Debug)]
-pub(crate) struct ListUploads {
-    pub(crate) project: u64,
-    pub(crate) page: u64,
-    pub(crate) per_page: u64,
-}
-
-impl Endpoint for ListUploads {
-    fn method(&self) -> Method {
-        Method::GET
-    }
-
-    fn endpoint(&self) -> Cow<'static, str> {
-        format!("projects/{}/uploads", self.project).into()
-    }
-
-    fn parameters(&self) -> QueryParams<'_> {
-        let mut parameters = QueryParams::default();
-        parameters
-            .push("page", self.page)
-            .push("per_page", self.per_page);
-        parameters
-    }
+/// `GET /projects/:id/uploads`, the newest first.
+pub(crate) fn listing(project: u64) -> Listing {
+    Listing::new(format!("projects/{project}/uploads"))
 }
 
 /// `DELETE /projects/:id/uploads/:upload_id`.

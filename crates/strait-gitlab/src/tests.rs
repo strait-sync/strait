@@ -27,6 +27,7 @@ mod attachments;
 mod carriers;
 mod comments;
 mod compose;
+mod find;
 mod issues;
 mod keys;
 mod labels;

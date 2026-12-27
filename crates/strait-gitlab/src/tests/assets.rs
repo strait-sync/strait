@@ -8,7 +8,7 @@
 use strait_sdk::blob::BlobBody;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{Blob, CopyKey, ReadCopy, ReplicaAsset, ReplicaRelease};
+use strait_sdk::protocol::{Blob, CopyKey, PendingUpload, ReadCopy, ReplicaAsset, ReplicaRelease};
 
 use super::*;
 
@@ -16,6 +16,8 @@ const NAMES: [&str; 2] = ["name", "label"];
 const UPLOAD: &str = "POST /projects/17/uploads";
 const LIST: &str = "GET /projects/17/uploads?page=1&per_page=20";
 const USER: &str = "GET /user";
+const EVERY_UPLOAD: &str = "GET /projects/17/uploads?page=1&per_page=100";
+const LINKS: &str = "GET /projects/17/releases/v1.0/assets/links?page=1&per_page=100";
 const LINK: &str = "POST /projects/17/releases/v1.0/assets/links";
 const GET: &str = "GET /projects/17/releases/v1.0/assets/links/3";
 const PUT: &str = "PUT /projects/17/releases/v1.0/assets/links/3";
@@ -86,6 +88,14 @@ fn name_taken() -> Response<Bytes> {
 }
 
 async fn upload(replay: &Replay, asset: ReplicaAsset) -> Result<Written, Outcome> {
+    send(replay, asset, None).await
+}
+
+async fn send(
+    replay: &Replay,
+    asset: ReplicaAsset,
+    resume: Option<PendingUpload>,
+) -> Result<Written, Outcome> {
     gitlab(replay)
         .blob_upload(BlobUpload {
             replica: widgets(),
@@ -96,7 +106,7 @@ async fn upload(replay: &Replay, asset: ReplicaAsset) -> Result<Written, Outcome
                 id: "5f0c9a".into(),
                 size: 31,
             },
-            resume: None,
+            resume,
         })
         .await
 }
@@ -295,6 +305,7 @@ async fn a_release_s_deletion_deletes_its_uploads_where_gitlab_deletes_one() {
             "id": 5,
             "size": 31,
             "filename": "app.zip",
+            "created_at": "2026-01-02T03:04:05.678Z",
             "uploaded_by": { "id": 7 },
         }]),
     );
@@ -344,6 +355,7 @@ async fn an_upload_whose_id_isnt_known_yet_is_never_linked() {
         "id": 5,
         "size": 31,
         "filename": "app.zip",
+        "created_at": "2026-01-02T03:04:05.678Z",
         "uploaded_by": { "id": 7 },
     }]);
     let limited = Outcome::RateLimited { retry_after: None };
@@ -477,4 +489,232 @@ async fn an_asset_is_read_by_its_link() {
 
     let gone = Replay::new([not_found(), project(json!({}))]);
     assert_eq!(read(&gone).await, Err(Outcome::NotFound));
+}
+
+/// An upload sent before, at 03:00, whose answer never came. The engine holds another asset's
+/// copy there: the link 9, to the upload 4.
+fn pending() -> Option<PendingUpload> {
+    let other = CopyKey {
+        key: "9".into(),
+        number: Some(4),
+    };
+    Some(PendingUpload {
+        since: "2026-03-01T03:00:00Z".parse().unwrap(),
+        taken: vec![other],
+    })
+}
+
+/// An upload as the listing holds it, by an account and at a time of that day.
+fn held(id: u64, size: u64, filename: &str, by: u64, at: &str) -> Value {
+    json!({
+        "id": id,
+        "size": size,
+        "filename": filename,
+        "created_at": format!("2026-03-01T{at}Z"),
+        "uploaded_by": { "id": by },
+    })
+}
+
+/// A listing's one page.
+fn page(held: Vec<Value>) -> Response<Bytes> {
+    let mut page = respond(200, Value::Array(held));
+    page.headers_mut()
+        .insert("x-next-page", "".parse().unwrap());
+    page
+}
+
+fn links(links: &[(u64, &str, &str)]) -> Response<Bytes> {
+    let links = links.iter().map(
+        |(id, name, url)| json!({ "id": id, "name": name, "url": url, "direct_asset_url": url }),
+    );
+    page(links.collect())
+}
+
+fn strait() -> Response<Bytes> {
+    respond(200, json!({ "id": 7, "username": "strait" }))
+}
+
+/// GL-34, ENG-85: an asset whose link landed is completed from it, by the link's name in its
+/// release, the label's or the file's; its upload's id is the one the listing holds of the same
+/// file, or none where GitLab lists no uploads. Nothing is sent twice.
+#[tokio::test]
+async fn an_asset_whose_link_landed_is_completed_from_it() {
+    let url = at("app.zip");
+    let answer = |name| link(200, name, &url, Some("/app.zip"));
+    for name in ["Linux build", "app.zip"] {
+        let sent = asset("app.zip", Some("Linux build"));
+        let replay = Replay::new([
+            links(&[(8, "Notes", SOURCE), (3, name, &url)]),
+            page(vec![held(5, 31, "app.zip", 7, "03:00:01")]),
+            strait(),
+            answer(name),
+        ]);
+        let written = send(&replay, sent.clone(), pending()).await.unwrap();
+        assert_eq!(replay.sent(), [LINKS, EVERY_UPLOAD, USER, GET]);
+        assert_eq!(written.copy, Some(copy(Some(5))));
+        assert_eq!(written.degraded.is_empty(), name == "Linux build");
+
+        for status in [403, 404, 405] {
+            let unlisted = respond(status, json!({ "message": "no" }));
+            let replay = Replay::new([links(&[(3, name, &url)]), unlisted, answer(name)]);
+            let written = send(&replay, sent.clone(), pending()).await.unwrap();
+            assert_eq!(replay.sent(), [LINKS, EVERY_UPLOAD, GET], "{status}");
+            assert_eq!(written.copy, Some(copy(None)), "{status}");
+        }
+    }
+}
+
+/// GL-34: no listing says an upload's secret, so one that landed with no link can't be linked:
+/// it is deleted, and the file uploaded again. Only what the lost upload may be goes: another's,
+/// an older one, another file's and a copy's stay.
+#[tokio::test]
+async fn an_upload_that_landed_with_no_link_is_replaced() {
+    let url = at("app.zip");
+    let answer = |status| link(status, "app.zip", &url, Some("/app.zip"));
+    let others = [
+        held(12, 31, "app.zip", 8, "03:00:01"),
+        held(11, 30, "app.zip", 7, "03:00:01"),
+        held(10, 31, "other.zip", 7, "03:00:01"),
+        held(4, 31, "app.zip", 7, "03:00:01"),
+        held(2, 31, "app.zip", 7, "02:59:59"),
+    ];
+    let mut listing = others.to_vec();
+    listing.insert(1, held(6, 31, "app.zip", 7, "03:00:00"));
+    // Neither is the asset's: another copy's, whose name a person changed, and a person's own.
+    let taken = [(9, "app.zip", url.as_str()), (8, "Linux build", SOURCE)];
+    let replay = Replay::new([
+        links(&taken),
+        page(listing),
+        strait(),
+        no_content(),
+        uploaded("app.zip"),
+        answer(201),
+        answer(200),
+    ]);
+    let sent = asset("app.zip", None);
+    let written = send(&replay, sent.clone(), pending()).await.unwrap();
+    let delete = "DELETE /projects/17/uploads/6";
+    assert_eq!(
+        replay.sent(),
+        [LINKS, EVERY_UPLOAD, USER, delete, UPLOAD, LINK, GET]
+    );
+    assert_eq!(written.copy, Some(copy(Some(5))));
+
+    // Nothing landed.
+    let replay = Replay::new([
+        links(&[]),
+        page(others[..3].to_vec()),
+        strait(),
+        uploaded("app.zip"),
+        answer(201),
+        answer(200),
+    ]);
+    send(&replay, sent.clone(), pending()).await.unwrap();
+    assert_eq!(
+        replay.sent(),
+        [LINKS, EVERY_UPLOAD, USER, UPLOAD, LINK, GET]
+    );
+
+    // GitLab 17.1 lists none: what landed stays there, which nothing can delete.
+    let replay = Replay::new([
+        links(&[]),
+        not_found(),
+        uploaded("app.zip"),
+        answer(201),
+        answer(200),
+    ]);
+    send(&replay, sent, pending()).await.unwrap();
+    assert_eq!(replay.sent(), [LINKS, EVERY_UPLOAD, UPLOAD, LINK, GET]);
+}
+
+/// A link whose upload is gone, or is one of several alike, which nothing tells apart, is made
+/// again with its bytes: with another's id, a deletion would take the other asset's bytes.
+#[tokio::test]
+async fn a_link_whose_bytes_arent_known_is_made_again() {
+    let url = at("app.zip");
+    let answer = |status| link(status, "app.zip", &url, Some("/app.zip"));
+    for ids in [vec![], vec![6, 7]] {
+        let alike = ids.iter().map(|id| held(*id, 31, "app.zip", 7, "03:00:01"));
+        let mut answers = vec![links(&[(3, "app.zip", &url)]), page(alike.collect())];
+        let mut sent = vec![LINKS.to_string(), EVERY_UPLOAD.to_string()];
+        if !ids.is_empty() {
+            answers.push(strait());
+            sent.push(USER.into());
+        }
+        answers.push(answer(200));
+        sent.push(DELETE.into());
+        for id in &ids {
+            answers.push(no_content());
+            sent.push(format!("DELETE /projects/17/uploads/{id}"));
+        }
+        answers.extend([uploaded("app.zip"), answer(201), answer(200)]);
+        sent.extend([UPLOAD, LINK, GET].map(str::to_string));
+        let replay = Replay::new(answers);
+        let written = send(&replay, asset("app.zip", None), pending()).await;
+        assert_eq!(replay.sent(), sent);
+        assert_eq!(written.unwrap().copy, Some(copy(Some(5))));
+    }
+}
+
+/// Bytes are sent again only once it is known what became of the first ones.
+#[tokio::test]
+async fn an_upload_waits_for_what_landed_before_it_to_be_known() {
+    let throttled = || respond(429, json!({ "message": "Retry later" }));
+    let limited = Err(Outcome::RateLimited { retry_after: None });
+    let landed = page(vec![held(6, 31, "app.zip", 7, "03:00:01")]);
+    for answers in [
+        vec![throttled()],
+        vec![links(&[]), throttled()],
+        vec![links(&[]), landed, throttled()],
+    ] {
+        let replay = Replay::new(answers);
+        let written = send(&replay, asset("app.zip", None), pending()).await;
+        assert_eq!(written, limited);
+        assert!(!replay.sent().contains(&UPLOAD.to_string()));
+    }
+    // Its release is gone, which the replica's own answer confirms (GL-41).
+    let replay = Replay::new([not_found(), project(json!({}))]);
+    let written = send(&replay, asset("app.zip", None), pending()).await;
+    assert_eq!(written, Err(Outcome::NotFound));
+}
+
+/// GL-34: a link to the source whose answer never came is refused when it is made again, since
+/// a release has one link to a URL: it is the asset's. A name that is another link's is refused
+/// still.
+#[tokio::test]
+async fn a_link_to_the_source_that_landed_is_completed() {
+    let mask = ["name", "label", "url"];
+    let linked = ReplicaAsset {
+        url: Some(SOURCE.into()),
+        ..asset("app.zip", Some("Linux build"))
+    };
+    let refused = |fields: &[&str]| {
+        let taken = fields
+            .iter()
+            .map(|field| format!("{field} has already been taken"));
+        respond(400, json!({ "message": taken.collect::<Vec<_>>() }))
+    };
+    let uploads = at("app.zip");
+    let replay = Replay::new([
+        refused(&["Url", "Name", "Filepath"]),
+        refused(&["Url", "Filepath"]),
+        links(&[(8, "app.zip", &uploads), (3, "Linux build", SOURCE)]),
+        link(200, "Linux build", SOURCE, Some("/app.zip")),
+    ]);
+    let create = item(Action::Create, None, linked.clone(), &mask);
+    let written = write_one(&replay, create).await.unwrap();
+    assert_eq!(replay.sent(), [LINK, LINK, LINKS, GET]);
+    assert_eq!(written.copy, Some(copy(None)));
+    assert_eq!(written.degraded, Vec::<String>::new());
+
+    let replay = Replay::new([
+        refused(&["Name"]),
+        refused(&["Name"]),
+        links(&[(8, "app.zip", &uploads)]),
+    ]);
+    let create = item(Action::Create, None, linked, &mask);
+    let name = Outcome::Validation {
+        field: Some("name".into()),
+    };
+    assert_eq!(write_one(&replay, create).await, Err(name));
 }
