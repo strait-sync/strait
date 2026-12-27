@@ -425,7 +425,7 @@ impl Run<'_> {
             },
             resolved,
         );
-        let [body] = destination.compose([body], command_ran)?;
+        let [body] = self.compose(destination, [body], command_ran)?;
         let mut degraded = degraded_body(&body);
         if fenced {
             degraded.push("minimized".to_string());

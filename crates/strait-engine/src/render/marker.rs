@@ -173,7 +173,6 @@ mod tests {
         });
         let composed = forgejo
             .compose(Compose {
-                techniques: Vec::new(),
                 texts: vec![ComposeText {
                     kind: TextKind::Body,
                     text,
@@ -182,6 +181,7 @@ mod tests {
                 }],
                 external_tracker: None,
                 command_ran: None,
+                techniques: Vec::new(),
             })
             .unwrap();
         composed.into_iter().next().unwrap().text

@@ -92,10 +92,10 @@ async fn rendered(
         blocks: Vec::new(),
     }];
     let compose = Compose {
-        techniques: Vec::new(),
         texts,
         external_tracker: None,
         command_ran: None,
+        techniques: Vec::new(),
     };
     destination.compose(compose).unwrap().remove(0).text
 }

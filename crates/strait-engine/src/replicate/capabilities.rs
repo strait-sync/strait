@@ -33,8 +33,9 @@ use crate::store::{CapabilityStore, Lowered, Probed, Scope, Source};
 use crate::sync_log::{Entry, Kind};
 use crate::{Error, NamespaceError};
 
-/// How long the container probes' result stands before they run again (ENG-36).
-const DAILY: SignedDuration = SignedDuration::from_hours(24);
+/// How long the result of the container probes, and of the techniques', stands before they run
+/// again (ENG-36).
+pub(super) const DAILY: SignedDuration = SignedDuration::from_hours(24);
 
 /// The capability an instance that keeps repositories private lacks: widening a replica,
 /// named as the field a written item drops (FJ-18).
@@ -442,7 +443,7 @@ impl Run<'_> {
         destination: &Destination,
     ) -> Result<(), Error> {
         let connected = &destination.connected;
-        let Some(account) = destination.account else {
+        let Some(account) = destination.account.as_ref().map(|account| account.id) else {
             return Ok(());
         };
         let now = self.clock.now();
@@ -608,7 +609,7 @@ impl Run<'_> {
     }
 
     /// One capability entry, naming the scope instead of an object (ADR 0014): its value
-    /// before and after, none for full.
+    /// before and after, none for full, or for a technique with no row (NEU-20).
     pub(crate) fn log_capability(
         &mut self,
         scope: &Scope,

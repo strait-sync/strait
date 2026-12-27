@@ -5,9 +5,9 @@
 //! (ST-1).
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 27] = [
+pub(super) const MIGRATIONS: [&str; 28] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27,
+    V22, V23, V24, V25, V26, V27, V28,
 ];
 
 pub(super) const V1: &str = "
@@ -719,6 +719,24 @@ CREATE TRIGGER forgotten_names AFTER DELETE ON copies BEGIN
      WHERE instance = old.instance AND kind = old.kind AND key = old.key
        AND sync = old.sync AND destination = old.destination;
 END;
+";
+
+/// The neutralisation technique in use per syntax, a capability row each, with the instance's
+/// version it was picked for (NEU-20), which one row for all of them stood for before; and the
+/// last proof of each instance's scratch namespace: the connector's version and the instance's
+/// it ran on, why it failed, if it did, and the syntaxes it proved, as JSON (NEU-19, ST-16).
+pub(super) const V28: &str = "
+ALTER TABLE capabilities ADD COLUMN version TEXT;
+DELETE FROM capabilities WHERE capability = 'neutralisation';
+CREATE TABLE scratch_proofs (
+    instance TEXT PRIMARY KEY,
+    namespace TEXT NOT NULL,
+    connector TEXT NOT NULL,
+    version TEXT NOT NULL,
+    failure TEXT,
+    proven TEXT NOT NULL,
+    at TEXT NOT NULL
+);
 ";
 
 #[cfg(test)]

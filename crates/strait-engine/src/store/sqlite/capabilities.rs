@@ -11,6 +11,7 @@ use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
 use super::attachments::KEEPS_A_LINK;
+use super::techniques::TECHNIQUES;
 use super::{Sqlite, count, parse_time, stored, time};
 use crate::store::capabilities::{Lowered, Probed, Row, Scope, Source};
 use crate::store::{CapabilityStore, DestinationId, Result};
@@ -109,10 +110,10 @@ impl CapabilityStore for Sqlite {
         probed.lifted = statement
             .query_map(params![scope, hash], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             "SELECT capability, value, reason FROM capabilities
-              WHERE scope = ?1 AND source = 'probe'",
-        )?;
+              WHERE scope = ?1 AND source = 'probe' AND NOT {TECHNIQUES}"
+        ))?;
         let before: BTreeMap<String, (String, String)> = statement
             .query_map(params![scope], |row| {
                 Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))

@@ -11,8 +11,8 @@ use std::sync::atomic::AtomicBool;
 use jiff::SignedDuration;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    AttachmentLimits, Compose, ComposeText, Composed, Namespace, ObjectPath, Outcome,
-    RepositoryPath, Side,
+    Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Namespace,
+    ObjectPath, Outcome, RepositoryPath, Side,
 };
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
@@ -154,7 +154,7 @@ pub(crate) struct Destination {
     pub(super) unsettled: bool,
     /// The account and the version its probe read, which its container probes run on
     /// (ENG-36).
-    pub(super) account: Option<u64>,
+    pub(super) account: Option<Account>,
     pub(super) version: Option<String>,
     pub(super) namespace: Namespace,
     pub(super) protections: Protections,
@@ -241,7 +241,7 @@ impl Destination {
             .namespace
             .as_ref()
             .map(|namespace| namespace.id);
-        self.account = Some(declared.probe.account.id);
+        self.account = Some(declared.probe.account);
         self.version = declared.probe.version;
         self.namespace_owner = declared.namespace_owner;
         self.size_limit = declared.size;
@@ -279,18 +279,20 @@ impl Destination {
         self.protections.signposting && self.takes.issue_tracker
     }
 
-    /// The texts of one object as its connector writes them (ENG-42). `command_ran` composes
-    /// their restore, once the destination ran a command in them (ENG-57).
+    /// The texts of one object as its connector writes them with `techniques` (ENG-42).
+    /// `command_ran` composes their restore, once the destination ran a command in them
+    /// (ENG-57).
     pub(super) fn compose<const TEXTS: usize>(
         &self,
         texts: [ComposeText; TEXTS],
+        techniques: Vec<DeclaredTechnique>,
         command_ran: bool,
     ) -> Result<[Composed; TEXTS], Error> {
         let composed = self.connected.connector.compose(Compose {
-            techniques: Vec::new(),
             texts: texts.into(),
             external_tracker: self.tracks_issues().then_some(true),
             command_ran: command_ran.then_some(true),
+            techniques,
         });
         let composed = composed.and_then(|composed| {
             <[_; TEXTS]>::try_from(composed).map_err(|_| Outcome::ProtocolError {

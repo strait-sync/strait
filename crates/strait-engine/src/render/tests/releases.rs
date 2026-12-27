@@ -75,10 +75,10 @@ pub(super) fn body(destination: &dyn Connector, release: &Release, shown: Releas
     };
     let composed = destination
         .compose(Compose {
-            techniques: Vec::new(),
             texts: vec![super::super::release(release, &source, &resolved, shown)],
             external_tracker: None,
             command_ran: None,
+            techniques: Vec::new(),
         })
         .unwrap();
     composed.into_iter().next().unwrap().text

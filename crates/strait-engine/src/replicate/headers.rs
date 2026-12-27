@@ -156,7 +156,7 @@ impl Run<'_> {
         };
         let mut rendered = stored.clone();
         let composed = header_again(rendered.body(), &header, |lines| {
-            let [composed] = destination.compose([lines], false)?;
+            let [composed] = self.compose(destination, [lines], false)?;
             Ok::<_, Error>(composed)
         })?;
         let Some(composed) = composed else {
@@ -165,14 +165,14 @@ impl Run<'_> {
         let degraded = degraded_body(&composed);
         *rendered.body() = composed.text;
         let (kind, again) = (queued.origin.kind, rendered.clone());
-        let restored = move |_: &Run<'_>| {
+        let restored = move |run: &Run<'_>| {
             let whole = ComposeText {
                 kind: TextKind::Body,
                 text: again.clone().body().clone(),
                 spans: Vec::new(),
                 blocks: Vec::new(),
             };
-            let [composed] = destination.compose([whole], true)?;
+            let [composed] = run.compose(destination, [whole], true)?;
             let mut object = again.clone();
             let degraded = degraded_body(&composed);
             *object.body() = composed.text;

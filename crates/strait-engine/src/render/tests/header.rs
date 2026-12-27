@@ -54,10 +54,10 @@ fn again(
     };
     let written = header_again(body, &header, |text| {
         let composed = destination.compose(Compose {
-            techniques: Vec::new(),
             texts: vec![text],
             external_tracker: None,
             command_ran: None,
+            techniques: Vec::new(),
         })?;
         Ok::<_, Outcome>(composed.into_iter().next().unwrap())
     });
