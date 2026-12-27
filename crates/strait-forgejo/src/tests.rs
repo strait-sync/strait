@@ -597,11 +597,18 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::Organization("replicas"),
         Route::OrganizationPermissions("strait", "replicas"),
         Route::CreateOrganizationRepository("replicas"),
+        Route::OrganizationRepositories("replicas"),
+        Route::UserRepositories("ada"),
+        Route::UserFeed("strait"),
+        Route::SearchIssues,
         Route::Repository(repository),
         Route::EditRepository(repository),
         Route::DeleteRepository(repository),
         Route::RepositoryById("17"),
         Route::ReplaceTopics(repository),
+        Route::RepositoryFeed(repository),
+        Route::ReplicaRef(repository),
+        Route::Commit(repository, "a5c3785ed8d6a35868bc169f07e40e889087fd2e"),
         Route::Render(repository),
         Route::IssuePage(repository, 4),
         Route::Issues(repository),
@@ -615,8 +622,10 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::EditComment(repository, 1300),
         Route::DeleteComment(repository, 1300),
         Route::ReplaceIssueLabels(repository, 4),
+        Route::IssueAttachments(repository, 4),
         Route::CreateIssueAttachment(repository, 4),
         Route::DeleteIssueAttachment(repository, 4, 61),
+        Route::CommentAttachments(repository, 1300),
         Route::CreateCommentAttachment(repository, 1300),
         Route::DeleteCommentAttachment(repository, 1300, 61),
         Route::Comments(repository),
@@ -636,6 +645,7 @@ fn every_route(repository: &RepositoryPath) -> Vec<crate::endpoints::Route<'_>> 
         Route::LatestRelease(repository),
         Route::EditRelease(repository, 51),
         Route::DeleteRelease(repository, 51),
+        Route::Assets(repository, 51),
         Route::CreateAsset(repository, 51),
         Route::Asset(repository, 51, 61),
         Route::EditAsset(repository, 51, 61),
@@ -700,6 +710,9 @@ fn a_request_off_the_route_list_matches_nothing() {
         ("GET", "/repos/replicas/widgets/issues/4/comments"),
         ("DELETE", "/repos/replicas/widgets/issues/4/comments"),
         ("GET", "/repos/replicas/widgets/pulls"),
+        ("GET", "/repos/replicas/widgets/git/refs"),
+        ("GET", "/repos/replicas/widgets/git/refs/heads/main"),
+        ("GET", "/user/activities/feeds"),
     ] {
         assert_eq!(route_of(method, path), None, "{method} {path}");
     }
@@ -1010,6 +1023,7 @@ mod attachments;
 mod capabilities;
 mod carriers;
 mod comments;
+mod find;
 mod issues;
 mod keys;
 mod labels;

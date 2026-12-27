@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! FJ-30, FJ-A6 (part): an attachment goes to the list of the issue or the comment that embeds
-//! it, and is linked on the configured origin.
+//! FJ-30, FJ-31, FJ-A6 (part): an attachment goes to the list of the issue or the comment that
+//! embeds it, once, and is linked on the configured origin.
 
 use strait_sdk::blob::BlobBody;
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{Blob, BlobUpload, CopyKey, ReplicaAttachment, Written};
+use strait_sdk::protocol::{Blob, BlobUpload, CopyKey, PendingUpload, ReplicaAttachment, Written};
 
 use super::*;
 
@@ -151,6 +151,92 @@ async fn an_attachment_no_object_holds_is_never_sent() {
             "{refused:?}"
         );
     }
+}
+
+/// An upload sent again, its first answer never read: sent in the middle of a second.
+fn again(held_by: ObjectKind, taken: &[&str]) -> BlobUpload {
+    let taken = taken.iter().map(|key| CopyKey {
+        key: key.to_string(),
+        number: None,
+    });
+    BlobUpload {
+        resume: Some(PendingUpload {
+            since: "2026-12-13T10:00:00.4Z".parse().unwrap(),
+            taken: taken.collect(),
+        }),
+        ..arguments(Some(held_by))
+    }
+}
+
+/// FJ-31, FJ-A6 (part): one that landed is in the list, by its name and its size, no older than
+/// its first sending. It answers what a fresh upload does.
+#[tokio::test]
+async fn an_upload_that_landed_completes_from_its_list() {
+    let other = |id: i64, field: &str, value: serde_json::Value| {
+        let mut other = stored();
+        other["id"] = id.into();
+        other[field] = value;
+        other
+    };
+    for (held_by, list) in [
+        (ObjectKind::Issue, "4/assets"),
+        (ObjectKind::Comment, "comments/1300/assets"),
+    ] {
+        let fresh = Replay::new([respond(StatusCode::CREATED, stored())]);
+        let fresh = upload(&fresh, arguments(Some(held_by))).await;
+        let held = serde_json::json!([
+            other(55, "name", "another shot.png".into()),
+            other(56, "size", 30.into()),
+            other(57, "created_at", "2026-12-13T09:59:59Z".into()),
+            other(58, "type", "external".into()),
+            // Of another file of the same name and size, which the engine holds.
+            other(59, "download_count", 2.into()),
+            stored(),
+        ]);
+        let replay = Replay::new([respond(StatusCode::OK, held)]);
+        let landed = upload(&replay, again(held_by, &["59"])).await;
+        assert!(landed.is_ok());
+        assert_eq!(landed, fresh);
+        assert_eq!(sent(&replay, 0), format!("GET {ISSUES}/{list}"));
+        assert_eq!(replay.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_upload_that_never_landed_is_sent_again() {
+    let held = serde_json::json!([stored()]);
+    let replay = Replay::new([
+        respond(StatusCode::OK, held),
+        respond(StatusCode::CREATED, stored()),
+    ]);
+    let written = upload(&replay, again(ObjectKind::Issue, &["61"])).await;
+    assert!(written.is_ok());
+    assert_eq!(
+        sent(&replay, 1),
+        format!("POST {ISSUES}/4/assets?name=a+shot.png")
+    );
+}
+
+/// A list that can't be read tells nothing of what landed: the file isn't sent twice for it.
+#[tokio::test]
+async fn an_unread_list_sends_no_file() {
+    let answer = |status| respond(status, serde_json::json!({}));
+    let again = || again(ObjectKind::Comment, &[]);
+    let replay = Replay::new([answer(StatusCode::SERVICE_UNAVAILABLE)]);
+    assert!(upload(&replay, again()).await.is_err());
+    assert_eq!(replay.requests.lock().unwrap().len(), 1);
+    assert!(sent(&replay, 0).starts_with("GET "));
+    // The instance takes no attachment any more, or the comment is gone.
+    let replay = Replay::new([
+        answer(StatusCode::NOT_FOUND),
+        respond(StatusCode::OK, serde_json::json!({ "id": 1300 })),
+    ]);
+    assert_eq!(
+        upload(&replay, again()).await,
+        Err(Outcome::Validation { field: None })
+    );
+    let replay = Replay::new([answer(StatusCode::NOT_FOUND), answer(StatusCode::NOT_FOUND)]);
+    assert_eq!(upload(&replay, again()).await, Err(Outcome::NotFound));
 }
 
 /// FJ-30: an attachment is deleted from the list of the issue or the comment that holds it, by
