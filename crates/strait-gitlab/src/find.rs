@@ -8,7 +8,8 @@
 //!
 //! With Owner, Strait gives an issue and a comment their source's dates (GL-21, GL-26), and
 //! GitLab then dates a note's last update the same: neither says when a copy was made. An
-//! issue's last update does, which is never before it was created, and so does a note's event.
+//! issue's last update does, which is never before it was created, nor, but for a minute, before
+//! its last note was made; so does a note's event, once GitLab wrote it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,7 +97,10 @@ pub(crate) async fn find(
             finder.holding(held, &origin).await
         }
         (ObjectKind::Comment, FindFilter::CreatedBySelfSince { since }) => {
-            let notes = finder.commented_since(since).await?;
+            let notes = match &finder.arguments.replica {
+                Some(replica) => finder.written_since(replica, since).await?,
+                None => finder.commented_since(since).await?,
+            };
             finder.marked(texts(notes)?).await
         }
         (ObjectKind::Comment, FindFilter::ActivitySince { since }) => {
@@ -141,6 +145,7 @@ struct Note {
     body: String,
     /// None on what no project holds: an epic, a personal snippet.
     project_id: Option<u64>,
+    author: Option<Author>,
     /// What it is on: an issue, a merge request, a commit or a snippet.
     noteable_type: Option<String>,
     noteable_iid: Option<u64>,
@@ -242,6 +247,21 @@ fn texts(notes: Vec<Note>) -> Result<Vec<Text>, Outcome> {
     texts.collect()
 }
 
+/// The issues a note may have been made on since: each updated since, or a little before.
+fn noted(since: Timestamp) -> (&'static str, String) {
+    let noted = since.checked_sub(NOTED).unwrap_or(since);
+    ("updated_after", noted.to_string())
+}
+
+/// The listing of an issue's notes, without those GitLab writes.
+fn notes_of(issue: &Issue) -> Listing {
+    let Issue {
+        project_id, iid, ..
+    } = issue;
+    Listing::new(format!("projects/{project_id}/issues/{iid}/notes"))
+        .with("activity_filter", "only_comments")
+}
+
 /// What an origin's marker is searched by: its words in their order, which GitLab looks for
 /// one by one without the quotes.
 fn quoted(origin: &Origin) -> String {
@@ -326,8 +346,8 @@ impl Finder<'_> {
         }
     }
 
-    /// The notes Strait's accounts made since, by their events: each is dated by itself. An
-    /// account that is gone has none.
+    /// The notes Strait's accounts made since in the whole group, by their events: each is dated
+    /// by itself, but may come after its note. An account that is gone has none.
     async fn commented_since(&self, since: Timestamp) -> Result<Vec<Note>, Outcome> {
         let day = since.checked_sub(EVENT_DAYS).unwrap_or(Timestamp::MIN);
         let day = day.to_zoned(TimeZone::UTC).date();
@@ -352,20 +372,46 @@ impl Finder<'_> {
         Ok(notes)
     }
 
+    /// The notes of Strait's accounts on the issues of `replica` that one may have been made on
+    /// since. GitLab writes a note's event after its answer, in a job of its own: right after a
+    /// crash, one that landed may have none yet. It updates the issue with the note itself.
+    ///
+    /// Neither of a note's dates says when it was made, so every one is answered, older ones
+    /// too.
+    async fn written_since(
+        &self,
+        replica: &ReplicaKey,
+        since: Timestamp,
+    ) -> Result<Vec<Note>, Outcome> {
+        let mut notes = Vec::new();
+        for issue in self.issues([noted(since)]).await? {
+            let listing = notes_of(&issue)
+                .with("order_by", "created_at")
+                .with("sort", "asc");
+            let held = listing.entries(self.client, |note: &Note| note.id, |_| false);
+            match held.await {
+                Err(refusal) if refusal.outcome == Outcome::NotFound => {
+                    match not_found_or_no_access(self.client, replica).await {
+                        // Deleted since it was listed, and its notes with it.
+                        Outcome::NotFound => {}
+                        outcome => return Err(outcome),
+                    }
+                }
+                held => notes.extend(held?.into_iter().filter(|note| self.is_ours(&note.author))),
+            }
+        }
+        Ok(notes)
+    }
+
     /// The notes updated since, of each issue that was. Every issue's, whatever its body holds:
     /// a person may have taken the marker out of one Strait commented on.
     async fn notes_updated_since(&mut self, since: Timestamp) -> Result<Vec<Note>, Outcome> {
-        let noted = since.checked_sub(NOTED).unwrap_or(since);
         let mut notes = Vec::new();
-        for issue in self.issues([("updated_after", noted.to_string())]).await? {
-            let Issue {
-                project_id, iid, ..
-            } = issue;
-            if self.place(project_id.to_string()).await?.is_none() {
+        for issue in self.issues([noted(since)]).await? {
+            if self.place(issue.project_id.to_string()).await?.is_none() {
                 continue;
             }
-            let held = Listing::new(format!("projects/{project_id}/issues/{iid}/notes"))
-                .with("activity_filter", "only_comments")
+            let held = notes_of(&issue)
                 .with("order_by", "updated_at")
                 .with("sort", "desc")
                 .entries(

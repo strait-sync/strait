@@ -371,6 +371,7 @@ fn the_structs_read_fields_gitlab_describes() {
         ("id", "integer"),
         ("body", "string"),
         ("project_id", "integer"),
+        ("author", "APIEntitiesUserBasic"),
         ("noteable_type", "string"),
         ("noteable_iid", "integer"),
         ("updated_at", "string"),

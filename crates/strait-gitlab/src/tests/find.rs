@@ -291,8 +291,138 @@ async fn a_listing_is_read_whole_or_not_at_all() {
     assert_eq!(result, Err(Outcome::RateLimited { retry_after: None }));
 }
 
-/// GL-43, GL-26: a comment by the event of it, whose date is its own: the note's may be its
-/// source's. GitLab cuts the days of `after` in its own time zone, hence two of them. A page of
+/// The listing of the replica's issues a note may have been made on since: GitLab updates one
+/// for its notes once a minute at most.
+fn commented_on_sent() -> String {
+    issues_sent("projects/17", "", "updated_after=2026-03-01T02%3A58%3A00Z")
+}
+
+/// A page of every note of an issue.
+fn notes_sent(issue: u64, page: u64) -> String {
+    format!(
+        "GET /projects/17/issues/{issue}/notes?activity_filter=only_comments\
+         &order_by=created_at&sort=asc&page={page}&per_page=100"
+    )
+}
+
+/// A note as Owner makes one: both its dates are its source's.
+fn backdated(id: u64, author: u64, body: &str) -> Value {
+    with(note(id, author, body), json!({ "updated_at": SOURCES }))
+}
+
+/// GL-43, ENG-A19: right after a crash, a comment may have landed whose event GitLab hasn't
+/// written yet: in one replica, no event is asked for. Neither of the comment's dates says when
+/// it was made (GL-26), so every note of an issue is read, and the author tells whose it is:
+/// Strait's account now, or the one it was before.
+#[tokio::test]
+async fn a_comment_of_a_replica_is_found_with_no_event_of_it() {
+    let text = |key: &str| body(ObjectKind::Comment, key);
+    let held = json!([
+        issue(301, 5, 7, &body(ObjectKind::Issue, "41")),
+        issue(302, 6, 8, "Native"),
+    ]);
+    let first = page(
+        json!([
+            backdated(60, 8, "By hand"),
+            backdated(71, 7, &text("801")),
+            // Someone else's, with Strait's marker in it; one with no author left.
+            backdated(72, 8, &text("802")),
+            with(backdated(73, 7, &text("803")), json!({ "author": null })),
+            with(backdated(74, 7, &text("804")), json!({ "system": true })),
+            backdated(75, 7, &quoting(ObjectKind::Comment, "805")),
+        ]),
+        "2",
+    );
+    let second = last(json!([backdated(76, 6, &text("806"))]));
+    let other = with(backdated(77, 7, &text("807")), json!({ "noteable_iid": 6 }));
+    let replay = Replay::new([last(held), first, second, last(json!([other]))]);
+    let result = find(
+        &replay,
+        ObjectKind::Comment,
+        created_since(),
+        Some(widgets()),
+    )
+    .await;
+    let sent = [
+        commented_on_sent(),
+        notes_sent(5, 1),
+        notes_sent(5, 2),
+        notes_sent(6, 1),
+    ];
+    assert_eq!(replay.sent(), sent);
+    let expected = vec![
+        candidate(copy("71", Some(5)), origin(ObjectKind::Comment, "801")),
+        candidate(copy("76", Some(5)), origin(ObjectKind::Comment, "806")),
+        candidate(copy("77", Some(6)), origin(ObjectKind::Comment, "807")),
+    ];
+    assert_eq!(result, found(expected));
+}
+
+/// GL-43: a note made within a minute of its issue's last update leaves that date as it was,
+/// before the pending row: the issue is looked through all the same.
+#[tokio::test]
+async fn an_issue_updated_just_before_its_comment_is_looked_through() {
+    let native = issue(301, 5, 8, "Native");
+    let held = with(native, json!({ "updated_at": "2026-03-01T02:59:00.500Z" }));
+    let made = backdated(71, 7, &body(ObjectKind::Comment, "801"));
+    let replay = Replay::new([last(json!([held])), last(json!([made]))]);
+    let result = find(
+        &replay,
+        ObjectKind::Comment,
+        created_since(),
+        Some(widgets()),
+    )
+    .await;
+    assert_eq!(replay.sent(), [commented_on_sent(), notes_sent(5, 1)]);
+    let expected = candidate(copy("71", Some(5)), origin(ObjectKind::Comment, "801"));
+    assert_eq!(result, found(vec![expected]));
+}
+
+/// An issue deleted since took its comments with it, while a replica out of sight, or a listing
+/// that fails, says nothing of what landed (GL-41).
+#[tokio::test]
+async fn the_notes_of_an_issue_are_read_or_known_to_be_gone() {
+    let held = || {
+        last(json!([
+            issue(301, 5, 7, "Native"),
+            issue(302, 6, 7, "Native")
+        ]))
+    };
+    let made = with(
+        backdated(71, 7, &body(ObjectKind::Comment, "801")),
+        json!({ "noteable_iid": 6 }),
+    );
+    let expected = candidate(copy("71", Some(6)), origin(ObjectKind::Comment, "801"));
+    let limited = || respond(429, json!({ "message": "Retry later" }));
+    for (answers, expected) in [
+        (
+            vec![not_found(), project(json!({})), last(json!([made]))],
+            found(vec![expected]),
+        ),
+        (vec![not_found(), not_found()], Err(Outcome::NoAccess)),
+        (
+            vec![not_found(), limited()],
+            Err(Outcome::RateLimited { retry_after: None }),
+        ),
+        (
+            vec![limited()],
+            Err(Outcome::RateLimited { retry_after: None }),
+        ),
+    ] {
+        let replay = Replay::new([vec![held()], answers].concat());
+        let result = find(
+            &replay,
+            ObjectKind::Comment,
+            created_since(),
+            Some(widgets()),
+        )
+        .await;
+        assert_eq!(result, expected);
+    }
+}
+
+/// GL-43, GL-26: in the whole group, a comment by the event of it, whose date is its own: the
+/// note's may be its source's. GitLab cuts the days of `after` in its own time zone, hence two of them. A page of
 /// events may be short, or empty, with others after it: GitLab takes those the account can't see
 /// out of it.
 #[tokio::test]
@@ -361,17 +491,6 @@ async fn comments_created_since_are_found_by_their_events() {
         candidate(copy("67", Some(5)), origin(ObjectKind::Comment, "804")),
     ];
     assert_eq!(result, found(expected));
-
-    // Another replica's are left out, with no look at it.
-    let held = last(json!([commented(905, AFTER, note(71, 7, &text("801")))]));
-    let replay = Replay::new([held, last(json!([]))]);
-    let other = ReplicaKey {
-        key: "18".into(),
-        ..widgets()
-    };
-    let result = find(&replay, ObjectKind::Comment, created_since(), Some(other)).await;
-    assert_eq!(result, found(Vec::new()));
-    assert_eq!(replay.sent().len(), 2);
 }
 
 /// GitLab's count of a listing of events stops at 10,000, and so does what it says of the next
@@ -385,14 +504,9 @@ async fn events_past_gitlabs_count_are_read_too() {
     pages.push(last(one(102)));
     pages.push(last(json!([])));
     pages.push(last(json!([])));
+    pages.push(project(json!({})));
     let replay = Replay::new(pages);
-    let result = find(
-        &replay,
-        ObjectKind::Comment,
-        created_since(),
-        Some(widgets()),
-    )
-    .await;
+    let result = find(&replay, ObjectKind::Comment, created_since(), None).await;
     assert_eq!(result.unwrap().candidates.len(), 102);
 }
 
