@@ -26,6 +26,7 @@ fn connector() -> GitHub {
     GitHub::new(ConnectorContext {
         instance: "github".into(),
         url: Url::parse("https://github.com").unwrap(),
+        credential_kind: "github-pat".into(),
         transport,
     })
 }

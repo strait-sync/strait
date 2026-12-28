@@ -2836,6 +2836,7 @@ dependencies = [
 name = "strait-engine"
 version = "0.0.3"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -2847,6 +2848,7 @@ dependencies = [
  "jiff 0.2.46",
  "reqwest",
  "rusqlite",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",

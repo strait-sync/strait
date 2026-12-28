@@ -1,0 +1,15 @@
+{
+  "type": "Presentation",
+  "about": "a token exchange that names the JWT's claims, which the engine alone sets",
+  "value": {
+    "kind": "token_exchange",
+    "path": "/app/installations/{installation_id}/access_tokens",
+    "token_field": "token",
+    "expires_field": "expires_at",
+    "claims": {
+      "exp": 600
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -2,7 +2,7 @@
   "$defs": {
     "Account": {
       "additionalProperties": false,
-      "description": "The account a credential resolves to (ADR 0010).",
+      "description": "The account a credential resolves to (ADR 0010): a token's user, or the account an app's installation is on (ADR 0017).",
       "properties": {
         "id": {
           "minimum": 0,
@@ -2884,6 +2884,34 @@
             "name"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A token the engine exchanges a JWT for, such as a GitHub App's installation token, presented as a bearer token. The engine builds the JWT, signs it with the credential's private key and sends it to the instance's API origin only, and renews the token before it expires. The connector says where on that origin, and which fields to read, nothing else. For API requests only: a Git remote names how the token itself is presented.",
+          "properties": {
+            "expires_field": {
+              "description": "The field of the answer that says when the token expires, an RFC 3339 timestamp.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "token_exchange"
+            },
+            "path": {
+              "description": "The path the JWT is posted to, under the instance's API root. `{installation_id}` in it stands for the credential's.",
+              "type": "string"
+            },
+            "token_field": {
+              "description": "The field of the answer that holds the token.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "token_field",
+            "expires_field"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2941,7 +2969,7 @@
         },
         "expires_at": {
           "$ref": "#/$defs/Timestamp",
-          "description": "When the credential's token expires (GL-6, ADR 0010). Absent when it doesn't, or the probe couldn't read it."
+          "description": "When the credential's token expires (GH-9, GL-6, ADR 0010). Absent when it doesn't, or the probe couldn't read it, or the token comes from a token exchange, whose answer the engine reads itself."
         },
         "keys_only": {
           "description": "Whether the connector can list an object kind's keys and update stamps without their content there; none on Forgejo, whose REST lists full objects (FJ-11). Absent, it can't.",

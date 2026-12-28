@@ -197,6 +197,7 @@ fn connector(replay: &Replay, url: &str) -> GitHub {
     GitHub::new(ConnectorContext {
         instance: "gh".into(),
         url: Url::parse(url).unwrap(),
+        credential_kind: "github-pat".into(),
         transport: replay.service(),
     })
 }

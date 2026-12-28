@@ -39,6 +39,9 @@ pub enum Error {
     /// A namespace a probe refused, or found no longer there: the sync changes nothing.
     #[error("{0}")]
     Namespace(#[from] NamespaceError),
+    /// A GitHub App whose installation gives no token until a person does something.
+    #[error("credentials.{credential}: {error}")]
+    App { credential: String, error: AppError },
     #[error("git: {0}")]
     Git(#[from] GitError),
     #[error("{context}: {source}")]
@@ -57,6 +60,30 @@ impl Error {
     pub(crate) fn io(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> Error {
         let context = context.into();
         move |source| Error::Io { context, source }
+    }
+}
+
+/// Why a GitHub App gets no installation token (ADR 0010), with what a person can check.
+/// It never quotes the forge's answer.
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("reading its private_key_file: {0}")]
+    KeyFile(std::io::Error),
+    #[error("its private_key_file isn't an RSA private key in PEM form")]
+    Key,
+    #[error("the forge refused the App an installation token ({0}): {hint}", hint = hint(*.0))]
+    Refused(u16),
+    #[error("the forge's answer to the App is unreadable: {0}")]
+    Unreadable(strait_sdk::protocol::Unreadable),
+}
+
+/// What a status GitHub refuses an App with means.
+fn hint(status: u16) -> &'static str {
+    match status {
+        401 => "check app_id and private_key_file, and this machine's clock",
+        403 => "check that its installation isn't suspended",
+        404 => "check installation_id, and that the App is still installed",
+        _ => "check app_id, installation_id and private_key_file",
     }
 }
 
@@ -343,6 +370,13 @@ pub enum ConfigRule {
     PathName(String),
     #[error("set exactly one of token_file and token_env")]
     OneTokenSource,
+    #[error(
+        "a github-app credential sets app_id, installation_id and private_key_file, and no \
+         token_file or token_env"
+    )]
+    AppKeys,
+    #[error("app_id, installation_id and private_key_file are for a github-app credential")]
+    NotAnApp,
     #[error("{0}")]
     Origins(String),
     #[error("a window takes a limit of at least 1 and a period longer than 0")]

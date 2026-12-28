@@ -44,6 +44,7 @@ fn replica_body(origin: &Origin, source: &str) -> String {
     let forgejo = strait_forgejo::Forgejo::new(ConnectorContext {
         instance: "codeberg".into(),
         url: "https://forgejo.example".parse().unwrap(),
+        credential_kind: "token".into(),
         transport,
     });
     let composed = forgejo

@@ -14,9 +14,11 @@ pub mod backoff;
 pub(crate) mod blobs;
 pub mod budget;
 pub mod clock;
+pub(crate) mod exchange;
 pub(crate) mod patience;
 pub(crate) mod transport;
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
@@ -25,6 +27,7 @@ use attribution::AttributionPace;
 use backoff::{Backoff, Failure, Jitter, Schedule};
 use budget::{Budgets, InstanceBudgets, Ticket};
 use clock::Clock;
+use exchange::{Exchange, Exchanged};
 use patience::{Held, Patience};
 
 /// The budgets and backoffs of a deployment. Clones share them.
@@ -38,6 +41,9 @@ struct Inner {
     budgets: Budgets,
     backoff: Backoff,
     attribution: AttributionPace,
+    /// What gets each GitHub App credential's tokens, by its key: a token lasts an hour,
+    /// however many connectors its credential starts meanwhile.
+    exchanges: Mutex<BTreeMap<String, Arc<Exchange>>>,
 }
 
 impl Pacing {
@@ -54,6 +60,7 @@ impl Pacing {
                 budgets: Budgets::new(clock.clone()),
                 backoff: Backoff::new(jitter),
                 attribution: AttributionPace::default(),
+                exchanges: Mutex::default(),
                 clock,
             }),
         }
@@ -80,6 +87,20 @@ impl Pacing {
 
     pub(crate) fn attribution(&self) -> &AttributionPace {
         &self.inner.attribution
+    }
+
+    /// What gets a GitHub App credential's tokens: the one it had, unless the configuration
+    /// changed since.
+    pub(crate) fn exchange(&self, credential: &str, from: Exchanged) -> Arc<Exchange> {
+        let mut exchanges = self.inner.exchanges.lock().unwrap();
+        match exchanges.get(credential) {
+            Some(exchange) if exchange.is_from(&from) => exchange.clone(),
+            _ => {
+                let exchange = Arc::new(Exchange::new(from));
+                exchanges.insert(credential.to_string(), exchange.clone());
+                exchange
+            }
+        }
     }
 
     /// Until when a credential's requests on an instance wait whatever their budget holds:

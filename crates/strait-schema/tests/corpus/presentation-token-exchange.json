@@ -1,0 +1,12 @@
+{
+  "type": "Presentation",
+  "about": "a GitHub App's installation token, for a JWT the engine signs",
+  "value": {
+    "kind": "token_exchange",
+    "path": "/app/installations/{installation_id}/access_tokens",
+    "token_field": "token",
+    "expires_field": "expires_at"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

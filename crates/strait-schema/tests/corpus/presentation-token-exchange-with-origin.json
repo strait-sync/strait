@@ -1,0 +1,13 @@
+{
+  "type": "Presentation",
+  "about": "a token exchange that names an origin, which only the configuration may",
+  "value": {
+    "kind": "token_exchange",
+    "path": "/app/installations/{installation_id}/access_tokens",
+    "token_field": "token",
+    "expires_field": "expires_at",
+    "origin": "https://api.github.com"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -6,7 +6,7 @@
 //! The keys so far: the deployment keys of CLI-5, instances with every key of CLI-6,
 //! credentials, and syncs with one source and their destinations, each a namespace named
 //! with `org` or `user` (ADR 0017). Secrets are referenced, never inline: an unknown key, an
-//! inline `token` among them, is refused.
+//! inline `token` or `private_key` among them, is refused.
 //!
 //! The user guide lists every key, and only those, in `docs/guide/src/configuration.md`: a
 //! key added or removed here changes its tables, or the `guide` test fails.
@@ -18,6 +18,7 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{Namespace, NamespaceKind};
+use strait_sdk::request::url_with_segments;
 use url::Url;
 
 use crate::pacing::backoff::Schedule;
@@ -29,6 +30,7 @@ pub mod deployment;
 mod scratch;
 pub mod selection;
 
+pub(crate) use credential::App;
 pub use credential::Credential;
 pub use deployment::LogFormat;
 pub use selection::{Rule, Selection};
@@ -453,9 +455,19 @@ impl Config {
             credential.validate(key)?;
         }
         for (key, instance) in &self.instances {
-            instance
+            let origins = instance
                 .origins()
                 .map_err(|error| origins_error(key, error))?;
+            let api = instance.api_root().origin();
+            let apps =
+                |credential: &Credential| credential.instance == *key && credential.app().is_some();
+            if self.credentials.values().any(apps) && !origins.contains(&api) {
+                let error = format!(
+                    "{} isn't among them, and a github-app credential is presented there",
+                    api.ascii_serialization()
+                );
+                return Err(origins_error(key, error));
+            }
             for (bucket, keys) in &instance.budgets {
                 for window in keys.windows.iter().flatten() {
                     if window.limit == 0 || window.period <= SignedDuration::ZERO {
@@ -566,8 +578,9 @@ impl Config {
 }
 
 /// A parse error by its message and line only: TOML's own rendering quotes the line, which
-/// may hold an inline secret. An inline `token`, refused as an unknown field in whichever
-/// table it sits, says where the secret goes instead: a credential's reference (CLI-11).
+/// may hold an inline secret. An inline `token` or `private_key`, refused as an unknown field
+/// in whichever table it sits, says where the secret goes instead: a credential's reference
+/// (CLI-11).
 fn parse_error(text: &str, error: &toml::de::Error) -> Error {
     let line = error.span().map(|span| {
         text.as_bytes()[..span.start.min(text.len())]
@@ -576,13 +589,17 @@ fn parse_error(text: &str, error: &toml::de::Error) -> Error {
             .count()
             + 1
     });
-    let message = if error.message().starts_with("unknown field `token`,") {
+    let message = error.message();
+    let message = if message.starts_with("unknown field `token`,") {
         "an inline `token` is refused: a credential names a file holding it with \
          `token_file`, or an environment variable with `token_env`"
-            .to_string()
+    } else if message.starts_with("unknown field `private_key`,") {
+        "an inline `private_key` is refused: a credential names the file holding it with \
+         `private_key_file`"
     } else {
-        error.message().to_string()
+        message
     };
+    let message = message.to_string();
     Error::Config(ConfigError::Parse { line, message })
 }
 
@@ -619,6 +636,20 @@ impl Instance {
                     .map_err(|error| format!("{origin:?}: {error}"))
             })
             .collect()
+    }
+
+    /// The root of the instance's API, the only place a GitHub App's JWT is sent under
+    /// (PROTO-23): the configuration says where it is, never a connector (ADR 0011).
+    /// github.com's has an origin of its own; on any other GitHub it shares the host (GH-7),
+    /// and elsewhere it is `url`'s root.
+    pub(crate) fn api_root(&self) -> Url {
+        match self.kind.as_str() {
+            GITHUB if self.url.host_str() == Some("github.com") => {
+                Url::parse("https://api.github.com/").expect("a valid URL")
+            }
+            GITHUB => url_with_segments(&self.url, ["api", "v3", ""]),
+            _ => url_with_segments(&self.url, [""]),
+        }
     }
 }
 

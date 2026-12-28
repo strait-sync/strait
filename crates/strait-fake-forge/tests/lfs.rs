@@ -29,6 +29,7 @@ fn connector(forge: &Forge) -> FakeForge {
     FakeForge::new(ConnectorContext {
         instance: "fake".into(),
         url: forge.url().clone(),
+        credential_kind: "token".into(),
         transport: forge.transport(BOT_TOKEN),
     })
 }
