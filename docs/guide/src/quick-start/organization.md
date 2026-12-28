@@ -14,7 +14,7 @@ Strait writes with a **dedicated Forgejo user** that owns a **dedicated organiza
 
 Follow [Credentials](../credentials.md):
 
-- [a GitHub fine-grained token for an organization](../credentials.md#a-github-organization), with `acme` as its resource owner;
+- [a GitHub fine-grained token for an organization](../credentials.md#with-a-personal-token-instead), with `acme` as its resource owner. It is the quickest way to try Strait out; for a sync you keep, [a GitHub App](../credentials.md#a-github-organization) is the better credential;
 - [a Forgejo token for an organization](../credentials.md#a-forgejo-organization), created as `strait-bot`.
 
 ## 3. Save them

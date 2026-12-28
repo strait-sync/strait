@@ -11,7 +11,7 @@ A deployment is one configuration file, one data directory and the `strait` bina
 The configuration declares:
 
 - **instances**: the forges Strait talks to, such as `https://github.com`, your Forgejo and `https://gitlab.com`;
-- **credentials**: a token for each, kept in a file or an environment variable, never in the configuration;
+- **credentials**: a token or a GitHub App's key for each, kept in a file or an environment variable, never in the configuration;
 - **syncs**: each one source namespace (a GitHub organization or user) and one or more destinations (a Forgejo organization or user, or a GitLab group).
 
 ## Where to start
