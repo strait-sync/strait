@@ -17,7 +17,7 @@ git --version
 git lfs version
 ```
 
-Strait keeps its state in a **data directory**, which must be on a local filesystem, not a network one. It holds what Strait has copied and where: losing it, or putting back an older copy, makes Strait create its copies again (see [the limits](limits.md#the-data-directory)).
+Strait keeps its state in a **data directory**, which must be on a local filesystem, not a network one: Strait warns when it finds NFS, SMB or the like. It holds what Strait has copied and where: losing it, or putting back an older copy, makes Strait create its copies again (see [the limits](limits.md#the-data-directory)).
 
 Strait finds its files this way (CLI-2):
 

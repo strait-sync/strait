@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{Detection, Known, Outcome, Pass, Side, Swept};
+use strait_sdk::protocol::{Detection, Known, Outcome, Pass, Swept};
 
 use super::backlog::{CadenceRun, Pending, Reads, Until, Work, spent_since};
 use super::connect::Reach;
@@ -84,11 +84,7 @@ impl Run<'_> {
         // probe counts with the sweep's cost.
         let source = self.connect(&sync.source.credential)?;
         let namespace = sync.source.namespace();
-        let named = ConfiguredNamespace {
-            side: Side::Source,
-            key: format!("syncs.{key}.source"),
-            namespace: namespace.clone(),
-        };
+        let named = ConfiguredNamespace::source(key, namespace.clone());
         let before_probe = self.spent(&source);
         let (probed, declared) = self
             .probe(&source, &named, NamespaceOf::Source(key.to_string()))

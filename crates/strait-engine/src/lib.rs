@@ -8,12 +8,15 @@
 //! none, and replicates branches and tags.
 
 pub mod address;
+pub mod check;
 pub mod config;
 pub mod credential;
 mod daemon;
 mod data_dir;
 mod error;
 mod git;
+mod known;
+mod mounts;
 pub mod pacing;
 pub mod paths;
 pub mod purge;

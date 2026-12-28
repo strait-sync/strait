@@ -9,9 +9,9 @@ mod first;
 use first::*;
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 30] = [
+pub(super) const MIGRATIONS: [&str; 31] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29, V30,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31,
 ];
 
 /// Capabilities at finer scopes (ADR 0014, ADR 0016): each row's token scopes, for a
@@ -481,6 +481,21 @@ CREATE TABLE written_as (
 );
 ";
 
+/// The namespaces whose instance is stale: earlier releases kept the one the first load of a
+/// file named, even once the file was corrected, and a load refuses to change a known one
+/// (CLI-12). One whose replicas are elsewhere is forgotten, and the next probe records it anew.
+pub(super) const V31: &str = "
+UPDATE config_syncs SET source_id = NULL, source_node_id = NULL
+ WHERE EXISTS (SELECT 1 FROM copies
+                WHERE copies.kind = 'repository' AND copies.sync = config_syncs.key
+                  AND copies.instance <> config_syncs.source_instance);
+UPDATE config_destinations SET namespace_id = NULL, node_id = NULL
+ WHERE EXISTS (SELECT 1 FROM copies
+                WHERE copies.kind = 'repository' AND copies.sync = config_destinations.sync
+                  AND copies.destination = config_destinations.key
+                  AND copies.copy_instance <> config_destinations.instance);
+";
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
@@ -491,7 +506,8 @@ mod tests {
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        ActorStore, NamespaceOf, RefStore, ReferenceStore, Refs, RepositoryStore, TombstoneStore,
+        ActorStore, ConfigStore, NamespaceOf, PacingStore, RefStore, ReferenceStore, Refs,
+        RepositoryStore, TombstoneStore,
     };
 
     #[test]
@@ -847,6 +863,82 @@ mod tests {
         };
         assert_eq!(named("acme/taken"), None);
         assert_eq!(named("acme/own").as_deref(), Some("3"));
+    }
+
+    /// CLI-12: earlier releases kept the instance the first load of a file named, even once the
+    /// file was corrected. Replicas elsewhere say so, and the file is believed again; a
+    /// namespace whose replicas agree with it stays known.
+    #[test]
+    fn a_namespace_recorded_on_an_instance_its_replicas_arent_on_isnt_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for step in &MIGRATIONS[..30] {
+                connection.execute_batch(step).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO config_syncs (key, source_instance, source_login, source_id)
+                     VALUES ('main', 'github', 'acme', 1), ('stale', 'home', 'acme', 1);
+                     INSERT INTO config_destinations (sync, key, instance, login, namespace_id)
+                     VALUES ('main', 'home', 'home', 'replicas', 3),
+                            ('main', 'stale', 'github', 'replicas', 3);
+                     INSERT INTO copies (instance, kind, key, sync, destination, copy_instance,
+                                         copy_key, copy_owner, copy_name, status)
+                     VALUES ('github', 'repository', '1', 'main', 'home', 'home', '7',
+                             'replicas', 'api', 'active'),
+                            ('github', 'repository', '1', 'main', 'stale', 'home', '8',
+                             'replicas', 'api-1', 'active'),
+                            ('github', 'repository', '1', 'stale', 'home', 'home', '9',
+                             'replicas', 'api-2', 'active');
+                     PRAGMA user_version = 30;",
+                )
+                .unwrap();
+        }
+        let known = Sqlite::open(&path).unwrap().known_config_keys().unwrap();
+        let syncs: Vec<_> = known.syncs.iter().map(|(key, ..)| key.as_str()).collect();
+        assert_eq!(syncs, ["main"]);
+        let destinations: Vec<_> = known.destinations.iter().map(|(id, ..)| id).collect();
+        assert_eq!(destinations, [&destination()]);
+    }
+
+    #[test]
+    fn a_state_0_0_3_left_is_read_as_this_release_will_have_it_and_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .pragma_update(None, "journal_mode", "WAL")
+                .unwrap();
+            for step in &MIGRATIONS[..9] {
+                connection.execute_batch(step).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO config_destinations (sync, key, instance, login, namespace_id)
+                     VALUES ('main', 'home', 'home', 'replicas', 3),
+                            ('main', 'stale', 'github', 'replicas', 3);
+                     INSERT INTO copies (instance, kind, key, sync, destination, copy_instance,
+                                         copy_key, copy_owner, copy_name, status)
+                     VALUES ('github', 'repository', '1', 'main', 'stale', 'home', '8',
+                             'replicas', 'api-1', 'active');
+                     INSERT INTO origin_failures (origin, since)
+                     VALUES ('https://forgejo.example', '2026-12-01T00:00:00Z');
+                     PRAGMA user_version = 9;",
+                )
+                .unwrap();
+        }
+        let left = std::fs::read(&path).unwrap();
+        let read = Sqlite::read(&path).unwrap().unwrap();
+        let known = read.known_config_keys().unwrap().destinations;
+        let known: Vec<_> = known.iter().map(|(id, ..)| id).collect();
+        assert_eq!(known, [&destination()]);
+        assert_eq!(read.failure_starts().unwrap().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), left);
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, 1);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
     Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Namespace,
@@ -22,13 +22,15 @@ use super::namespaces::Declared;
 use super::rejections::copy_on;
 use super::repositories::{Standing, Takes};
 use super::{Run, outcome_error};
-use crate::config::{self, Instance, Protections, Selection, origins_error};
+use crate::config::{self, Config, Instance, Protections, Selection, origins_error};
 use crate::git::GitAuth;
-use crate::pacing::Paced;
 use crate::pacing::backoff::Failure;
 use crate::pacing::budget::Ticket;
 use crate::pacing::exchange::{self, ExchangeSpec, NoToken};
-use crate::pacing::transport::{Credential, Token, Transport};
+use crate::pacing::patience::Patience;
+use crate::pacing::transport::{self, Credential, Token, Transport};
+use crate::pacing::{Paced, Pacing};
+use crate::registry::Registry;
 use crate::store::DestinationId;
 use crate::sync_log::CopyOf;
 use crate::{ConfigError, ConfigRule, ConfiguredNamespace, ConnectorOperation, Error};
@@ -117,6 +119,11 @@ impl Connected {
             auth,
             _ticket: ticket,
         })
+    }
+
+    /// Has the credential's requests wait no longer than `at`.
+    pub(crate) fn wait_until(&self, at: Timestamp) {
+        self.paced.lend(Some(Patience::until(at)));
     }
 
     /// Why the credential presents no token, a GitHub App's alone may not: `passing` says so of
@@ -252,14 +259,8 @@ pub(crate) struct Destination {
 impl Destination {
     /// The destination as an error names it.
     pub(super) fn named(&self) -> ConfiguredNamespace {
-        ConfiguredNamespace {
-            side: Side::Destination,
-            key: format!(
-                "syncs.{}.destinations.{}",
-                self.id.sync, self.id.destination
-            ),
-            namespace: self.namespace.clone(),
-        }
+        let DestinationId { sync, destination } = &self.id;
+        ConfiguredNamespace::destination(sync, destination, self.namespace.clone())
     }
 
     /// Takes what its namespace probe declared.
@@ -389,17 +390,40 @@ impl Run<'_> {
 
     /// Starts a credential's connector, with the token the configuration names now.
     pub(super) fn connect(&self, credential_key: &str) -> Result<Connected, Error> {
-        self.connect_with(credential_key, None)
+        self.connecting().connect(credential_key, None)
     }
 
     /// Starts the connector of a credential again, to pace its requests apart, with the token
     /// it was probed with: one rotated since is the next probe's to check (CLI-14).
     pub(super) fn reconnect(&self, connected: &Connected) -> Result<Connected, Error> {
         let token = connected.transport.token().clone();
-        self.connect_with(&connected.credential_key, Some(token))
+        self.connecting()
+            .connect(&connected.credential_key, Some(token))
     }
 
-    fn connect_with(
+    fn connecting(&self) -> Connecting<'_> {
+        Connecting {
+            config: self.config,
+            registry: self.registry,
+            pacing: self.pacing,
+            http: &self.http,
+        }
+    }
+}
+
+/// What it takes to start a credential's connector.
+#[derive(Clone, Copy)]
+pub(crate) struct Connecting<'a> {
+    pub(crate) config: &'a Config,
+    pub(crate) registry: &'a Registry,
+    pub(crate) pacing: &'a Pacing,
+    pub(crate) http: &'a transport::Http,
+}
+
+impl Connecting<'_> {
+    /// Starts a credential's connector, with the token `probed` or, without one, the token the
+    /// configuration names now.
+    pub(crate) fn connect(
         &self,
         credential_key: &str,
         probed: Option<Token>,

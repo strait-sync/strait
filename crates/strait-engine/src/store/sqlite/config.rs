@@ -4,11 +4,11 @@
 //! The configuration keys the state knows: `config_instances`, `config_syncs` and
 //! `config_destinations`, with each namespace's probed id (ST-20).
 
-use rusqlite::params;
-use strait_sdk::protocol::{Namespace, ProbedNamespace};
+use rusqlite::{OptionalExtension, params};
+use strait_sdk::protocol::{Namespace, NamespaceKind, ProbedNamespace};
 
 use super::Sqlite;
-use crate::store::{ConfigKeys, ConfigStore, NamespaceOf, Result};
+use crate::store::{ConfigKeys, ConfigStore, DestinationId, KnownNamespace, NamespaceOf, Result};
 
 impl ConfigStore for Sqlite {
     fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()> {
@@ -23,7 +23,9 @@ impl ConfigStore for Sqlite {
             transaction.execute(
                 "INSERT INTO config_syncs (key, source_instance, source_kind, source_login)
                  VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT DO NOTHING",
+                 ON CONFLICT DO UPDATE SET source_instance = excluded.source_instance,
+                     source_kind = excluded.source_kind, source_login = excluded.source_login
+                  WHERE source_id IS NULL",
                 params![key, instance, namespace.kind.as_str(), namespace.login],
             )?;
         }
@@ -31,7 +33,9 @@ impl ConfigStore for Sqlite {
             transaction.execute(
                 "INSERT INTO config_destinations (sync, key, instance, kind, login)
                  VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT DO NOTHING",
+                 ON CONFLICT DO UPDATE SET instance = excluded.instance, kind = excluded.kind,
+                     login = excluded.login
+                  WHERE namespace_id IS NULL",
                 params![
                     destination.sync,
                     destination.destination,
@@ -42,6 +46,66 @@ impl ConfigStore for Sqlite {
             )?;
         }
         transaction.commit()
+    }
+
+    fn known_config_keys(&self) -> Result<ConfigKeys> {
+        let mut instances = self.connection.prepare(
+            "SELECT id, kind FROM config_instances
+              WHERE id IN (SELECT source_instance FROM config_syncs
+                            WHERE source_id IS NOT NULL
+                           UNION
+                           SELECT instance FROM config_destinations
+                            WHERE namespace_id IS NOT NULL)
+              ORDER BY id",
+        )?;
+        let instances = instances.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut syncs = self.connection.prepare(
+            "SELECT key, source_instance, source_kind, source_login FROM config_syncs
+              WHERE source_id IS NOT NULL ORDER BY key",
+        )?;
+        let syncs =
+            syncs.query_map([], |row| Ok((row.get(0)?, row.get(1)?, namespace(row, 2)?)))?;
+        let mut destinations = self.connection.prepare(
+            "SELECT sync, key, instance, kind, login FROM config_destinations
+              WHERE namespace_id IS NOT NULL ORDER BY sync, key",
+        )?;
+        let destinations = destinations.query_map([], |row| {
+            let id = DestinationId {
+                sync: row.get(0)?,
+                destination: row.get(1)?,
+            };
+            Ok((id, row.get(2)?, namespace(row, 3)?))
+        })?;
+        Ok(ConfigKeys {
+            instances: instances.collect::<Result<_>>()?,
+            syncs: syncs.collect::<Result<_>>()?,
+            destinations: destinations.collect::<Result<_>>()?,
+        })
+    }
+
+    fn known_namespace(&self, of: &NamespaceOf) -> Result<Option<KnownNamespace>> {
+        let known = |row: &rusqlite::Row<'_>| {
+            Ok(KnownNamespace {
+                instance: row.get(0)?,
+                namespace: namespace(row, 1)?,
+                id: row.get::<_, i64>(3)?.cast_unsigned(),
+            })
+        };
+        match of {
+            NamespaceOf::Source(sync) => self.connection.query_row(
+                "SELECT source_instance, source_kind, source_login, source_id FROM config_syncs
+                  WHERE key = ?1 AND source_id IS NOT NULL",
+                [sync],
+                known,
+            ),
+            NamespaceOf::Destination(destination) => self.connection.query_row(
+                "SELECT instance, kind, login, namespace_id FROM config_destinations
+                  WHERE sync = ?1 AND key = ?2 AND namespace_id IS NOT NULL",
+                [&destination.sync, &destination.destination],
+                known,
+            ),
+        }
+        .optional()
     }
 
     fn record_namespace(
@@ -59,13 +123,14 @@ impl ConfigStore for Sqlite {
             NamespaceOf::Source(sync) => self.connection.execute(
                 "UPDATE config_syncs
                  SET source_kind = ?2, source_login = ?3, source_id = ?4, source_node_id = ?5
-                 WHERE key = ?1 AND source_id IS NULL",
+                 WHERE key = ?1 AND (source_id IS NULL OR source_id = ?4)",
                 params![sync, kind, login, id, probed.node_id],
             )?,
             NamespaceOf::Destination(destination) => self.connection.execute(
                 "UPDATE config_destinations
                  SET kind = ?3, login = ?4, namespace_id = ?5, node_id = ?6
-                 WHERE sync = ?1 AND key = ?2 AND namespace_id IS NULL",
+                 WHERE sync = ?1 AND key = ?2
+                   AND (namespace_id IS NULL OR namespace_id = ?5)",
                 params![
                     destination.sync,
                     destination.destination,
@@ -78,6 +143,16 @@ impl ConfigStore for Sqlite {
         };
         Ok(())
     }
+}
+
+/// The namespace whose kind and login a row holds from the column `at` on.
+fn namespace(row: &rusqlite::Row<'_>, at: usize) -> Result<Namespace> {
+    let kind: String = row.get(at)?;
+    let kind = NamespaceKind::try_from(kind.as_str()).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, error.into())
+    })?;
+    let login = row.get(at + 1)?;
+    Ok(Namespace { kind, login })
 }
 
 #[cfg(test)]
@@ -128,8 +203,7 @@ mod tests {
                 &probed(Organization, "replicas", 3, None),
             )
             .unwrap();
-        // A later probe doesn't move what the first one recorded: telling a reused or
-        // renamed login apart is namespace identity's (ENG-91).
+        // A later probe of another namespace doesn't move what the first one recorded.
         store
             .record_namespace(&source, &organization("ada"), &probed(User, "ada", 9, None))
             .unwrap();

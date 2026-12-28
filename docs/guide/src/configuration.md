@@ -2,7 +2,9 @@
 
 Strait reads one TOML file: `--config <path>`, else `$STRAIT_CONFIG`, else `$XDG_CONFIG_HOME/strait/strait.toml`. Strait reads it when it starts: a `--once` run takes an edit on its next run, and the daemon once restarted.
 
-The file is checked before anything runs. A key Strait doesn't know is refused, with the line it is on, and so is an inline `token`: secrets stay in files or environment variables. A key left out takes its default.
+`strait init` writes a starter file there, for you to fill in, and never over a file that exists already.
+
+The file is checked before anything runs. A key Strait doesn't know is refused, with the line it is on, and so is an inline `token`: secrets stay in files or environment variables. A key left out takes its default. [Checking the file](#checking-the-file) says how to find a problem before a run does.
 
 Durations are a whole number and a unit, `s`, `m`, `h` or `d`, such as `"30s"`, `"5m"`, `"1h"` or `"90d"`; `"0"` alone means none.
 
@@ -42,7 +44,45 @@ keep_rewritten_tips = "30d"
 lock_issues = false
 ```
 
-The names in brackets are yours to choose: an instance id (`github`), a credential name (`github-acme`), a sync name (`acme`) and a destination name (`forgejo`). Strait records them in its data directory, so keep them once a sync has run.
+The names in brackets are yours to choose: an instance id (`github`), a credential name (`github-acme`), a sync name (`acme`) and a destination name (`forgejo`). Choose all but the credentials' before the first run: Strait then [holds you to them](#names-strait-recorded).
+
+## Checking the file
+
+```sh
+strait config check
+```
+
+says what a run would refuse of the file, all at once, without a run: it changes neither the file, nor what Strait recorded, nor anything on a forge. It takes `--config` and `--data-dir` as `strait run` does, and works while the daemon runs. It checks:
+
+- the file itself, stopping at the first problem there: an unknown key, a value of the wrong form, an inline token, a Codeberg destination without `ceiling = "public"`;
+- the [names Strait recorded](#names-strait-recorded) in the data directory;
+- each source and destination, by asking its forge: that the credential works and is still [the account Strait knows](credentials.md#when-a-credential-becomes-another-accounts), that the namespace exists and is of the kind the file says, that a personal one is reached with its own user's credential, and that the account's role is enough, such as Owner of a GitLab group for a `ceiling` above `"private"`.
+
+It doesn't look at the replicas, so it can't say that Strait's account lacks a right on one of them: a run does.
+
+Each problem is a line on standard error, and the command exits `1`. With none, it exits `0`. A forge that asked Strait to wait more than a minute isn't asked: the line then says that the namespace wasn't probed.
+
+It also warns, without failing, when the data directory is on a network filesystem such as NFS or SMB, where Strait's state can be corrupted. Every command that uses the data directory logs the same warning.
+
+**In an editor.** Strait publishes a [JSON Schema of the file](strait.schema.json), with which an editor completes the keys, describes them and underlines most mistakes; `strait config check` finds the rest. The file `strait init` writes names its release's schema on its first line, for the editors that read it there, such as those that use Taplo:
+
+```toml
+#:schema https://raw.githubusercontent.com/strait-sync/strait/v<version>/docs/guide/src/strait.schema.json
+```
+
+## Names Strait recorded
+
+What Strait copied is recorded under the file's names. Once a run has reached a source or a destination, Strait refuses a file that would lose track of what it copied there:
+
+| In the file | What you can do | What is refused |
+| --- | --- | --- |
+| An instance | Change its `url`, when the forge moves to another address. | Renaming or removing it. |
+| A sync | Remove it: its replicas stay as they are, and what Strait knows of them is kept. Put back, it resumes. | Giving it another source namespace, or renaming it once it has reached a destination. |
+| A destination | Remove it, with the same effect. | Giving it another namespace, or renaming it. |
+
+A file that renames something, or moves it to another instance, stops every command. Where only the `org` or the `user` changed, Strait asks the forge first: a namespace you renamed there is still the same one, and the file follows its new name ([the limits](limits.md#the-limits)). Another namespace gets nothing, and the run counts a failure.
+
+To copy to another namespace, add a destination with a name of its own. Credentials can be renamed.
 
 ## Top level
 

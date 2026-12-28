@@ -7,7 +7,9 @@
 
 use std::path::PathBuf;
 
+use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::secret::Secret;
 use crate::{ConfigError, ConfigRule, Error};
@@ -16,19 +18,51 @@ use crate::{ConfigError, ConfigRule, Error};
 /// (PROTO-23). Every other kind is a token.
 const GITHUB_APP: &str = "github-app";
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// What reaches a forge, by reference: never the secret itself (CLI-7).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("if" = for_an_app(), "then" = an_app(), "else" = a_token()))]
 pub struct Credential {
+    /// The id of the instance it belongs to.
     pub instance: String,
+    /// What it is: `github-app` or `github-pat` on GitHub, `token` on Forgejo and GitLab.
+    #[schemars(extend("examples" = ["github-app", "github-pat", "token"]))]
     pub kind: String,
-    /// Where a token is read from: exactly one of the two.
+    /// The file holding the token. A token takes exactly one of `token_file` and
+    /// `token_env`.
     pub token_file: Option<PathBuf>,
+    /// The environment variable holding the token.
     pub token_env: Option<String>,
-    /// A GitHub App's id, the id of its installation on the source's account, and its
-    /// private key, a file always.
+    /// The GitHub App's id.
     pub app_id: Option<u64>,
+    /// The id of the GitHub App's installation on the source's account.
     pub installation_id: Option<u64>,
+    /// The file holding the GitHub App's private key.
     pub private_key_file: Option<PathBuf>,
+}
+
+/// What `Credential::validate` asks of the keys of each kind, as the schema says it.
+fn for_an_app() -> Value {
+    json!({ "properties": { "kind": { "const": GITHUB_APP } } })
+}
+
+fn an_app() -> Value {
+    json!({
+        "required": ["app_id", "installation_id", "private_key_file"],
+        "not": any_of(["token_file", "token_env"]),
+    })
+}
+
+fn a_token() -> Value {
+    json!({
+        "oneOf": [{ "required": ["token_file"] }, { "required": ["token_env"] }],
+        "not": any_of(["app_id", "installation_id", "private_key_file"]),
+    })
+}
+
+fn any_of<const KEYS: usize>(keys: [&str; KEYS]) -> Value {
+    let any = keys.map(|key| json!({ "required": [key] }));
+    json!({ "anyOf": any.to_vec() })
 }
 
 /// A GitHub App's installation, as a credential names it.

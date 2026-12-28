@@ -58,8 +58,10 @@ mod stubs;
 mod sweep;
 mod techniques;
 
+pub(crate) use accounts::not_probed;
 pub(crate) use backlog::{Pending, Until};
-pub(crate) use connect::{Connected, Destination};
+pub(crate) use connect::{Connected, Connecting, Destination};
+pub(crate) use namespaces::{check_probe, check_role};
 pub(crate) use queues::Queues;
 pub use report::Report;
 
@@ -81,39 +83,9 @@ use crate::pacing::transport;
 use crate::registry::Registry;
 use crate::schedule::Ledger;
 use crate::stop::Stop;
-use crate::store::{
-    ConfigKeys, ConfigStore, DestinationId, PacingStore, RepositoryStore, Sqlite, Store,
-};
+use crate::store::{ConfigStore, DestinationId, PacingStore, RepositoryStore, Sqlite, Store};
 use crate::sync_log::{CopyOf, Entry, Kind, SyncLog};
-use crate::{ConnectorError, ConnectorOperation, DataDir, Error};
-
-fn config_keys(config: &Config) -> ConfigKeys {
-    let mut keys = ConfigKeys {
-        instances: config
-            .instances
-            .iter()
-            .map(|(id, instance)| (id.clone(), instance.kind.clone()))
-            .collect(),
-        ..Default::default()
-    };
-    for (key, sync) in &config.syncs {
-        let (instance, _, _) = config.instance_of(&sync.source.credential);
-        keys.syncs
-            .push((key.clone(), instance.to_string(), sync.source.namespace()));
-        for (name, destination) in &sync.destinations {
-            let (instance, _, _) = config.instance_of(&destination.credential);
-            keys.destinations.push((
-                DestinationId {
-                    sync: key.clone(),
-                    destination: name.clone(),
-                },
-                instance.to_string(),
-                destination.namespace(),
-            ));
-        }
-    }
-    keys
-}
+use crate::{ConnectorError, ConnectorOperation, DataDir, Error, known};
 
 /// What a command works with: the configuration, the state and the sync log of an open
 /// data directory, Git, and the connectors.
@@ -165,8 +137,9 @@ pub(crate) struct Run<'a> {
 
 impl<'a> Run<'a> {
     /// Checks Git, and `git-lfs` when a destination takes LFS objects, and opens the state,
-    /// recording the configuration keys it knows and stopping the replicas of a removed
-    /// destination, and the sync log. The runs of failures the state records are taken up.
+    /// refusing a configuration that changes a key it knows, recording the others and stopping
+    /// the replicas of a removed destination, and the sync log. The runs of failures the state
+    /// records are taken up.
     pub(crate) async fn open(
         config: &'a Config,
         data: &DataDir,
@@ -176,7 +149,8 @@ impl<'a> Run<'a> {
         let git = Git::new();
         git.check_version().await?;
         let mut store = Sqlite::open(&data.state_file())?;
-        let keys = config_keys(config);
+        let keys = known::keys_of(config);
+        known::check(&store, &keys)?;
         let configured: Vec<DestinationId> = keys
             .destinations
             .iter()

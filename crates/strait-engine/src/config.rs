@@ -9,423 +9,116 @@
 //! inline `token` or `private_key` among them, is refused.
 //!
 //! The user guide lists every key, and only those, in `docs/guide/src/configuration.md`: a
-//! key added or removed here changes its tables, or the `guide` test fails.
+//! key added or removed here changes its tables, or the `guide` test fails. The JSON Schema
+//! editors check the file against is generated from these types ([`schema()`]), and says of
+//! a value what parsing it does.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
-use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
+use serde::Deserialize;
 use strait_sdk::model::Visibility;
-use strait_sdk::protocol::{Namespace, NamespaceKind};
-use strait_sdk::request::url_with_segments;
-use url::Url;
 
-use crate::pacing::backoff::Schedule;
-use crate::pacing::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
 use crate::{ConfigError, ConfigRule, Error};
 
 pub mod credential;
 pub mod deployment;
+mod instance;
+mod schema;
 mod scratch;
 pub mod selection;
+mod sync;
+mod written;
 
 pub(crate) use credential::App;
 pub use credential::Credential;
 pub use deployment::LogFormat;
+use instance::GITLAB;
+pub(crate) use instance::origins_error;
+pub use instance::{BackoffKeys, BucketKeys, Instance, WindowKeys};
+pub use schema::schema;
 pub use selection::{Rule, Selection};
+use sync::namespace;
+pub(crate) use sync::path_for;
+pub use sync::{Destination, Endpoint, Protections, Sync};
+use written::some_duration;
+pub use written::{KeepTips, parse_duration, parse_size};
 
-/// The `kind` of a GitLab instance, whose personal namespaces wait for a test (SCOPE-25).
-const GITLAB: &str = "gitlab";
-/// The `kind` of a Forgejo instance, which sends no rate-limit headers (FJ-4).
-const FORGEJO: &str = "forgejo";
-/// The `kind` of a GitHub instance, which recommends at most 15 Git reads a second (GIT-7).
-const GITHUB: &str = "github";
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// Strait's configuration file (CLI-1). A key left out takes its default.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// The deployment keys (CLI-5): each takes its default, which its method in
-    /// [`deployment`] gives, when left out.
+    // The deployment keys (CLI-5): each takes its default, which its method in `deployment`
+    // gives, when left out.
+    /// How often every source is swept, never below `1m` (ENG-9).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Cycle", extend("default" = "5m"))]
     pub cycle: Option<SignedDuration>,
+    /// How long a renamed or deleted account may still show under its former login on the
+    /// replicas (ENG-10).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "1h"))]
     pub attribution_bound: Option<SignedDuration>,
+    /// How often relations between issues are asked for: `1h`, or `cycle` when it is longer. It
+    /// is never below `cycle` (ENG-10).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "1h"))]
     pub relation_probe_interval: Option<SignedDuration>,
+    /// How often the labels, milestones and releases of a repository are listed in full
+    /// (ENG-10).
     #[serde(
         default,
         rename = "collection_listing_interval",
         deserialize_with = "some_duration"
     )]
+    #[schemars(with = "schema::Duration", extend("default" = "1h"))]
     pub collection_listing: Option<SignedDuration>,
+    /// How long before an object that kept failing, or a refused ref, is tried again (ENG-14).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "24h"))]
     pub rejected_retry_interval: Option<SignedDuration>,
+    /// How long after its last completed sweep a sync is stale: three times `cycle` by default
+    /// (ADR 0016).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration")]
     pub stale_after: Option<SignedDuration>,
+    /// How long a condition stays degraded before it needs action (ADR 0016).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "24h"))]
     pub escalate_after: Option<SignedDuration>,
+    /// How long before a token expires Strait warns of it (ADR 0010).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "30d"))]
     pub expiry_warning: Option<SignedDuration>,
+    /// How long the sync log keeps an entry (ST-28).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "90d"))]
     pub log_retention: Option<SignedDuration>,
+    /// How long the sync log keeps the content an entry overwrote (ST-28).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "30d"))]
     pub log_content_retention: Option<SignedDuration>,
+    /// How the process log is written (ADR 0016).
     #[serde(default)]
+    #[schemars(extend("default" = "text"))]
     pub log_format: LogFormat,
-    /// Where the bare caches live, `<data dir>/git` by default (GIT-4).
+    /// Where the bare Git caches live: `git` in the data directory by default (GIT-4).
     pub git_cache_dir: Option<PathBuf>,
+    /// The socket the daemon listens on: `control.sock` in the data directory by default
+    /// (ADR 0010).
     pub control_socket: Option<PathBuf>,
+    /// The forges Strait talks to, by an id you choose and never change (CLI-6, CLI-12).
     #[serde(default)]
     pub instances: BTreeMap<String, Instance>,
+    /// The credentials the syncs use, by a name you choose (CLI-7).
     #[serde(default)]
     pub credentials: BTreeMap<String, Credential>,
+    /// The syncs, by a name you choose: a source namespace each, and the destinations it is
+    /// copied to (CLI-8).
     #[serde(default)]
     pub syncs: BTreeMap<String, Sync>,
-}
-
-/// A forge instance, keyed by its instance id (CLI-6). A key left out takes its default.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Instance {
-    pub kind: String,
-    pub url: Url,
-    /// The origins the instance's credentials are presented to. By default github.com's
-    /// three for `https://github.com`, the origin of `url` otherwise (CLI-6).
-    #[serde(default)]
-    pub origins: Vec<String>,
-    /// Whether the instance tolerates repeated full listings: by default not on GitLab.com
-    /// and Codeberg, and so everywhere else (ENG-11). See [`Instance::repeated_listings`].
-    pub repeated_listings: Option<bool>,
-    /// The share of every window never spent, `0.2` by default (ENG-3).
-    #[serde(default, deserialize_with = "reserve")]
-    pub reserve: Reserve,
-    /// Budgets per bucket, over what the forge's headers say (ENG-2, FJ-4). See
-    /// [`Instance::bucket`].
-    #[serde(default)]
-    pub budgets: BTreeMap<String, BucketKeys>,
-    /// The backoff of the instance's origins, `30s` doubling to `30m` by default (ENG-13).
-    #[serde(default)]
-    pub backoff: BackoffKeys,
-    /// The namespace neutralisation is proven in, outside every source and destination: none by
-    /// default, so no scratch proofs (NEU-19).
-    pub scratch_namespace: Option<String>,
-    /// A plugin's own settings (PROTO-16): empty by default.
-    #[serde(default)]
-    pub settings: toml::Table,
-}
-
-/// `[instances.<id>.budgets.<bucket>]`: a key left out takes the bucket's default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BucketKeys {
-    pub windows: Option<Vec<WindowKeys>>,
-    pub serial: Option<bool>,
-}
-
-/// One window, `{ limit, period }`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WindowKeys {
-    pub limit: u64,
-    #[serde(deserialize_with = "duration")]
-    pub period: SignedDuration,
-}
-
-/// `[instances.<id>.backoff]`: a key left out takes its default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BackoffKeys {
-    #[serde(default, deserialize_with = "some_duration")]
-    pub initial: Option<SignedDuration>,
-    #[serde(default, deserialize_with = "some_duration")]
-    pub max: Option<SignedDuration>,
-}
-
-fn reserve<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Reserve, D::Error> {
-    Reserve::new(f64::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-}
-
-fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<SignedDuration, D::Error> {
-    parse_duration(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-}
-
-fn some_duration<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<SignedDuration>, D::Error> {
-    duration(deserializer).map(Some)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sync {
-    pub source: Endpoint,
-    /// The bytes of LFS objects Strait may download from the source namespace in one
-    /// billing month, 5 GiB by default: GitHub bills them to the namespace, whose own
-    /// developers draw on the same quota (CLI-8, GIT-22).
-    #[serde(default = "Sync::default_lfs_allowance", deserialize_with = "size")]
-    pub lfs_allowance: u64,
-    #[serde(default)]
-    pub destinations: BTreeMap<String, Destination>,
-}
-
-impl Sync {
-    /// Half GitHub Free's monthly LFS bandwidth (ADR 0010).
-    pub const DEFAULT_LFS_ALLOWANCE: u64 = 5 << 30;
-
-    fn default_lfs_allowance() -> u64 {
-        Sync::DEFAULT_LFS_ALLOWANCE
-    }
-}
-
-/// A source: a namespace on a forge, reached with a credential (CLI-8).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Endpoint {
-    pub credential: String,
-    /// An organization's login; exactly one of `org` and `user` is set.
-    pub org: Option<String>,
-    /// A user's login, for their personal namespace.
-    pub user: Option<String>,
-}
-
-/// A destination: a namespace on a forge, reached with a credential, and how Strait
-/// protects the replicas it creates there (CLI-9).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Destination {
-    pub credential: String,
-    /// An organization's login, or a GitLab group's path; exactly one of `org` and `user`
-    /// is set.
-    pub org: Option<String>,
-    /// A user's login, for their personal namespace.
-    pub user: Option<String>,
-    /// The loosest visibility the replicas take, `private` unless set; a Codeberg
-    /// destination must set it, to `public` (ENG-60). See [`Destination::ceiling`].
-    pub ceiling: Option<Visibility>,
-    /// The repositories it selects: by default every repository but forks, and on Codeberg
-    /// public repositories only (ENG-58). See [`Destination::selection`].
-    pub include: Option<Vec<Rule>>,
-    pub exclude: Option<Vec<Rule>>,
-    /// Whether a new repository the selection matches is provisioned without being asked
-    /// (ENG-58).
-    #[serde(default = "on")]
-    pub auto_join: bool,
-    #[serde(default)]
-    pub protections: Protections,
-    /// Whether its replicas take LFS objects: off, none is copied, LFS is turned off on the
-    /// replica and pointers are pushed as plain files, a degradation. Fixed for a replica
-    /// when it is created (CLI-9, GIT-24).
-    #[serde(default = "on")]
-    pub lfs: bool,
-    /// How long a tip a drift correction overwrote stays on a replica: 90 days by default,
-    /// `0` to keep none (GIT-16).
-    #[serde(default = "KeepTips::overwritten")]
-    pub keep_overwritten_tips: KeepTips,
-    /// How long a tip a source force push or deletion replaced stays on a replica: none by
-    /// default, `true` for 90 days, or a duration (GIT-17).
-    #[serde(default)]
-    pub keep_rewritten_tips: KeepTips,
-    /// A replica's path on the destination, by its repository's full name on the source or
-    /// `id:<n>`: it wins over the one Strait would choose (ENG-66). See
-    /// [`Destination::path_for`].
-    #[serde(default)]
-    pub paths: BTreeMap<String, String>,
-    /// Whether a replica whose source repository was deleted or transferred out is archived
-    /// as it goes `orphaned` (ENG-63).
-    #[serde(default)]
-    pub archive_orphaned: bool,
-}
-
-impl Destination {
-    /// The path an override names for a source repository (see [`path_for`]).
-    pub fn path_for(&self, id: &str, full_name: &str) -> Option<&str> {
-        path_for(&self.paths, id, full_name)
-    }
-}
-
-/// The path `paths` names for a source repository, by its id or, compared without case as
-/// the forges compare names, its full name; an id wins over a name.
-pub(crate) fn path_for<'a>(
-    paths: &'a BTreeMap<String, String>,
-    id: &str,
-    full_name: &str,
-) -> Option<&'a str> {
-    let by_id = paths.get(&format!("id:{id}"));
-    let by_name = || {
-        paths
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(full_name))
-            .map(|(_, path)| path)
-    };
-    by_id.or_else(by_name).map(String::as_str)
-}
-
-/// A switch on unless set off.
-fn on() -> bool {
-    true
-}
-
-/// How long kept tips of one kind stay on a replica; `None` keeps none (GIT-16, GIT-17).
-/// Written as a duration (`"90d"`), `0` or `false` for none, or `true` for 90 days.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct KeepTips(pub Option<SignedDuration>);
-
-impl KeepTips {
-    /// What `true` means, and how long overwritten tips stay by default.
-    pub const DEFAULT: SignedDuration = SignedDuration::from_hours(90 * 24);
-
-    fn overwritten() -> KeepTips {
-        KeepTips(Some(KeepTips::DEFAULT))
-    }
-}
-
-impl<'de> Deserialize<'de> for KeepTips {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Written {
-            Flag(bool),
-            Number(i64),
-            Text(String),
-        }
-        let keep = match Written::deserialize(deserializer)? {
-            Written::Flag(true) => Some(KeepTips::DEFAULT),
-            Written::Flag(false) | Written::Number(0) => None,
-            Written::Number(_) => {
-                return Err(serde::de::Error::custom(
-                    "a duration takes a unit, such as \"90d\"; 0 keeps none",
-                ));
-            }
-            Written::Text(text) => {
-                let duration = parse_duration(&text).map_err(serde::de::Error::custom)?;
-                (!duration.is_zero()).then_some(duration)
-            }
-        };
-        Ok(KeepTips(keep))
-    }
-}
-
-/// A duration as the file writes it: a number and a unit, `s`, `m`, `h` or `d`, such as
-/// `30s` or `90d`; `0` alone is none (CLI-4).
-pub fn parse_duration(text: &str) -> Result<SignedDuration, String> {
-    if text == "0" {
-        return Ok(SignedDuration::ZERO);
-    }
-    let invalid =
-        || format!("{text:?} isn't a duration such as \"30s\", \"5m\", \"1h\" or \"90d\"");
-    let split = text
-        .find(|c: char| !c.is_ascii_digit())
-        .filter(|at| *at > 0)
-        .ok_or_else(invalid)?;
-    let (number, unit) = text.split_at(split);
-    let number: i64 = number.parse().map_err(|_| invalid())?;
-    let seconds = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 3_600,
-        "d" => 86_400,
-        _ => return Err(invalid()),
-    };
-    number
-        .checked_mul(seconds)
-        .map(SignedDuration::from_secs)
-        .ok_or_else(invalid)
-}
-
-fn size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    parse_size(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-}
-
-/// A size as the file writes it: a number and a binary unit, `B`, `KiB`, `MiB`, `GiB` or
-/// `TiB`, such as `500MiB` or `5GiB`; `0` alone is none (CLI-4).
-pub fn parse_size(text: &str) -> Result<u64, String> {
-    if text == "0" {
-        return Ok(0);
-    }
-    let invalid = || format!("{text:?} isn't a size such as \"500MiB\" or \"5GiB\"");
-    let split = text
-        .find(|c: char| !c.is_ascii_digit())
-        .filter(|at| *at > 0)
-        .ok_or_else(invalid)?;
-    let (number, unit) = text.split_at(split);
-    let number: u64 = number.parse().map_err(|_| invalid())?;
-    let shift = match unit {
-        "B" => 0,
-        "KiB" => 10,
-        "MiB" => 20,
-        "GiB" => 30,
-        "TiB" => 40,
-        _ => return Err(invalid()),
-    };
-    number.checked_mul(1 << shift).ok_or_else(invalid)
-}
-
-impl Endpoint {
-    /// The namespace the source names.
-    pub fn namespace(&self) -> Namespace {
-        namespace(&self.org, &self.user).expect("validated: exactly one of org and user")
-    }
-}
-
-impl Destination {
-    /// The namespace the destination names.
-    pub fn namespace(&self) -> Namespace {
-        namespace(&self.org, &self.user).expect("validated: exactly one of org and user")
-    }
-}
-
-/// The namespace `org` or `user` names, if exactly one of them is set.
-fn namespace(org: &Option<String>, user: &Option<String>) -> Option<Namespace> {
-    match (org, user) {
-        (Some(login), None) => Some(Namespace {
-            kind: NamespaceKind::Organization,
-            login: login.clone(),
-        }),
-        (None, Some(login)) => Some(Namespace {
-            kind: NamespaceKind::User,
-            login: login.clone(),
-        }),
-        _ => None,
-    }
-}
-
-/// The protections of the replicas Strait creates, each on unless switched off for the
-/// destination (ENG-67, ENG-68, CLI-9). `forking_off` and `branch_protection` are GitLab's:
-/// they change nothing on a destination that has neither.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Protections {
-    /// The source's URL where the replica shows a link: Forgejo's website field, GitLab's
-    /// custom issue tracker.
-    pub signposting: bool,
-    /// CI, packages, the wiki and pull or merge requests off.
-    pub features_off: bool,
-    /// Forking off, where the destination has a switch for it (GL-15).
-    pub forking_off: bool,
-    /// The default branch's protection kept, opened to Strait's own force pushes, where the
-    /// destination protects one; switched off, it is left as the destination made it
-    /// (GL-15).
-    pub branch_protection: bool,
-    /// Every synced issue locked, with the fixed signposting reason where the destination
-    /// takes one; switched off, a copy is locked only as its source is (ENG-68, FJ-22).
-    pub lock_issues: bool,
-    /// Whether a replica is created private and widened last: on unless set, but on
-    /// Codeberg (GIT-30). See [`Destination::create_private`].
-    pub create_private: Option<bool>,
-}
-
-impl Default for Protections {
-    fn default() -> Self {
-        Protections {
-            signposting: true,
-            features_off: true,
-            forking_off: true,
-            branch_protection: true,
-            lock_issues: true,
-            create_private: None,
-        }
-    }
 }
 
 impl Config {
@@ -603,153 +296,14 @@ fn parse_error(text: &str, error: &toml::de::Error) -> Error {
     Error::Config(ConfigError::Parse { line, message })
 }
 
-/// An instance's `origins` that don't parse, by the key that names them.
-pub(crate) fn origins_error(instance: &str, error: String) -> Error {
-    Error::Config(ConfigError::key(
-        format!("instances.{instance}.origins"),
-        ConfigRule::Origins(error),
-    ))
-}
-
-impl Instance {
-    /// The origins this instance's credentials may be presented to.
-    pub fn origins(&self) -> Result<Vec<url::Origin>, String> {
-        if self.origins.is_empty() {
-            if self.url.host_str() == Some("github.com") {
-                return Ok(["github.com", "api.github.com", "uploads.github.com"]
-                    .into_iter()
-                    .map(|host| Url::parse(&format!("https://{host}")).unwrap().origin())
-                    .collect());
-            }
-            return Ok(vec![self.url.origin()]);
-        }
-        self.origins
-            .iter()
-            .map(|origin| {
-                let text = if origin.contains("://") {
-                    origin.clone()
-                } else {
-                    format!("https://{origin}")
-                };
-                Url::parse(&text)
-                    .map(|url| url.origin())
-                    .map_err(|error| format!("{origin:?}: {error}"))
-            })
-            .collect()
-    }
-
-    /// The root of the instance's API, the only place a GitHub App's JWT is sent under
-    /// (PROTO-23): the configuration says where it is, never a connector (ADR 0011).
-    /// github.com's has an origin of its own; on any other GitHub it shares the host (GH-7),
-    /// and elsewhere it is `url`'s root.
-    pub(crate) fn api_root(&self) -> Url {
-        match self.kind.as_str() {
-            GITHUB if self.url.host_str() == Some("github.com") => {
-                Url::parse("https://api.github.com/").expect("a valid URL")
-            }
-            GITHUB => url_with_segments(&self.url, ["api", "v3", ""]),
-            _ => url_with_segments(&self.url, [""]),
-        }
-    }
-}
-
-impl Instance {
-    /// Whether the instance tolerates repeated full listings: as configured, otherwise not
-    /// on GitLab.com and Codeberg, and so on every other host (CLI-6, CLI-10).
-    pub fn repeated_listings(&self) -> bool {
-        self.repeated_listings
-            .unwrap_or_else(|| !matches!(self.url.host_str(), Some("gitlab.com" | "codeberg.org")))
-    }
-
-    /// How a bucket is budgeted beyond the forge's headers: as configured, otherwise its
-    /// default. Forgejo sends no headers: its `api` gets 5,000 requests an hour, serial, and
-    /// its `git` no limit until one is set (FJ-4). GitHub's `git` sends none either: it gets
-    /// GitHub's recommended 15 Git reads a second, so that it holds even with Git commands
-    /// in parallel (GIT-7). GitLab.com's `api` and `uploads` get the limits its Free plan
-    /// has, only some of which its headers say (GL-5). Every other bucket's limits come from
-    /// the forge's headers (ENG-2).
-    pub fn bucket(&self, name: &str) -> BucketLimits {
-        let gitlab_com = self.kind == GITLAB && self.url.host_str() == Some("gitlab.com");
-        let default = match (self.kind.as_str(), name) {
-            (GITLAB, "api") if gitlab_com => BucketLimits {
-                windows: vec![
-                    Window {
-                        limit: 100,
-                        period: SignedDuration::from_mins(1),
-                    },
-                    Window {
-                        limit: 5_000,
-                        period: SignedDuration::from_hours(1),
-                    },
-                ],
-                serial: false,
-            },
-            (GITLAB, "uploads") if gitlab_com => BucketLimits {
-                windows: vec![Window {
-                    limit: 300,
-                    period: SignedDuration::from_mins(1),
-                }],
-                serial: false,
-            },
-            (FORGEJO, "api") => BucketLimits {
-                windows: vec![Window {
-                    limit: 5_000,
-                    period: SignedDuration::from_hours(1),
-                }],
-                serial: true,
-            },
-            (GITHUB, "git") => BucketLimits {
-                windows: vec![Window {
-                    limit: 15,
-                    period: SignedDuration::from_secs(1),
-                }],
-                serial: false,
-            },
-            _ => BucketLimits::default(),
-        };
-        let Some(keys) = self.budgets.get(name) else {
-            return default;
-        };
-        BucketLimits {
-            windows: match &keys.windows {
-                Some(windows) => windows
-                    .iter()
-                    .map(|window| Window {
-                        limit: window.limit,
-                        period: window.period,
-                    })
-                    .collect(),
-                None => default.windows,
-            },
-            serial: keys.serial.unwrap_or(default.serial),
-        }
-    }
-
-    /// The budgets of the instance's buckets, named by its connector's manifest, and its
-    /// reserve.
-    pub(crate) fn budgets(&self, buckets: &[String]) -> InstanceBudgets {
-        InstanceBudgets {
-            reserve: self.reserve,
-            buckets: buckets
-                .iter()
-                .map(|bucket| (bucket.clone(), self.bucket(bucket)))
-                .collect(),
-        }
-    }
-
-    /// The backoff of the instance's origins (ENG-13).
-    pub fn backoff(&self) -> Schedule {
-        let default = Schedule::default();
-        Schedule {
-            initial: self.backoff.initial.unwrap_or(default.initial),
-            max: self.backoff.max.unwrap_or(default.max),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+    use strait_sdk::protocol::{Namespace, NamespaceKind};
+
     use super::*;
+    use crate::pacing::backoff::Schedule;
+    use crate::pacing::budget::{BucketLimits, Reserve, Window};
 
     pub(super) const VALID: &str = r#"
         [instances.github]

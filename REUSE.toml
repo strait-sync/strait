@@ -27,6 +27,13 @@ path = [
 SPDX-FileCopyrightText = "The Strait contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
+# The configuration's schema, generated from the types of strait-engine and published with
+# the guide: it takes its crate's licence.
+[[annotations]]
+path = ["docs/guide/src/strait.schema.json"]
+SPDX-FileCopyrightText = "The Strait contributors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # Test fixtures that can't carry a header without changing what they test: forge responses
 # written by hand in the forge's response shape, and the compose corpus and its golden
 # output. Each takes its crate's licence: these crates are AGPL-3.0-or-later. Last, so it

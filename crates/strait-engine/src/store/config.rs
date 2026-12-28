@@ -26,11 +26,26 @@ pub(crate) enum NamespaceOf {
     Destination(DestinationId),
 }
 
+/// A namespace as its first accepted probe recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KnownNamespace {
+    pub(crate) instance: String,
+    pub(crate) namespace: Namespace,
+    pub(crate) id: u64,
+}
+
 pub(crate) trait ConfigStore {
+    /// Records the keys of a configuration. One whose namespace no probe accepted yet takes
+    /// what the file says now.
     fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()>;
+    /// The syncs and the destinations whose namespace a probe accepted, as it was then, and
+    /// the instances those are on: the keys a file may no longer change (CLI-12).
+    fn known_config_keys(&self) -> Result<ConfigKeys>;
+    /// The namespace a probe accepted for a sync or a destination; none before one did.
+    fn known_namespace(&self, of: &NamespaceOf) -> Result<Option<KnownNamespace>>;
     /// Records the namespace a first probe accepted: its configured kind and login, and the
-    /// numeric id and node id the probe read (ST-20). A namespace that has its id keeps it,
-    /// and the kind and login beside it.
+    /// numeric id and node id the probe read (ST-20). From then on it keeps its id, and the
+    /// login follows a rename of the namespace with that id alone.
     fn record_namespace(
         &mut self,
         of: &NamespaceOf,
