@@ -433,6 +433,25 @@ pub enum ConfigRule {
          when told to"
     )]
     CodebergCeiling,
+    /// An instance the state knows that the file no longer has (CLI-12).
+    #[error(
+        "the state knows this instance, and what Strait copied names it by this id: it can't be \
+         renamed or removed. Put it back; its url may change"
+    )]
+    KnownInstance,
+    /// A sync or a destination the state knows that the file has under another key.
+    #[error(
+        "the state knows it by this key, and {0} takes up its namespace: a known key can't be \
+         renamed. Put the former key back"
+    )]
+    KnownKey(String),
+    /// A sync or a destination the state knows that names another namespace, with the one it
+    /// had.
+    #[error(
+        "the state knows it as {0}: a known key can't name another namespace. Put it back, or \
+         give the other namespace a key of its own"
+    )]
+    KnownNamespace(String),
     #[error("the environment variable {0} isn't set")]
     TokenEnvUnset(String),
     #[error("the token is empty")]

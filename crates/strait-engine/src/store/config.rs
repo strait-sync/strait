@@ -27,7 +27,12 @@ pub(crate) enum NamespaceOf {
 }
 
 pub(crate) trait ConfigStore {
+    /// Records the keys of a configuration. One whose namespace no probe accepted yet takes
+    /// what the file says now.
     fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()>;
+    /// The syncs and the destinations whose namespace a probe accepted, as it was then, and
+    /// the instances those are on: the keys a file may no longer change (CLI-12).
+    fn known_config_keys(&self) -> Result<ConfigKeys>;
     /// Records the namespace a first probe accepted: its configured kind and login, and the
     /// numeric id and node id the probe read (ST-20). A namespace that has its id keeps it,
     /// and the kind and login beside it.

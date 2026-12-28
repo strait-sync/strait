@@ -14,6 +14,7 @@ mod daemon;
 mod data_dir;
 mod error;
 mod git;
+mod known;
 pub mod pacing;
 pub mod paths;
 pub mod purge;

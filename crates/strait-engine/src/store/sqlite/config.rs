@@ -5,10 +5,10 @@
 //! `config_destinations`, with each namespace's probed id (ST-20).
 
 use rusqlite::params;
-use strait_sdk::protocol::{Namespace, ProbedNamespace};
+use strait_sdk::protocol::{Namespace, NamespaceKind, ProbedNamespace};
 
 use super::Sqlite;
-use crate::store::{ConfigKeys, ConfigStore, NamespaceOf, Result};
+use crate::store::{ConfigKeys, ConfigStore, DestinationId, NamespaceOf, Result};
 
 impl ConfigStore for Sqlite {
     fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()> {
@@ -23,7 +23,9 @@ impl ConfigStore for Sqlite {
             transaction.execute(
                 "INSERT INTO config_syncs (key, source_instance, source_kind, source_login)
                  VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT DO NOTHING",
+                 ON CONFLICT DO UPDATE SET source_instance = excluded.source_instance,
+                     source_kind = excluded.source_kind, source_login = excluded.source_login
+                  WHERE source_id IS NULL",
                 params![key, instance, namespace.kind.as_str(), namespace.login],
             )?;
         }
@@ -31,7 +33,9 @@ impl ConfigStore for Sqlite {
             transaction.execute(
                 "INSERT INTO config_destinations (sync, key, instance, kind, login)
                  VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT DO NOTHING",
+                 ON CONFLICT DO UPDATE SET instance = excluded.instance, kind = excluded.kind,
+                     login = excluded.login
+                  WHERE namespace_id IS NULL",
                 params![
                     destination.sync,
                     destination.destination,
@@ -42,6 +46,41 @@ impl ConfigStore for Sqlite {
             )?;
         }
         transaction.commit()
+    }
+
+    fn known_config_keys(&self) -> Result<ConfigKeys> {
+        let mut instances = self.connection.prepare(
+            "SELECT id, kind FROM config_instances
+              WHERE id IN (SELECT source_instance FROM config_syncs
+                            WHERE source_id IS NOT NULL
+                           UNION
+                           SELECT instance FROM config_destinations
+                            WHERE namespace_id IS NOT NULL)
+              ORDER BY id",
+        )?;
+        let instances = instances.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut syncs = self.connection.prepare(
+            "SELECT key, source_instance, source_kind, source_login FROM config_syncs
+              WHERE source_id IS NOT NULL ORDER BY key",
+        )?;
+        let syncs =
+            syncs.query_map([], |row| Ok((row.get(0)?, row.get(1)?, namespace(row, 2)?)))?;
+        let mut destinations = self.connection.prepare(
+            "SELECT sync, key, instance, kind, login FROM config_destinations
+              WHERE namespace_id IS NOT NULL ORDER BY sync, key",
+        )?;
+        let destinations = destinations.query_map([], |row| {
+            let id = DestinationId {
+                sync: row.get(0)?,
+                destination: row.get(1)?,
+            };
+            Ok((id, row.get(2)?, namespace(row, 3)?))
+        })?;
+        Ok(ConfigKeys {
+            instances: instances.collect::<Result<_>>()?,
+            syncs: syncs.collect::<Result<_>>()?,
+            destinations: destinations.collect::<Result<_>>()?,
+        })
     }
 
     fn record_namespace(
@@ -78,6 +117,16 @@ impl ConfigStore for Sqlite {
         };
         Ok(())
     }
+}
+
+/// The namespace whose kind and login a row holds from the column `at` on.
+fn namespace(row: &rusqlite::Row<'_>, at: usize) -> Result<Namespace> {
+    let kind: String = row.get(at)?;
+    let kind = NamespaceKind::try_from(kind.as_str()).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, error.into())
+    })?;
+    let login = row.get(at + 1)?;
+    Ok(Namespace { kind, login })
 }
 
 #[cfg(test)]

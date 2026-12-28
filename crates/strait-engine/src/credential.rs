@@ -9,7 +9,7 @@
 use crate::config::Config;
 use crate::pacing::budget::Account;
 use crate::store::{AccountStore, Recorded, Sqlite};
-use crate::{DataDir, Error};
+use crate::{DataDir, Error, known};
 
 /// A credential whose new account was accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,7 @@ pub fn accept(config: &Config, data: &DataDir, credential: &str) -> Result<Accep
         )));
     };
     let mut store = Sqlite::open(&data.state_file())?;
+    known::check(&store, &known::keys_of(config))?;
     let recorded = store.credential_account(&configured.instance, credential)?;
     let Some(Recorded {
         account: before,
