@@ -8,9 +8,9 @@
 #[allow(dead_code)]
 mod support;
 
-use strait_engine::config::{Config, Sync};
+use strait_engine::config::Config;
 use strait_engine::{Error, Report, credential, run_once};
-use support::{World, refs};
+use support::{World, main_sync, refs};
 
 async fn run(world: &World) -> Result<Report, Error> {
     let registry = (world.connectors)();
@@ -45,10 +45,6 @@ async fn refused(edit: impl FnOnce(&mut Config)) -> String {
     let report = run(&world).await.unwrap();
     assert_eq!((report.failures, report.resumed), (0, 0), "nothing stopped");
     error
-}
-
-fn main_sync(config: &mut Config) -> &mut Sync {
-    config.syncs.get_mut("main").unwrap()
 }
 
 /// Gives `from` the id `to`, wherever the file names it.
@@ -113,16 +109,6 @@ async fn a_known_destination_keeps_its_key_and_its_namespace() {
         "{renamed}"
     );
 
-    let moved = refused(|config| {
-        let home = main_sync(config).destinations.get_mut("home").unwrap();
-        home.org = Some("elsewhere".into());
-    });
-    let moved = moved.await;
-    assert!(
-        moved.starts_with("configuration: syncs.main.destinations.home: the state knows")
-            && moved.contains("org \"replicas\" on instances.beta"),
-        "{moved}"
-    );
     // The same login on another instance is another namespace.
     let moved = refused(|config| {
         let home = main_sync(config).destinations.get_mut("home").unwrap();
@@ -130,7 +116,8 @@ async fn a_known_destination_keeps_its_key_and_its_namespace() {
     });
     let moved = moved.await;
     assert!(
-        moved.contains("org \"replicas\" on instances.beta"),
+        moved.starts_with("configuration: syncs.main.destinations.home: the state knows")
+            && moved.contains("org \"replicas\" on instances.beta"),
         "{moved}"
     );
 }
@@ -148,20 +135,83 @@ async fn a_known_sync_keeps_its_key_and_its_source() {
         "{renamed}"
     );
 
-    let moved = refused(|config| main_sync(config).source.org = Some("initech".into()));
-    let moved = moved.await;
-    assert!(
-        moved.starts_with("configuration: syncs.main.source: the state knows")
-            && moved.contains("org \"acme\" on instances.alpha"),
-        "{moved}"
-    );
     // A person's login identifies them: no error quotes it (ADR 0016).
     let personal = refused(|config| {
         let source = &mut main_sync(config).source;
         (source.org, source.user) = (None, Some("ada".into()));
     });
     let personal = personal.await;
+    assert!(
+        personal.starts_with("configuration: syncs.main.source: the state knows")
+            && personal.contains("org \"acme\" on instances.alpha"),
+        "{personal}"
+    );
     assert!(!personal.contains("\"ada\""), "{personal}");
+}
+
+/// CLI-12, ENG-91: another login is another namespace unless it resolves to the id the state
+/// recorded, which only its forge can say. Nothing is read or written there before it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_key_isnt_pointed_at_another_namespace_of_the_same_forge() {
+    let mut world = World::new().await;
+    world.source.organization("initech");
+    world.source.repository("initech", "printers");
+    world.destination.organization("elsewhere");
+    world.destination.set_owner("elsewhere", "strait-bot", true);
+    run(&world).await.unwrap();
+    let as_it_was = world.config.clone();
+    let tip = world.commit_on_source("later");
+    let replica = refs(&world.replica());
+
+    main_sync(&mut world.config).source.org = Some("initech".into());
+    for _ in 0..2 {
+        let report = run(&world).await.unwrap();
+        assert_eq!((report.failures, report.provisioned), (1, 0), "{report:?}");
+    }
+    world.config = as_it_was.clone();
+    let destinations = &mut main_sync(&mut world.config).destinations;
+    destinations.get_mut("home").unwrap().org = Some("elsewhere".into());
+    for _ in 0..2 {
+        let report = run(&world).await.unwrap();
+        assert_eq!((report.failures, report.provisioned), (1, 0), "{report:?}");
+    }
+    assert_eq!(refs(&world.replica()), replica);
+
+    world.config = as_it_was;
+    let report = run(&world).await.unwrap();
+    assert_eq!((report.failures, report.resumed), (0, 0), "nothing stopped");
+    assert_eq!(refs(&world.replica())["refs/heads/main"], tip);
+}
+
+/// CLI-12, ENG-91: a namespace renamed on its forge is still the one its id names. The file
+/// follows its new login, under the same key, and the key stays known by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_namespace_renamed_on_its_forge_keeps_its_key() {
+    let mut world = World::new().await;
+    run(&world).await.unwrap();
+    let tip = world.commit_on_source("renamed");
+    world.source.rename_organization("acme", "acme-inc");
+    main_sync(&mut world.config).source.org = Some("acme-inc".into());
+    for _ in 0..2 {
+        let report = run(&world).await.unwrap();
+        assert_eq!((report.failures, report.provisioned), (0, 0), "{report:?}");
+    }
+    assert_eq!(refs(&world.replica())["refs/heads/main"], tip);
+
+    // On a destination too, though its replicas' own addresses follow with #65 alone.
+    world.destination.rename_organization("replicas", "mirror");
+    let home = main_sync(&mut world.config).destinations.get_mut("home");
+    home.unwrap().org = Some("mirror".into());
+    let report = run(&world).await.unwrap();
+    assert_eq!((report.failures, report.provisioned), (0, 0), "{report:?}");
+
+    let sync = world.config.syncs.remove("main").unwrap();
+    world.config.syncs.insert("acme".into(), sync);
+    let renamed = run(&world).await.unwrap_err().to_string();
+    assert!(
+        renamed.starts_with("configuration: syncs.main: the state knows"),
+        "{renamed}"
+    );
 }
 
 /// Case doesn't tell one login from another on any forge.

@@ -9,14 +9,19 @@
 //! The state knows a key once a probe accepted the namespace it names, or, for an instance,
 //! one on it: before that, nothing was written under it, and a typo can still be corrected.
 //!
+//! A namespace is the one its recorded id names (ENG-91, ADR 0017). Another instance or
+//! another kind makes it another one, which a load refuses by itself. Another login may be the
+//! same namespace, renamed on its forge: only a probe can tell, and it refuses one with
+//! another id before anything is read or written there ([`check_id`]).
+//!
 //! Removing a destination or a sync is allowed, and stops its replicas (ENG-59). A renamed key
 //! is a known one that is gone while a new one takes up its namespace.
 
-use strait_sdk::protocol::{Namespace, NamespaceKind};
+use strait_sdk::protocol::{Namespace, NamespaceKind, ProbedNamespace};
 
 use crate::config::Config;
-use crate::store::{ConfigKeys, ConfigStore, DestinationId};
-use crate::{ConfigError, ConfigRule, Error};
+use crate::store::{ConfigKeys, ConfigStore, DestinationId, NamespaceOf};
+use crate::{ConfigError, ConfigRule, ConfiguredNamespace, Error, NamespaceError};
 
 /// The keys a configuration names.
 pub(crate) fn keys_of(config: &Config) -> ConfigKeys {
@@ -68,9 +73,9 @@ pub(crate) fn refusals(configured: &ConfigKeys, known: &ConfigKeys) -> Vec<Confi
         }
     }
     for (key, instance, namespace) in &known.syncs {
-        let place = Place(instance, namespace);
+        let place = Located(instance, namespace);
         match configured.syncs.iter().find(|(of, ..)| of == key) {
-            Some((_, instance, namespace)) if Place(instance, namespace) != place => {
+            Some((_, instance, namespace)) if place.is_elsewhere(instance, namespace) => {
                 refusals.push(moved(format!("syncs.{key}.source"), &place));
             }
             Some(_) => {}
@@ -82,16 +87,16 @@ pub(crate) fn refusals(configured: &ConfigKeys, known: &ConfigKeys) -> Vec<Confi
         }
     }
     for (id, instance, namespace) in &known.destinations {
-        let place = Place(instance, namespace);
+        let place = Located(instance, namespace);
         match configured.destinations.iter().find(|(of, ..)| of == id) {
-            Some((_, instance, namespace)) if Place(instance, namespace) != place => {
+            Some((_, instance, namespace)) if place.is_elsewhere(instance, namespace) => {
                 refusals.push(moved(path(id), &place));
             }
             Some(_) => {}
             None => {
                 let to = configured.destinations.iter().find(|(to, at, namespace)| {
                     to.sync == id.sync
-                        && Place(at, namespace) == place
+                        && Located(at, namespace) == place
                         && !known.destinations.iter().any(|(of, ..)| of == to)
                 });
                 if let Some((to, ..)) = to {
@@ -103,41 +108,70 @@ pub(crate) fn refusals(configured: &ConfigKeys, known: &ConfigKeys) -> Vec<Confi
     refusals
 }
 
+/// Refuses a namespace whose login isn't the one `store` recorded for `of`, unless the id its
+/// probe read is: a login now taken by another namespace isn't told apart here (ENG-91).
+pub(crate) fn check_id(
+    store: &impl ConfigStore,
+    of: &NamespaceOf,
+    named: &ConfiguredNamespace,
+    probed: &ProbedNamespace,
+) -> Result<(), Error> {
+    let Some(known) = store.known_namespace(of)? else {
+        return Ok(());
+    };
+    let recorded = Located(&known.instance, &known.namespace);
+    if known.id == probed.id || recorded == Located(&known.instance, &named.namespace) {
+        return Ok(());
+    }
+    Err(Error::Namespace(NamespaceError::NotTheKnown {
+        at: named.clone(),
+        known: recorded.to_string(),
+    }))
+}
+
 /// The new key of the known sync `key`, which is gone: one the state doesn't know that reads
 /// the same source into a namespace `key` wrote to. One that writes elsewhere is another sync.
 fn renamed_sync<'a>(
     key: &str,
-    source: &Place<'_>,
+    source: &Located<'_>,
     configured: &'a ConfigKeys,
     known: &ConfigKeys,
 ) -> Option<&'a str> {
-    let written: Vec<Place<'_>> = known
+    let written: Vec<Located<'_>> = known
         .destinations
         .iter()
         .filter(|(of, ..)| of.sync == key)
-        .map(|(_, instance, namespace)| Place(instance, namespace))
+        .map(|(_, instance, namespace)| Located(instance, namespace))
         .collect();
     let takes_up = |to: &str| {
         configured
             .destinations
             .iter()
-            .any(|(of, at, namespace)| of.sync == to && written.contains(&Place(at, namespace)))
+            .any(|(of, at, namespace)| of.sync == to && written.contains(&Located(at, namespace)))
     };
     configured
         .syncs
         .iter()
         .find(|(to, at, namespace)| {
-            Place(at, namespace) == *source
+            Located(at, namespace) == *source
                 && !known.syncs.iter().any(|(of, ..)| of == to)
                 && takes_up(to)
         })
         .map(|(to, ..)| to.as_str())
 }
 
-/// A namespace on an instance. No forge tells two logins apart by their case.
-struct Place<'a>(&'a str, &'a Namespace);
+/// Where a namespace is: on an instance. No forge tells two logins apart by their case.
+struct Located<'a>(&'a str, &'a Namespace);
 
-impl PartialEq for Place<'_> {
+impl Located<'_> {
+    /// Whether a namespace is another one whatever its id: on another instance, or of the
+    /// other kind.
+    fn is_elsewhere(&self, instance: &str, namespace: &Namespace) -> bool {
+        (self.0, self.1.kind) != (instance, namespace.kind)
+    }
+}
+
+impl PartialEq for Located<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
             && self.1.kind == other.1.kind
@@ -145,11 +179,11 @@ impl PartialEq for Place<'_> {
     }
 }
 
-/// The place as an error names it: never by a user's login, which identifies a person
+/// The namespace as an error names it: never by a user's login, which identifies a person
 /// (ADR 0016).
-impl std::fmt::Display for Place<'_> {
+impl std::fmt::Display for Located<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Place(instance, namespace) = self;
+        let Located(instance, namespace) = self;
         match namespace.kind {
             NamespaceKind::Organization => {
                 write!(f, "org {:?} on instances.{instance}", namespace.login)
@@ -163,7 +197,7 @@ fn path(id: &DestinationId) -> String {
     format!("syncs.{}.destinations.{}", id.sync, id.destination)
 }
 
-fn moved(key: String, known: &Place<'_>) -> ConfigError {
+fn moved(key: String, known: &Located<'_>) -> ConfigError {
     ConfigError::key(key, ConfigRule::KnownNamespace(known.to_string()))
 }
 

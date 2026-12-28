@@ -4,11 +4,11 @@
 //! The configuration keys the state knows: `config_instances`, `config_syncs` and
 //! `config_destinations`, with each namespace's probed id (ST-20).
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use strait_sdk::protocol::{Namespace, NamespaceKind, ProbedNamespace};
 
 use super::Sqlite;
-use crate::store::{ConfigKeys, ConfigStore, DestinationId, NamespaceOf, Result};
+use crate::store::{ConfigKeys, ConfigStore, DestinationId, KnownNamespace, NamespaceOf, Result};
 
 impl ConfigStore for Sqlite {
     fn record_config_keys(&mut self, keys: &ConfigKeys) -> Result<()> {
@@ -83,6 +83,31 @@ impl ConfigStore for Sqlite {
         })
     }
 
+    fn known_namespace(&self, of: &NamespaceOf) -> Result<Option<KnownNamespace>> {
+        let known = |row: &rusqlite::Row<'_>| {
+            Ok(KnownNamespace {
+                instance: row.get(0)?,
+                namespace: namespace(row, 1)?,
+                id: row.get::<_, i64>(3)?.cast_unsigned(),
+            })
+        };
+        match of {
+            NamespaceOf::Source(sync) => self.connection.query_row(
+                "SELECT source_instance, source_kind, source_login, source_id FROM config_syncs
+                  WHERE key = ?1 AND source_id IS NOT NULL",
+                [sync],
+                known,
+            ),
+            NamespaceOf::Destination(destination) => self.connection.query_row(
+                "SELECT instance, kind, login, namespace_id FROM config_destinations
+                  WHERE sync = ?1 AND key = ?2 AND namespace_id IS NOT NULL",
+                [&destination.sync, &destination.destination],
+                known,
+            ),
+        }
+        .optional()
+    }
+
     fn record_namespace(
         &mut self,
         of: &NamespaceOf,
@@ -98,13 +123,14 @@ impl ConfigStore for Sqlite {
             NamespaceOf::Source(sync) => self.connection.execute(
                 "UPDATE config_syncs
                  SET source_kind = ?2, source_login = ?3, source_id = ?4, source_node_id = ?5
-                 WHERE key = ?1 AND source_id IS NULL",
+                 WHERE key = ?1 AND (source_id IS NULL OR source_id = ?4)",
                 params![sync, kind, login, id, probed.node_id],
             )?,
             NamespaceOf::Destination(destination) => self.connection.execute(
                 "UPDATE config_destinations
                  SET kind = ?3, login = ?4, namespace_id = ?5, node_id = ?6
-                 WHERE sync = ?1 AND key = ?2 AND namespace_id IS NULL",
+                 WHERE sync = ?1 AND key = ?2
+                   AND (namespace_id IS NULL OR namespace_id = ?5)",
                 params![
                     destination.sync,
                     destination.destination,
@@ -177,8 +203,7 @@ mod tests {
                 &probed(Organization, "replicas", 3, None),
             )
             .unwrap();
-        // A later probe doesn't move what the first one recorded: telling a reused or
-        // renamed login apart is namespace identity's (ENG-91).
+        // A later probe of another namespace doesn't move what the first one recorded.
         store
             .record_namespace(&source, &organization("ada"), &probed(User, "ada", 9, None))
             .unwrap();

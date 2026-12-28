@@ -44,7 +44,7 @@ pub enum Error {
     /// until a person accepts it (CLI-14). Accounts are named by their ids, never by login.
     #[error(
         "credentials.{credential} now resolves to another account ({found}, not {recorded}): \
-         nothing was changed. {}", what_to_do(credential, refused.as_deref())
+         nothing was changed. {}", what_to_do(credential, refused.as_deref(), *waits)
     )]
     AccountChanged {
         credential: String,
@@ -52,6 +52,9 @@ pub enum Error {
         found: Account,
         /// Why the namespace takes no such account, where accepting it would be no use.
         refused: Option<Box<NamespaceError>>,
+        /// Whether the state holds the new account, for a person to accept: once `run`
+        /// stopped for it.
+        waits: bool,
     },
     /// A GitHub App whose installation gives no token until a person does something.
     #[error("credentials.{credential}: {error}")]
@@ -93,12 +96,17 @@ pub enum AppError {
 
 /// What a person does about a credential that is another account now: put the former one
 /// back, or accept the new one, unless its namespace takes no such account.
-fn what_to_do(credential: &str, refused: Option<&NamespaceError>) -> String {
+fn what_to_do(credential: &str, refused: Option<&NamespaceError>, waits: bool) -> String {
+    let first = if waits {
+        ""
+    } else {
+        ", once `strait run` stopped for it"
+    };
     match refused {
         Some(refused) => format!("Put its former account's token back: {refused}"),
         None => format!(
             "Put its former account's token back, or accept the new one with \
-             `strait credential accept {credential}`"
+             `strait credential accept {credential}`{first}"
         ),
     }
 }
@@ -208,6 +216,17 @@ pub enum NamespaceError {
     Vanished(ConfiguredNamespace),
     /// The sweep answered as another namespace than the one the probe found.
     SweptAnother(ConfiguredNamespace),
+    /// The configured login names another namespace than the one the state knows by the key,
+    /// `known`, an organization or a group under its recorded login (CLI-12).
+    NotTheKnown {
+        at: ConfiguredNamespace,
+        known: String,
+    },
+    /// The namespace's instance is of a kind that isn't read, or isn't written.
+    OtherSide {
+        at: ConfiguredNamespace,
+        kind: String,
+    },
     /// The configured login names a namespace of the other kind.
     OtherKind {
         at: ConfiguredNamespace,
@@ -256,6 +275,19 @@ impl fmt::Display for NamespaceError {
                 "{at} answered the sweep as another namespace than the probe's; nothing was \
                  changed"
             ),
+            NamespaceError::NotTheKnown { at, known } => write!(
+                f,
+                "{at} isn't the namespace the state knows by this key, {known}: a known key \
+                 can't name another namespace. Put it back, or give the other namespace a key of \
+                 its own"
+            ),
+            NamespaceError::OtherSide { at, kind } => {
+                let only = match at.side {
+                    Side::Source => "destination",
+                    Side::Destination => "source",
+                };
+                write!(f, "{}: a {kind:?} instance is only a {only}", at.key)
+            }
             NamespaceError::OtherKind { at, found } => {
                 let kind = at.namespace.kind;
                 write!(

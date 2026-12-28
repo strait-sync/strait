@@ -21,7 +21,7 @@ const GITHUB_APP: &str = "github-app";
 /// What reaches a forge, by reference: never the secret itself (CLI-7).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend("if" = is_an_app(), "then" = an_app(), "else" = a_token()))]
+#[schemars(extend("if" = for_an_app(), "then" = an_app(), "else" = a_token()))]
 pub struct Credential {
     /// The id of the instance it belongs to.
     pub instance: String,
@@ -42,7 +42,7 @@ pub struct Credential {
 }
 
 /// What `Credential::validate` asks of the keys of each kind, as the schema says it.
-fn is_an_app() -> Value {
+fn for_an_app() -> Value {
     json!({ "properties": { "kind": { "const": GITHUB_APP } } })
 }
 

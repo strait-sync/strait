@@ -66,6 +66,34 @@ impl Forge {
             .collect();
     }
 
+    /// Renames the organization `login`: its id, its owners and its repositories stay, and
+    /// nothing answers by its old login but a redirect for each repository.
+    pub fn rename_organization(&self, login: &str, to: &str) {
+        let mut state = self.state();
+        assert!(!state.namespaces.contains_key(to), "{to:?} is taken");
+        let mut namespace = state.namespaces.remove(login).expect("an organization");
+        assert_eq!(namespace.kind, NamespaceKind::Organization);
+        namespace.login = to.to_string();
+        state.namespaces.insert(to.to_string(), namespace);
+        let owned = std::mem::take(&mut state.owners);
+        state.owners = owned
+            .into_iter()
+            .map(|(organization, owner)| match organization == login {
+                true => (to.to_string(), owner),
+                false => (organization, owner),
+            })
+            .collect();
+        let held = state
+            .repositories
+            .keys()
+            .filter(|(owner, _)| owner == login);
+        let names: Vec<String> = held.map(|(_, name)| name.clone()).collect();
+        drop(state);
+        for name in names {
+            self.transfer(login, &name, to);
+        }
+    }
+
     /// Deletes the user `login`: its tokens go with it, its login is free again, and what it
     /// wrote is credited to the ghost.
     pub fn delete_user(&self, login: &str) {

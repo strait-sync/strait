@@ -7,9 +7,11 @@
 
 use std::path::Path;
 
+use jiff::SignedDuration;
 use jsonschema::Validator;
 use serde_json::{Value, json};
 use strait_engine::config::{self, Config};
+use strait_sdk::model::Visibility;
 
 /// A file with the required keys alone, one table of each kind.
 const LEFT_OUT: &str = r#"
@@ -211,6 +213,83 @@ fn a_key_left_out_takes_the_default_the_schema_states() {
             "{path} has the default {}",
             property["default"]
         );
+    }
+}
+
+/// CLI-A7 (part): a default that follows another key, the forge or the data directory is no
+/// single value for the schema to state: its description says it, and the engine takes it.
+#[test]
+fn a_default_that_follows_something_is_described_and_taken() {
+    let properties = properties(&config::schema());
+    let says = |path: &str, what: &str| {
+        let (_, property) = properties.iter().find(|(of, _)| of == path).unwrap();
+        let description = property["description"].as_str().unwrap();
+        assert!(description.contains(what), "{path}: {description}");
+    };
+    let config = Config::parse(LEFT_OUT).unwrap();
+    let on = |url: &str| {
+        let moved = LEFT_OUT.replace("https://forgejo.example", url);
+        let moved = moved.replace(
+            "org = \"replicas\"",
+            "org = \"replicas\"\nceiling = \"public\"",
+        );
+        Config::parse(&moved).unwrap()
+    };
+
+    says("stale_after", "three times `cycle`");
+    assert_eq!(config.stale_after(), SignedDuration::from_mins(15));
+    let slower = Config::parse(&with("", "cycle", &json!("10m"))).unwrap();
+    assert_eq!(slower.stale_after(), SignedDuration::from_mins(30));
+    says("control_socket", "`control.sock` in the data directory");
+    let socket = config.control_socket(Path::new("/data"));
+    assert_eq!(socket, Path::new("/data/control.sock"));
+    says("git_cache_dir", "`git` in the data directory");
+    assert_eq!(config.git_cache_dir, None);
+
+    says("instances.<>.origins", "github.com's three");
+    let origins = |config: &Config, id: &str| -> Vec<String> {
+        let origins = config.instances[id].origins().unwrap();
+        origins.iter().map(|of| of.ascii_serialization()).collect()
+    };
+    assert_eq!(
+        origins(&config, "github"),
+        [
+            "https://github.com",
+            "https://api.github.com",
+            "https://uploads.github.com"
+        ]
+    );
+    assert_eq!(origins(&config, "home"), ["https://forgejo.example"]);
+
+    says(
+        "instances.<>.repeated_listings",
+        "not on GitLab.com and Codeberg",
+    );
+    says(
+        "syncs.<>.destinations.<>.protections.create_private",
+        "but on Codeberg",
+    );
+    says(
+        "syncs.<>.destinations.<>.include",
+        "on Codeberg public repositories only",
+    );
+    for (url, listed, codeberg) in [
+        ("https://forgejo.example", true, false),
+        ("https://gitlab.com", false, false),
+        ("https://codeberg.org", false, true),
+    ] {
+        let config = on(url);
+        let home = &config.instances["home"];
+        assert_eq!(home.repeated_listings(), listed, "{url}");
+        assert_eq!(home.is_codeberg(), codeberg, "{url}");
+        let destination = &config.syncs["main"].destinations["home"];
+        assert_eq!(destination.create_private(codeberg), !codeberg, "{url}");
+        let selection = destination.selection(codeberg);
+        let public = codeberg.then_some(Visibility::Public);
+        assert_eq!(selection.include.len(), 1, "{url}");
+        assert_eq!(selection.include[0].visibility, public, "{url}");
+        assert_eq!(selection.exclude.len(), 1, "{url}");
+        assert_eq!(selection.exclude[0].fork, Some(true), "{url}");
     }
 }
 

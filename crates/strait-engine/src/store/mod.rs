@@ -36,7 +36,7 @@ pub(crate) use accounts::{AccountStore, Recorded};
 pub(crate) use actors::{ActorStore, Crediting, Named, Outdated, People, ToCheck};
 pub(crate) use attachments::{AttachmentCopy, AttachmentStore};
 pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Source};
-pub(crate) use config::{ConfigKeys, ConfigStore, NamespaceOf};
+pub(crate) use config::{ConfigKeys, ConfigStore, KnownNamespace, NamespaceOf};
 pub(crate) use deletions::{DeletionStore, HeldAttachment, Withdrawn};
 pub(crate) use gaps::{Gap, GapStore};
 pub(crate) use lfs::{LfsMonth, LfsStore};

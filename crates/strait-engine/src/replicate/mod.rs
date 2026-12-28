@@ -138,7 +138,8 @@ pub(crate) struct Run<'a> {
 impl<'a> Run<'a> {
     /// Checks Git, and `git-lfs` when a destination takes LFS objects, and opens the state,
     /// refusing a configuration that changes a key it knows, recording the others and stopping
-    /// the replicas of a removed destination, and the sync log. The runs of failures the state records are taken up.
+    /// the replicas of a removed destination, and the sync log. The runs of failures the state
+    /// records are taken up.
     pub(crate) async fn open(
         config: &'a Config,
         data: &DataDir,

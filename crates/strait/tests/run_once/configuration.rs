@@ -153,25 +153,71 @@ async fn config_check_keeps_the_keys_a_run_recorded() {
         ("instance = \"home\"", "instance = \"base\""),
     ];
     let renamed_destination = [("destinations.home", "destinations.base")];
+    for (forge, login, owner) in [
+        (&world.forgejo, "elsewhere", Owner::organization(9, "")),
+        (
+            &world.github,
+            "other",
+            Owner::organization(2002, "O_kgDOAAAH0g"),
+        ),
+    ] {
+        forge.owners.lock().unwrap().insert(login.into(), owner);
+    }
     let other_namespace = [("org = \"replicas\"", "org = \"elsewhere\"")];
     let other_source = [("org = \"acme\"", "org = \"other\"")];
-    for (edits, key) in [
-        (&renamed_instance[..], "instances.home"),
-        (&renamed_destination, "syncs.main.destinations.home"),
-        (&other_namespace, "syncs.main.destinations.home"),
-        (&other_source, "syncs.main.source"),
+    for (edits, expected) in [
+        (
+            &renamed_instance[..],
+            "configuration: instances.home: the state knows",
+        ),
+        (
+            &renamed_destination,
+            "configuration: syncs.main.destinations.home: the state knows",
+        ),
+        (
+            &other_namespace,
+            "syncs.main.destinations.home (org \"elsewhere\") isn't the namespace the state knows",
+        ),
+        (
+            &other_source,
+            "syncs.main.source (org \"other\") isn't the namespace the state knows",
+        ),
     ] {
         for (from, to) in edits {
             world.configure(from, to);
         }
         let refused = world.refused_by_check().await;
-        let expected = format!("configuration: {key}: the state knows ");
-        assert!(refused[0].starts_with(&expected), "{refused:?}");
+        assert!(refused[0].starts_with(expected), "{refused:?}");
         for (from, to) in edits {
             world.configure(to, from);
         }
     }
     world.accepted_by_check().await;
+}
+
+/// A forge Strait only writes to is no source, nor one it only reads a destination. A run says
+/// the same before it records anything, so that the file can be corrected.
+#[tokio::test(flavor = "multi_thread")]
+async fn config_check_refuses_a_forge_on_the_side_its_connector_doesnt_take() {
+    let world = World::new().await;
+    let source = "source = { credential = \"gh\", org = \"acme\" }";
+    let swapped = "source = { credential = \"fj\", org = \"replicas\" }";
+    let destination = "credential = \"fj\"\n";
+    world.configure(source, swapped);
+    world.configure(destination, "credential = \"gh\"\n");
+    let expected = [
+        "syncs.main.source: a \"forgejo\" instance is only a destination",
+        "syncs.main.destinations.home: a \"github\" instance is only a source",
+    ];
+    assert_eq!(world.refused_by_check().await, expected);
+    let output = world.run_once().await;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(logs(&output).contains(expected[0]), "{}", logs(&output));
+
+    world.configure(swapped, source);
+    world.configure("credential = \"gh\"\n", destination);
+    world.accepted_by_check().await;
+    assert_success(&world.run_once().await);
 }
 
 /// CLI-3: the starter file is one the binary parses, and is never written over.

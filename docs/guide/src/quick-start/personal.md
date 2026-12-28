@@ -74,7 +74,7 @@ strait config check --config strait.toml --data-dir data
 strait run --once --config strait.toml --data-dir data
 ```
 
-The first command changes nothing: it says what is wrong with the file, the tokens or the accounts' rights, all at once ([Checking the file](../configuration.md#checking-the-file)). Fix that before the run.
+The first command changes nothing: it says what is wrong with the file, the tokens or the accounts' roles, all at once ([Checking the file](../configuration.md#checking-the-file)). Fix that before the run.
 
 Both check that each token is the namespace's own: the GitHub token must belong to `ada`, and the Forgejo token to the Forgejo user `ada`. Any other account is refused, a Forgejo site administrator's included. A login that names an organization where the file says `user`, or the reverse, is refused too.
 

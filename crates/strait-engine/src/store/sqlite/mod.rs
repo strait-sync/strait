@@ -63,8 +63,9 @@ impl Sqlite {
             found => found.map_err(reading())?,
         };
         let mut uri = url::Url::from_file_path(&path).expect("an absolute path");
-        // A log beside it holds what isn't in the file yet, and the index that goes with it is
-        // there too. With none, SQLite would make both: nothing writes, so it needs neither.
+        // A log beside it holds what isn't in the file yet, and is read through its index,
+        // which SQLite makes again from the log where it was lost. With no log, SQLite would
+        // make both: nothing writes, so it needs neither.
         let mut log = path.into_os_string();
         log.push("-wal");
         if !Path::new(&log).exists() {

@@ -15,13 +15,14 @@ use strait_sdk::protocol::{
 use super::capabilities::WIDENING;
 use super::{Connected, Run};
 use crate::store::{ConfigStore, NamespaceOf};
-use crate::{ConfiguredNamespace, Error, NamespaceError};
+use crate::{ConfiguredNamespace, Error, NamespaceError, known};
 
 impl Run<'_> {
     /// Probes a namespace with its credential and applies the rules (GH-9, FJ-6): it must
     /// answer, be of the configured kind, and a personal namespace must be the credential's
     /// own account, which must be the one recorded (CLI-14). Its kind, login and id are
-    /// recorded at the first probe (ST-20).
+    /// recorded at the first probe (ST-20), and it must have that id from then on when its
+    /// login changes (CLI-12).
     pub(super) async fn probe(
         &mut self,
         connected: &Connected,
@@ -51,6 +52,7 @@ impl Run<'_> {
             probe: probe.clone(),
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
+        known::check_id(&self.store, &of, named, &probed)?;
         // A destination's is recorded once its role is checked too.
         if named.side == Side::Source {
             self.record_account(connected, named.side, probe)?;

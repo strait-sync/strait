@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use strait_sdk::protocol::{Outcome, Probe, Side};
+use strait_sdk::protocol::{Outcome, Probe, Role, Side};
 
 use super::namespaces::check_probe;
 use super::{Connected, Run};
@@ -43,7 +43,7 @@ impl Run<'_> {
         connected: &Connected,
         named: &ConfiguredNamespace,
     ) -> Result<Probe, Error> {
-        let probed = connected.ask(named).await?;
+        let probed = connected.probe(named).await?;
         let probe = self
             .settle(connected, probed)?
             .map_err(|outcome| not_probed(named, outcome))?;
@@ -60,29 +60,24 @@ impl Run<'_> {
         named: &ConfiguredNamespace,
         probe: &Probe,
     ) -> Result<(), Error> {
-        let (instance, credential) = (&connected.instance, &connected.credential_key);
-        let found = connected.account(probe);
-        let recorded = match self.store.credential_account(instance, credential)? {
-            Some(recorded) if recorded.account != found => recorded.account,
-            _ => return Ok(()),
-        };
-        let refused = match check_probe(named, credential, probe) {
-            Err(Error::Namespace(refused @ NamespaceError::OtherAccount { .. })) => {
-                Some(Box::new(refused))
-            }
-            _ => None,
-        };
-        if refused.is_none() {
-            let now = self.clock.now();
-            self.store
-                .record_found_account(instance, credential, found, now)?;
-        }
-        Err(Error::AccountChanged {
-            credential: credential.clone(),
-            recorded,
+        let mut changed = connected.check_account(&self.store, named, probe);
+        if let Err(Error::AccountChanged {
             found,
-            refused,
-        })
+            refused: None,
+            waits,
+            ..
+        }) = &mut changed
+        {
+            let now = self.clock.now();
+            self.store.record_found_account(
+                &connected.instance,
+                &connected.credential_key,
+                *found,
+                now,
+            )?;
+            *waits = true;
+        }
+        changed
     }
 
     /// Records the account a credential resolves to, once a namespace takes it, and, where it
@@ -134,13 +129,25 @@ pub(crate) fn not_probed(named: &ConfiguredNamespace, outcome: Outcome) -> Error
 }
 
 impl Connected {
-    /// What the connector answers of a namespace. The expiry of a GitHub App's token is the
+    /// Probes a namespace with the credential, and records nothing: refused before a request
+    /// where the connector doesn't take its side. The expiry of a GitHub App's token is the
     /// engine's own to add: no connector sees it (GH-9, ADR 0011).
-    pub(crate) async fn ask(
+    pub(crate) async fn probe(
         &self,
         named: &ConfiguredNamespace,
     ) -> Result<Result<Probe, Outcome>, Error> {
-        // First, so that an App that gets no token says why.
+        let manifest = self.connector.manifest();
+        let role = match named.side {
+            Side::Source => Role::Source,
+            Side::Destination => Role::Destination,
+        };
+        if !manifest.roles.contains(&role) {
+            return Err(Error::Namespace(NamespaceError::OtherSide {
+                at: named.clone(),
+                kind: manifest.id,
+            }));
+        }
+        // Before the probe, so that an App that gets no token says why.
         let token = self.transport.token_expires_at().await;
         let expires_at =
             token.map_err(|no| self.no_token(no, |outcome| not_probed(named, outcome)))?;
@@ -149,6 +156,34 @@ impl Connected {
             probe.expires_at = expires_at.or(probe.expires_at);
             probe
         }))
+    }
+
+    /// Refuses the account behind the credential when it isn't the one `store` recorded.
+    pub(crate) fn check_account(
+        &self,
+        store: &impl AccountStore,
+        named: &ConfiguredNamespace,
+        probe: &Probe,
+    ) -> Result<(), Error> {
+        let credential = &self.credential_key;
+        let account = self.account(probe);
+        let recorded = match store.credential_account(&self.instance, credential)? {
+            Some(recorded) if recorded.account != account => recorded,
+            _ => return Ok(()),
+        };
+        let refused = match check_probe(named, credential, probe) {
+            Err(Error::Namespace(refused @ NamespaceError::OtherAccount { .. })) => {
+                Some(Box::new(refused))
+            }
+            _ => None,
+        };
+        Err(Error::AccountChanged {
+            credential: credential.clone(),
+            recorded: recorded.account,
+            found: account,
+            refused,
+            waits: recorded.found == Some(account),
+        })
     }
 
     /// Has the credential share its budgets with every other of the account a probe found.

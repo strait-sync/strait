@@ -52,11 +52,13 @@ The names in brackets are yours to choose: an instance id (`github`), a credenti
 strait config check
 ```
 
-says everything a run would refuse, all at once, and changes nothing: neither the file, nor the data directory, nor a forge. It takes `--config` and `--data-dir` as `strait run` does, and works while the daemon runs. It checks:
+says what a run would refuse of the file, all at once, without a run: it changes neither the file, nor what Strait recorded, nor anything on a forge. It takes `--config` and `--data-dir` as `strait run` does, and works while the daemon runs. It checks:
 
 - the file itself, stopping at the first problem there: an unknown key, a value of the wrong form, an inline token, a Codeberg destination without `ceiling = "public"`;
 - the [names Strait recorded](#names-strait-recorded) in the data directory;
-- each source and destination, by asking its forge: that the credential works, that the namespace exists and is of the kind the file says, that a personal one is reached with its own user's credential, and that the account's role is enough, such as Owner of a GitLab group for a `ceiling` above `"private"`.
+- each source and destination, by asking its forge: that the credential works and is still [the account Strait knows](credentials.md#when-a-credential-becomes-another-accounts), that the namespace exists and is of the kind the file says, that a personal one is reached with its own user's credential, and that the account's role is enough, such as Owner of a GitLab group for a `ceiling` above `"private"`.
+
+It doesn't look at the replicas, so it can't say that Strait's account lacks a right on one of them: a run does.
 
 Each problem is a line on standard error, and the command exits `1`. With none, it exits `0`. A forge that asked Strait to wait more than a minute isn't asked: the line then says that the namespace wasn't probed.
 
@@ -70,15 +72,17 @@ It also warns, without failing, when the data directory is on a network filesyst
 
 ## Names Strait recorded
 
-What Strait copied is recorded under the file's names. Once a sync has reached its source or a destination, Strait refuses to load a file that would lose track of it:
+What Strait copied is recorded under the file's names. Once a run has reached a source or a destination, Strait refuses a file that would lose track of what it copied there:
 
 | In the file | What you can do | What is refused |
 | --- | --- | --- |
 | An instance | Change its `url`, when the forge moves to another address. | Renaming or removing it. |
-| A sync | Remove it: its replicas stay as they are, and what Strait knows of them is kept. Put back, it resumes. | Renaming it, or giving it another source namespace. |
-| A destination | Remove it, with the same effect. | Renaming it, or giving it another namespace. |
+| A sync | Remove it: its replicas stay as they are, and what Strait knows of them is kept. Put back, it resumes. | Giving it another source namespace, or renaming it once it has reached a destination. |
+| A destination | Remove it, with the same effect. | Giving it another namespace, or renaming it. |
 
-To copy to another namespace, add a destination with a name of its own. An organization or a user you renamed on its forge counts as another namespace for now ([the limits](limits.md#the-limits)). Credentials can be renamed.
+A file that renames something, or moves it to another instance, stops every command. Where only the `org` or the `user` changed, Strait asks the forge first: a namespace you renamed there is still the same one, and the file follows its new name ([the limits](limits.md#the-limits)). Another namespace gets nothing, and the run counts a failure.
+
+To copy to another namespace, add a destination with a name of its own. Credentials can be renamed.
 
 ## Top level
 

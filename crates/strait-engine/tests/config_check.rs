@@ -12,12 +12,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use strait_engine::check::{Checked, Mounts, check};
-use strait_engine::config::{Config, Sync};
+use strait_engine::config::Config;
 use strait_engine::pacing::Pacing;
 use strait_engine::{Daemon, Error, Stop, run_once};
 use strait_fake_forge::Answer;
 use strait_sdk::model::Visibility;
-use support::{World, sh};
+use support::{World, main_sync, sh};
 
 /// Another user's token, on either forge.
 const OTHER_TOKEN: &str = "fake-SENTINEL-other-token";
@@ -70,10 +70,6 @@ fn files_changed(before: &BTreeMap<String, Vec<u8>>, dir: &Path) -> Vec<String> 
         .collect()
 }
 
-fn main_sync(config: &mut Config) -> &mut Sync {
-    config.syncs.get_mut("main").unwrap()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_a_run_takes_is_accepted_before_and_after_it() {
     let world = World::new().await;
@@ -116,6 +112,44 @@ async fn a_namespace_a_run_would_refuse_is_refused_without_one() {
              org",
         ]
     );
+}
+
+/// CLI-A14 (part): the other way round, a `user` source that is an organization.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_source_that_is_an_organization_is_refused() {
+    let mut world = World::new().await;
+    let source = &mut main_sync(&mut world.config).source;
+    (source.org, source.user) = (None, Some("acme".into()));
+    assert_eq!(
+        refusals(&world).await,
+        ["syncs.main.source: user names an organization, not a user: name it with org"]
+    );
+}
+
+/// CLI-14, ADR 0010 "Keys the state knows": a credential that is another account now, as when
+/// an instance's `url` leads to another forge, stops a run. The check says so, and that only a
+/// run has it wait to be accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_that_is_another_account_now_is_refused() {
+    let world = World::new().await;
+    world.source.user("eve", OTHER_TOKEN);
+    let registry = (world.connectors)();
+    run_once(&world.config, &world.data, &registry, &world.pacing)
+        .await
+        .unwrap();
+    std::fs::write(world.dir.join("source-token"), OTHER_TOKEN).unwrap();
+    let changed = "credentials.ada now resolves to another account";
+    let refused = refusals(&world).await;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].starts_with(changed) && refused[0].contains("once `strait run` stopped for it"),
+        "{refused:?}"
+    );
+
+    let stopped = run_once(&world.config, &world.data, &registry, &world.pacing).await;
+    let stopped = stopped.unwrap_err().to_string();
+    assert!(stopped.starts_with(changed) && !stopped.contains("once `strait run`"));
+    assert_eq!(refusals(&world).await, [stopped]);
 }
 
 /// CLI-A14 (part), GH-9, FJ-6: a personal namespace is its own user's to read and to write.
@@ -187,6 +221,7 @@ async fn a_role_is_checked_against_the_ceiling() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_the_state_knows_is_checked_beside_the_daemon_that_writes_it() {
     let world = World::new().await;
+    world.source.organization("initech");
     let registry = (world.connectors)();
     let stop = Stop::default();
     let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing, &stop)
@@ -199,7 +234,7 @@ async fn a_key_the_state_knows_is_checked_beside_the_daemon_that_writes_it() {
     let main = main_sync(&mut config);
     let home = main.destinations.remove("home").unwrap();
     main.destinations.insert("forgejo".into(), home);
-    main.source.org = Some("nowhere".into());
+    main.source.org = Some("initech".into());
     let data_dir = world.dir.join("data");
     let before = files(&data_dir);
     let checked = |config: Config| {
@@ -211,16 +246,14 @@ async fn a_key_the_state_knows_is_checked_beside_the_daemon_that_writes_it() {
         }
     };
     let refused = checked(config.clone()).await;
-    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert_eq!(refused.len(), 2, "{refused:?}");
     assert!(
-        refused[0].contains("syncs.main.source: the state knows it"),
+        refused[0].contains("syncs.main.destinations.home: the state knows it by this key"),
         "{refused:?}"
     );
-    assert!(
-        refused[1].contains("syncs.main.destinations.home: the state knows it by this key"),
-        "{refused:?}"
-    );
-    assert!(refused[2].contains("doesn't resolve"), "{refused:?}");
+    let source = "syncs.main.source (org \"initech\") isn't the namespace the state knows by \
+                  this key, org \"acme\" on instances.alpha";
+    assert!(refused[1].starts_with(source), "{refused:?}");
 
     // What may change does: an instance's address, and a destination that goes.
     let mut config = world.config.clone();
@@ -233,6 +266,9 @@ async fn a_key_the_state_knows_is_checked_beside_the_daemon_that_writes_it() {
         .unwrap();
     assert_eq!(checked(config.clone()).await, [] as [String; 0]);
     main_sync(&mut config).destinations.clear();
+    assert_eq!(checked(config.clone()).await, [] as [String; 0]);
+    world.source.rename_organization("acme", "acme-inc");
+    main_sync(&mut config).source.org = Some("acme-inc".into());
     assert_eq!(checked(config.clone()).await, [] as [String; 0]);
     assert_eq!(files_changed(&before, &data_dir), [] as [String; 0]);
 }
@@ -295,11 +331,10 @@ async fn a_data_directory_on_a_network_filesystem_is_warned_of() {
         let warnings: Vec<_> = checked.warnings.iter().map(ToString::to_string).collect();
         assert_eq!(
             warnings,
-            [format!(
-                "the data directory {} is on a network filesystem (nfs4), where the state can be \
-                 corrupted: move it to a local one",
-                data_dir.display()
-            )]
+            [
+                "the data directory is on a network filesystem (nfs4), where the state can be \
+                 corrupted: move it to a local one"
+            ]
         );
         assert!(checked.refusals.is_empty(), "{:?}", checked.refusals);
     }

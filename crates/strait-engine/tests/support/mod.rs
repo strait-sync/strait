@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use strait_engine::clock::{Clock, FakeClock};
-use strait_engine::config::Config;
+use strait_engine::config::{Config, Sync};
 use strait_engine::pacing::Pacing;
 use strait_engine::retry::{Retried, Within};
 use strait_engine::sync_log::{Logged, SyncLog};
@@ -381,6 +381,11 @@ pub fn numbering_registry() -> Registry {
     Registry::new().with(strait_fake_forge::numbering_manifest, |context| {
         Arc::new(FakeForge::numbering(context))
     })
+}
+
+/// The sync `main` of a world's configuration.
+pub fn main_sync(config: &mut Config) -> &mut Sync {
+    config.syncs.get_mut("main").unwrap()
 }
 
 /// Runs a shell script in `dir` with a clean Git configuration, and returns its stdout.
