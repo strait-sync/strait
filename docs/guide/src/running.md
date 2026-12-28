@@ -2,7 +2,7 @@
 
 `strait run` is the daemon: it keeps running, and every cycle, 5 minutes by default, it sweeps every source, reads what changed and brings every replica up to date. A SIGINT or a SIGTERM stops it once the write under way has landed; a second one stops it at once. `strait run --once` does one cycle and exits, for a timer or cron to run again.
 
-Only one Strait at a time uses a data directory: a second one exits at once and writes nothing, so a `--once` run that overruns its interval can't overlap the next. The configuration file is read when Strait starts: restart the daemon after editing it.
+Only one Strait at a time uses a data directory: a second one exits at once and writes nothing, so a `--once` run that overruns its interval can't overlap the next. The configuration file is read when Strait starts: after editing it, run [`strait config check`](configuration.md#checking-the-file), which the running daemon doesn't hinder, then restart the daemon.
 
 ## The cycle
 
@@ -51,7 +51,7 @@ kind = "github-pat"
 token_file = "/run/secrets/github-acme"
 ```
 
-`docker stop strait` stops it once the write under way has landed, and `docker restart strait` makes it read an edited configuration. Docker kills a container that hasn't stopped by the stop timeout, 10 seconds unless set: a write waiting on a destination's rate limit can take longer. One killed mid-way is [picked up](#when-strait-is-interrupted) by the next start. Other commands run in a container of their own on the same volumes, with the daemon stopped: `docker run --rm --volumes-from strait ghcr.io/strait-sync/strait:latest <command>`.
+`docker stop strait` stops it once the write under way has landed, and `docker restart strait` makes it read an edited configuration. Docker kills a container that hasn't stopped by the stop timeout, 10 seconds unless set: a write waiting on a destination's rate limit can take longer. One killed mid-way is [picked up](#when-strait-is-interrupted) by the next start. Other commands run in a container of their own on the same volumes, with the daemon stopped, except for `config check`: `docker run --rm --volumes-from strait ghcr.io/strait-sync/strait:latest <command>`.
 
 To run it on a schedule instead, create the container with no restart policy, which would start each finished run again at once, and the command `run --once` after the image name:
 
@@ -138,7 +138,7 @@ sudo systemctl enable --now strait
 journalctl --unit strait --follow
 ```
 
-`sudo systemctl restart strait` makes it read an edited configuration. Commands other than `run` take the same paths, with the daemon stopped: `sudo -u strait strait --config /etc/strait/strait.toml --data-dir /var/lib/strait <command>`.
+`sudo systemctl restart strait` makes it read an edited configuration. Commands other than `run` take the same paths, with the daemon stopped, except for `config check`: `sudo -u strait strait --config /etc/strait/strait.toml --data-dir /var/lib/strait <command>`.
 
 ### On a timer instead
 
@@ -188,7 +188,7 @@ Strait logs to standard error: one line per event, a `cycle done` line at the en
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | The run went through, or the daemon was stopped by a SIGINT or a SIGTERM. |
+| `0` | The run went through, `strait config check` found no problem, or the daemon was stopped by a SIGINT or a SIGTERM. |
 | `1` | Something failed: the configuration, a credential, a forge, a write tried again on the next run (`N failures during the run`), or a `failed escape`: GitLab [ran a line of a copy's text as a command](replicas.md#when-gitlab-runs-a-command), which Strait writes so that it can't, and the repository is halted. The log says what. An object the destination [refuses](replicas.md#what-forgejo-refuses) isn't a failure: it is counted in `rejected`, and a branch or tag in `refs_refused`. The daemon goes on through a sync's failures, counting them in its `cycle done` line, and exits `1` only when it can't go on, such as when its data directory fails, or when a credential [is another account now](credentials.md#when-a-credential-becomes-another-accounts) and waits for `strait credential accept`. |
 | `3` | A usage error: an unknown flag or command, a malformed argument, or a command on something it can't act on, such as a repository name two repositories share. |
 
@@ -208,7 +208,7 @@ The repository is its last GitHub full name, or `id:<n>` for its GitHub id, whic
 - **`keep`** stops the replica and leaves it as it is: Strait writes nothing more to it, and doesn't make it public again. For an orphaned replica, it prints the visibility its source last had, for you to restore by hand. If its repository comes back into the selection, the replica resumes.
 - **`delete`** prints the replica it will delete, with its address and the issues Strait copied there, and asks first; `--yes` skips the question, and without a terminal and without `--yes` it deletes nothing and exits `1`. It deletes the repository on Forgejo, with its issues, comments, releases, branches and tags, and forgets what Strait knew about it: a repository with that id coming back later is a new one. Forgejo lets only an Owner of the organization delete a repository there ([Credentials](credentials.md#a-forgejo-organization)): otherwise Forgejo refuses, the command exits `1`, and Strait keeps the replica and what it knows of it.
 
-A command on a replica that waits for no decision is refused with what state the replica is in, and exits `3`: one Strait is replicating, and one you kept, which waits for nothing more. So is a `delete` once the configuration points the destination at another Forgejo instance than the one the replica was created on: a repository's id on one instance may name another repository on the next.
+A command on a replica that waits for no decision is refused with what state the replica is in, and exits `3`: one Strait is replicating, and one you kept, which waits for nothing more.
 
 ## After fixing a refusal
 

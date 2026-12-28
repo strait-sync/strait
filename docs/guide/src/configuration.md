@@ -2,7 +2,9 @@
 
 Strait reads one TOML file: `--config <path>`, else `$STRAIT_CONFIG`, else `$XDG_CONFIG_HOME/strait/strait.toml`. Strait reads it when it starts: a `--once` run takes an edit on its next run, and the daemon once restarted.
 
-The file is checked before anything runs. A key Strait doesn't know is refused, with the line it is on, and so is an inline `token`: secrets stay in files or environment variables. A key left out takes its default.
+`strait init` writes a starter file there, for you to fill in, and never over a file that exists already.
+
+The file is checked before anything runs. A key Strait doesn't know is refused, with the line it is on, and so is an inline `token`: secrets stay in files or environment variables. A key left out takes its default. [Checking the file](#checking-the-file) says how to find a problem before a run does.
 
 Durations are a whole number and a unit, `s`, `m`, `h` or `d`, such as `"30s"`, `"5m"`, `"1h"` or `"90d"`; `"0"` alone means none.
 
@@ -42,7 +44,41 @@ keep_rewritten_tips = "30d"
 lock_issues = false
 ```
 
-The names in brackets are yours to choose: an instance id (`github`), a credential name (`github-acme`), a sync name (`acme`) and a destination name (`forgejo`). Strait records them in its data directory, so keep them once a sync has run.
+The names in brackets are yours to choose: an instance id (`github`), a credential name (`github-acme`), a sync name (`acme`) and a destination name (`forgejo`). Choose all but the credentials' before the first run: Strait then [holds you to them](#names-strait-recorded).
+
+## Checking the file
+
+```sh
+strait config check
+```
+
+says everything a run would refuse, all at once, and changes nothing: neither the file, nor the data directory, nor a forge. It takes `--config` and `--data-dir` as `strait run` does, and works while the daemon runs. It checks:
+
+- the file itself, stopping at the first problem there: an unknown key, a value of the wrong form, an inline token, a Codeberg destination without `ceiling = "public"`;
+- the [names Strait recorded](#names-strait-recorded) in the data directory;
+- each source and destination, by asking its forge: that the credential works, that the namespace exists and is of the kind the file says, that a personal one is reached with its own user's credential, and that the account's role is enough, such as Owner of a GitLab group for a `ceiling` above `"private"`.
+
+Each problem is a line on standard error, and the command exits `1`. With none, it exits `0`. A forge that asked Strait to wait more than a minute isn't asked: the line then says that the namespace wasn't probed.
+
+It also warns, without failing, when the data directory is on a network filesystem such as NFS or SMB, where Strait's state can be corrupted. Every command that uses the data directory logs the same warning.
+
+**In an editor.** Strait publishes a [JSON Schema of the file](strait.schema.json), with which an editor completes the keys, describes them and underlines a mistake. The file `strait init` writes names its release's schema on its first line, for the editors that read it there, such as those that use Taplo:
+
+```toml
+#:schema https://raw.githubusercontent.com/strait-sync/strait/v<version>/docs/guide/src/strait.schema.json
+```
+
+## Names Strait recorded
+
+What Strait copied is recorded under the file's names. Once a sync has reached its source or a destination, Strait refuses to load a file that would lose track of it:
+
+| In the file | What you can do | What is refused |
+| --- | --- | --- |
+| An instance | Change its `url`, when the forge moves to another address. | Renaming or removing it. |
+| A sync | Remove it: its replicas stay as they are, and what Strait knows of them is kept. Put back, it resumes. | Renaming it, or giving it another source namespace. |
+| A destination | Remove it, with the same effect. | Renaming it, or giving it another namespace. |
+
+To copy to another namespace, add a destination with a name of its own. An organization or a user you renamed on its forge counts as another namespace for now ([the limits](limits.md#the-limits)). Credentials can be renamed.
 
 ## Top level
 

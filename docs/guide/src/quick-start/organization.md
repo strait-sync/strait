@@ -31,7 +31,7 @@ read -rsp 'Forgejo token: ' token && printf '%s\n' "$token" > secrets/forgejo &&
 
 ## 4. Write the configuration
 
-Save this as `~/strait/strait.toml`:
+Save this as `~/strait/strait.toml` (`strait init --config ~/strait/strait.toml` writes a similar file to fill in):
 
 ```toml
 # strait.toml
@@ -67,8 +67,11 @@ A relative `token_file` is read from the directory you run `strait` in; on a ser
 
 ```sh
 cd ~/strait
+strait config check --config strait.toml --data-dir data
 strait run --once --config strait.toml --data-dir data
 ```
+
+The first command changes nothing: it says what is wrong with the file, the tokens or the accounts' rights, all at once ([Checking the file](../configuration.md#checking-the-file)). Fix that before the run.
 
 Strait checks each namespace and credential, lists `acme`'s repositories (`sweep started`), fetches each into its Git cache, creates a private replica of each but the forks in `acme-replicas`, pushes its branches and tags, then copies its labels, milestones, issues, comments and releases. It logs as it goes, and ends with a line such as:
 
