@@ -3,21 +3,21 @@
 
 //! Replicas renamed on the destination by someone else, whose old path another repository
 //! took since: replicas are keyed by id, never by path (ADR 0009), so everything Strait does
-//! to one goes where its id is, and the other repository is left as it is (ticket #126:
-//! GIT-9, GIT-13, ENG-32, ENG-63, FJ-17).
+//! to one goes where its id is, and the other repository is left as it is (tickets #126 and
+//! #128: GIT-9, GIT-13, GIT-34, ENG-32, ENG-63, FJ-17).
 
 #[allow(dead_code)]
 mod support;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use jiff::SignedDuration;
 use strait_engine::Report;
 use strait_engine::purge::Selector;
 use strait_engine::sync_log::Kind;
-use strait_fake_forge::{Answer, Recorded};
+use strait_fake_forge::{Answer, Forge, Recorded};
 use strait_sdk::model::Visibility;
 use support::{World, refs, sh};
 
@@ -25,6 +25,19 @@ use support::{World, refs, sh};
 fn rename_and_take(world: &World) {
     world.destination.rename("replicas", "widgets", "gears");
     world.destination.repository("replicas", "widgets");
+}
+
+/// The same as the first issue Strait creates in the replica reaches it, after the lookup that
+/// found it there: the other repository, as `make` leaves it, answers in its place.
+fn rename_as_an_issue_is_created(world: &World, make: impl Fn(&Forge) + Send + Sync + 'static) {
+    let forge = world.destination.clone();
+    world.destination.on_api_request(move |method, path| {
+        if method == http::Method::POST && path.ends_with("/replicas/widgets/issues") {
+            forge.rename("replicas", "widgets", "gears");
+            forge.repository("replicas", "widgets");
+            make(&forge);
+        }
+    });
 }
 
 /// The bare repository of the replica, where it was renamed to.
@@ -409,10 +422,9 @@ async fn lfs_objects_follow_a_renamed_replica() {
 async fn a_refusal_of_the_repository_at_the_old_path_sets_no_copy_aside() {
     let world = World::new().await;
     world.run_once().await;
-    rename_and_take(&world);
-    world
-        .destination
-        .update_repository("replicas", "widgets", |widgets| widgets.archived = true);
+    rename_as_an_issue_is_created(&world, |forge| {
+        forge.update_repository("replicas", "widgets", |widgets| widgets.archived = true);
+    });
 
     world.clock.advance(SignedDuration::from_mins(1));
     world
@@ -440,7 +452,7 @@ async fn a_refusal_of_the_repository_at_the_old_path_sets_no_copy_aside() {
 async fn a_write_invalid_for_the_repository_at_the_old_path_sets_no_copy_aside() {
     let world = World::new().await;
     world.run_once().await;
-    rename_and_take(&world);
+    rename_as_an_issue_is_created(&world, |_| {});
     world
         .destination
         .refuse_writes(422, |_, path, _| path.contains("/replicas/widgets/"));
@@ -525,6 +537,309 @@ async fn a_create_with_no_answer_is_found_on_a_renamed_replica() {
     assert_eq!((held("gears"), held("widgets")), (1, 0));
 }
 
+/// What a repository of the destination holds, but for its refs: its issues with their comments,
+/// its attachments, its labels, its milestones and its releases.
+fn objects(world: &World, name: &str) -> String {
+    let (forge, owner) = (&world.destination, "replicas");
+    let issues: Vec<_> = forge
+        .issues(owner, name)
+        .into_iter()
+        .map(|issue| (forge.comments(owner, name, issue.number), issue))
+        .collect();
+    format!(
+        "{issues:#?} {:#?} {:#?} {:#?} {:#?}",
+        forge.attachments(owner, name),
+        forge.labels(owner, name),
+        forge.milestones(owner, name),
+        forge.releases(owner, name)
+    )
+}
+
+/// How many times the destination was asked where a repository is by its id, since `seen`.
+fn lookups(world: &World, seen: usize) -> usize {
+    let requests = world.destination.requests();
+    requests[seen..]
+        .iter()
+        .filter(|request| request.path.starts_with("/api/repository-ids/"))
+        .count()
+}
+
+/// A replica with an issue #1, renamed, and another repository at its old path with an issue #1
+/// of its own.
+async fn renamed_with_an_issue_on_each() -> World {
+    let world = World::new().await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "First", Some("It breaks."));
+    let report = world.run_once().await;
+    assert_eq!((report.issues_created, report.failures), (1, 0));
+    rename_and_take(&world);
+    world
+        .destination
+        .open_issue("replicas", "widgets", "strait-bot", "Theirs", None);
+    world.clock.advance(SignedDuration::from_mins(1));
+    world
+}
+
+/// ENG-32, FJ-17: what is created on the source since goes to the replica, in the cycle that
+/// finds it, and none of it to the repository at its old path, whose issue #1 gets no comment and
+/// no attachment. Each is the only thing its cycle writes: nothing else finds the replica first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_goes_to_a_renamed_replica_and_spares_the_repository_at_its_old_path() {
+    type Change = fn(&World);
+    type Held = fn(&World) -> usize;
+    let cases: [(&str, Change, Held); 5] = [
+        (
+            "an issue",
+            |world| {
+                world
+                    .source
+                    .open_issue("acme", "widgets", "ada", "Second", None);
+            },
+            |world| world.destination.issues("replicas", "gears").len() - 1,
+        ),
+        (
+            "a comment",
+            |world| {
+                world
+                    .source
+                    .comment("acme", "widgets", 1, "ada", "Same here.");
+            },
+            |world| world.destination.comments("replicas", "gears", 1).len(),
+        ),
+        (
+            "an attachment",
+            |world| {
+                let shot = world.source.attach("shot.png", b"\x89PNG");
+                world.source.edit_issue("acme", "widgets", 1, |issue| {
+                    issue.body = Some(format!("It breaks: ![]({shot})"));
+                });
+            },
+            |world| world.destination.attachments("replicas", "gears").len(),
+        ),
+        (
+            "a label",
+            |world| {
+                world
+                    .source
+                    .create_label("acme", "widgets", "bug", "d73a4a");
+            },
+            |world| world.destination.labels("replicas", "gears").len(),
+        ),
+        (
+            "a milestone",
+            |world| {
+                world.source.create_milestone("acme", "widgets", "Next");
+            },
+            |world| world.destination.milestones("replicas", "gears").len(),
+        ),
+    ];
+    for (what, change, held) in cases {
+        let world = renamed_with_an_issue_on_each().await;
+        let theirs = objects(&world, "widgets");
+        assert_eq!(held(&world), 0, "{what}");
+        change(&world);
+
+        let report = next_cycle(&world).await;
+        assert_eq!(objects(&world, "widgets"), theirs, "{what}");
+        assert_eq!(held(&world), 1, "{what}: {report:?}");
+        assert_eq!(
+            (report.refs_pushed, report.missing, report.failures),
+            (0, 0, 0),
+            "{what}: {report:?}"
+        );
+        assert_eq!(recorded(&world), "replicas/gears", "{what}");
+    }
+}
+
+/// The same for an asset whose upload is tried again, its release on the replica already: nothing
+/// lists the replica's tags for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_asset_goes_to_its_release_on_a_renamed_replica() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.clock.advance(SignedDuration::from_mins(1));
+    let id = world.source.create_release("acme", "widgets", "ada", "v1");
+    world
+        .source
+        .add_asset("acme", "widgets", id, "widgets.bin", b"\x7fELF");
+    world
+        .destination
+        .refuse_writes(502, |_, path, _| path.contains("/assets"));
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.releases_created, report.assets_created),
+        (1, 0),
+        "{report:?}"
+    );
+    world.destination.accept_writes();
+    rename_and_take(&world);
+    let theirs = objects(&world, "widgets");
+
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.assets_created, report.failures),
+        (1, 0),
+        "{report:?}"
+    );
+    let landed = world.destination.releases("replicas", "gears");
+    assert_eq!((landed.len(), landed[0].assets.len()), (1, 1));
+    assert_eq!(objects(&world, "widgets"), theirs);
+}
+
+/// ENG-32: a replica deleted, its path taken by another repository, is `missing` as soon as
+/// something is to be created in it, and the other repository gets nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_created_in_the_repository_at_a_deleted_replicas_path() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.destination.delete("replicas", "widgets");
+    world.destination.repository("replicas", "widgets");
+
+    world.clock.advance(SignedDuration::from_mins(1));
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "First", None);
+    world
+        .source
+        .create_label("acme", "widgets", "bug", "d73a4a");
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.missing, report.issues_created, report.labels_created),
+        (1, 0, 0),
+        "{report:?}"
+    );
+    assert!(world.destination.issues("replicas", "widgets").is_empty());
+    assert!(world.destination.labels("replicas", "widgets").is_empty());
+}
+
+/// A replica that can't be looked for gets nothing, which the run counts, and what was to be
+/// created lands on it once it is found.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_waits_for_a_replica_that_could_not_be_looked_for() {
+    let world = renamed_with_an_issue_on_each().await;
+    let theirs = objects(&world, "widgets");
+    world.source.create_milestone("acme", "widgets", "Next");
+    // The probe that opens the cycle finds the replica, which it doesn't record.
+    let (forge, probed) = (world.destination.clone(), AtomicBool::new(false));
+    world.destination.on_api_request(move |_, path| {
+        if path.ends_with("/gears/permissions") {
+            probed.store(true, Ordering::SeqCst);
+        }
+        if path.starts_with("/api/repository-ids/") && probed.load(Ordering::SeqCst) {
+            forge.answer_api([Answer::Unavailable(502)]);
+        }
+    });
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.missing, report.milestones_created),
+        (0, 0),
+        "{report:?}"
+    );
+    assert!(report.failures > 0, "{report:?}");
+    assert_eq!(objects(&world, "widgets"), theirs);
+
+    world.destination.on_api_request(|_, _| {});
+    world.clock.advance(SignedDuration::from_mins(10));
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.milestones_created, report.failures),
+        (1, 0),
+        "{report:?}"
+    );
+    assert_eq!(world.destination.milestones("replicas", "gears").len(), 1);
+    assert_eq!(objects(&world, "widgets"), theirs);
+}
+
+/// ENG-32: one lookup serves all that a batch creates in a replica, and a cycle that creates
+/// nothing makes none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_is_looked_up_once_for_all_that_is_created_in_it() {
+    let world = World::new().await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "First", Some("It breaks."));
+    world.run_once().await;
+
+    // An idle cycle, then one that only updates.
+    let seen = world.destination.requests().len();
+    let report = next_cycle(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(lookups(&world, seen), 0);
+    world.source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.body = Some("It breaks often.".into());
+    });
+    let seen = world.destination.requests().len();
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.issues_updated, report.failures),
+        (1, 0),
+        "{report:?}"
+    );
+    assert_eq!(lookups(&world, seen), 0);
+
+    world.clock.advance(SignedDuration::from_mins(1));
+    world
+        .source
+        .create_label("acme", "widgets", "bug", "d73a4a");
+    world.source.create_milestone("acme", "widgets", "Next");
+    let issue = world
+        .source
+        .open_issue("acme", "widgets", "ada", "Second", None);
+    world
+        .source
+        .comment("acme", "widgets", issue, "ada", "Same here.");
+    let seen = world.destination.requests().len();
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (
+            report.labels_created,
+            report.milestones_created,
+            report.issues_created,
+            report.comments_created,
+            report.failures
+        ),
+        (1, 1, 1, 1, 0),
+        "{report:?}"
+    );
+    assert_eq!(lookups(&world, seen), 1);
+}
+
+/// ENG-32: a push may take long, and the replica be renamed meanwhile: what is created after it
+/// doesn't go by the lookup that preceded it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_after_a_push_looks_for_the_replica_again() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.clock.advance(SignedDuration::from_mins(1));
+    world.commit_on_source("two");
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "First", None);
+    let (forge, seen) = (
+        world.destination.clone(),
+        world.destination.requests().len(),
+    );
+    let renamed = AtomicBool::new(false);
+    world.destination.on_api_request(move |_, _| {
+        let pushed = forge.requests()[seen..].iter().any(|request| {
+            request.method == http::Method::POST && request.path.contains("git-receive-pack")
+        });
+        if pushed && !renamed.swap(true, Ordering::SeqCst) {
+            forge.rename("replicas", "widgets", "gears");
+            forge.repository("replicas", "widgets");
+        }
+    });
+    let report = next_cycle(&world).await;
+    assert_eq!(
+        (report.refs_pushed, report.issues_created, report.failures),
+        (1, 1, 0),
+        "{report:?}"
+    );
+    let held = |name| world.destination.issues("replicas", name).len();
+    assert_eq!((held("gears"), held("widgets")), (1, 0));
+}
+
 /// An archived replica of acme's `widgets`, whose source has an issue to create since.
 async fn archived_with_an_issue_due() -> World {
     let world = World::new().await;
@@ -542,11 +857,10 @@ async fn archived_with_an_issue_due() -> World {
     world
 }
 
-/// ENG-25, GIT-34: a replica found elsewhere as it is unarchived for a create gets that create
-/// where it is, and the repository at its old path doesn't.
+/// ENG-25, ENG-32: a create for an archived replica lands on it in the same cycle, where its
+/// unarchiving found it renamed, and the repository at its old path gets nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_create_isn_t_sent_where_unarchiving_found_the_replica_no_more() {
-    // Which lookup of the replica is the one before it is unarchived for the create.
+async fn a_create_lands_where_unarchiving_found_the_replica() {
     let is_lookup = |path: &str| path.starts_with("/api/repository-ids/");
     let world = archived_with_an_issue_due().await;
     let seen = world.destination.requests().len();
@@ -557,20 +871,21 @@ async fn a_create_isn_t_sent_where_unarchiving_found_the_replica_no_more() {
     };
     let created = requests.iter().position(create).expect("the create");
     let before = requests[..created].iter();
-    let lookups = before.filter(|request| is_lookup(&request.path)).count();
-    assert!(lookups > 0, "the replica is looked up to be unarchived");
+    let before = before.filter(|request| is_lookup(&request.path)).count();
+    assert!(before > 0, "the replica is looked up to be unarchived");
 
-    let world = archived_with_an_issue_due().await;
-    let (forge, count) = (world.destination.clone(), AtomicUsize::new(0));
-    world.destination.on_api_request(move |_, path| {
-        if is_lookup(path) && count.fetch_add(1, Ordering::SeqCst) + 1 == lookups {
-            forge.rename("replicas", "widgets", "gears");
-            forge.repository("replicas", "widgets");
-        }
-    });
-    let report = next_cycle(&world).await;
-    assert_eq!(report.failures, 1, "{report:?}");
-    next_cycle(&world).await;
-    let held = |name| world.destination.issues("replicas", name).len();
-    assert_eq!((held("gears"), held("widgets")), (1, 0));
+    for renamed_at in 1..=before {
+        let world = archived_with_an_issue_due().await;
+        let (forge, count) = (world.destination.clone(), AtomicUsize::new(0));
+        world.destination.on_api_request(move |_, path| {
+            if is_lookup(path) && count.fetch_add(1, Ordering::SeqCst) + 1 == renamed_at {
+                forge.rename("replicas", "widgets", "gears");
+                forge.repository("replicas", "widgets");
+            }
+        });
+        let report = next_cycle(&world).await;
+        assert_eq!(report.failures, 0, "{renamed_at}: {report:?}");
+        let held = |name| world.destination.issues("replicas", name).len();
+        assert_eq!((held("gears"), held("widgets")), (1, 0), "{renamed_at}");
+    }
 }

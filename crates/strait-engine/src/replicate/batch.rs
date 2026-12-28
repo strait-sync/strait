@@ -40,6 +40,9 @@ pub(crate) struct Batch {
     /// Whether the destination refused a write of the batch that the next cycle tries
     /// again, such as a ref push: the replica's first archiving waits for it.
     owed: bool,
+    /// The key of the replica, once a read or a write of it in this batch answered where it is:
+    /// what is created in it goes there, with no lookup of its own (ENG-32).
+    pub(super) located: Option<String>,
 }
 
 impl Run<'_> {
@@ -58,6 +61,7 @@ impl Run<'_> {
             unarchived: false,
             refused: false,
             owed: false,
+            located: None,
         });
         let Some(replica) = self.store.replica(origin, &destination.id)? else {
             return Ok(true);
@@ -260,6 +264,7 @@ impl Run<'_> {
             unarchived: false,
             refused: false,
             owed: false,
+            located: None,
         });
     }
 

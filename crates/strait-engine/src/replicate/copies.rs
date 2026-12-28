@@ -181,8 +181,11 @@ impl Run<'_> {
                 mask.push(field.clone());
             }
         }
+        // The drain loaded its replica before what it wrote since may have found it elsewhere.
+        let replica = self.last_found(destination, write.repository, write.replica)?;
         let write = CopyWrite {
             mask: &mask,
+            replica: &replica,
             ..write
         };
         let expected = FieldMask::new(write.mask).fingerprint(write.rendered);
@@ -276,6 +279,25 @@ impl Run<'_> {
         if created {
             set.extend(self.fields_at_create(destination, &replica_key, kind, write.rendered)?);
         }
+        // An archived replica is unarchived first, once a batch (ENG-25).
+        if !self.ready(destination).await? {
+            return Ok(Wrote::Failed);
+        }
+        let looked_for = match created {
+            true => {
+                self.replica_to_create_in(destination, write.repository, &replica)
+                    .await?
+            }
+            false => Ok(self.last_found(destination, write.repository, &replica)?),
+        };
+        let replica = match looked_for {
+            Ok(replica) => replica,
+            Err(sorted) => return Ok(wrote(sorted, true)),
+        };
+        let write = CopyWrite {
+            replica: &replica,
+            ..write
+        };
         // The number the create asks for, if the destination gives it one.
         let asked = write
             .number
@@ -292,13 +314,6 @@ impl Run<'_> {
             object: (write.object)(write.rendered.clone()),
             mask: set,
         };
-        // An archived replica is unarchived first, once a batch (ENG-25).
-        if !self.ready(destination).await? {
-            return Ok(Wrote::Failed);
-        }
-        if created && self.path_outdated(destination, write.repository, write.replica)? {
-            return Ok(Wrote::ReplicaLost);
-        }
         // One deleted there has no copy left to name.
         let subject = Subject {
             copy: copy.map(|copy| copy.key.key.as_str()),
