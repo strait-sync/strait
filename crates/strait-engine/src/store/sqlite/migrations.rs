@@ -460,7 +460,8 @@ END;
 
 /// The account behind each credential: the one it resolved to at first use, or the last one
 /// a person accepted, and every account Strait has written as on each instance, by its id and
-/// login, as `find` looks for them (ST-17, ADR 0010).
+/// login, as `find` looks for them (ST-17, ADR 0010). A credential used before has the account
+/// its budgets were last shared by, so that one replaced along with the upgrade is noticed.
 pub(super) const V30: &str = "
 CREATE TABLE credential_accounts (
     instance TEXT NOT NULL,
@@ -470,6 +471,8 @@ CREATE TABLE credential_accounts (
     found_at TEXT,
     PRIMARY KEY (instance, credential)
 );
+INSERT INTO credential_accounts (instance, credential, account)
+SELECT instance, credential, account FROM budget_accounts;
 CREATE TABLE written_as (
     instance TEXT NOT NULL,
     account INTEGER NOT NULL,

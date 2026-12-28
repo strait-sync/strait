@@ -126,6 +126,28 @@ async fn another_account_stops_the_run_until_it_is_accepted() {
     }
 }
 
+/// CLI-14: a state from before the accounts were recorded knows them from its budgets, so that
+/// a token replaced along with the upgrade is checked like any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_replaced_along_with_an_upgrade_stops_the_run() {
+    let world = World::new().await;
+    run(&world).await.unwrap();
+    let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
+    state
+        .execute_batch(
+            "DROP TABLE credential_accounts; DROP TABLE written_as; PRAGMA user_version = 29;",
+        )
+        .unwrap();
+    drop(state);
+    let other = world.source.user("eve", OTHER_TOKEN);
+    rotate(&world, "source", OTHER_TOKEN);
+    let stopped = run(&world).await.unwrap_err();
+    assert!(matches!(stopped, Error::AccountChanged { .. }), "{stopped}");
+    let accepted = accept(&world, "ada").unwrap();
+    assert_eq!(accepted.now, Account::User(other));
+    run(&world).await.unwrap();
+}
+
 /// A token rotated for another of the same account's is the same credential.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_token_of_the_same_account_changes_nothing() {

@@ -327,35 +327,20 @@ impl<'a> Run<'a> {
             }
             let mut queue = self.fork(front)?;
             destination.connected.paced.lend(queue.patience.clone());
-            let answer = front.map(|_| self.clock.now() + PROBE.max(config.cycle() / FRONT));
-            let clock = self.clock;
+            let late = self.late(front);
             probes.push(async move {
-                let mut late = pin!(async {
-                    match answer {
-                        Some(answer) => clock.deadline(answer).await,
-                        None => std::future::pending().await,
-                    }
-                });
                 let probed = tokio::select! {
                     biased;
                     probed = queue.probe_destination(&mut destination) => Some(probed),
-                    () = &mut late => None,
+                    () = late => None,
                 };
-                let mut probed = probed.unwrap_or_else(|| {
+                let probed = probed.unwrap_or_else(|| {
                     // Its instance backs off, for the other syncs that write to it too.
                     destination.connected.unreadable();
                     let late = NamespaceError::NotProbed(destination.named(), Outcome::Unavailable);
                     Err(Error::Namespace(late))
                 });
-                if probed.is_ok() {
-                    let proved = tokio::select! {
-                        biased;
-                        proved = queue.prove(&destination) => Some(proved),
-                        () = &mut late => None,
-                    };
-                    probed = proved
-                        .unwrap_or_else(|| queue.unprobed(&destination, &Outcome::Unavailable));
-                }
+                destination.proves = probed.is_ok();
                 (queue, destination, busy, probed)
             });
         }
@@ -422,6 +407,60 @@ impl<'a> Run<'a> {
             Some(error) => Err(error),
             None => Ok((destinations, refused)),
         }
+    }
+
+    /// Ends once a destination takes too long to answer the probes that go before the rest of
+    /// a cycle's work: never without a `front`, where nothing waits for them.
+    fn late(&self, front: Option<Timestamp>) -> impl Future<Output = ()> + use<'a> {
+        let answer = front.map(|_| self.clock.now() + PROBE.max(self.config.cycle() / FRONT));
+        let clock = self.clock;
+        async move {
+            match answer {
+                Some(answer) => clock.deadline(answer).await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Proves the techniques of every destination whose probe passed, side by side. A proof
+    /// may write in a scratch namespace (NEU-19), so it waits until each sync's accounts are
+    /// checked (CLI-14); and it comes before any text is rendered, a narrowing's included. A
+    /// destination it fails gets nothing this cycle.
+    pub(super) async fn prove_first(
+        &mut self,
+        sweeps: &mut [Sweep],
+        front: Option<Timestamp>,
+    ) -> Result<(), Error> {
+        let mut proofs = Vec::new();
+        for (sweep, swept) in sweeps.iter().enumerate() {
+            for (place, destination) in swept.destinations.iter().enumerate() {
+                if !destination.proves {
+                    continue;
+                }
+                let mut queue = self.fork(front)?;
+                destination.connected.paced.lend(queue.patience.clone());
+                let late = self.late(front);
+                proofs.push(async move {
+                    let proved = tokio::select! {
+                        biased;
+                        proved = queue.prove(destination) => Some(proved),
+                        () = late => None,
+                    };
+                    let proved = proved
+                        .unwrap_or_else(|| queue.unprobed(destination, &Outcome::Unavailable));
+                    (queue, (sweep, place), proved)
+                });
+            }
+        }
+        for (queue, (sweep, place), proved) in join_all(proofs).await {
+            self.take_in(queue);
+            if let Err(error) = proved {
+                let destination = &mut sweeps[sweep].destinations[place];
+                destination.reach = destination.reach.failed();
+                self.failed(&sweeps[sweep].key, &error);
+            }
+        }
+        Ok(())
     }
 
     /// Probes one destination's namespace, and records its capabilities for each scope the

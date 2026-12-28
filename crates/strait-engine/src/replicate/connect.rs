@@ -157,6 +157,14 @@ pub(crate) enum Reach {
 }
 
 impl Reach {
+    /// The part of a destination that failed since: nothing.
+    pub(super) fn failed(self) -> Reach {
+        match self {
+            Reach::Busy { .. } => Reach::Busy { probed: false },
+            _ => Reach::Away,
+        }
+    }
+
     pub(crate) fn is_busy(self) -> bool {
         matches!(self, Reach::Busy { .. })
     }
@@ -166,6 +174,9 @@ impl Reach {
 pub(crate) struct Destination {
     pub(crate) id: DestinationId,
     pub(super) reach: Reach,
+    /// Whether its probe passed, so that its techniques are proven once every account of the
+    /// cycle is checked.
+    pub(super) proves: bool,
     /// Whether the narrowing phase ran out of time before it was done with it: its drain
     /// starts with what is left of it.
     pub(super) unsettled: bool,
@@ -341,6 +352,7 @@ impl Run<'_> {
                 destination: name.to_string(),
             },
             reach: Reach::Away,
+            proves: false,
             unsettled: false,
             account: None,
             version: None,

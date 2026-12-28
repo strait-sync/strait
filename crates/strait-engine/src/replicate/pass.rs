@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A cycle of the syncs, in four phases: each sync's namespaces probed, its source swept and
-//! its selections evaluated, then each destination's narrowings written, then each sync's
-//! source backlog worked, then each destination's queue drained, all of them side by side.
+//! A cycle of the syncs, in five phases: each sync's namespaces probed, its source swept and
+//! its selections evaluated, then each destination's techniques proven, then its narrowings
+//! written, then each sync's source backlog worked, then each destination's queue drained, all of them side by side.
 //! Narrowing comes before everything else, and every sync's reads before any other write,
 //! so that no write ever holds a sync's reads (ENG-7, ENG-23).
 
@@ -65,6 +65,11 @@ impl<'a> Run<'a> {
             }
             self.record_pacing()?;
         }
+
+        // Every account is the one recorded: what proves a technique may write now.
+        let front = until.front(self.clock.now(), self.config);
+        queues.beside(self.prove_first(&mut sweeps, front)).await?;
+        self.record_pacing()?;
 
         // Narrowing comes first of all the work: within the cycle that detected it, before
         // any read and any other write (ENG-7, ENG-61).
