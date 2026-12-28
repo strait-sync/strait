@@ -319,7 +319,8 @@ fn refusals(validator: &Validator, text: &str) -> Vec<String> {
 }
 
 /// CLI-3: a file is validated against the schema as it is parsed, since the types that parse
-/// it make the schema: each refuses what the other does.
+/// it make the schema: each refuses a key, a form or a value that the other does. What a rule
+/// on two keys or the longest duration refuses, the engine alone does.
 #[test]
 fn the_schema_and_the_engine_say_the_same_of_a_file() {
     let validator = validator();
@@ -355,6 +356,12 @@ fn the_schema_and_the_engine_say_the_same_of_a_file() {
         with("syncs.main", "lfs_allowance", &json!("500MiB")),
         with("syncs.main", "lfs_allowance", &json!("0")),
         with("", "cycle", &json!("90s")),
+        with("", "cycle", &json!("60s")),
+        with("", "cycle", &json!("0100s")),
+        with("", "cycle", &json!("1m")),
+        with("", "log_retention", &json!("1s")),
+        with("", "log_retention", &json!("010d")),
+        destination("org = \"replicas\"\nkeep_rewritten_tips = \"0d\""),
         protections("create_private = false"),
     ];
     for text in &accepted {
@@ -389,6 +396,23 @@ fn the_schema_and_the_engine_say_the_same_of_a_file() {
         destination("org = \"replicas\"\nkeep_rewritten_tips = 90"),
         destination("org = \"replicas\"\nceiling = \"secret\""),
         destination("org = \"replicas\"\nauto_join = \"yes\""),
+        // A duration of none, or a cycle below a minute.
+        with("", "cycle", &json!("30s")),
+        with("", "cycle", &json!("059s")),
+        with("", "cycle", &json!("0")),
+        with("", "cycle", &json!("0m")),
+        with("", "attribution_bound", &json!("0")),
+        with("", "relation_probe_interval", &json!("0")),
+        with("", "collection_listing_interval", &json!("0h")),
+        with("", "rejected_retry_interval", &json!("0")),
+        with("", "stale_after", &json!("0")),
+        with("", "escalate_after", &json!("00s")),
+        with("", "expiry_warning", &json!("0")),
+        with("", "log_retention", &json!("0")),
+        with("", "log_content_retention", &json!("0")),
+        instance("budgets.api = { windows = [{ limit = 5, period = \"0\" }] }"),
+        instance("backoff = { initial = \"0\" }"),
+        instance("backoff = { max = \"0\" }"),
         // Not exactly one of the keys of which one is needed.
         destination(""),
         destination("org = \"replicas\"\nuser = \"ada\""),
@@ -404,6 +428,17 @@ fn the_schema_and_the_engine_say_the_same_of_a_file() {
         assert_ne!(refusals(&validator, text), Vec::<String>::new(), "{text}");
         let error = Config::parse(text).expect_err(text).to_string();
         assert!(!error.contains("SENTINEL"), "{error}");
+    }
+
+    let by_the_engine_alone = [
+        with("", "cycle", &json!("3651d")),
+        with("", "relation_probe_interval", &json!("2m")),
+        instance("backoff = { initial = \"1h\", max = \"1m\" }"),
+        of("credential = \"fj\"", "credential = \"unknown\""),
+    ];
+    for text in &by_the_engine_alone {
+        assert_eq!(refusals(&validator, text), Vec::<String>::new(), "{text}");
+        assert!(Config::parse(text).is_err(), "{text}");
     }
 }
 

@@ -120,18 +120,20 @@ macro_rules! written_as {
     )*};
 }
 
-/// A whole number and a unit, or none.
-const DURATION: &str = "^(0|[0-9]+[smhd])$";
-
 written_as! {
-    /// What [`parse_duration`](super::parse_duration) reads (CLI-4).
-    Duration: { "type": "string", "pattern": DURATION };
+    /// What [`parse_duration`](super::parse_duration) reads (CLI-4), longer than 0.
+    Duration: { "type": "string", "pattern": "^0*[1-9][0-9]*[smhd]$" };
+    /// A [`Duration`] of a minute or more (ENG-9).
+    Cycle: {
+        "type": "string",
+        "pattern": "^0*([1-9][0-9]*[mhd]|([6-9][0-9]|[1-9][0-9]{2,})s)$"
+    };
     /// What [`parse_size`](super::parse_size) reads (CLI-4).
     Size: { "type": "string", "pattern": "^(0|[0-9]+(B|KiB|MiB|GiB|TiB))$" };
-    /// What [`KeepTips`](super::KeepTips) reads.
+    /// What [`KeepTips`](super::KeepTips) reads: a duration of 0 keeps none.
     Keep: {
         "anyOf": [
-            { "type": "string", "pattern": DURATION },
+            { "type": "string", "pattern": "^(0|[0-9]+[smhd])$" },
             { "type": "boolean" },
             { "const": 0 }
         ]

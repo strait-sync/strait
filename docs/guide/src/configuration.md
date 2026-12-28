@@ -64,7 +64,7 @@ Each problem is a line on standard error, and the command exits `1`. With none, 
 
 It also warns, without failing, when the data directory is on a network filesystem such as NFS or SMB, where Strait's state can be corrupted. Every command that uses the data directory logs the same warning.
 
-**In an editor.** Strait publishes a [JSON Schema of the file](strait.schema.json), with which an editor completes the keys, describes them and underlines a mistake. The file `strait init` writes names its release's schema on its first line, for the editors that read it there, such as those that use Taplo:
+**In an editor.** Strait publishes a [JSON Schema of the file](strait.schema.json), with which an editor completes the keys, describes them and underlines most mistakes; `strait config check` finds the rest. The file `strait init` writes names its release's schema on its first line, for the editors that read it there, such as those that use Taplo:
 
 ```toml
 #:schema https://raw.githubusercontent.com/strait-sync/strait/v<version>/docs/guide/src/strait.schema.json

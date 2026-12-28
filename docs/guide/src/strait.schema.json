@@ -7,13 +7,13 @@
         "initial": {
           "default": "30s",
           "description": "The first wait, which doubles on each failure.",
-          "pattern": "^(0|[0-9]+[smhd])$",
+          "pattern": "^0*[1-9][0-9]*[smhd]$",
           "type": "string"
         },
         "max": {
           "default": "30m",
           "description": "The longest wait.",
-          "pattern": "^(0|[0-9]+[smhd])$",
+          "pattern": "^0*[1-9][0-9]*[smhd]$",
           "type": "string"
         }
       },
@@ -481,7 +481,7 @@
         },
         "period": {
           "description": "The window's length.",
-          "pattern": "^(0|[0-9]+[smhd])$",
+          "pattern": "^0*[1-9][0-9]*[smhd]$",
           "type": "string"
         }
       },
@@ -499,13 +499,13 @@
     "attribution_bound": {
       "default": "1h",
       "description": "How long a renamed or deleted account may still show under its former login on the replicas.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "collection_listing_interval": {
       "default": "1h",
       "description": "How often the labels, milestones and releases of a repository are listed in full.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "control_socket": {
@@ -522,19 +522,19 @@
     "cycle": {
       "default": "5m",
       "description": "How often every source is swept, never below `1m`.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*([1-9][0-9]*[mhd]|([6-9][0-9]|[1-9][0-9]{2,})s)$",
       "type": "string"
     },
     "escalate_after": {
       "default": "24h",
       "description": "How long a condition stays degraded before it needs action.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "expiry_warning": {
       "default": "30d",
       "description": "How long before a token expires Strait warns of it.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "git_cache_dir": {
@@ -551,7 +551,7 @@
     "log_content_retention": {
       "default": "30d",
       "description": "How long the sync log keeps the content an entry overwrote.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "log_format": {
@@ -562,24 +562,24 @@
     "log_retention": {
       "default": "90d",
       "description": "How long the sync log keeps an entry.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "rejected_retry_interval": {
       "default": "24h",
       "description": "How long before an object that kept failing, or a refused ref, is tried again.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "relation_probe_interval": {
       "default": "1h",
       "description": "How often relations between issues are asked for: `1h`, or `cycle` when it is longer. It is never below `cycle`.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "stale_after": {
       "description": "How long after its last completed sweep a sync is stale: three times `cycle` by default.",
-      "pattern": "^(0|[0-9]+[smhd])$",
+      "pattern": "^0*[1-9][0-9]*[smhd]$",
       "type": "string"
     },
     "syncs": {

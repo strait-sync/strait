@@ -54,7 +54,7 @@ pub struct Config {
     // gives, when left out.
     /// How often every source is swept, never below `1m` (ENG-9).
     #[serde(default, deserialize_with = "some_duration")]
-    #[schemars(with = "schema::Duration", extend("default" = "5m"))]
+    #[schemars(with = "schema::Cycle", extend("default" = "5m"))]
     pub cycle: Option<SignedDuration>,
     /// How long a renamed or deleted account may still show under its former login on the
     /// replicas (ENG-10).
