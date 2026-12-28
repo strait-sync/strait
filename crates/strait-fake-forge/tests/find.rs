@@ -79,6 +79,7 @@ impl World {
             _ => NamespaceKind::User,
         };
         let object = ReplicaObject::Repository(ReplicaRepository {
+            path: None,
             namespace: Some(namespace(kind, owner)),
             name: name.into(),
             visibility: strait_sdk::model::Visibility::Private,

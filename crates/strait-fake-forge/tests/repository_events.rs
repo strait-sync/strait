@@ -119,6 +119,7 @@ fn update(replica: &ReplicaKey, fields: ReplicaRepository, mask: &[&str]) -> Wri
 
 fn fields(name: &str) -> ReplicaRepository {
     ReplicaRepository {
+        path: None,
         namespace: None,
         name: name.into(),
         visibility: Visibility::Public,

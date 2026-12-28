@@ -2456,7 +2456,7 @@ pub mod types {
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository: ::std::option::Option<Origin>,
     }
-    ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its repository with its visibility and whether it is archived: read before a narrowing or a widening (ENG-61), and the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).
+    ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, found by its key wherever its path is now, never by the path it was recorded at (FJ-17), and answered as its repository with that path, its visibility and whether it is archived: read before a narrowing or a widening (ENG-61) and before each Git command to it (GIT-34), and the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReadCopy {
@@ -2831,6 +2831,9 @@ pub mod types {
         ///The object format, which a create needs (GIT-25).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub object_format: ::std::option::Option<ObjectFormat>,
+        ///Where the replica is now, which every `read` of it answers and no write carries: the engine runs its Git commands there, and records it (GIT-34).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub path: ::std::option::Option<RepositoryPath>,
         ///The source's topics. A topic the destination refuses by its own rules is left out, and the item reports `topics` degraded, the others written (FJ-19).
         #[serde(
             default,
@@ -3958,7 +3961,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 30,
+        minor: 31,
         patch: 0,
     };
     pub use super::types::{

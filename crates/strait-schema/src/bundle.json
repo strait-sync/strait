@@ -3289,7 +3289,7 @@
     },
     "ReadCopy": {
       "additionalProperties": false,
-      "description": "The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, answered as its repository with its visibility and whether it is archived: read before a narrowing or a widening (ENG-61), and the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).",
+      "description": "The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, found by its key wherever its path is now, never by the path it was recorded at (FJ-17), and answered as its repository with that path, its visibility and whether it is archived: read before a narrowing or a widening (ENG-61) and before each Git command to it (GIT-34), and the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).",
       "properties": {
         "copy": {
           "$ref": "#/$defs/CopyKey"
@@ -3988,6 +3988,10 @@
         "object_format": {
           "$ref": "#/$defs/ObjectFormat",
           "description": "The object format, which a create needs (GIT-25)."
+        },
+        "path": {
+          "$ref": "#/$defs/RepositoryPath",
+          "description": "Where the replica is now, which every `read` of it answers and no write carries: the engine runs its Git commands there, and records it (GIT-34)."
         },
         "topics": {
           "anyOf": [

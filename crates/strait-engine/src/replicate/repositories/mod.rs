@@ -373,6 +373,7 @@ impl Run<'_> {
             parent: None,
             mask: Vec::new(),
             object: ReplicaObject::Repository(ReplicaRepository {
+                path: None,
                 namespace: Some(destination.namespace.clone()),
                 name: path.name.clone(),
                 visibility,

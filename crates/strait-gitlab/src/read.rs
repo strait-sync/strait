@@ -67,8 +67,8 @@ pub(crate) async fn not_found_or_no_access(client: &Client, replica: &ReplicaKey
     }
 }
 
-/// The replica as GitLab stores it. One GitLab holds only for its grace before deleting it
-/// is gone.
+/// The replica as GitLab stores it, found by its id, with its path now. One GitLab holds only
+/// for its grace before deleting it is gone.
 async fn repository(client: &Client, replica: &ReplicaKey) -> Result<ReplicaRepository, Outcome> {
     let project = get(client, id_of(replica)?).await?;
     if project.pending_deletion() {
@@ -76,6 +76,7 @@ async fn repository(client: &Client, replica: &ReplicaKey) -> Result<ReplicaRepo
     }
     Ok(ReplicaRepository {
         namespace: None,
+        path: Some(project.key().path),
         visibility: project.visibility.into(),
         archived: Some(project.archived),
         object_format: project.object_format()?,

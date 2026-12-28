@@ -167,7 +167,7 @@ fn held(repository: Repository) -> Result<Held, Outcome> {
 fn replica_key(repository: Repository) -> Result<ReplicaKey, Outcome> {
     Ok(ReplicaKey {
         key: index(repository.id, "id")?.to_string(),
-        path: path_of(repository)?,
+        path: path_of(&repository)?,
     })
 }
 

@@ -523,7 +523,7 @@ async fn an_issue_found_by_its_marker_is_read_and_checked_again() {
             "/repos/replicas/widgets/issues/4",
             "/repos/replicas/widgets/issues/5",
             "/repos/replicas/widgets/issues/8",
-            "/repos/replicas/widgets",
+            "/repositories/17",
         ]
     );
 }

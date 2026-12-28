@@ -574,9 +574,9 @@ impl Connector for FakeForge {
     }
 
     /// One copy as the forge stores it, an issue by its number and a comment by its id; with
-    /// no copy, the replica itself, another repository at its path being `not_found`. The forge
-    /// answers `401` for a repository the token lost and `404` for a missing one, so a `404` is
-    /// `not_found` as it stands.
+    /// no copy, the replica itself, found by its key wherever it is now. The forge answers `401`
+    /// for a repository the token lost and `404` for a missing one, so a `404` is `not_found` as
+    /// it stands: whether the replica is still at the path a copy was asked at, the engine asks.
     async fn read_copy(&self, arguments: ReadCopy) -> Result<ReplicaObject, Outcome> {
         let replica = &arguments.replica;
         match (arguments.kind, &arguments.copy) {

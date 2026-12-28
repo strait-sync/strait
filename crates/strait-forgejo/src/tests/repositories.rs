@@ -33,6 +33,7 @@ fn update(fields: ReplicaRepository, mask: &[&str]) -> WriteItem {
 
 fn named(name: &str) -> ReplicaRepository {
     ReplicaRepository {
+        path: None,
         namespace: None,
         name: name.into(),
         visibility: Visibility::Private,

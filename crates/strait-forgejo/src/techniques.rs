@@ -220,6 +220,7 @@ impl Proofs<'_> {
                     NamespaceKind::Organization
                 };
                 let repository = ReplicaRepository {
+                    path: None,
                     namespace: Some(Namespace {
                         kind,
                         login: namespace.to_string(),

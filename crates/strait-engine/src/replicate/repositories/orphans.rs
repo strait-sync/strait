@@ -463,6 +463,7 @@ impl Run<'_> {
             parent: None,
             mask: Vec::new(),
             object: ReplicaObject::Repository(ReplicaRepository {
+                path: None,
                 namespace: None,
                 name: replica.key.path.name.clone(),
                 visibility: replica.visibility,

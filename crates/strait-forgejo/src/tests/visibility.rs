@@ -24,6 +24,7 @@ fn update(visibility: Visibility, archived: Option<bool>, mask: &[&str]) -> Writ
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
+            path: None,
             namespace: None,
             name: "widgets".into(),
             visibility,

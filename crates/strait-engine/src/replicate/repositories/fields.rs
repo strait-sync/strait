@@ -138,6 +138,7 @@ fn fields(
         mask.push("default_branch".to_string());
     }
     let fields = ReplicaRepository {
+        path: None,
         namespace: None,
         name: String::new(),
         visibility: Visibility::Private,

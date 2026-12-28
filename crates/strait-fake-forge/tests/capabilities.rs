@@ -256,6 +256,7 @@ async fn an_organization_refuses_a_create_to_an_account_it_doesnt_let_create() {
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
+            path: None,
             namespace: Some(replicas()),
             name: name.into(),
             visibility: Visibility::Private,

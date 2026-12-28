@@ -126,7 +126,7 @@ async fn a_404_with_the_replica_readable_is_not_found() {
         );
         assert_eq!(
             path(&replay, 1),
-            ("GET".into(), "/api/v1/repos/replicas/widgets".into())
+            ("GET".into(), "/api/v1/repositories/17".into())
         );
     }
 }
@@ -135,6 +135,22 @@ async fn a_404_with_the_replica_readable_is_not_found() {
 async fn a_404_with_the_replica_unreadable_is_no_access() {
     for read in [read_issue(), read_comment()] {
         let replay = Replay::new([not_found(), not_found()]);
+        assert_eq!(
+            forgejo(&replay).read_copy(read).await,
+            Err(Outcome::NoAccess)
+        );
+    }
+}
+
+/// A replica renamed on Forgejo: the `404` came from the repository that took its path, or from
+/// none, and says nothing of the copy (ENG-32).
+#[tokio::test]
+async fn a_404_at_a_path_the_replica_left_is_no_access() {
+    for read in [read_issue(), read_comment()] {
+        let replay = Replay::new([
+            not_found(),
+            respond(StatusCode::OK, repository_json(17, "replicas", "gears")),
+        ]);
         assert_eq!(
             forgejo(&replay).read_copy(read).await,
             Err(Outcome::NoAccess)
@@ -169,6 +185,7 @@ async fn a_read_with_no_copy_is_the_replica_with_its_visibility_and_a_404_not_fo
     assert_eq!(
         forgejo(&replay).read_copy(read.clone()).await,
         Ok(ReplicaObject::Repository(ReplicaRepository {
+            path: Some(replica().path),
             namespace: None,
             name: "widgets".into(),
             visibility: Visibility::Private,
@@ -190,6 +207,7 @@ async fn a_read_with_no_copy_is_the_replica_with_its_visibility_and_a_404_not_fo
     assert_eq!(
         forgejo(&replay).read_copy(read.clone()).await,
         Ok(ReplicaObject::Repository(ReplicaRepository {
+            path: Some(replica().path),
             namespace: None,
             name: "widgets".into(),
             visibility: Visibility::Public,
@@ -202,14 +220,19 @@ async fn a_read_with_no_copy_is_the_replica_with_its_visibility_and_a_404_not_fo
         }))
     );
 
-    // Another repository at the replica's path is never taken for it.
+    // Found by its id, whatever has the path it was recorded at: it says where it is (FJ-17).
     let replay = Replay::new([respond(
         StatusCode::OK,
-        repository_json(99, "replicas", "widgets"),
+        repository_json(17, "replicas", "gears"),
     )]);
+    let found = forgejo(&replay).read_copy(read.clone()).await;
+    let Ok(ReplicaObject::Repository(found)) = found else {
+        panic!("{found:?}");
+    };
+    assert_eq!(found.path.unwrap().name, "gears");
     assert_eq!(
-        forgejo(&replay).read_copy(read.clone()).await,
-        Err(Outcome::NotFound)
+        path(&replay, 0),
+        ("GET".into(), "/api/v1/repositories/17".into())
     );
 
     // A visibility Forgejo didn't say is never read as public or as private.
