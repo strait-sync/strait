@@ -286,19 +286,59 @@ async fn a_forge_that_said_to_wait_is_left_alone() {
         .await
         .unwrap();
     let asked = world.destination.requests().len();
-    // Another process, which knows only what the state says.
-    let pacing = Pacing::with_jitter(Arc::new(world.clock.clone()), Arc::new(|ceiling| ceiling));
     let data_dir = world.dir.join("data");
-    let checked = check(&world.config, &data_dir, &registry, &pacing, &local())
-        .await
+    for upgraded in [false, true] {
+        if upgraded {
+            at_version_30(&world, "");
+        }
+        // Another process, which knows only what the state says.
+        let clock = Arc::new(world.clock.clone());
+        let pacing = Pacing::with_jitter(clock, Arc::new(|ceiling| ceiling));
+        let checked = check(&world.config, &data_dir, &registry, &pacing, &local())
+            .await
+            .unwrap();
+        let refused: Vec<_> = checked.refusals.iter().map(ToString::to_string).collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let unasked = "syncs.main.destinations.home (org \"replicas\") wasn't probed";
+        assert!(refused[0].starts_with(unasked), "{refused:?}");
+        assert_eq!(world.destination.requests().len(), asked);
+    }
+}
+
+/// Takes the state back to the version an earlier release left it at, with what `sql` puts in
+/// it. Version 31 only forgets rows, so that version 30's tables are this release's.
+fn at_version_30(world: &World, sql: &str) {
+    let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
+    state
+        .execute_batch(&format!("{sql}; PRAGMA user_version = 30;"))
         .unwrap();
-    let refused: Vec<_> = checked.refusals.iter().map(ToString::to_string).collect();
+}
+
+/// ST-20: after an upgrade, the check says what the next run will, from what that run will
+/// make of the state, and leaves the state as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_releases_state_is_read_as_the_next_run_will() {
+    let world = World::new().await;
+    world.source.user("eve", OTHER_TOKEN);
+    let registry = (world.connectors)();
+    let run = || run_once(&world.config, &world.data, &registry, &world.pacing);
+    run().await.unwrap();
+
+    // The instance an earlier release kept once the file was corrected (CLI-12).
+    let stale = "UPDATE config_destinations SET instance = 'alpha'";
+    at_version_30(&world, stale);
+    assert_eq!(refusals(&world).await, [] as [String; 0]);
+    assert_eq!(run().await.unwrap().failures, 0);
+
+    // The accounts it recorded (CLI-14).
+    at_version_30(&world, "");
+    std::fs::write(world.dir.join("source-token"), OTHER_TOKEN).unwrap();
+    let refused = refusals(&world).await;
     assert_eq!(refused.len(), 1, "{refused:?}");
-    assert!(
-        refused[0].starts_with("syncs.main.destinations.home (org \"replicas\") wasn't probed"),
-        "{refused:?}"
-    );
-    assert_eq!(world.destination.requests().len(), asked);
+    let changed = "credentials.ada now resolves to another account";
+    assert!(refused[0].starts_with(changed), "{refused:?}");
+    let stopped = run().await.unwrap_err().to_string();
+    assert!(stopped.starts_with(changed), "{stopped}");
 }
 
 /// A credential that can't be used is said once, though both sides need theirs.

@@ -32,7 +32,8 @@ mod tombstones;
 use std::path::Path;
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{Connection, OpenFlags, ffi};
 
 use migrations::MIGRATIONS;
 
@@ -53,8 +54,8 @@ impl Sqlite {
     }
 
     /// Opens the state to read it alone, beside a process that writes it, and leaves its files
-    /// as they are: it migrates nothing, so that an earlier release's state may lack what this
-    /// one holds. There is nothing to read where no release wrote a state.
+    /// as they are: an earlier release's is migrated in a copy in memory, so that it reads as
+    /// the next [`open`](Self::open) will have it. None where there is no state yet.
     pub(crate) fn read(path: &Path) -> std::result::Result<Option<Sqlite>, crate::Error> {
         let reading = || crate::Error::io(format!("reading {}", path.display()));
         let path = std::path::absolute(path).map_err(reading())?;
@@ -77,13 +78,24 @@ impl Sqlite {
         let connection = Connection::open_with_flags(uri.as_str(), flags)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         let store = Sqlite { connection };
-        // The keys took their form in version 2, before the first release.
-        Ok((store.version()? >= 2).then_some(store))
+        if store.version()? == MIGRATIONS.len() {
+            return Ok(Some(store));
+        }
+        let mut copy = store.copied()?;
+        copy.migrate()?;
+        Ok(Some(copy))
     }
 
-    /// Whether the state is at this release's version.
-    pub(crate) fn is_current(&self) -> std::result::Result<bool, crate::Error> {
-        Ok(self.version()? == MIGRATIONS.len())
+    /// A copy of the state in memory, as it stands at one moment.
+    fn copied(&self) -> std::result::Result<Sqlite, crate::Error> {
+        let mut connection = Connection::open_in_memory()?;
+        // Every page in one step, which waits for a lock no longer than any read does.
+        let copied = Backup::new(&self.connection, &mut connection)?.step(-1)?;
+        if copied != StepResult::Done {
+            let busy = ffi::Error::new(ffi::SQLITE_BUSY);
+            return Err(rusqlite::Error::SqliteFailure(busy, None).into());
+        }
+        Ok(Sqlite { connection })
     }
 
     /// How many migrations the state has run. More than this release knows is refused.

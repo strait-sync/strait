@@ -46,7 +46,7 @@ octocrab = { version = "0.55", default-features = false }
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 reqwest = "0.13"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["backup", "bundled"] }
 rustix = { version = "1", features = ["fs"] }
 rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }

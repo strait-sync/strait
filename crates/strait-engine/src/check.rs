@@ -80,13 +80,6 @@ pub async fn check(
     if let Some(store) = &store {
         let refused = known::refusals(&known::keys_of(config), &store.known_config_keys()?);
         refusals.extend(refused.into_iter().map(Error::Config));
-    }
-    // An earlier release's state may lack the rest, which the next run brings to this one's.
-    let current = match &store {
-        Some(store) if store.is_current()? => Some(store),
-        _ => None,
-    };
-    if let Some(store) = current {
         // What a run spent and the forges that failed it count for the check too (ENG-1,
         // ENG-13).
         pacing.backoff().restore(store.failure_starts()?);
@@ -100,8 +93,7 @@ pub async fn check(
             pacing,
             http: &http,
         },
-        known: store.as_ref(),
-        accounts: current,
+        store: store.as_ref(),
     };
     for (key, sync) in &config.syncs {
         let named = ConfiguredNamespace::source(key, sync.source.namespace());
@@ -132,10 +124,8 @@ pub async fn check(
 /// What the namespaces of a configuration are probed with, and checked against.
 struct Probing<'a> {
     connecting: Connecting<'a>,
-    /// The state, for the namespaces it knows.
-    known: Option<&'a Sqlite>,
-    /// The state, for the accounts it recorded: none where it may lack them.
-    accounts: Option<&'a Sqlite>,
+    /// The state, for the accounts and the namespaces it knows, once there is one.
+    store: Option<&'a Sqlite>,
 }
 
 impl Probing<'_> {
@@ -153,11 +143,11 @@ impl Probing<'_> {
         let probed = connected.probe(named).await?;
         let probe = probed.map_err(|outcome| not_probed(named, outcome))?;
         connected.share_budgets(pacing, &probe);
-        if let Some(store) = self.accounts {
+        if let Some(store) = self.store {
             connected.check_account(store, named, &probe)?;
         }
         let probed = check_probe(named, credential, &probe)?;
-        if let Some(store) = self.known {
+        if let Some(store) = self.store {
             known::check_id(store, of, named, &probed)?;
         }
         Ok(probe)

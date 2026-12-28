@@ -506,8 +506,8 @@ mod tests {
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        ActorStore, ConfigStore, NamespaceOf, RefStore, ReferenceStore, Refs, RepositoryStore,
-        TombstoneStore,
+        ActorStore, ConfigStore, NamespaceOf, PacingStore, RefStore, ReferenceStore, Refs,
+        RepositoryStore, TombstoneStore,
     };
 
     #[test]
@@ -901,6 +901,44 @@ mod tests {
         assert_eq!(syncs, ["main"]);
         let destinations: Vec<_> = known.destinations.iter().map(|(id, ..)| id).collect();
         assert_eq!(destinations, [&destination()]);
+    }
+
+    #[test]
+    fn a_state_0_0_3_left_is_read_as_this_release_will_have_it_and_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .pragma_update(None, "journal_mode", "WAL")
+                .unwrap();
+            for step in &MIGRATIONS[..9] {
+                connection.execute_batch(step).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO config_destinations (sync, key, instance, login, namespace_id)
+                     VALUES ('main', 'home', 'home', 'replicas', 3),
+                            ('main', 'stale', 'github', 'replicas', 3);
+                     INSERT INTO copies (instance, kind, key, sync, destination, copy_instance,
+                                         copy_key, copy_owner, copy_name, status)
+                     VALUES ('github', 'repository', '1', 'main', 'stale', 'home', '8',
+                             'replicas', 'api-1', 'active');
+                     INSERT INTO origin_failures (origin, since)
+                     VALUES ('https://forgejo.example', '2026-12-01T00:00:00Z');
+                     PRAGMA user_version = 9;",
+                )
+                .unwrap();
+        }
+        let left = std::fs::read(&path).unwrap();
+        let read = Sqlite::read(&path).unwrap().unwrap();
+        let known = read.known_config_keys().unwrap().destinations;
+        let known: Vec<_> = known.iter().map(|(id, ..)| id).collect();
+        assert_eq!(known, [&destination()]);
+        assert_eq!(read.failure_starts().unwrap().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), left);
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, 1);
     }
 
     #[test]
