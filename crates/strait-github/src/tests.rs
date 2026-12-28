@@ -194,10 +194,14 @@ fn status(status: StatusCode) -> Response<Bytes> {
 }
 
 fn connector(replay: &Replay, url: &str) -> GitHub {
+    connector_with(replay, url, "github-pat")
+}
+
+fn connector_with(replay: &Replay, url: &str, credential_kind: &str) -> GitHub {
     GitHub::new(ConnectorContext {
         instance: "gh".into(),
         url: Url::parse(url).unwrap(),
-        credential_kind: "github-pat".into(),
+        credential_kind: credential_kind.into(),
         transport: replay.service(),
     })
 }
@@ -515,7 +519,7 @@ async fn relative_requests_resolve_under_an_api_root_with_a_path() {
 }
 
 #[test]
-fn the_manifest_names_its_buckets_and_the_pat() {
+fn the_manifest_names_its_buckets_and_its_two_credential_kinds() {
     let manifest = manifest();
     assert_eq!(manifest.id, "github");
     assert_eq!(manifest.buckets, ["rest", "graphql", "search", "git"]);
@@ -523,6 +527,15 @@ fn the_manifest_names_its_buckets_and_the_pat() {
         manifest.credential_kind("github-pat").unwrap().presentation,
         Presentation::Bearer
     );
+    assert_eq!(
+        manifest.credential_kind("github-app").unwrap().presentation,
+        Presentation::TokenExchange {
+            path: "/app/installations/{installation_id}/access_tokens".into(),
+            token_field: "token".into(),
+            expires_field: "expires_at".into(),
+        }
+    );
+    assert_eq!(manifest.credential_kinds.len(), 2);
 }
 
 #[test]
@@ -848,6 +861,7 @@ async fn the_graphql_cost_in_the_body_is_reported() {
     );
     for query in [
         probe::QUERY,
+        probe::APP_QUERY,
         sweep::ORGANIZATION_QUERY,
         sweep::USER_QUERY,
         crate::collections::COLLECTIONS_QUERY,
@@ -900,6 +914,7 @@ async fn a_secondary_limit_403_is_rate_limited_and_reported() {
 mod actors;
 mod attachments;
 mod collections;
+mod credentials;
 mod events;
 mod issues;
 mod keys;
