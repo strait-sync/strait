@@ -40,15 +40,6 @@ impl World {
         );
     }
 
-    /// Replaces `from` in the configuration.
-    fn configure(&self, from: &str, to: &str) {
-        let file = self.dir.join("strait.toml");
-        let before = std::fs::read_to_string(&file).unwrap();
-        let after = before.replace(from, to);
-        assert_ne!(before, after, "{from}");
-        std::fs::write(&file, after).unwrap();
-    }
-
     /// Has GitHub say that the source's token expires in `days`.
     fn expires_in(&self, days: i64) {
         let at = Timestamp::now() + SignedDuration::from_hours(24 * days + 1);

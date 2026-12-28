@@ -4,6 +4,8 @@
 //! `strait run --once` end to end, offline: a GitHub namespace's branches and tags
 //! replicated to a Forgejo namespace, organizations and users alike (tickets #8, #64).
 
+#[path = "run_once/configuration.rs"]
+mod configuration;
 #[path = "run_once/credentials.rs"]
 mod credentials;
 mod support;
@@ -210,6 +212,15 @@ impl World {
             .unwrap();
         assert_on_the_route_list(self);
         output
+    }
+
+    /// Replaces `from` in the configuration.
+    fn configure(&self, from: &str, to: &str) {
+        let file = self.dir.join("strait.toml");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let after = before.replace(from, to);
+        assert_ne!(before, after, "{from}");
+        std::fs::write(&file, after).unwrap();
     }
 
     fn source(&self) -> PathBuf {

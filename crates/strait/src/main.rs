@@ -3,17 +3,19 @@
 
 //! The `strait` command.
 
+mod configuration;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use strait_engine::check::{Mounts, Warning};
 use strait_engine::clock::SystemClock;
 use strait_engine::config::Config;
 use strait_engine::pacing::Pacing;
-use strait_engine::paths::Environment;
 use strait_engine::purge::{self, Place, Selector};
-use strait_engine::{ConfigError, DataDir, Error, Registry};
+use strait_engine::{DataDir, Error, Registry};
 use strait_engine::{credential, replica, retry};
 
 /// Usage errors exit 3 on every command (CLI-24).
@@ -36,6 +38,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Write a starter configuration file, where there is none yet.
+    Init,
+    /// The configuration file.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Run the sync: sweep every source each cycle until stopped.
     Run {
         /// Sweep every source once, drain the write queues and exit.
@@ -75,6 +84,14 @@ enum Command {
         #[arg(long, value_name = "ORIGIN")]
         object: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// Say what a run would refuse of the file, without a run: its keys, the names Strait
+    /// recorded, and each namespace, credential and role, asked of the forges. Changes
+    /// nothing, and exits 1 when there is a problem.
+    Check,
 }
 
 #[derive(Debug, Subcommand)]
@@ -189,7 +206,7 @@ fn main() -> ExitCode {
         }
     };
     match runtime.block_on(run(cli)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("strait: {error}");
             match error {
@@ -205,20 +222,26 @@ fn open(
     cli_config: Option<PathBuf>,
     cli_data_dir: Option<PathBuf>,
 ) -> Result<(Config, DataDir), Error> {
-    let environment = Environment::current();
-    let config_file = environment
-        .config_file(cli_config)
-        .ok_or(Error::Config(ConfigError::NoFile))?;
-    let data_dir = environment
-        .data_dir(cli_data_dir)
-        .ok_or(Error::Config(ConfigError::NoDataDir))?;
+    let config_file = configuration::file(cli_config)?;
+    let data_dir = configuration::data_dir(cli_data_dir)?;
     let config = Config::load(&config_file)?;
+    if let Some(warning) = Warning::of_data_dir(&data_dir, &Mounts::current()) {
+        tracing::warn!("{warning}");
+    }
     let data = DataDir::open(&data_dir)?;
     Ok((config, data))
 }
 
-async fn run(cli: Cli) -> Result<(), Error> {
-    match cli.command {
+async fn run(cli: Cli) -> Result<ExitCode, Error> {
+    let done = match cli.command {
+        Command::Init => configuration::init(&configuration::file(cli.config)?),
+        Command::Config {
+            command: ConfigCommand::Check,
+        } => {
+            let config_file = configuration::file(cli.config)?;
+            let data_dir = configuration::data_dir(cli.data_dir)?;
+            return configuration::check(&config_file, &data_dir).await;
+        }
         Command::Run { once: false } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
             daemon(&config, &data).await
@@ -318,7 +341,8 @@ async fn run(cli: Cli) -> Result<(), Error> {
             }
             Ok(())
         }
-    }
+    };
+    done.map(|()| ExitCode::SUCCESS)
 }
 
 /// What `strait retry` has the next cycle try again.

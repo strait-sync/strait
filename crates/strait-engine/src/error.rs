@@ -380,6 +380,9 @@ pub enum ConfigError {
     NoFile,
     #[error("no data directory: pass --data-dir")]
     NoDataDir,
+    /// A starter file goes nowhere a file is already (CLI-3).
+    #[error("{} exists already, and is left as it is", .0.display())]
+    Exists(std::path::PathBuf),
     /// The file isn't TOML, or doesn't match the configuration's shape: the message and the
     /// line only, since TOML's own rendering quotes the line, which may hold an inline secret.
     #[error("{}{message}", .line.map(|line| format!("line {line}: ")).unwrap_or_default())]
