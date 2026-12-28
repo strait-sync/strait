@@ -6,22 +6,29 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{Namespace, NamespaceKind};
 
+use super::schema::{Keep, Level, Size, one_namespace};
 use super::selection::Rule;
 use super::written::{KeepTips, size};
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// One source namespace and the destinations it is copied to (CLI-8).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sync {
+    /// The namespace it copies.
     pub source: Endpoint,
     /// The bytes of LFS objects Strait may download from the source namespace in one
     /// billing month, 5 GiB by default: GitHub bills them to the namespace, whose own
     /// developers draw on the same quota (CLI-8, GIT-22).
     #[serde(default = "Sync::default_lfs_allowance", deserialize_with = "size")]
+    #[schemars(with = "Size", extend("default" = "5GiB"))]
     pub lfs_allowance: u64,
+    /// The namespaces that receive a replica of each repository, by a name you choose and
+    /// never change (CLI-9, CLI-12).
     #[serde(default)]
     pub destinations: BTreeMap<String, Destination>,
 }
@@ -36,9 +43,11 @@ impl Sync {
 }
 
 /// A source: a namespace on a forge, reached with a credential (CLI-8).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = one_namespace()))]
 pub struct Endpoint {
+    /// The credential that reads it.
     pub credential: String,
     /// An organization's login; exactly one of `org` and `user` is set.
     pub org: Option<String>,
@@ -48,9 +57,11 @@ pub struct Endpoint {
 
 /// A destination: a namespace on a forge, reached with a credential, and how Strait
 /// protects the replicas it creates there (CLI-9).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = one_namespace()))]
 pub struct Destination {
+    /// The credential that writes it.
     pub credential: String,
     /// An organization's login, or a GitLab group's path; exactly one of `org` and `user`
     /// is set.
@@ -58,16 +69,21 @@ pub struct Destination {
     /// A user's login, for their personal namespace.
     pub user: Option<String>,
     /// The loosest visibility the replicas take, `private` unless set; a Codeberg
-    /// destination must set it, to `public` (ENG-60). See [`Destination::ceiling`].
+    /// destination must set it, to `public` (ENG-60).
+    // See `Destination::ceiling`.
+    #[schemars(with = "Option<Level>", extend("default" = "private"))]
     pub ceiling: Option<Visibility>,
     /// The repositories it selects: by default every repository but forks, and on Codeberg
-    /// public repositories only (ENG-58). See [`Destination::selection`].
+    /// public repositories only (ENG-58).
+    // See `Destination::selection`.
     pub include: Option<Vec<Rule>>,
+    /// The repositories it leaves out of those `include` selects: forks by default (ENG-58).
     pub exclude: Option<Vec<Rule>>,
     /// Whether a new repository the selection matches is provisioned without being asked
     /// (ENG-58).
     #[serde(default = "on")]
     pub auto_join: bool,
+    /// How the replicas are protected.
     #[serde(default)]
     pub protections: Protections,
     /// Whether its replicas take LFS objects: off, none is copied, LFS is turned off on the
@@ -78,14 +94,16 @@ pub struct Destination {
     /// How long a tip a drift correction overwrote stays on a replica: 90 days by default,
     /// `0` to keep none (GIT-16).
     #[serde(default = "KeepTips::overwritten")]
+    #[schemars(with = "Keep", extend("default" = "90d"))]
     pub keep_overwritten_tips: KeepTips,
     /// How long a tip a source force push or deletion replaced stays on a replica: none by
     /// default, `true` for 90 days, or a duration (GIT-17).
     #[serde(default)]
+    #[schemars(with = "Keep", extend("default" = false))]
     pub keep_rewritten_tips: KeepTips,
     /// A replica's path on the destination, by its repository's full name on the source or
-    /// `id:<n>`: it wins over the one Strait would choose (ENG-66). See
-    /// [`Destination::path_for`].
+    /// `id:<n>`: it wins over the one Strait would choose (ENG-66).
+    // See `Destination::path_for`.
     #[serde(default)]
     pub paths: BTreeMap<String, String>,
     /// Whether a replica whose source repository was deleted or transferred out is archived
@@ -155,7 +173,7 @@ pub(super) fn namespace(org: &Option<String>, user: &Option<String>) -> Option<N
 /// The protections of the replicas Strait creates, each on unless switched off for the
 /// destination (ENG-67, ENG-68, CLI-9). `forking_off` and `branch_protection` are GitLab's:
 /// they change nothing on a destination that has neither.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Protections {
     /// The source's URL where the replica shows a link: Forgejo's website field, GitLab's
@@ -173,7 +191,9 @@ pub struct Protections {
     /// takes one; switched off, a copy is locked only as its source is (ENG-68, FJ-22).
     pub lock_issues: bool,
     /// Whether a replica is created private and widened last: on unless set, but on
-    /// Codeberg (GIT-30). See [`Destination::create_private`].
+    /// Codeberg (GIT-30).
+    // See `Destination::create_private`.
+    #[schemars(extend("default" = true))]
     pub create_private: Option<bool>,
 }
 

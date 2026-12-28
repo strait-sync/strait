@@ -7,10 +7,12 @@
 use std::collections::BTreeMap;
 
 use jiff::SignedDuration;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use strait_sdk::request::url_with_segments;
 use url::Url;
 
+use super::schema::{AnyTable, BaseUrl, Duration, Share};
 use super::written::{duration, some_duration};
 use crate::pacing::backoff::Schedule;
 use crate::pacing::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
@@ -24,26 +26,32 @@ const FORGEJO: &str = "forgejo";
 const GITHUB: &str = "github";
 
 /// A forge instance, keyed by its instance id (CLI-6). A key left out takes its default.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Instance {
+    /// The forge it runs: `github`, `forgejo` or `gitlab`.
+    #[schemars(extend("examples" = [GITHUB, FORGEJO, GITLAB]))]
     pub kind: String,
+    /// Its root URL, such as `https://github.com`.
+    #[schemars(with = "BaseUrl")]
     pub url: Url,
     /// The origins the instance's credentials are presented to. By default github.com's
     /// three for `https://github.com`, the origin of `url` otherwise (CLI-6).
     #[serde(default)]
     pub origins: Vec<String>,
     /// Whether the instance tolerates repeated full listings: by default not on GitLab.com
-    /// and Codeberg, and so everywhere else (ENG-11). See [`Instance::repeated_listings`].
+    /// and Codeberg, and so everywhere else (ENG-11).
+    // See `Instance::repeated_listings`.
     pub repeated_listings: Option<bool>,
-    /// The share of every window never spent, `0.2` by default (ENG-3).
+    /// The share of every rate-limit window Strait never spends (ENG-3).
     #[serde(default, deserialize_with = "reserve")]
+    #[schemars(with = "Share", extend("default" = 0.2))]
     pub reserve: Reserve,
-    /// Budgets per bucket, over what the forge's headers say (ENG-2, FJ-4). See
-    /// [`Instance::bucket`].
+    /// Budgets per bucket, over what the forge's headers say (ENG-2, FJ-4).
+    // See `Instance::bucket`.
     #[serde(default)]
     pub budgets: BTreeMap<String, BucketKeys>,
-    /// The backoff of the instance's origins, `30s` doubling to `30m` by default (ENG-13).
+    /// How long Strait waits before it goes back to a forge that failed (ENG-13).
     #[serde(default)]
     pub backoff: BackoffKeys,
     /// The namespace neutralisation is proven in, outside every source and destination: none by
@@ -51,33 +59,46 @@ pub struct Instance {
     pub scratch_namespace: Option<String>,
     /// A plugin's own settings (PROTO-16): empty by default.
     #[serde(default)]
+    #[schemars(with = "AnyTable")]
     pub settings: toml::Table,
 }
 
-/// `[instances.<id>.budgets.<bucket>]`: a key left out takes the bucket's default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// A bucket's budget: a key left out takes the bucket's default.
+// `[instances.<id>.budgets.<bucket>]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BucketKeys {
+    /// The windows the bucket's requests are held to, each a limit over a period.
     pub windows: Option<Vec<WindowKeys>>,
+    /// Whether the bucket's requests go one at a time.
     pub serial: Option<bool>,
 }
 
 /// One window, `{ limit, period }`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WindowKeys {
+    /// The most requests in any `period`.
+    #[schemars(range(min = 1))]
     pub limit: u64,
+    /// The window's length.
     #[serde(deserialize_with = "duration")]
+    #[schemars(with = "Duration")]
     pub period: SignedDuration,
 }
 
-/// `[instances.<id>.backoff]`: a key left out takes its default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// An instance's backoff: a key left out takes its default.
+// `[instances.<id>.backoff]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BackoffKeys {
+    /// The first wait, which doubles on each failure.
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "Duration", extend("default" = "30s"))]
     pub initial: Option<SignedDuration>,
+    /// The longest wait.
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "Duration", extend("default" = "30m"))]
     pub max: Option<SignedDuration>,
 }
 

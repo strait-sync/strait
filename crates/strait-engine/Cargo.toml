@@ -22,7 +22,9 @@ http-body.workspace = true
 jiff.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
+rustix.workspace = true
 rustls-pki-types.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -37,6 +39,7 @@ url.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+jsonschema.workspace = true
 # The marker and render tests read bodies GitHub's parse and the destinations' compose made.
 strait-forgejo.workspace = true
 strait-github.workspace = true

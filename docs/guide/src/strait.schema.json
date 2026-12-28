@@ -1,0 +1,595 @@
+{
+  "$defs": {
+    "BackoffKeys": {
+      "additionalProperties": false,
+      "description": "An instance's backoff: a key left out takes its default.",
+      "properties": {
+        "initial": {
+          "default": "30s",
+          "description": "The first wait, which doubles on each failure.",
+          "pattern": "^(0|[0-9]+[smhd])$",
+          "type": "string"
+        },
+        "max": {
+          "default": "30m",
+          "description": "The longest wait.",
+          "pattern": "^(0|[0-9]+[smhd])$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "BucketKeys": {
+      "additionalProperties": false,
+      "description": "A bucket's budget: a key left out takes the bucket's default.",
+      "properties": {
+        "serial": {
+          "description": "Whether the bucket's requests go one at a time.",
+          "type": "boolean"
+        },
+        "windows": {
+          "description": "The windows the bucket's requests are held to, each a limit over a period.",
+          "items": {
+            "$ref": "#/$defs/WindowKeys"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Credential": {
+      "additionalProperties": false,
+      "description": "What reaches a forge, by reference: never the secret itself.",
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "app_id"
+              ]
+            },
+            {
+              "required": [
+                "installation_id"
+              ]
+            },
+            {
+              "required": [
+                "private_key_file"
+              ]
+            }
+          ]
+        },
+        "oneOf": [
+          {
+            "required": [
+              "token_file"
+            ]
+          },
+          {
+            "required": [
+              "token_env"
+            ]
+          }
+        ]
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "github-app"
+          }
+        }
+      },
+      "properties": {
+        "app_id": {
+          "description": "The GitHub App's id.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "installation_id": {
+          "description": "The id of the GitHub App's installation on the source's account.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "instance": {
+          "description": "The id of the instance it belongs to.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "What it is: `github-app` or `github-pat` on GitHub, `token` on Forgejo and GitLab.",
+          "examples": [
+            "github-app",
+            "github-pat",
+            "token"
+          ],
+          "type": "string"
+        },
+        "private_key_file": {
+          "description": "The file holding the GitHub App's private key.",
+          "type": "string"
+        },
+        "token_env": {
+          "description": "The environment variable holding the token.",
+          "type": "string"
+        },
+        "token_file": {
+          "description": "The file holding the token. A token takes exactly one of `token_file` and `token_env`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instance",
+        "kind"
+      ],
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "token_file"
+              ]
+            },
+            {
+              "required": [
+                "token_env"
+              ]
+            }
+          ]
+        },
+        "required": [
+          "app_id",
+          "installation_id",
+          "private_key_file"
+        ]
+      },
+      "type": "object"
+    },
+    "Destination": {
+      "additionalProperties": false,
+      "description": "A destination: a namespace on a forge, reached with a credential, and how Strait protects the replicas it creates there.",
+      "oneOf": [
+        {
+          "required": [
+            "org"
+          ]
+        },
+        {
+          "required": [
+            "user"
+          ]
+        }
+      ],
+      "properties": {
+        "archive_orphaned": {
+          "default": false,
+          "description": "Whether a replica whose source repository was deleted or transferred out is archived as it goes `orphaned`.",
+          "type": "boolean"
+        },
+        "auto_join": {
+          "default": true,
+          "description": "Whether a new repository the selection matches is provisioned without being asked.",
+          "type": "boolean"
+        },
+        "ceiling": {
+          "default": "private",
+          "description": "The loosest visibility the replicas take, `private` unless set; a Codeberg destination must set it, to `public`.",
+          "enum": [
+            "private",
+            "internal",
+            "public"
+          ],
+          "type": "string"
+        },
+        "credential": {
+          "description": "The credential that writes it.",
+          "type": "string"
+        },
+        "exclude": {
+          "description": "The repositories it leaves out of those `include` selects: forks by default.",
+          "items": {
+            "$ref": "#/$defs/Rule"
+          },
+          "type": "array"
+        },
+        "include": {
+          "description": "The repositories it selects: by default every repository but forks, and on Codeberg public repositories only.",
+          "items": {
+            "$ref": "#/$defs/Rule"
+          },
+          "type": "array"
+        },
+        "keep_overwritten_tips": {
+          "anyOf": [
+            {
+              "pattern": "^(0|[0-9]+[smhd])$",
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "const": 0
+            }
+          ],
+          "default": "90d",
+          "description": "How long a tip a drift correction overwrote stays on a replica: 90 days by default, `0` to keep none."
+        },
+        "keep_rewritten_tips": {
+          "anyOf": [
+            {
+              "pattern": "^(0|[0-9]+[smhd])$",
+              "type": "string"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "const": 0
+            }
+          ],
+          "default": false,
+          "description": "How long a tip a source force push or deletion replaced stays on a replica: none by default, `true` for 90 days, or a duration."
+        },
+        "lfs": {
+          "default": true,
+          "description": "Whether its replicas take LFS objects: off, none is copied, LFS is turned off on the replica and pointers are pushed as plain files, a degradation. Fixed for a replica when it is created.",
+          "type": "boolean"
+        },
+        "org": {
+          "description": "An organization's login, or a GitLab group's path; exactly one of `org` and `user` is set.",
+          "type": "string"
+        },
+        "paths": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "A replica's path on the destination, by its repository's full name on the source or `id:<n>`: it wins over the one Strait would choose.",
+          "type": "object"
+        },
+        "protections": {
+          "$ref": "#/$defs/Protections",
+          "description": "How the replicas are protected."
+        },
+        "user": {
+          "description": "A user's login, for their personal namespace.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential"
+      ],
+      "type": "object"
+    },
+    "Endpoint": {
+      "additionalProperties": false,
+      "description": "A source: a namespace on a forge, reached with a credential.",
+      "oneOf": [
+        {
+          "required": [
+            "org"
+          ]
+        },
+        {
+          "required": [
+            "user"
+          ]
+        }
+      ],
+      "properties": {
+        "credential": {
+          "description": "The credential that reads it.",
+          "type": "string"
+        },
+        "org": {
+          "description": "An organization's login; exactly one of `org` and `user` is set.",
+          "type": "string"
+        },
+        "user": {
+          "description": "A user's login, for their personal namespace.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential"
+      ],
+      "type": "object"
+    },
+    "Instance": {
+      "additionalProperties": false,
+      "description": "A forge instance, keyed by its instance id. A key left out takes its default.",
+      "properties": {
+        "backoff": {
+          "$ref": "#/$defs/BackoffKeys",
+          "description": "How long Strait waits before it goes back to a forge that failed."
+        },
+        "budgets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BucketKeys"
+          },
+          "description": "Budgets per bucket, over what the forge's headers say.",
+          "type": "object"
+        },
+        "kind": {
+          "description": "The forge it runs: `github`, `forgejo` or `gitlab`.",
+          "examples": [
+            "github",
+            "forgejo",
+            "gitlab"
+          ],
+          "type": "string"
+        },
+        "origins": {
+          "description": "The origins the instance's credentials are presented to. By default github.com's three for `https://github.com`, the origin of `url` otherwise.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "repeated_listings": {
+          "description": "Whether the instance tolerates repeated full listings: by default not on GitLab.com and Codeberg, and so everywhere else.",
+          "type": "boolean"
+        },
+        "reserve": {
+          "default": 0.2,
+          "description": "The share of every rate-limit window Strait never spends.",
+          "exclusiveMaximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "scratch_namespace": {
+          "description": "The namespace neutralisation is proven in, outside every source and destination: none by default, so no scratch proofs.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "A plugin's own settings: empty by default.",
+          "type": "object"
+        },
+        "url": {
+          "description": "Its root URL, such as `https://github.com`.",
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "url"
+      ],
+      "type": "object"
+    },
+    "LogFormat": {
+      "description": "How the process log is written.",
+      "enum": [
+        "text",
+        "json"
+      ],
+      "type": "string"
+    },
+    "Protections": {
+      "additionalProperties": false,
+      "description": "The protections of the replicas Strait creates, each on unless switched off for the destination. `forking_off` and `branch_protection` are GitLab's: they change nothing on a destination that has neither.",
+      "properties": {
+        "branch_protection": {
+          "default": true,
+          "description": "The default branch's protection kept, opened to Strait's own force pushes, where the destination protects one; switched off, it is left as the destination made it.",
+          "type": "boolean"
+        },
+        "create_private": {
+          "default": true,
+          "description": "Whether a replica is created private and widened last: on unless set, but on Codeberg.",
+          "type": "boolean"
+        },
+        "features_off": {
+          "default": true,
+          "description": "CI, packages, the wiki and pull or merge requests off.",
+          "type": "boolean"
+        },
+        "forking_off": {
+          "default": true,
+          "description": "Forking off, where the destination has a switch for it.",
+          "type": "boolean"
+        },
+        "lock_issues": {
+          "default": true,
+          "description": "Every synced issue locked, with the fixed signposting reason where the destination takes one; switched off, a copy is locked only as its source is.",
+          "type": "boolean"
+        },
+        "signposting": {
+          "default": true,
+          "description": "The source's URL where the replica shows a link: Forgejo's website field, GitLab's custom issue tracker.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Rule": {
+      "additionalProperties": false,
+      "description": "One `include` or `exclude` rule: the fields it names, each of which must match.",
+      "properties": {
+        "archived": {
+          "description": "Whether the repository is archived.",
+          "type": "boolean"
+        },
+        "fork": {
+          "description": "Whether the repository is a fork.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "A glob on the repository's name, case ignored: `*` stands for any run of characters, `?` for one.",
+          "type": "string"
+        },
+        "template": {
+          "description": "Whether the repository is a template.",
+          "type": "boolean"
+        },
+        "topics": {
+          "description": "Topics the repository has, every one of them, case ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "visibility": {
+          "description": "The repository's visibility on the source.",
+          "enum": [
+            "private",
+            "internal",
+            "public"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Sync": {
+      "additionalProperties": false,
+      "description": "One source namespace and the destinations it is copied to.",
+      "properties": {
+        "destinations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Destination"
+          },
+          "description": "The namespaces that receive a replica of each repository, by a name you choose and never change.",
+          "type": "object"
+        },
+        "lfs_allowance": {
+          "default": "5GiB",
+          "description": "The bytes of LFS objects Strait may download from the source namespace in one billing month, 5 GiB by default: GitHub bills them to the namespace, whose own developers draw on the same quota.",
+          "pattern": "^(0|[0-9]+(B|KiB|MiB|GiB|TiB))$",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Endpoint",
+          "description": "The namespace it copies."
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "WindowKeys": {
+      "additionalProperties": false,
+      "description": "One window, `{ limit, period }`.",
+      "properties": {
+        "limit": {
+          "description": "The most requests in any `period`.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "period": {
+          "description": "The window's length.",
+          "pattern": "^(0|[0-9]+[smhd])$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "limit",
+        "period"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Strait's configuration file. A key left out takes its default.",
+  "properties": {
+    "attribution_bound": {
+      "default": "1h",
+      "description": "How long a renamed or deleted account may still show under its former login on the replicas.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "collection_listing_interval": {
+      "default": "1h",
+      "description": "How often the labels, milestones and releases of a repository are listed in full.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "control_socket": {
+      "description": "The socket the daemon listens on: `control.sock` in the data directory by default.",
+      "type": "string"
+    },
+    "credentials": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Credential"
+      },
+      "description": "The credentials the syncs use, by a name you choose.",
+      "type": "object"
+    },
+    "cycle": {
+      "default": "5m",
+      "description": "How often every source is swept, never below `1m`.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "escalate_after": {
+      "default": "24h",
+      "description": "How long a condition stays degraded before it needs action.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "expiry_warning": {
+      "default": "30d",
+      "description": "How long before a token expires Strait warns of it.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "git_cache_dir": {
+      "description": "Where the bare Git caches live: `git` in the data directory by default.",
+      "type": "string"
+    },
+    "instances": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Instance"
+      },
+      "description": "The forges Strait talks to, by an id you choose and never change.",
+      "type": "object"
+    },
+    "log_content_retention": {
+      "default": "30d",
+      "description": "How long the sync log keeps the content an entry overwrote.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "log_format": {
+      "$ref": "#/$defs/LogFormat",
+      "default": "text",
+      "description": "How the process log is written."
+    },
+    "log_retention": {
+      "default": "90d",
+      "description": "How long the sync log keeps an entry.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "rejected_retry_interval": {
+      "default": "24h",
+      "description": "How long before an object that kept failing, or a refused ref, is tried again.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "relation_probe_interval": {
+      "default": "1h",
+      "description": "How often relations between issues are asked for: `1h`, or `cycle` when it is longer. It is never below `cycle`.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "stale_after": {
+      "description": "How long after its last completed sweep a sync is stale: three times `cycle` by default.",
+      "pattern": "^(0|[0-9]+[smhd])$",
+      "type": "string"
+    },
+    "syncs": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Sync"
+      },
+      "description": "The syncs, by a name you choose: a source namespace each, and the destinations it is copied to.",
+      "type": "object"
+    }
+  },
+  "title": "strait.toml",
+  "type": "object"
+}

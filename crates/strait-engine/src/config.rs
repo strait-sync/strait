@@ -9,12 +9,15 @@
 //! inline `token` or `private_key` among them, is refused.
 //!
 //! The user guide lists every key, and only those, in `docs/guide/src/configuration.md`: a
-//! key added or removed here changes its tables, or the `guide` test fails.
+//! key added or removed here changes its tables, or the `guide` test fails. The JSON Schema
+//! editors check the file against is generated from these types ([`schema()`]), and says of
+//! a value what parsing it does.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use strait_sdk::model::Visibility;
 
@@ -23,6 +26,7 @@ use crate::{ConfigError, ConfigRule, Error};
 pub mod credential;
 pub mod deployment;
 mod instance;
+mod schema;
 mod scratch;
 pub mod selection;
 mod sync;
@@ -34,6 +38,7 @@ pub use deployment::LogFormat;
 use instance::GITLAB;
 pub(crate) use instance::origins_error;
 pub use instance::{BackoffKeys, BucketKeys, Instance, WindowKeys};
+pub use schema::schema;
 pub use selection::{Rule, Selection};
 use sync::namespace;
 pub(crate) use sync::path_for;
@@ -41,44 +46,77 @@ pub use sync::{Destination, Endpoint, Protections, Sync};
 use written::some_duration;
 pub use written::{KeepTips, parse_duration, parse_size};
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// Strait's configuration file (CLI-1). A key left out takes its default.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// The deployment keys (CLI-5): each takes its default, which its method in
-    /// [`deployment`] gives, when left out.
+    // The deployment keys (CLI-5): each takes its default, which its method in `deployment`
+    // gives, when left out.
+    /// How often every source is swept, never below `1m` (ENG-9).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "5m"))]
     pub cycle: Option<SignedDuration>,
+    /// How long a renamed or deleted account may still show under its former login on the
+    /// replicas (ENG-10).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "1h"))]
     pub attribution_bound: Option<SignedDuration>,
+    /// How often relations between issues are asked for: `1h`, or `cycle` when it is longer. It
+    /// is never below `cycle` (ENG-10).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "1h"))]
     pub relation_probe_interval: Option<SignedDuration>,
+    /// How often the labels, milestones and releases of a repository are listed in full
+    /// (ENG-10).
     #[serde(
         default,
         rename = "collection_listing_interval",
         deserialize_with = "some_duration"
     )]
+    #[schemars(with = "schema::Duration", extend("default" = "1h"))]
     pub collection_listing: Option<SignedDuration>,
+    /// How long before an object that kept failing, or a refused ref, is tried again (ENG-14).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "24h"))]
     pub rejected_retry_interval: Option<SignedDuration>,
+    /// How long after its last completed sweep a sync is stale: three times `cycle` by default
+    /// (ADR 0016).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration")]
     pub stale_after: Option<SignedDuration>,
+    /// How long a condition stays degraded before it needs action (ADR 0016).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "24h"))]
     pub escalate_after: Option<SignedDuration>,
+    /// How long before a token expires Strait warns of it (ADR 0010).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "30d"))]
     pub expiry_warning: Option<SignedDuration>,
+    /// How long the sync log keeps an entry (ST-28).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "90d"))]
     pub log_retention: Option<SignedDuration>,
+    /// How long the sync log keeps the content an entry overwrote (ST-28).
     #[serde(default, deserialize_with = "some_duration")]
+    #[schemars(with = "schema::Duration", extend("default" = "30d"))]
     pub log_content_retention: Option<SignedDuration>,
+    /// How the process log is written (ADR 0016).
     #[serde(default)]
+    #[schemars(extend("default" = "text"))]
     pub log_format: LogFormat,
-    /// Where the bare caches live, `<data dir>/git` by default (GIT-4).
+    /// Where the bare Git caches live: `git` in the data directory by default (GIT-4).
     pub git_cache_dir: Option<PathBuf>,
+    /// The socket the daemon listens on: `control.sock` in the data directory by default
+    /// (ADR 0010).
     pub control_socket: Option<PathBuf>,
+    /// The forges Strait talks to, by an id you choose and never change (CLI-6, CLI-12).
     #[serde(default)]
     pub instances: BTreeMap<String, Instance>,
+    /// The credentials the syncs use, by a name you choose (CLI-7).
     #[serde(default)]
     pub credentials: BTreeMap<String, Credential>,
+    /// The syncs, by a name you choose: a source namespace each, and the destinations it is
+    /// copied to (CLI-8).
     #[serde(default)]
     pub syncs: BTreeMap<String, Sync>,
 }

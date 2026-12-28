@@ -10,26 +10,31 @@
 //! public repositories only. Its `ceiling` is the loosest visibility its replicas take,
 //! `private` by default, and a Codeberg destination must state `public` (ENG-60).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strait_sdk::model::{Repository, Visibility};
 
+use super::schema::Level;
 use super::{Destination, Instance};
 
 /// The host of Codeberg, which the defaults single out (CLI-10).
 const CODEBERG: &str = "codeberg.org";
 
 /// One `include` or `exclude` rule: the fields it names, each of which must match.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     /// A glob on the repository's name, case ignored: `*` stands for any run of
     /// characters, `?` for one.
     pub name: Option<String>,
     /// The repository's visibility on the source.
+    #[schemars(with = "Option<Level>")]
     pub visibility: Option<Visibility>,
     /// Whether the repository is a fork.
     pub fork: Option<bool>,
+    /// Whether the repository is archived.
     pub archived: Option<bool>,
+    /// Whether the repository is a template.
     pub template: Option<bool>,
     /// Topics the repository has, every one of them, case ignored.
     pub topics: Option<Vec<String>>,
