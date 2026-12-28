@@ -283,6 +283,27 @@ impl Run<'_> {
         if !self.ready(destination).await? {
             return Ok(Wrote::Failed);
         }
+        // One deleted there has no copy left to name.
+        let copy_key = copy.map(|copy| copy.key.key.as_str());
+        // Its bytes, for an asset: they are uploaded with it.
+        let bytes = match write.file.filter(|_| created) {
+            Some(bytes) => {
+                let subject = Subject {
+                    copy: copy_key,
+                    ..write.subject()
+                };
+                match self.download(destination, &subject, bytes).await? {
+                    Ok(held) => Some(held.blob),
+                    Err(sorted) => {
+                        if sorted == Sorted::Rejected && recreated {
+                            self.forget_deleted(destination, write.origin)?;
+                        }
+                        return Ok(wrote(sorted, true));
+                    }
+                }
+            }
+            None => None,
+        };
         let looked_for = match created {
             true => {
                 self.replica_to_create_in(destination, write.repository, &replica)
@@ -314,23 +335,9 @@ impl Run<'_> {
             object: (write.object)(write.rendered.clone()),
             mask: set,
         };
-        // One deleted there has no copy left to name.
         let subject = Subject {
-            copy: copy.map(|copy| copy.key.key.as_str()),
+            copy: copy_key,
             ..write.subject()
-        };
-        // Its bytes, for an asset: they are uploaded with it.
-        let bytes = match write.file.filter(|_| created) {
-            Some(bytes) => match self.download(destination, &subject, bytes).await? {
-                Ok(held) => Some(held.blob),
-                Err(sorted) => {
-                    if sorted == Sorted::Rejected && recreated {
-                        self.forget_deleted(destination, write.origin)?;
-                    }
-                    return Ok(wrote(sorted, true));
-                }
-            },
-            None => None,
         };
         let resume = if created {
             self.begin_create(destination, &write)?

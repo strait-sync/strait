@@ -51,7 +51,7 @@ Strait chooses a path once, when it provisions the replica, and again only when 
 
 Issues, comments and releases copied before a rename are then written again with the new GitHub URL in their header, and so is every reference to them from another replica, [once nothing else waits](#references-mentions-and-links). GitHub redirects the old URL meanwhile.
 
-**Don't rename a replica on the destination**: name its path in `paths` instead. Strait does go on with one that was renamed there. It knows a replica by its id, and looks where it is before it pushes to it or creates anything in it: branches, tags, issues, comments, labels, milestones and releases go to the replica, and not to another repository created at its old path. The new name stays until the source is renamed, unless `paths` names another. Only a rename made while a sync is writing to the replica can be missed, until the next sync: don't create another repository at the old path meanwhile.
+**Don't rename a replica on the destination**: name its path in `paths` instead. Strait does go on with one that was renamed there. It knows a replica by its id, and looks where it is before it pushes to it or creates anything in it: branches, tags, issues, comments, attachments, labels, milestones and releases go to the replica, and not to another repository created at its old path. The new name stays until the source is renamed, unless `paths` names another. Only a rename made while a sync is writing to the replica can be missed, until the next sync: don't create another repository at the old path meanwhile.
 
 ## Repositories Forgejo can't host
 

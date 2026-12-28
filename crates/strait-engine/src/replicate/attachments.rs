@@ -324,7 +324,7 @@ impl Run<'_> {
         let replica = &match looked_for.await? {
             Ok(replica) => replica,
             Err(Sorted::ReplicaLost) => return Ok(Attachment::ReplicaLost),
-            Err(_) => {
+            Err(Sorted::Waits | Sorted::Rejected) => {
                 self.attachments_waiting.insert(attempt);
                 return Ok(Attachment::Waits);
             }

@@ -27,8 +27,8 @@ fn rename_and_take(world: &World) {
     world.destination.repository("replicas", "widgets");
 }
 
-/// The same as the first issue Strait creates in the replica reaches it, after the lookup that
-/// found it there: the other repository, as `make` leaves it, answers in its place.
+/// Renames the replica just as the forge gets an issue Strait creates in it, too late for the
+/// lookup before that create: the repository that takes its path, changed by `make`, answers it.
 fn rename_as_an_issue_is_created(world: &World, make: impl Fn(&Forge) + Send + Sync + 'static) {
     let forge = world.destination.clone();
     world.destination.on_api_request(move |method, path| {
@@ -855,6 +855,40 @@ async fn archived_with_an_issue_due() -> World {
         .source
         .open_issue("acme", "widgets", "ada", "First", Some("It breaks."));
     world
+}
+
+/// ENG-32: a batch that found the replica as it unarchived it goes by that no more once a later
+/// lookup finds none, or fails: the replica was deleted since, or renamed, and its path taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_created_by_an_earlier_lookup_once_a_later_one_fails() {
+    let is_lookup = |path: &str| path.starts_with("/api/repository-ids/");
+    for deleted in [true, false] {
+        let world = archived_with_an_issue_due().await;
+        world.commit_on_source("two");
+        world
+            .source
+            .update_repository("acme", "widgets", |widgets| widgets.archived = false);
+        // The lookup that unarchives the replica finds it; the push's own, next, doesn't.
+        let (forge, count) = (world.destination.clone(), AtomicUsize::new(0));
+        world.destination.on_api_request(move |_, path| {
+            if !is_lookup(path) || count.fetch_add(1, Ordering::SeqCst) != 1 {
+                return;
+            }
+            if deleted {
+                forge.delete("replicas", "widgets");
+            } else {
+                forge.rename("replicas", "widgets", "gears");
+                forge.answer_api([Answer::Unavailable(502)]);
+            }
+            forge.repository("replicas", "widgets");
+        });
+        let report = next_cycle(&world).await;
+        assert_eq!(report.unarchived, 1, "{report:?}");
+        assert!(report.failures > 0, "{report:?}");
+        assert_eq!(report.missing, usize::from(deleted), "{report:?}");
+        let theirs = world.destination.issues("replicas", "widgets");
+        assert!(theirs.is_empty(), "deleted: {deleted}, {theirs:?}");
+    }
 }
 
 /// ENG-25, ENG-32: a create for an archived replica lands on it in the same cycle, where its

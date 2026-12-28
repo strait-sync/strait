@@ -202,11 +202,13 @@ impl Run<'_> {
         copy: CopyKey,
     ) -> Result<(), Error> {
         let connected = &into.destination.connected;
+        // Where the asset was just asked for, which may have found the replica elsewhere.
+        let replica = self.last_found(into.destination, into.repository, into.replica)?;
         let read = connected
             .connector
             .read_copy(ReadCopy {
                 kind: ObjectKind::Release,
-                replica: into.replica.key.clone(),
+                replica: replica.key,
                 copy: Some(copy),
                 parent: None,
             })
