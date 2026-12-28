@@ -81,9 +81,10 @@ pub(crate) async fn with_token(
 }
 
 /// Probes with a GitHub App's installation token, whose expiry the engine reads itself, in
-/// the answer that gave it (PROTO-23). An installation that reaches no repository is
-/// refused: nothing says whose account it is on, and a sweep that finds nothing would read
-/// as every repository having vanished.
+/// the answer that gave it (PROTO-23). Of an installation that reaches no repository, nothing
+/// says whose account it is on. An organization is read whoever's it is, so its App is taken
+/// for the organization's own; a user's own repositories are read by an App on their account
+/// alone (ADR 0017), so there it is refused.
 pub(crate) async fn with_app(
     client: &Client,
     endpoints: &Endpoints,
@@ -96,14 +97,23 @@ pub(crate) async fn with_app(
     url.set_query(Some("per_page=1"));
     let reached = rest::get(client, url.as_str()).await?;
     let reached: Installation = rest::decode(&reached.body)?;
-    let Some(repository) = reached.repositories.into_iter().next() else {
-        return Err(Outcome::refused(
-            "a repository that the GitHub App's installation can read",
-        ));
-    };
-    let account = Account {
-        id: repository.owner.id,
-        login: repository.owner.login,
+    let owner = reached.repositories.into_iter().next().map(|one| one.owner);
+    let account = match (owner, &data.repository_owner) {
+        (Some(owner), _) => Account {
+            id: owner.id,
+            login: owner.login,
+        },
+        (None, Some(owner)) if namespace.kind == NamespaceKind::Organization => Account {
+            id: owner
+                .database_id
+                .ok_or_else(|| graphql::missing("repositoryOwner.databaseId"))?,
+            login: owner.login.clone(),
+        },
+        (None, _) => {
+            return Err(Outcome::refused(
+                "a repository that the GitHub App's installation can read",
+            ));
+        }
     };
     probed(account, data.repository_owner, None)
 }

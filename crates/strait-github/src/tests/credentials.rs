@@ -92,16 +92,20 @@ async fn an_apps_account_is_the_one_its_installation_is_on() {
     );
 }
 
-/// Nothing says whose account an installation with no repository is on, and it could read
-/// none anyway.
+/// Nothing says whose account an installation with no repository is on. A personal source is
+/// read by its own user's alone, so it is refused there; an organization that has none left is
+/// still read, or the replica of its last one would never be orphaned.
 #[tokio::test]
-async fn an_app_that_reaches_no_repository_is_refused() {
+async fn an_app_that_reaches_no_repository_reads_an_organization_alone() {
     let none = r#"{"total_count":0,"repositories":[]}"#;
-    let replay = Replay::new([ok(PROBE_USER), ok(none)]);
+    let replay = Replay::new([ok(PROBE_USER), ok(none), ok(PROBE_ORGANIZATION), ok(none)]);
     let github = connector_with(&replay, "https://github.com", "github-app");
     let refused = github.probe(&user("ada")).await.unwrap_err();
     assert_eq!(
         refused.to_string(),
         "refused: a repository that the GitHub App's installation can read lacking"
     );
+    let probe = github.probe(&org("acme")).await.unwrap();
+    assert_eq!(probe.account.id, 1001);
+    assert_eq!(probe.namespace.unwrap().id, 1001);
 }
