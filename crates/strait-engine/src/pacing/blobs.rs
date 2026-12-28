@@ -178,7 +178,7 @@ mod tests {
     use crate::pacing::backoff::Schedule;
     use crate::pacing::budget::InstanceBudgets;
     use crate::pacing::clock::SystemClock;
-    use crate::pacing::transport::{Credential, Downloaded, Transport, http};
+    use crate::pacing::transport::{Credential, Downloaded, Token, Transport, http};
     use crate::secret::Secret;
 
     type Seen = Arc<Mutex<Vec<(String, HeaderMap, Bytes)>>>;
@@ -230,7 +230,7 @@ mod tests {
             http(),
             Credential {
                 origins: vec![url.origin()],
-                secret: Secret::new("tok3n"),
+                token: Token::Fixed(Secret::new("tok3n")),
             },
             Presentation::Bearer,
             &["api".to_string()],

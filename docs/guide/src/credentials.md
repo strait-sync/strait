@@ -1,28 +1,55 @@
 # Credentials
 
-Strait needs one credential per namespace it reads or writes: a GitHub token for each source, a Forgejo or GitLab token for each destination. This page gives the exact permissions of each. Give a token nothing more: Strait needs nothing more, and a token that leaks should reach as little as possible.
+Strait needs one credential per namespace it reads or writes: a GitHub App or token for each source, a Forgejo or GitLab token for each destination. This page gives the exact permissions of each. Give a credential nothing more: Strait needs nothing more, and a token that leaks should reach as little as possible.
 
 For every credential:
 
 - **Use it for Strait alone.** Don't share a token, nor the account behind a personal token, with another deployment of Strait or another tool. GitHub counts a personal token's rate limit across all of its account's tokens, and Strait assumes its budget is its own. A token used elsewhere too can't be revoked without breaking that other use.
 - **Revoke it when the sync ends.** [Stopping a sync](stopping.md) says when.
-- **Keep it out of the configuration.** A credential names a `token_file` or a `token_env`; an inline `token` key is refused. A token file is read whole, without its trailing newline: keep it readable by Strait's user alone (`chmod 600`).
+- **Keep it out of the configuration.** A credential names a `token_file` or a `token_env`, or a GitHub App's `private_key_file`; an inline `token` or `private_key` is refused. A token file is read whole, without its trailing newline: keep each file readable by Strait's user alone (`chmod 600`).
 
 ## A GitHub organization
 
-A **fine-grained personal access token** of a GitHub user who is a member of the organization. Classic tokens aren't supported: their scopes reach every organization their user belongs to.
+A **GitHub App that you register for Strait** and install on the organization. It belongs to no person who may leave, and its rate limit is its own, and larger than a personal token's in a large organization.
 
-1. On GitHub, open *Settings → Developer settings → Personal access tokens → Fine-grained tokens*, and choose *Generate new token*.
-2. **Token name:** something that says what it is for, such as `strait acme`.
-3. **Resource owner:** the organization, `acme`. The organization appears only if it allows fine-grained tokens (*organization Settings → Personal access tokens*). If it requires approval, the token reads only public repositories until an organization owner approves it.
-4. **Expiration:** a date. An expiring token is the safer choice; note the date, since the preview doesn't warn before it passes, and a run with an expired token fails.
-5. **Repository access:** *All repositories*. Strait copies every repository the organization owns, and *All repositories* includes those created later.
-6. **Permissions**, under *Repository permissions*, all **read-only**:
+1. On GitHub, open the organization's *Settings → Developer settings → GitHub Apps*, and choose *New GitHub App*.
+2. **GitHub App name:** something unique on GitHub, such as `acme-strait`. **Homepage URL:** any address, such as your organization's.
+3. **Webhook:** clear *Active*. Strait receives none.
+4. **Permissions**, under *Repository permissions*, all **read-only**:
    - *Contents*: branches and tags, through Git, and releases with their assets;
    - *Issues*: issues, comments and their attachments, labels, milestones and reactions;
    - *Metadata*: the repositories themselves. GitHub adds it for you.
 
-   Nothing under *Organization permissions* or *Account permissions*.
+   Nothing under *Organization permissions* or *Account permissions*, and no event.
+5. **Where can this GitHub App be installed?** *Only on this account*. Create it, and note its **App ID**.
+6. Under *Private keys*, choose *Generate a private key*. The browser downloads a `.pem` file: move it to the machine that runs Strait, readable by Strait's user alone, and delete the download.
+7. Under *Install App*, install it on the organization, on *All repositories*. Strait copies every repository the organization owns, and *All repositories* includes those created later. The **installation id** is the number at the end of the page's address: `https://github.com/organizations/acme/settings/installations/<installation id>`.
+
+In the configuration, its kind is `github-app`:
+
+```toml
+[credentials.github-acme]
+instance = "github"
+kind = "github-app"
+app_id = 123456
+installation_id = 7890123
+private_key_file = "/etc/strait/secrets/github-acme.pem"
+```
+
+The key is always a file: there is no key to put it in the configuration or in an environment variable. Strait makes the App's tokens from it itself, each good for an hour, and sends what the key signs to GitHub's API only.
+
+An App is installed on each organization by itself, so two organizations need two credentials, with an `installation_id` each. They can share one App and its key if you register it with *Any account*.
+
+### With a personal token instead
+
+To try Strait out, a **fine-grained personal access token** of a GitHub user who is a member of the organization is quicker to make. Classic tokens are refused: their scopes reach every organization their user belongs to.
+
+1. On GitHub, open *Settings → Developer settings → Personal access tokens → Fine-grained tokens*, and choose *Generate new token*.
+2. **Token name:** something that says what it is for, such as `strait acme`.
+3. **Resource owner:** the organization, `acme`. The organization appears only if it allows fine-grained tokens (*organization Settings → Personal access tokens*). If it requires approval, the token reads only public repositories until an organization owner approves it.
+4. **Expiration:** a date. An expiring token is the safer choice, and Strait [warns before it passes](#when-a-token-expires).
+5. **Repository access:** *All repositories*.
+6. **Permissions**, under *Repository permissions*: *Contents*, *Issues* and *Metadata*, all **read-only**, as for the App. Nothing under *Organization permissions* or *Account permissions*.
 7. Generate the token and copy it once: GitHub doesn't show it again.
 
 In the configuration, its kind is `github-pat`:
@@ -34,18 +61,20 @@ kind = "github-pat"
 token_file = "/etc/strait/secrets/github-acme"
 ```
 
-A token has one resource owner, so two GitHub organizations need two tokens, even of the same user. A GitHub App, whose rate limit is its own and larger and which doesn't belong to a person who may leave, will be the recommended credential for organizations once Strait supports it; the preview takes fine-grained tokens only.
+A token has one resource owner, so two GitHub organizations need two tokens, even of the same user.
 
 ## A GitHub user
 
-A **fine-grained personal access token of that user**. Strait reads a personal namespace only with its own user's token: it refuses a token of anyone else.
+A **fine-grained personal access token of that user**. Strait reads a personal namespace only with its own user's credential: it refuses a token of anyone else.
 
-Create it as for [an organization](#a-github-organization), with two differences:
+Create it as for [an organization](#with-a-personal-token-instead), with two differences:
 
 - **Resource owner:** **yourself**, not one of your organizations. Strait can't see a token's resource owner: a token whose resource owner is one of your organizations passes its check, but reads only your public repositories.
 - **Repository access:** *All repositories*. Strait copies only the repositories you own, never those you only collaborate on.
 
-The permissions are the same: *Contents*, *Issues* and *Metadata*, read-only. Its kind is `github-pat`.
+The permissions are the same: *Contents*, *Issues* and *Metadata*, read-only. So is the advice to give it an expiration date. Its kind is `github-pat`.
+
+A [GitHub App](#a-github-organization) installed on your own account works too: register it under your own *Settings → Developer settings → GitHub Apps*. Its installation id is at the end of `https://github.com/settings/installations/<installation id>`. Strait refuses an App installed on another account, and one that reaches no repository, since it can't tell whose account that one is on.
 
 ## A Forgejo organization
 
@@ -105,7 +134,7 @@ A personal access token of a regular user dedicated to Strait, Owner of the grou
 Whichever it is:
 
 1. **Token name:** such as `strait`.
-2. **Expiration:** a date, a year away at most unless the group or the instance allows more. Note it, since the preview doesn't warn before it passes, and Strait's writes to the group fail once it has.
+2. **Expiration:** a date, a year away at most unless the group or the instance allows more. Strait [warns before it passes](#when-a-token-expires), and its writes to the group fail once it has.
 3. **Scopes:** `api`, and nothing else. It covers projects and their settings, and Git and Git LFS over HTTPS too: GitLab needs no `write_repository` beside it.
 
 Strait sends the token as GitLab's `PRIVATE-TOKEN` header, and as the password of Git over HTTPS, to the instance's own address only.
@@ -150,3 +179,37 @@ org = "acme/replicas"
 ```
 
 A sync can have a Forgejo and a GitLab destination at once, each a `[syncs.<name>.destinations.<name>]` of its own.
+
+## When a token expires
+
+Strait reads when each GitHub and GitLab token expires. From 30 days before ([`expiry_warning`](configuration.md)), each `--once` run logs a warning that names the credential; the daemon logs it once, and says when the token no longer expires soon:
+
+```text
+WARN the credential's token expires soon: replace it before then credential=github-acme expires_at=2027-01-09T21:40:57Z days_left=12
+```
+
+Create a new token **of the same account**, with the same permissions, and put it in place of the old one: the daemon reads a `token_file` again on each cycle; restart it for a `token_env`, and under [the systemd unit](running.md#a-systemd-unit), which copies each secret when the service starts. Then revoke the old token.
+
+A GitLab group access token has an account of its own, which a new token wouldn't have: choose *Rotate* beside it in the group's *Settings → Access tokens*, which keeps the account. The old token stops working at once, so put the new one in place right away.
+
+Forgejo's tokens don't expire, and Strait renews a GitHub App's itself.
+
+## When a credential becomes another account's
+
+Strait records which account each credential is, by its id, at its first use. When a credential turns out to be another account, such as a new token made while signed in as someone else, `strait run` stops before that cycle writes anything, and exits `1`:
+
+```text
+strait: credentials.github-acme now resolves to another account (user:700001, not user:583231): nothing was changed. Put its former account's token back, or accept the new one with `strait credential accept github-acme`
+```
+
+On a source, another account may see fewer repositories, which would look like deletions. If you put the wrong token in place, put the right one back and start Strait again. If you changed the account on purpose, accept it, then start Strait again:
+
+```sh
+strait credential accept github-acme
+```
+
+It records the account that `strait run` found, and prints both. It reads no token and asks no forge, so it works with the service stopped: stop the systemd service first, since it starts Strait again after each failure. Where no other account was found, there is nothing to accept, and the command exits `3`.
+
+A personal namespace takes its own user's credential alone. When the new account is someone else's, the message says so instead, and there is nothing to accept: put the former account's token back.
+
+Going from a personal token to a GitHub App under the same name in the configuration is a change of account too. Strait then names the App by its installation: `installation:7890123`.

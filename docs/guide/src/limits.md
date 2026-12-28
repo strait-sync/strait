@@ -34,7 +34,6 @@ The preview is a checkpoint before Strait's first milestone, published so people
 
 - **`strait status`,** and the stale-sync check that comes with it. For now, watch the daemon's `cycle done` lines, or a `--once` run's exit code and time ([Logs and exit codes](running.md#logs-and-exit-codes)).
 - **`strait plan`,** which will show what a run would do before it does it, and **`strait config check`**: a run checks the configuration first, and stops at the first problem.
-- **A GitHub App as a credential,** and a warning before a token expires: note your tokens' expiry dates.
 
 ## The data directory
 

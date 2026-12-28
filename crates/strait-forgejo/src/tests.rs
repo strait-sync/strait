@@ -93,6 +93,7 @@ fn forgejo(replay: &Replay) -> Forgejo {
     Forgejo::new(ConnectorContext {
         instance: "home".into(),
         url: Url::parse("https://forgejo.example/").unwrap(),
+        credential_kind: "token".into(),
         transport: replay.service(),
     })
 }
@@ -861,6 +862,7 @@ fn forgejo_without_read_organization(account: serde_json::Value) -> (Forgejo, Re
     let forgejo = Forgejo::new(ConnectorContext {
         instance: "home".into(),
         url: Url::parse("https://forgejo.example/").unwrap(),
+        credential_kind: "token".into(),
         transport: service,
     });
     (forgejo, replay)

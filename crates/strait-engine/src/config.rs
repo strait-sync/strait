@@ -6,7 +6,7 @@
 //! The keys so far: the deployment keys of CLI-5, instances with every key of CLI-6,
 //! credentials, and syncs with one source and their destinations, each a namespace named
 //! with `org` or `user` (ADR 0017). Secrets are referenced, never inline: an unknown key, an
-//! inline `token` among them, is refused.
+//! inline `token` or `private_key` among them, is refused.
 //!
 //! The user guide lists every key, and only those, in `docs/guide/src/configuration.md`: a
 //! key added or removed here changes its tables, or the `guide` test fails.
@@ -18,17 +18,20 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{Namespace, NamespaceKind};
+use strait_sdk::request::url_with_segments;
 use url::Url;
 
 use crate::pacing::backoff::Schedule;
 use crate::pacing::budget::{BucketLimits, InstanceBudgets, Reserve, Window};
-use crate::secret::Secret;
 use crate::{ConfigError, ConfigRule, Error};
 
+pub mod credential;
 pub mod deployment;
 mod scratch;
 pub mod selection;
 
+pub(crate) use credential::App;
+pub use credential::Credential;
 pub use deployment::LogFormat;
 pub use selection::{Rule, Selection};
 
@@ -151,15 +154,6 @@ fn some_duration<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<SignedDuration>, D::Error> {
     duration(deserializer).map(Some)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Credential {
-    pub instance: String,
-    pub kind: String,
-    pub token_file: Option<PathBuf>,
-    pub token_env: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -458,17 +452,22 @@ impl Config {
                     ConfigRule::NoInstance(credential.instance.clone()),
                 )));
             }
-            if credential.token_file.is_some() == credential.token_env.is_some() {
-                return Err(Error::Config(ConfigError::key(
-                    format!("credentials.{key}"),
-                    ConfigRule::OneTokenSource,
-                )));
-            }
+            credential.validate(key)?;
         }
         for (key, instance) in &self.instances {
-            instance
+            let origins = instance
                 .origins()
                 .map_err(|error| origins_error(key, error))?;
+            let api = instance.api_root().origin();
+            let apps =
+                |credential: &Credential| credential.instance == *key && credential.app().is_some();
+            if self.credentials.values().any(apps) && !origins.contains(&api) {
+                let error = format!(
+                    "{} isn't among them, and a github-app credential is presented there",
+                    api.ascii_serialization()
+                );
+                return Err(origins_error(key, error));
+            }
             for (bucket, keys) in &instance.budgets {
                 for window in keys.windows.iter().flatten() {
                     if window.limit == 0 || window.period <= SignedDuration::ZERO {
@@ -579,8 +578,9 @@ impl Config {
 }
 
 /// A parse error by its message and line only: TOML's own rendering quotes the line, which
-/// may hold an inline secret. An inline `token`, refused as an unknown field in whichever
-/// table it sits, says where the secret goes instead: a credential's reference (CLI-11).
+/// may hold an inline secret. An inline `token` or `private_key`, refused as an unknown field
+/// in whichever table it sits, says where the secret goes instead: a credential's reference
+/// (CLI-11).
 fn parse_error(text: &str, error: &toml::de::Error) -> Error {
     let line = error.span().map(|span| {
         text.as_bytes()[..span.start.min(text.len())]
@@ -589,13 +589,17 @@ fn parse_error(text: &str, error: &toml::de::Error) -> Error {
             .count()
             + 1
     });
-    let message = if error.message().starts_with("unknown field `token`,") {
+    let message = error.message();
+    let message = if message.starts_with("unknown field `token`,") {
         "an inline `token` is refused: a credential names a file holding it with \
          `token_file`, or an environment variable with `token_env`"
-            .to_string()
+    } else if message.starts_with("unknown field `private_key`,") {
+        "an inline `private_key` is refused: a credential names the file holding it with \
+         `private_key_file`"
     } else {
-        error.message().to_string()
+        message
     };
+    let message = message.to_string();
     Error::Config(ConfigError::Parse { line, message })
 }
 
@@ -632,6 +636,20 @@ impl Instance {
                     .map_err(|error| format!("{origin:?}: {error}"))
             })
             .collect()
+    }
+
+    /// The root of the instance's API, the only place a GitHub App's JWT is sent under
+    /// (PROTO-23): the configuration says where it is, never a connector (ADR 0011).
+    /// github.com's has an origin of its own; on any other GitHub it shares the host (GH-7),
+    /// and elsewhere it is `url`'s root.
+    pub(crate) fn api_root(&self) -> Url {
+        match self.kind.as_str() {
+            GITHUB if self.url.host_str() == Some("github.com") => {
+                Url::parse("https://api.github.com/").expect("a valid URL")
+            }
+            GITHUB => url_with_segments(&self.url, ["api", "v3", ""]),
+            _ => url_with_segments(&self.url, [""]),
+        }
     }
 }
 
@@ -729,38 +747,11 @@ impl Instance {
     }
 }
 
-impl Credential {
-    /// Reads the secret the credential references. A file's trailing newline isn't part of
-    /// the token.
-    pub(crate) fn secret(&self, key: &str) -> Result<Secret, Error> {
-        let value = match (&self.token_file, &self.token_env) {
-            (Some(path), None) => std::fs::read_to_string(path).map_err(Error::io(format!(
-                "credentials.{key}: reading its token_file"
-            )))?,
-            (None, Some(name)) => std::env::var(name).map_err(|_| {
-                Error::Config(ConfigError::key(
-                    format!("credentials.{key}"),
-                    ConfigRule::TokenEnvUnset(name.clone()),
-                ))
-            })?,
-            _ => unreachable!("validated: exactly one of token_file and token_env"),
-        };
-        let value = value.trim_end_matches(['\r', '\n']);
-        if value.is_empty() {
-            return Err(Error::Config(ConfigError::key(
-                format!("credentials.{key}"),
-                ConfigRule::EmptyToken,
-            )));
-        }
-        Ok(Secret::new(value))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const VALID: &str = r#"
+    pub(super) const VALID: &str = r#"
         [instances.github]
         kind = "github"
         url = "https://github.com"
@@ -1103,17 +1094,6 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_needs_exactly_one_secret_reference() {
-        let both = VALID.replace(
-            "token_env = \"FORGEJO_TOKEN\"",
-            "token_env = \"FORGEJO_TOKEN\"\ntoken_file = \"/x\"",
-        );
-        assert!(Config::parse(&both).is_err());
-        let neither = VALID.replace("token_env = \"FORGEJO_TOKEN\"", "");
-        assert!(Config::parse(&neither).is_err());
-    }
-
-    #[test]
     fn references_must_resolve() {
         let text = VALID.replace("credential = \"fj\"", "credential = \"nope\"");
         assert!(Config::parse(&text).is_err());
@@ -1303,19 +1283,5 @@ mod tests {
             let error = Config::parse(&text).unwrap_err().to_string();
             assert!(error.contains(expected), "{keys}: {error}");
         }
-    }
-
-    #[test]
-    fn a_token_file_loses_its_trailing_newline() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("token");
-        std::fs::write(&path, "s3cret\n").unwrap();
-        let credential = Credential {
-            instance: "x".into(),
-            kind: "token".into(),
-            token_file: Some(path),
-            token_env: None,
-        };
-        assert_eq!(credential.secret("c").unwrap().expose(), "s3cret");
     }
 }

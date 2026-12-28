@@ -57,7 +57,7 @@ Each duration here is longer than `0` and at most `"3650d"`: another is refused.
 | `rejected_retry_interval` | `"24h"` | How long Strait waits before it tries again an object that made the destination fail three times in a row, or a branch or tag one of its protections refused ([What Forgejo refuses](replicas.md#what-forgejo-refuses)). |
 | `stale_after` | 3 × `cycle` | Parsed; the preview doesn't act on it yet. |
 | `escalate_after` | `"24h"` | Parsed; the preview doesn't act on it yet. |
-| `expiry_warning` | `"30d"` | Parsed; the preview doesn't act on it yet. |
+| `expiry_warning` | `"30d"` | How long before a GitHub or a GitLab token expires Strait warns of it in the log ([When a token expires](credentials.md#when-a-token-expires)). |
 | `log_retention` | `"90d"` | Parsed; the preview doesn't act on it yet. |
 | `log_content_retention` | `"30d"` | Parsed; the preview doesn't act on it yet. |
 | `log_format` | `"text"` | `"text"` or `"json"`. Parsed; the preview doesn't act on it yet. |
@@ -72,7 +72,7 @@ Each duration here is longer than `0` and at most `"3650d"`: another is refused.
 | --- | --- | --- |
 | `instances.<id>.kind` | required | `"github"`, `"forgejo"` or `"gitlab"`. A GitLab is a destination only. |
 | `instances.<id>.url` | required | The instance's root URL, such as `"https://github.com"` or `"https://forgejo.example"`. |
-| `instances.<id>.origins` | see meaning | The origins Strait presents this instance's credentials to, such as `["git.example", "api.example"]`. By default `github.com`, `api.github.com` and `uploads.github.com` for `https://github.com`, and the origin of `url` otherwise. A token never goes anywhere else. |
+| `instances.<id>.origins` | see meaning | The origins Strait presents this instance's credentials to, such as `["git.example", "api.example"]`. By default `github.com`, `api.github.com` and `uploads.github.com` for `https://github.com`, and the origin of `url` otherwise. A token never goes anywhere else. With a `"github-app"` credential, they must include the API's own, `api.github.com` for `https://github.com`. |
 | `instances.<id>.reserve` | `0.2` | The share of each rate-limit window Strait never spends, left for you and your other tools. From `0` up to, not including, `1`. |
 | `instances.<id>.budgets.<bucket>.windows[].limit` | per bucket | A budget window's number of requests. |
 | `instances.<id>.budgets.<bucket>.windows[].period` | per bucket | A budget window's length, a duration. |
@@ -94,14 +94,17 @@ budgets.api = { windows = [{ limit = 2000, period = "1h" }, { limit = 5, period 
 
 ## Credentials
 
-`[credentials.<name>]`: a token, by reference. Each sets exactly one of `token_file` and `token_env`. [Credentials](credentials.md) says how to create each.
+`[credentials.<name>]`: a token or a GitHub App's private key, by reference. A token sets exactly one of `token_file` and `token_env`; a GitHub App sets `app_id`, `installation_id` and `private_key_file`, and neither of those. [Credentials](credentials.md) says how to create each.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `credentials.<name>.instance` | required | The instance id it belongs to. |
-| `credentials.<name>.kind` | required | `"github-pat"` on a GitHub instance, a fine-grained personal access token; `"token"` on a Forgejo or a GitLab instance, an access token. |
+| `credentials.<name>.kind` | required | On a GitHub instance, `"github-app"`, a GitHub App you register, or `"github-pat"`, a fine-grained personal access token; `"token"` on a Forgejo or a GitLab instance, an access token. |
 | `credentials.<name>.token_file` | none | A file holding the token. Its trailing newline isn't part of it. A relative path is read from the directory Strait runs in. |
 | `credentials.<name>.token_env` | none | An environment variable holding the token. |
+| `credentials.<name>.app_id` | required for `"github-app"` | The GitHub App's id, a number. |
+| `credentials.<name>.installation_id` | required for `"github-app"` | The id of the App's installation on the source's account, a number. |
+| `credentials.<name>.private_key_file` | required for `"github-app"` | The file GitHub gave when you generated the App's private key. A relative path is read from the directory Strait runs in. |
 
 ## Syncs
 

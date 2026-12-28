@@ -15,6 +15,7 @@ mod support;
 
 use jiff::SignedDuration;
 use rusqlite::Connection;
+use strait_engine::credential;
 use strait_engine::sync_log::Kind;
 use strait_engine::{Daemon, Registry, Stop};
 use strait_sdk::model::Visibility;
@@ -275,7 +276,8 @@ async fn the_container_probes_run_at_their_triggers_only() {
     daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 2, "daily");
 
-    // Another account behind the credential: a token of `strait-two`, an owner too.
+    // Another account behind the credential: a token of `strait-two`, an owner too, which a
+    // person accepts with the daemon stopped (CLI-14).
     world
         .destination
         .user("strait-two", "fake-SENTINEL-second-token");
@@ -285,6 +287,11 @@ async fn the_container_probes_run_at_their_triggers_only() {
         "fake-SENTINEL-second-token\n",
     )
     .unwrap();
+    daemon.next_cycle().await.unwrap_err();
+    assert_eq!(container_probes(&world), 2, "not accepted yet");
+    drop(daemon);
+    credential::accept(&world.config, &world.data, "bot").unwrap();
+    let mut daemon = self::daemon(&world, &registry).await;
     daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 3, "a new account");
 

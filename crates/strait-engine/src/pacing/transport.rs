@@ -47,45 +47,57 @@ use crate::pacing::Paced;
 use crate::pacing::backoff::Failure;
 use crate::pacing::blobs::{Blobs, HeldBlob};
 use crate::pacing::budget::{Charge, Ticket};
+use crate::pacing::exchange::{Exchange, NoToken, bearer};
 use crate::secret::Secret;
 
 /// A credential bound to the origins it may be presented to.
 #[derive(Debug, Clone)]
 pub(crate) struct Credential {
     pub(crate) origins: Vec<url::Origin>,
-    pub(crate) secret: Secret,
+    pub(crate) token: Token,
 }
 
-impl Credential {
-    /// The header that presents the credential to `url` under `presentation`, or `None` when
-    /// `url` isn't one of the credential's origins.
-    pub(crate) fn presented(
-        &self,
-        url: &Url,
-        presentation: &Presentation,
-    ) -> Option<(HeaderName, HeaderValue)> {
-        if !self.origins.contains(&url.origin()) {
-            return None;
+/// Where a credential's token comes from.
+#[derive(Debug, Clone)]
+pub(crate) enum Token {
+    /// The one the configuration names.
+    Fixed(Secret),
+    /// A GitHub App's installation token, which the engine gets for a JWT.
+    Exchanged(Arc<Exchange>),
+}
+
+impl Token {
+    fn exchange(&self) -> Option<&Exchange> {
+        match self {
+            Token::Fixed(_) => None,
+            Token::Exchanged(exchange) => Some(exchange),
         }
-        let text = match presentation {
-            Presentation::Bearer => format!("Bearer {}", self.secret.expose()),
-            Presentation::Basic { username } => format!(
-                "Basic {}",
-                base64::engine::general_purpose::STANDARD
-                    .encode(format!("{username}:{}", self.secret.expose()))
-            ),
-            Presentation::Header { .. } => self.secret.expose().to_string(),
-        };
-        let mut value = HeaderValue::from_str(&text).ok()?;
-        value.set_sensitive(true);
-        Some((header(presentation)?, value))
     }
+}
+
+/// The header that presents `token` under `presentation`, whose value its `Debug` never
+/// shows; `None` for a token that can't go in one.
+fn presented(token: &Secret, presentation: &Presentation) -> Option<(HeaderName, HeaderValue)> {
+    let mut value = match presentation {
+        // An exchanged token is presented as any bearer token.
+        Presentation::Bearer | Presentation::TokenExchange { .. } => bearer(token)?,
+        Presentation::Basic { username } => {
+            let pair = format!("{username}:{}", token.expose());
+            let encoded = base64::engine::general_purpose::STANDARD.encode(pair);
+            HeaderValue::from_str(&format!("Basic {encoded}")).ok()?
+        }
+        Presentation::Header { .. } => HeaderValue::from_str(token.expose()).ok()?,
+    };
+    value.set_sensitive(true);
+    Some((header(presentation)?, value))
 }
 
 /// The header `presentation` puts the credential in; `None` for one with an invalid name.
 fn header(presentation: &Presentation) -> Option<HeaderName> {
     match presentation {
-        Presentation::Bearer | Presentation::Basic { .. } => Some(AUTHORIZATION),
+        Presentation::Bearer | Presentation::Basic { .. } | Presentation::TokenExchange { .. } => {
+            Some(AUTHORIZATION)
+        }
         Presentation::Header { name } => HeaderName::from_bytes(name.as_bytes()).ok(),
     }
 }
@@ -166,6 +178,52 @@ impl Transport {
         BoxCloneSyncService::new(self)
     }
 
+    /// The origins the credential may be presented to.
+    pub(crate) fn origins(&self) -> &[url::Origin] {
+        &self.credential.origins
+    }
+
+    /// The header that presents the credential to `url` under `presentation`, or `None` when
+    /// `url` isn't one of the credential's origins. A GitHub App's token is got first, if
+    /// there is none or it is about to expire.
+    pub(crate) async fn presented(
+        &self,
+        url: &Url,
+        presentation: &Presentation,
+    ) -> Result<Option<(HeaderName, HeaderValue)>, NoToken> {
+        if !self.credential.origins.contains(&url.origin()) {
+            return Ok(None);
+        }
+        let token = match &self.credential.token {
+            Token::Fixed(token) => token.clone(),
+            Token::Exchanged(exchange) => exchange.token(&self.http.client, &self.paced).await?,
+        };
+        Ok(presented(&token, presentation))
+    }
+
+    /// The credential's token, for another transport to present as it stands: the one the
+    /// probe checked, whatever its file holds since.
+    pub(crate) fn token(&self) -> &Token {
+        &self.credential.token
+    }
+
+    /// The GitHub App installation the credential is, if it is one: the engine renews its
+    /// token itself.
+    pub(crate) fn installation(&self) -> Option<u64> {
+        let exchange = self.credential.token.exchange();
+        exchange.map(Exchange::installation)
+    }
+
+    /// When the App's installation token the credential presents expires, `None` for a token
+    /// the configuration names, whose expiry only its forge says.
+    pub(crate) async fn token_expires_at(&self) -> Result<Option<Timestamp>, NoToken> {
+        let Some(exchange) = self.credential.token.exchange() else {
+            return Ok(None);
+        };
+        let expires_at = exchange.expires_at(&self.http.client, &self.paced).await?;
+        Ok(Some(expires_at))
+    }
+
     /// Holds a file's bytes for an upload through this transport, for as long as what it
     /// returns lives.
     pub(crate) fn hold(&self, file: std::fs::File, size: u64) -> HeldBlob {
@@ -180,7 +238,7 @@ const REDIRECTS: usize = 10;
 /// a request waits for its answer: one that answers nothing is `unavailable`, and its
 /// origin backs off, rather than holding the work that waits for it (ENG-13, ENG-23).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const SILENCE_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long the body of an answer a connector reads may take, once its headers are in.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -328,11 +386,6 @@ impl Transport {
         for name in self.credential_headers() {
             parts.headers.remove(name);
         }
-        if !anonymous
-            && let Some((name, value)) = self.credential.presented(&url, &self.presentation)
-        {
-            parts.headers.insert(name, value);
-        }
         parts.headers.insert(
             http::header::USER_AGENT,
             HeaderValue::from_static(USER_AGENT),
@@ -341,8 +394,6 @@ impl Transport {
         let method = parts.method.clone();
         let host = url.host_str().unwrap_or_default().to_string();
         let origin = url.origin().ascii_serialization();
-        let request = reqwest::Request::try_from(Request::from_parts(parts, body))
-            .map_err(|_| TransportError::Invalid("the request can't be built".into()))?;
 
         // Held until the response is read: a serial bucket has one request in flight. How
         // long the request waited for it is the connector's to know (GH-11).
@@ -352,6 +403,28 @@ impl Transport {
             held.record(waiting.elapsed());
         }
         let charge = ticket.charge();
+        // After the wait, which may be longer than an App's token lasts.
+        let presented = match anonymous {
+            true => None,
+            false => self
+                .presented(&url, &self.presentation)
+                .await
+                .map_err(|no| {
+                    match no {
+                        NoToken::Transient(error) => error,
+                        // Said once: only the next cycle's probe asks for a token again.
+                        NoToken::Refused(error) => {
+                            tracing::error!(credential = %self.paced.credential, "{error}");
+                            TransportError::Unavailable
+                        }
+                    }
+                })?,
+        };
+        if let Some((name, value)) = presented.clone() {
+            parts.headers.insert(name, value);
+        }
+        let request = reqwest::Request::try_from(Request::from_parts(parts, body))
+            .map_err(|_| TransportError::Invalid("the request can't be built".into()))?;
         let (answer, elsewhere) = match upload {
             Some(upload) => (self.upload(request, &upload).await?, false),
             None => {
@@ -394,6 +467,13 @@ impl Transport {
         if status.is_server_error() && !refusals.contains(&status) {
             self.paced.fail(origin, Failure::Unavailable, retry_after);
             return Err(TransportError::Unavailable);
+        }
+        // An App's token the forge no longer takes isn't presented again.
+        if status == StatusCode::UNAUTHORIZED
+            && let Some(exchange) = self.credential.token.exchange()
+            && let Some((_, value)) = &presented
+        {
+            exchange.forget(value).await;
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             self.paced.fail(origin, Failure::RateLimited, retry_after);
@@ -522,7 +602,7 @@ impl Transport {
 }
 
 /// How long a response's `Retry-After` asks to wait: a number of seconds, or an HTTP date.
-fn retry_after(headers: &HeaderMap, now: Timestamp) -> Option<SignedDuration> {
+pub(super) fn retry_after(headers: &HeaderMap, now: Timestamp) -> Option<SignedDuration> {
     let value = headers
         .get(http::header::RETRY_AFTER)?
         .to_str()
@@ -617,7 +697,7 @@ mod tests {
             http(),
             Credential {
                 origins: vec![origin.origin()],
-                secret: Secret::new("tok3n"),
+                token: Token::Fixed(Secret::new("tok3n")),
             },
             presentation,
             &["api".to_string(), "git".to_string()],
@@ -1045,7 +1125,7 @@ mod tests {
     fn a_secret_never_shows_in_debug_output() {
         let credential = Credential {
             origins: vec![],
-            secret: Secret::new("tok3n"),
+            token: Token::Fixed(Secret::new("tok3n")),
         };
         assert!(!format!("{credential:?}").contains("tok3n"));
     }

@@ -12,7 +12,7 @@ use jiff::SignedDuration;
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
     Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Namespace,
-    ObjectPath, Outcome, RepositoryPath, Side,
+    ObjectPath, Outcome, Presentation, RepositoryPath, Side,
 };
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
@@ -22,12 +22,13 @@ use super::namespaces::Declared;
 use super::rejections::copy_on;
 use super::repositories::{Standing, Takes};
 use super::{Run, outcome_error};
-use crate::config::{Protections, Selection, origins_error};
+use crate::config::{self, Instance, Protections, Selection, origins_error};
 use crate::git::GitAuth;
 use crate::pacing::Paced;
 use crate::pacing::backoff::Failure;
 use crate::pacing::budget::Ticket;
-use crate::pacing::transport::{Credential, Transport};
+use crate::pacing::exchange::{self, ExchangeSpec, NoToken};
+use crate::pacing::transport::{Credential, Token, Transport};
 use crate::store::DestinationId;
 use crate::sync_log::CopyOf;
 use crate::{ConfigError, ConfigRule, ConfiguredNamespace, ConnectorOperation, Error};
@@ -41,7 +42,6 @@ pub(crate) struct Connected {
     /// The connector's transport, which the engine moves the bytes of assets through itself
     /// (PROTO-24).
     pub(super) transport: Transport,
-    pub(super) credential: Credential,
     /// The pacing of the credential's requests, Git's included.
     pub(super) paced: Paced,
     /// Whether the connector's manifest names a `git` bucket, which Git over HTTPS draws on
@@ -92,11 +92,6 @@ impl Connected {
                 Outcome::ProtocolError { detail },
             )
         })?;
-        let auth = self
-            .credential
-            .presented(&url, &remote.presentation)
-            .filter(|(name, _)| name == http::header::AUTHORIZATION)
-            .and_then(|(_, value)| Some(GitAuth::new(&url, value.to_str().ok()?)));
         let origin = url.origin().ascii_serialization();
         let ticket = if self.git_bucket {
             self.paced.ticket(&origin, GIT_BUCKET).await.map(Some)
@@ -107,6 +102,16 @@ impl Connected {
             let held = Outcome::from(TransportError::from(held));
             outcome_error(ConnectorOperation::GitRemote, held)
         })?;
+        // After the wait, which may be longer than an App's token lasts.
+        let presented = self.transport.presented(&url, &remote.presentation).await;
+        let auth = presented
+            .map_err(|no| {
+                self.no_token(no, |outcome| {
+                    outcome_error(ConnectorOperation::GitRemote, outcome)
+                })
+            })?
+            .filter(|(name, _)| name == http::header::AUTHORIZATION)
+            .and_then(|(_, value)| Some(GitAuth::new(&url, value.to_str().ok()?)));
         Ok(GitRemote {
             url,
             auth,
@@ -114,10 +119,22 @@ impl Connected {
         })
     }
 
+    /// Why the credential presents no token, a GitHub App's alone may not: `passing` says so of
+    /// an outcome that passes by itself.
+    pub(super) fn no_token(&self, no: NoToken, passing: impl FnOnce(Outcome) -> Error) -> Error {
+        match no {
+            NoToken::Transient(error) => passing(Outcome::from(error)),
+            NoToken::Refused(error) => Error::App {
+                credential: self.credential_key.clone(),
+                error,
+            },
+        }
+    }
+
     /// A response the connector couldn't read is `unavailable`: the instance's origins back
     /// off (ENG-88, ENG-13).
     pub(super) fn unreadable(&self) {
-        for origin in self.credential.origins.iter() {
+        for origin in self.transport.origins() {
             self.paced
                 .fail(&origin.ascii_serialization(), Failure::Unavailable, None);
         }
@@ -140,6 +157,14 @@ pub(crate) enum Reach {
 }
 
 impl Reach {
+    /// The part of a destination that failed since: nothing.
+    pub(super) fn failed(self) -> Reach {
+        match self {
+            Reach::Busy { .. } => Reach::Busy { probed: false },
+            _ => Reach::Away,
+        }
+    }
+
     pub(crate) fn is_busy(self) -> bool {
         matches!(self, Reach::Busy { .. })
     }
@@ -149,6 +174,9 @@ impl Reach {
 pub(crate) struct Destination {
     pub(crate) id: DestinationId,
     pub(super) reach: Reach,
+    /// Whether its probe passed, so that its techniques are proven once every account of the
+    /// cycle is checked.
+    pub(super) proves: bool,
     /// Whether the narrowing phase ran out of time before it was done with it: its drain
     /// starts with what is left of it.
     pub(super) unsettled: bool,
@@ -324,6 +352,7 @@ impl Run<'_> {
                 destination: name.to_string(),
             },
             reach: Reach::Away,
+            proves: false,
             unsettled: false,
             account: None,
             version: None,
@@ -358,7 +387,23 @@ impl Run<'_> {
         })
     }
 
+    /// Starts a credential's connector, with the token the configuration names now.
     pub(super) fn connect(&self, credential_key: &str) -> Result<Connected, Error> {
+        self.connect_with(credential_key, None)
+    }
+
+    /// Starts the connector of a credential again, to pace its requests apart, with the token
+    /// it was probed with: one rotated since is the next probe's to check (CLI-14).
+    pub(super) fn reconnect(&self, connected: &Connected) -> Result<Connected, Error> {
+        let token = connected.transport.token().clone();
+        self.connect_with(&connected.credential_key, Some(token))
+    }
+
+    fn connect_with(
+        &self,
+        credential_key: &str,
+        probed: Option<Token>,
+    ) -> Result<Connected, Error> {
         let (instance_id, instance, credential) = self.config.instance_of(credential_key);
         let entry = self.registry.get(&instance.kind).ok_or_else(|| {
             Error::Config(ConfigError::key(
@@ -389,11 +434,15 @@ impl Run<'_> {
                 },
             )));
         }
+        let token = match probed {
+            Some(token) => token,
+            None => self.token(credential_key, (instance, credential), &kind.presentation)?,
+        };
         let credential = Credential {
             origins: instance
                 .origins()
                 .map_err(|error| origins_error(instance_id, error))?,
-            secret: credential.secret(credential_key)?,
+            token,
         };
         let paced = self.pacing.paced(
             instance_id,
@@ -403,7 +452,7 @@ impl Run<'_> {
         );
         let transport = Transport::new(
             self.http.clone(),
-            credential.clone(),
+            credential,
             kind.presentation.clone(),
             &manifest.buckets,
             paced.clone(),
@@ -411,6 +460,7 @@ impl Run<'_> {
         let connector = (entry.start)(ConnectorContext {
             instance: instance_id.to_string(),
             url: instance.url.clone(),
+            credential_kind: kind.name.clone(),
             transport: transport.clone().service(),
         });
         Ok(Connected {
@@ -418,9 +468,39 @@ impl Run<'_> {
             credential_key: credential_key.to_string(),
             connector,
             transport,
-            credential,
             paced,
             git_bucket: manifest.buckets.iter().any(|bucket| bucket == GIT_BUCKET),
         })
+    }
+
+    /// Where a credential's token comes from, as its kind's `presentation` says: the one the
+    /// configuration names, read now, or what a GitHub App's JWT is exchanged for.
+    fn token(
+        &self,
+        credential_key: &str,
+        (instance, credential): (&Instance, &config::Credential),
+        presentation: &Presentation,
+    ) -> Result<Token, Error> {
+        let Presentation::TokenExchange {
+            path,
+            token_field,
+            expires_field,
+        } = presentation
+        else {
+            return Ok(Token::Fixed(credential.secret(credential_key)?));
+        };
+        let app = credential.app().ok_or_else(|| {
+            Error::Config(ConfigError::key(
+                format!("credentials.{credential_key}"),
+                ConfigRule::AppKeys,
+            ))
+        })?;
+        let declared = exchange::Declared {
+            path,
+            token_field,
+            expires_field,
+        };
+        let from = ExchangeSpec::new(app, &instance.api_root(), declared);
+        Ok(Token::Exchanged(self.pacing.exchange(credential_key, from)))
     }
 }

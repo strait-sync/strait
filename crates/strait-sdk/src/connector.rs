@@ -23,6 +23,9 @@ pub struct ConnectorContext {
     pub instance: String,
     /// The instance's base URL, from the configuration.
     pub url: Url,
+    /// The kind of the credential, one of those the connector's manifest names. The
+    /// credential itself never reaches a connector (PROTO-23).
+    pub credential_kind: String,
     /// The engine's transport, already bound to the instance's credential.
     pub transport: HttpService,
 }

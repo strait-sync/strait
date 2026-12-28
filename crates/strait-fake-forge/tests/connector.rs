@@ -68,6 +68,7 @@ impl World {
         FakeForge::new(ConnectorContext {
             instance: "fake".into(),
             url: self.forge.url().clone(),
+            credential_kind: "token".into(),
             transport: self.forge.transport(token),
         })
     }

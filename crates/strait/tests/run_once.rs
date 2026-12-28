@@ -4,6 +4,8 @@
 //! `strait run --once` end to end, offline: a GitHub namespace's branches and tags
 //! replicated to a Forgejo namespace, organizations and users alike (tickets #8, #64).
 
+#[path = "run_once/credentials.rs"]
+mod credentials;
 mod support;
 
 use std::collections::BTreeMap;

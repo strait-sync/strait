@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use http::{Method, Request};
+use http::{HeaderMap, Method, Request};
 use http_body_util::BodyExt;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -45,6 +45,15 @@ pub(crate) async fn execute_dated(
     client: &Client,
     request: Request<Bytes>,
 ) -> Result<(Bytes, Option<Timestamp>), Outcome> {
+    let (body, headers) = execute_whole(client, request).await?;
+    Ok((body, strait_sdk::date::server_date(&headers)))
+}
+
+/// Sends a query; returns its body with the answer's headers.
+pub(crate) async fn execute_whole(
+    client: &Client,
+    request: Request<Bytes>,
+) -> Result<(Bytes, HeaderMap), Outcome> {
     let response = client
         .octocrab
         .execute(request)
@@ -59,7 +68,7 @@ pub(crate) async fn execute_dated(
     if !parts.status.is_success() {
         return Err(outcome::from_response(parts.status, &parts.headers, &body));
     }
-    Ok((body, strait_sdk::date::server_date(&parts.headers)))
+    Ok((body, parts.headers))
 }
 
 /// What a `NOT_FOUND` error means to the query that got it.

@@ -8,7 +8,7 @@
 /// re-exports its own.
 #[allow(clippy::all, clippy::pedantic)]
 pub mod types {
-    ///The account a credential resolves to (ADR 0010).
+    ///The account a credential resolves to (ADR 0010): a token's user, or the account an app's installation is on (ADR 0017).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Account {
@@ -2223,6 +2223,16 @@ pub mod types {
         ///The token alone in a header the forge names, such as GitLab's `PRIVATE-TOKEN`. For API requests only: a Git remote takes `Authorization`.
         #[serde(rename = "header")]
         Header { name: ::std::string::String },
+        ///A token the engine exchanges a JWT for, such as a GitHub App's installation token, presented as a bearer token. The engine builds the JWT, signs it with the credential's private key and sends it to the instance's API origin only, and renews the token before it expires. The connector says where on that origin, and which fields to read, nothing else. For API requests only: a Git remote names how the token itself is presented.
+        #[serde(rename = "token_exchange")]
+        TokenExchange {
+            ///The field of the answer that says when the token expires, an RFC 3339 timestamp.
+            expires_field: ::std::string::String,
+            ///The path the JWT is posted to, under the instance's API root. `{installation_id}` in it stands for the credential's.
+            path: ::std::string::String,
+            ///The field of the answer that holds the token.
+            token_field: ::std::string::String,
+        },
     }
     ///What `probe` found for one credential and one namespace (GH-9, FJ-6). The connector reports; the engine refuses a namespace of another kind than the configured one, and a personal namespace the credential's account isn't.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2255,7 +2265,7 @@ pub mod types {
         ///Whether a drift check is possible there (ENG-34, FJ-11); the instance's repeated-listing setting sets whether it may run. The engine never runs one in the milestone.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub drift_check: ::std::option::Option<bool>,
-        ///When the credential's token expires (GL-6, ADR 0010). Absent when it doesn't, or the probe couldn't read it.
+        ///When the credential's token expires (GH-9, GL-6, ADR 0010). Absent when it doesn't, or the probe couldn't read it, or the token comes from a token exchange, whose answer the engine reads itself.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub expires_at: ::std::option::Option<::jiff::Timestamp>,
         ///Whether the connector can list an object kind's keys and update stamps without their content there; none on Forgejo, whose REST lists full objects (FJ-11). Absent, it can't.
@@ -3948,7 +3958,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 29,
+        minor: 30,
         patch: 0,
     };
     pub use super::types::{

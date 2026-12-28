@@ -9,6 +9,7 @@
 
 pub mod address;
 pub mod config;
+pub mod credential;
 mod daemon;
 mod data_dir;
 mod error;
@@ -30,8 +31,8 @@ pub mod sync_log;
 pub use daemon::{Daemon, log, run_once};
 pub use data_dir::DataDir;
 pub use error::{
-    ConfigError, ConfigRule, ConfiguredNamespace, ConnectorError, ConnectorOperation, Error,
-    GitError, NamespaceError,
+    AppError, ConfigError, ConfigRule, ConfiguredNamespace, ConnectorError, ConnectorOperation,
+    Error, GitError, NamespaceError,
 };
 pub use pacing::{backoff, budget, clock};
 pub use registry::{Registry, Start};

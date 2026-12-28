@@ -25,6 +25,8 @@ use releases::{Files, Storage};
 use tokio::io::AsyncWriteExt;
 
 pub const GITHUB_TOKEN: &str = "ghp-SENTINEL-github-token-7f3a";
+/// How every token of a GitHub App's installation starts.
+pub const INSTALLATION_TOKEN: &str = "ghs-SENTINEL-installation-token";
 pub const FORGEJO_TOKEN: &str = "fj-SENTINEL-forgejo-token-91c2";
 
 /// One request a mock forge received.
@@ -88,6 +90,10 @@ pub struct Mock {
     pub requests: Mutex<Vec<Recorded>>,
     /// Each token the forge takes, and the login of the account it is.
     pub tokens: Mutex<BTreeMap<String, String>>,
+    /// GitHub: the account each installation of a GitHub App is on, by the installation's id.
+    pub installations: Mutex<BTreeMap<u64, String>>,
+    /// GitHub: headers it adds to every answer of its API, as it does for the token asked with.
+    pub token_headers: Mutex<Vec<(&'static str, String)>>,
     /// Every namespace, users and organizations, by login.
     pub owners: Mutex<BTreeMap<String, Owner>>,
     /// GitHub: the repositories each login's `repositories` lists by default, those it owns
@@ -163,6 +169,8 @@ impl Mock {
             events,
             requests: Mutex::default(),
             tokens: Mutex::default(),
+            installations: Mutex::default(),
+            token_headers: Mutex::default(),
             owners: Mutex::default(),
             repositories: Mutex::default(),
             gone_by_the_sweep: Mutex::default(),
@@ -281,10 +289,14 @@ pub async fn github(root: PathBuf, events: PathBuf) -> (String, Arc<Mock>) {
 
 async fn github_handler(State(mock): State<Arc<Mock>>, request: Request) -> Response {
     let date = mock.date.lock().unwrap().clone();
+    let of_the_token = mock.token_headers.lock().unwrap().clone();
     let mut response = github_answer(mock, request).await;
     response
         .headers_mut()
         .insert(axum::http::header::DATE, date.parse().unwrap());
+    for (name, value) in of_the_token {
+        response.headers_mut().insert(name, value.parse().unwrap());
+    }
     response
 }
 
@@ -298,6 +310,9 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
         return mock.storage.1.attachment(request).await;
     }
     let recorded = record(&mock, request).await;
+    if let Some(minted) = installation_token(&mock, &recorded) {
+        return minted;
+    }
     let Some((viewer, account)) = mock.account(&recorded) else {
         return status(StatusCode::UNAUTHORIZED);
     };
@@ -346,9 +361,40 @@ async fn github_answer(mock: Arc<Mock>, request: Request) -> Response {
                 .insert("location", location.parse().unwrap());
             return response;
         }
+        if rest == "installation/repositories?per_page=1" {
+            return json(
+                StatusCode::OK,
+                github_installation(&mock, &viewer, &account),
+            );
+        }
         return github_rest(&mock, &recorded.method, rest, full);
     }
     git_http_backend(&mock.root, &recorded).await
+}
+
+/// An installation's token for an App's JWT, good for the account the installation is on:
+/// none for a request that isn't for one.
+fn installation_token(mock: &Mock, recorded: &Recorded) -> Option<Response> {
+    let installation = recorded
+        .path
+        .strip_prefix("/api/v3/app/installations/")?
+        .strip_suffix("/access_tokens")?;
+    let on = installation.parse().ok();
+    let on = on.and_then(|id: u64| mock.installations.lock().unwrap().get(&id).cloned());
+    let is_a_jwt = recorded
+        .token()
+        .is_some_and(|token| token.split('.').count() == 3);
+    let Some(login) = on.filter(|_| is_a_jwt && recorded.method == Method::POST) else {
+        return Some(status(StatusCode::NOT_FOUND));
+    };
+    let mut tokens = mock.tokens.lock().unwrap();
+    let token = format!("{INSTALLATION_TOKEN}-{}", tokens.len());
+    tokens.insert(token.clone(), login);
+    let expires_at = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    Some(json(
+        StatusCode::CREATED,
+        serde_json::json!({ "token": token, "expires_at": format!("{expires_at:.0}") }),
+    ))
 }
 
 /// A repository's issues, every state, updated at or after `since`, oldest update first,
@@ -566,6 +612,24 @@ fn github_probe(mock: &Mock, viewer: &str, account: &Owner, login: &str) -> serd
             "repositoryOwner": owner,
         }
     })
+}
+
+/// The repositories an installation on `login`'s account reaches: those the account owns.
+fn github_installation(mock: &Mock, login: &str, account: &Owner) -> serde_json::Value {
+    let repositories = mock.repositories.lock().unwrap();
+    let owned: Vec<_> = repositories
+        .values()
+        .flatten()
+        .filter(|node| node["owner"]["login"] == login)
+        .map(|node| {
+            serde_json::json!({
+                "id": node["databaseId"],
+                "name": node["name"],
+                "owner": { "login": login, "id": account.id },
+            })
+        })
+        .collect();
+    serde_json::json!({ "total_count": owned.len(), "repositories": owned })
 }
 
 /// `organization(login:)` or `user(login:)`, aliased `namespace`. Like GitHub, a namespace's

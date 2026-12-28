@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A cycle of the syncs, in four phases: each sync's namespaces probed, its source swept and
-//! its selections evaluated, then each destination's narrowings written, then each sync's
-//! source backlog worked, then each destination's queue drained, all of them side by side.
+//! A cycle of the syncs, in five phases: each sync's namespaces probed, its source swept and
+//! its selections evaluated, then each destination's techniques proven, then its narrowings
+//! written, then each sync's source backlog worked, then each destination's queue drained, all of them side by side.
 //! Narrowing comes before everything else, and every sync's reads before any other write,
 //! so that no write ever holds a sync's reads (ENG-7, ENG-23).
 
@@ -24,8 +24,9 @@ impl<'a> Run<'a> {
     /// Runs one cycle of the syncs, in `order`, as far as `until` lets each go: every one
     /// swept, then every one's backlog worked in priority order, then every destination's
     /// queue drained, side by side (ENG-7, ENG-9, ENG-23). A sync that fails fails this
-    /// cycle only, and a destination that does holds back nothing else. `queues` holds the
-    /// drains an earlier cycle left at work, and those this one leaves.
+    /// cycle only, and a destination that does holds back nothing else; a credential that
+    /// resolves to another account alone ends the cycle, before it writes anything (CLI-14).
+    /// `queues` holds the drains an earlier cycle left at work, and those this one leaves.
     pub(crate) async fn cycle(
         &mut self,
         order: &[&str],
@@ -55,10 +56,20 @@ impl<'a> Run<'a> {
             let swept = self.sweep(key, pending, &mut carried, (&busy, front));
             match queues.beside(swept).await {
                 Ok(sweep) => sweeps.push(sweep),
+                // Before any write of the cycle, whatever the sync (CLI-14).
+                Err(error @ Error::AccountChanged { .. }) => {
+                    self.record_pacing()?;
+                    return Err(error);
+                }
                 Err(error) => self.failed(key, &error),
             }
             self.record_pacing()?;
         }
+
+        // Every account is the one recorded: what proves a technique may write now.
+        let front = until.front(self.clock.now(), self.config);
+        queues.beside(self.prove_first(&mut sweeps, front)).await?;
+        self.record_pacing()?;
 
         // Narrowing comes first of all the work: within the cycle that detected it, before
         // any read and any other write (ENG-7, ENG-61).

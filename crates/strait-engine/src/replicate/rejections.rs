@@ -286,8 +286,8 @@ impl Run<'_> {
     pub(super) fn answers(&self, connected: &Connected) -> bool {
         let backoff = self.pacing.backoff();
         !connected
-            .credential
-            .origins
+            .transport
+            .origins()
             .iter()
             .any(|origin| backoff.failing(&origin.ascii_serialization()))
     }

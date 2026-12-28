@@ -7,34 +7,25 @@
 use std::collections::BTreeSet;
 
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{AttachmentLimits, NamespaceKind, Probe, ProbedNamespace};
+use strait_sdk::protocol::{AttachmentLimits, NamespaceKind, Probe, ProbedNamespace, Side};
 
 use super::{Connected, Run};
-use crate::pacing::budget::Account;
 use crate::store::{ConfigStore, NamespaceOf};
 use crate::{ConfiguredNamespace, Error, NamespaceError};
 
 impl Run<'_> {
     /// Probes a namespace with its credential and applies the rules (GH-9, FJ-6): it must
     /// answer, be of the configured kind, and a personal namespace must be the credential's
-    /// own account. Its kind, login and id are recorded at the first probe (ST-20).
+    /// own account, which must be the one recorded (CLI-14). Its kind, login and id are
+    /// recorded at the first probe (ST-20).
     pub(super) async fn probe(
         &mut self,
         connected: &Connected,
         named: &ConfiguredNamespace,
         of: NamespaceOf,
     ) -> Result<(ProbedNamespace, Declared), Error> {
-        let probed = connected.connector.probe(&named.namespace).await;
-        let probe = self.settle(connected, probed)?.map_err(|outcome| {
-            Error::Namespace(NamespaceError::NotProbed(named.clone(), outcome))
-        })?;
-        // Credentials of one account share its budgets (ENG-1). Every credential kind so
-        // far is a user's token; an App installation will bind as an installation.
-        self.pacing.budgets().bind(
-            &connected.instance,
-            &connected.credential_key,
-            Account::User(probe.account.id),
-        );
+        let probe = &self.reach(connected, named).await?;
+        self.check_account(connected, named, probe)?;
         let declared = Declared {
             namespace_owner: probe.namespace_owner == Some(true),
             size: probe.repository_size_limit,
@@ -56,6 +47,11 @@ impl Run<'_> {
             probe: probe.clone(),
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
+        // A destination's is recorded once its role is checked too.
+        if named.side == Side::Source {
+            self.record_account(connected, named.side, probe)?;
+        }
+        self.warn_of_expiry(connected, probe);
         self.store
             .record_namespace(&of, &named.namespace, &probed)?;
         Ok((probed, declared))
@@ -76,13 +72,13 @@ fn kind_fields<'a>(
 /// whose account is that namespace, since a personal source is read only with its own
 /// user's credential and a personal destination written only with its owner's, a site
 /// administrator's refused too (ADR 0017). An account is named by its id, never its login.
-fn check_probe(
+pub(super) fn check_probe(
     named: &ConfiguredNamespace,
     credential: &str,
-    probe: Probe,
+    probe: &Probe,
 ) -> Result<ProbedNamespace, Error> {
     let kind = named.namespace.kind;
-    let Some(namespace) = probe.namespace else {
+    let Some(namespace) = probe.namespace.clone() else {
         return Err(Error::Namespace(NamespaceError::Unresolved(named.clone())));
     };
     if namespace.kind != kind {
@@ -205,11 +201,11 @@ mod tests {
         use NamespaceKind::User;
         let ada = configured(User);
         for side in [Side::Source, Side::Destination] {
-            let own = check_probe(&named(side, &ada), "c", probe(7, Some((User, 7))));
+            let own = check_probe(&named(side, &ada), "c", &probe(7, Some((User, 7))));
             assert_eq!(own.unwrap().id, 7);
 
             // Another account, a site administrator's included, is refused.
-            let error = check_probe(&named(side, &ada), "c", probe(1, Some((User, 7))))
+            let error = check_probe(&named(side, &ada), "c", &probe(1, Some((User, 7))))
                 .unwrap_err()
                 .to_string();
             let expected = match side {
@@ -237,7 +233,7 @@ mod tests {
         let probed = check_probe(
             &named(Side::Source, &acme),
             "c",
-            probe(1, Some((Organization, 7))),
+            &probe(1, Some((Organization, 7))),
         );
         assert_eq!(probed.unwrap().kind, Organization);
     }
@@ -248,7 +244,7 @@ mod tests {
         let error = check_probe(
             &named(Side::Source, &configured(Organization)),
             "c",
-            probe(7, Some((User, 7))),
+            &probe(7, Some((User, 7))),
         )
         .unwrap_err()
         .to_string();
@@ -259,7 +255,7 @@ mod tests {
         let error = check_probe(
             &named(Side::Destination, &configured(User)),
             "c",
-            probe(7, Some((Organization, 7))),
+            &probe(7, Some((Organization, 7))),
         )
         .unwrap_err()
         .to_string();
@@ -275,7 +271,7 @@ mod tests {
         let error = check_probe(
             &named(Side::Destination, &configured(NamespaceKind::User)),
             "c",
-            probe(7, None),
+            &probe(7, None),
         )
         .unwrap_err()
         .to_string();
@@ -286,7 +282,7 @@ mod tests {
         let error = check_probe(
             &named(Side::Source, &configured(NamespaceKind::Organization)),
             "c",
-            probe(7, None),
+            &probe(7, None),
         )
         .unwrap_err()
         .to_string();

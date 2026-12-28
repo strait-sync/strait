@@ -59,6 +59,12 @@ const WHOLE_LISTING: &str = r#"{"version":1}"#;
 /// The `kind` of a GitHub instance.
 pub const KIND: &str = "github";
 
+/// The credential kinds (GH-7): a GitHub App the self-hoster registers, whose installation
+/// tokens the engine gets, and a fine-grained personal access token. OAuth's and classic
+/// tokens aren't among them.
+const APP: &str = "github-app";
+const PAT: &str = "github-pat";
+
 /// What the GitHub connector declares it can ever do.
 pub fn manifest() -> Manifest {
     Manifest {
@@ -66,10 +72,20 @@ pub fn manifest() -> Manifest {
         version: env!("CARGO_PKG_VERSION").to_string(),
         name: Some("GitHub".to_string()),
         roles: vec![Role::Source],
-        credential_kinds: vec![CredentialKind {
-            name: "github-pat".to_string(),
-            presentation: Presentation::Bearer,
-        }],
+        credential_kinds: vec![
+            CredentialKind {
+                name: APP.to_string(),
+                presentation: Presentation::TokenExchange {
+                    path: "/app/installations/{installation_id}/access_tokens".to_string(),
+                    token_field: "token".to_string(),
+                    expires_field: "expires_at".to_string(),
+                },
+            },
+            CredentialKind {
+                name: PAT.to_string(),
+                presentation: Presentation::Bearer,
+            },
+        ],
         buckets: [REST, GRAPHQL, SEARCH, GIT]
             .iter()
             .map(|bucket| bucket.0.to_string())
@@ -85,6 +101,8 @@ pub struct GitHub {
     instance: String,
     endpoints: Endpoints,
     client: client::Client,
+    /// Whether it reads with a GitHub App's installation rather than a user's token.
+    app: bool,
 }
 
 impl GitHub {
@@ -96,6 +114,7 @@ impl GitHub {
             instance: context.instance,
             endpoints,
             client,
+            app: context.credential_kind == APP,
         }
     }
 }
@@ -107,7 +126,10 @@ impl Connector for GitHub {
     }
 
     async fn probe(&self, namespace: &Namespace) -> Result<Probe, Outcome> {
-        probe::probe(&self.client, &self.endpoints, namespace).await
+        match self.app {
+            true => probe::with_app(&self.client, &self.endpoints, namespace).await,
+            false => probe::with_token(&self.client, &self.endpoints, namespace).await,
+        }
     }
 
     async fn detect(

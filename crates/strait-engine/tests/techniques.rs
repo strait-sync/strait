@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use http::Method;
 use jiff::SignedDuration;
 use rusqlite::Connection;
-use strait_engine::Report;
 use strait_engine::sync_log::Kind;
+use strait_engine::{Error, Report, credential, run_once};
 use strait_fake_forge::Answer;
 use support::{World, numbering_registry, registry};
 
@@ -204,6 +204,56 @@ async fn the_scratch_namespace_proves_the_rest_and_is_the_only_place_written_to(
     assert_eq!((report.issues_updated, report.comments_updated), (1, 1));
     assert_eq!(copied(&world), CODED);
     assert_eq!(elsewhere(&world).len(), 3);
+}
+
+/// CLI-14: another account behind a later sync's credential stops the run before anything is
+/// written, a proof in the scratch namespace included.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_proof_is_written_in_a_cycle_that_another_account_stops() {
+    const OTHER: &str = "fake-SENTINEL-other-token";
+    let mut world = world("3.0.0", "").await;
+    let token = world.dir.join("again-token");
+    std::fs::copy(world.dir.join("source-token"), &token).unwrap();
+    let mut again = world.config.credentials["ada"].clone();
+    again.token_file = Some(token.clone());
+    world.config.credentials.insert("again".into(), again);
+    let mut later = world.config.syncs["main"].clone();
+    later.source.credential = "again".into();
+    let destination = later.destinations.values_mut().next().unwrap();
+    destination.org = Some("spares".into());
+    world.destination.organization("spares");
+    world.destination.set_owner("spares", "strait-bot", true);
+    world.config.syncs.insert("zz-later".into(), later);
+    next(&world, CYCLE).await;
+
+    // A proof is due: a new version, and a scratch namespace.
+    world.destination.set_version(Some("5.0.0"));
+    let instance = world.config.instances.get_mut("beta").unwrap();
+    instance.scratch_namespace = Some("scratch".into());
+    world.source.user("eve", OTHER);
+    std::fs::write(&token, OTHER).unwrap();
+    world.clock.advance(CYCLE);
+    let scratched = |world: &World| {
+        let written = elsewhere(world).into_iter();
+        written.filter(|path| path.contains("scratch")).count()
+    };
+    let stopped = run_once(
+        &world.config,
+        &world.data,
+        &(world.connectors)(),
+        &world.pacing,
+    )
+    .await;
+    assert!(matches!(stopped, Err(Error::AccountChanged { .. })));
+    assert_eq!(scratched(&world), 0);
+
+    credential::accept(&world.config, &world.data, "again").unwrap();
+    next(&world, CYCLE).await;
+    assert_eq!(
+        scratched(&world),
+        2,
+        "it is written once every account is known"
+    );
 }
 
 /// NEU-19: a proof that failed leaves the fallbacks, and is recorded with why. One nothing was

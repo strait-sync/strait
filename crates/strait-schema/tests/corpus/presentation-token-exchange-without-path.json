@@ -1,0 +1,11 @@
+{
+  "type": "Presentation",
+  "about": "a token exchange that doesn't say where",
+  "value": {
+    "kind": "token_exchange",
+    "token_field": "token",
+    "expires_field": "expires_at"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}
