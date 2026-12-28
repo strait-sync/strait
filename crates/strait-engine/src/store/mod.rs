@@ -5,6 +5,7 @@
 //! that it can change without a protocol version (ST-1). It holds ids, keys, ref names
 //! and commit ids, and no one's text.
 
+mod accounts;
 mod actors;
 mod attachments;
 mod capabilities;
@@ -31,6 +32,7 @@ mod tombstones;
 
 use std::collections::BTreeMap;
 
+pub(crate) use accounts::AccountStore;
 pub(crate) use actors::{ActorStore, Crediting, Named, Outdated, People, ToCheck};
 pub(crate) use attachments::{AttachmentCopy, AttachmentStore};
 pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Source};
@@ -70,6 +72,7 @@ pub(crate) struct DestinationId {
 /// The whole sync state: every table group.
 pub(crate) trait Store:
     ConfigStore
+    + AccountStore
     + RepositoryStore
     + RefStore
     + OrphanStore
@@ -96,6 +99,7 @@ pub(crate) trait Store:
 
 impl<T> Store for T where
     T: ConfigStore
+        + AccountStore
         + RepositoryStore
         + RefStore
         + OrphanStore

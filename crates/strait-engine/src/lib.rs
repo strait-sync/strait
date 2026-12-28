@@ -9,6 +9,7 @@
 
 pub mod address;
 pub mod config;
+pub mod credential;
 mod daemon;
 mod data_dir;
 mod error;

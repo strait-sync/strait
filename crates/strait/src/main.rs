@@ -14,7 +14,7 @@ use strait_engine::pacing::Pacing;
 use strait_engine::paths::Environment;
 use strait_engine::purge::{self, Place, Selector};
 use strait_engine::{ConfigError, DataDir, Error, Registry};
-use strait_engine::{replica, retry};
+use strait_engine::{credential, replica, retry};
 
 /// Usage errors exit 3 on every command (CLI-24).
 const USAGE_ERROR: u8 = 3;
@@ -53,6 +53,11 @@ enum Command {
         #[command(subcommand)]
         command: ReplicaCommand,
     },
+    /// The account behind a credential.
+    Credential {
+        #[command(subcommand)]
+        command: CredentialCommand,
+    },
     /// Try again what a destination refused, once you fixed why (a token's scopes, a
     /// setting, a protection): the capabilities its answers downgraded, the objects it
     /// rejected and the refs its hooks refused. The next cycle writes them. Without
@@ -69,6 +74,16 @@ enum Command {
         /// <instance>:<kind>:<key>. It lifts no capability and pushes no ref.
         #[arg(long, value_name = "ORIGIN")]
         object: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CredentialCommand {
+    /// Accept the account a credential resolves to now. `run` stops when it is another than
+    /// before, such as with a rotated token that belongs to someone else.
+    Accept {
+        /// The credential's key in the configuration.
+        key: String,
     },
 }
 
@@ -281,6 +296,17 @@ async fn run(cli: Cli) -> Result<(), Error> {
             };
             let retried = retry::retry(&config, &data, &registry(), &pacing(), within).await?;
             print_retried(&retried);
+            Ok(())
+        }
+        Command::Credential {
+            command: CredentialCommand::Accept { key },
+        } => {
+            let (config, data) = open(cli.config, cli.data_dir)?;
+            let accepted = credential::accept(&config, &data, &registry(), &pacing(), &key).await?;
+            println!(
+                "Accepted credentials.{} as {}, which was {}: `strait run` goes on with it.",
+                accepted.credential, accepted.now, accepted.before
+            );
             Ok(())
         }
         Command::Run { once: true } => {
@@ -579,6 +605,18 @@ mod tests {
         assert!(matches!(cli.command, Command::Run { once: true }));
         assert_eq!(cli.config, Some(PathBuf::from("/c.toml")));
         assert_eq!(cli.data_dir, Some(PathBuf::from("/d")));
+    }
+
+    #[test]
+    fn credential_accept_takes_a_key() {
+        let cli = Cli::try_parse_from(["strait", "credential", "accept", "gh"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Credential {
+                command: CredentialCommand::Accept { ref key }
+            } if key == "gh"
+        ));
+        assert!(Cli::try_parse_from(["strait", "credential", "accept"]).is_err());
     }
 
     #[test]

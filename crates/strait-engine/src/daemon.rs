@@ -69,7 +69,8 @@ impl<'a> Daemon<'a> {
 
     /// Runs cycles, each logged as it ends, until a stop: the cycle under way ends between
     /// two writes, and the wait for the next ends at once. A sync that fails fails its
-    /// cycle only; an error of the state stops the daemon.
+    /// cycle only; a credential that resolves to another account stops the daemon, before
+    /// the cycle that finds it writes anything (CLI-14), as an error of the state does.
     pub async fn run(&mut self) -> Result<(), Error> {
         let stop = self.run.stop.clone();
         loop {
@@ -77,7 +78,15 @@ impl<'a> Daemon<'a> {
                 () = stop.stopped() => return self.finish().await,
                 start = self.wait() => start,
             };
-            let report = self.cycle_from(start).await?;
+            let report = match self.cycle_from(start).await {
+                // What the earlier cycles' queues are writing ends as on any stop.
+                Err(error @ Error::AccountChanged { .. }) => {
+                    stop.stop();
+                    self.finish().await?;
+                    return Err(error);
+                }
+                report => report?,
+            };
             log(&report, "cycle done");
             if stop.is_stopped() {
                 return self.finish().await;

@@ -24,8 +24,9 @@ impl<'a> Run<'a> {
     /// Runs one cycle of the syncs, in `order`, as far as `until` lets each go: every one
     /// swept, then every one's backlog worked in priority order, then every destination's
     /// queue drained, side by side (ENG-7, ENG-9, ENG-23). A sync that fails fails this
-    /// cycle only, and a destination that does holds back nothing else. `queues` holds the
-    /// drains an earlier cycle left at work, and those this one leaves.
+    /// cycle only, and a destination that does holds back nothing else; a credential that
+    /// resolves to another account alone ends the cycle, before it writes anything (CLI-14).
+    /// `queues` holds the drains an earlier cycle left at work, and those this one leaves.
     pub(crate) async fn cycle(
         &mut self,
         order: &[&str],
@@ -55,6 +56,11 @@ impl<'a> Run<'a> {
             let swept = self.sweep(key, pending, &mut carried, (&busy, front));
             match queues.beside(swept).await {
                 Ok(sweep) => sweeps.push(sweep),
+                // Before any write of the cycle, whatever the sync (CLI-14).
+                Err(error @ Error::AccountChanged { .. }) => {
+                    self.record_pacing()?;
+                    return Err(error);
+                }
                 Err(error) => self.failed(key, &error),
             }
             self.record_pacing()?;

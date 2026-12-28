@@ -39,6 +39,18 @@ pub enum Error {
     /// A namespace a probe refused, or found no longer there: the sync changes nothing.
     #[error("{0}")]
     Namespace(#[from] NamespaceError),
+    /// A credential that resolves to another account than the one recorded: `run` stops
+    /// until a person accepts it (CLI-14). Both are ids, never logins.
+    #[error(
+        "credentials.{credential} now resolves to another account ({found}, not {recorded}): \
+         nothing was changed. Put its former account's token back, or accept the new one with \
+         `strait credential accept {credential}`"
+    )]
+    AccountChanged {
+        credential: String,
+        recorded: String,
+        found: String,
+    },
     /// A GitHub App whose installation gives no token until a person does something.
     #[error("credentials.{credential}: {error}")]
     App { credential: String, error: AppError },

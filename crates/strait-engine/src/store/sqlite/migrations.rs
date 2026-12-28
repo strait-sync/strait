@@ -9,9 +9,9 @@ mod first;
 use first::*;
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 29] = [
+pub(super) const MIGRATIONS: [&str; 30] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30,
 ];
 
 /// Capabilities at finer scopes (ADR 0014, ADR 0016): each row's token scopes, for a
@@ -456,6 +456,24 @@ CREATE TRIGGER replaced_upload AFTER UPDATE OF copy_key ON copies
      WHERE instance = old.instance AND sync = old.sync AND destination = old.destination
        AND holder_kind = old.kind AND holder = old.key;
 END;
+";
+
+/// The account behind each credential: the one it resolved to at first use, or the last one
+/// a person accepted, and every account Strait has written as on each instance, by its id and
+/// login, as `find` looks for them (ST-17, ADR 0010).
+pub(super) const V30: &str = "
+CREATE TABLE credential_accounts (
+    instance TEXT NOT NULL,
+    credential TEXT NOT NULL,
+    account TEXT NOT NULL,
+    PRIMARY KEY (instance, credential)
+);
+CREATE TABLE written_as (
+    instance TEXT NOT NULL,
+    account INTEGER NOT NULL,
+    login TEXT NOT NULL,
+    PRIMARY KEY (instance, account)
+);
 ";
 
 #[cfg(test)]

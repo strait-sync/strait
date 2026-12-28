@@ -18,6 +18,7 @@
 //! name is resolved through `references`. What a drain writes to one replica goes as a batch,
 //! `batch`.
 
+mod accounts;
 mod actors;
 mod assets;
 mod attachments;
@@ -156,6 +157,8 @@ pub(crate) struct Run<'a> {
     pub(crate) container_probes: BTreeMap<DestinationId, capabilities::Round>,
     /// The probes of the neutralisation techniques, which the queues share (NEU-15).
     technique_probes: techniques::Probes,
+    /// The tokens about to expire this process warned of.
+    expiry_warnings: accounts::ExpiryWarnings,
     state_file: PathBuf,
     log_file: PathBuf,
 }
@@ -227,6 +230,7 @@ impl<'a> Run<'a> {
             source_ids: BTreeMap::new(),
             container_probes: BTreeMap::new(),
             technique_probes: techniques::Probes::default(),
+            expiry_warnings: accounts::ExpiryWarnings::default(),
             state_file: data.state_file(),
             log_file: data.log_file(),
         })

@@ -192,6 +192,25 @@ impl Transport {
         Ok(presented(&token, presentation))
     }
 
+    /// The credential's token, for another transport to present as it stands: the one the
+    /// probe checked, whatever its file holds since.
+    pub(crate) fn token(&self) -> &Token {
+        &self.credential.token
+    }
+
+    /// The GitHub App installation the credential is, if it is one.
+    pub(crate) fn installation(&self) -> Option<u64> {
+        match &self.credential.token {
+            Token::Fixed(_) => None,
+            Token::Exchanged(exchange) => Some(exchange.installation()),
+        }
+    }
+
+    /// Whether the engine renews the credential's token itself.
+    pub(crate) fn renews(&self) -> bool {
+        matches!(self.credential.token, Token::Exchanged(_))
+    }
+
     /// When the App's installation token the credential presents expires, `None` for a token
     /// the configuration names, whose expiry only its forge says.
     pub(crate) async fn token_expires_at(&self) -> Result<Option<Timestamp>, NoToken> {

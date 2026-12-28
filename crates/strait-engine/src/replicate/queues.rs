@@ -272,6 +272,7 @@ impl<'a> Run<'a> {
             source_ids: self.source_ids.clone(),
             container_probes: Default::default(),
             technique_probes: self.technique_probes.clone(),
+            expiry_warnings: self.expiry_warnings.clone(),
             state_file: self.state_file.clone(),
             log_file: self.log_file.clone(),
         })
@@ -358,9 +359,17 @@ impl<'a> Run<'a> {
                 (queue, destination, busy, probed)
             });
         }
+        let mut changed = None;
         for (queue, mut destination, busy, probed) in join_all(probes).await {
             let waits = queue.patience.as_ref().is_some_and(Patience::is_spent);
             self.take_in(queue);
+            let probed = match probed {
+                Err(error @ Error::AccountChanged { .. }) => {
+                    changed.get_or_insert(error);
+                    continue;
+                }
+                probed => probed,
+            };
             let reach = match probed {
                 Ok(()) => Reach::Ready,
                 Err(
@@ -394,6 +403,10 @@ impl<'a> Run<'a> {
                 reach
             };
             destinations.push(destination);
+        }
+        // It stops the run, whatever the others answered (CLI-14).
+        if let Some(changed) = changed {
+            return Err(changed);
         }
         let taken = passing || !refused.is_empty() || {
             let ready = |destination: &Destination| destination.reach == Reach::Ready;
@@ -637,7 +650,7 @@ impl<'a> Run<'a> {
             (&*share.sweep, share.destination(), share.from.as_deref());
         destination.connected.paced.lend(self.patience.clone());
         // The queue's reads of the source wait no longer than its writes do.
-        let source = self.connect(&self.config.syncs[&sweep.key].source.credential)?;
+        let source = self.reconnect(&sweep.source)?;
         source.paced.lend(self.patience.clone());
         let resume = match work {
             Work::Changes => self.drain(&source, sweep, destination, from).await?,

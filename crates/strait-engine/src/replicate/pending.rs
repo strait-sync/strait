@@ -28,7 +28,8 @@ use super::drift::fields;
 use super::{Destination, Run};
 use crate::Error;
 use crate::store::{
-    Creating, DeletionStore, Earlier, ObjectStore, Pending, PendingStore, Replica, RepositoryStore,
+    AccountStore, Creating, DeletionStore, Earlier, ObjectStore, Pending, PendingStore, Replica,
+    RepositoryStore,
 };
 
 /// How far behind the engine's clock a destination's may be: what it created is looked for from
@@ -114,8 +115,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// What Strait created since `first`, by the accounts that sent these creates and by the one
-    /// it has now.
+    /// What Strait created since `first`, by any of its accounts there.
     pub(super) async fn find_created(
         &mut self,
         destination: &Destination,
@@ -123,6 +123,8 @@ impl Run<'_> {
         pending: &[Pending],
         first: Timestamp,
     ) -> Result<Result<CandidatesFound, Outcome>, Error> {
+        let sent = pending.iter().map(|one| one.account.as_ref());
+        let accounts = self.accounts(destination, sent)?;
         let found = destination
             .connected
             .connector
@@ -130,7 +132,7 @@ impl Run<'_> {
                 kind,
                 namespace: destination.namespace.clone(),
                 replica: replica.cloned(),
-                accounts: accounts(destination, pending.iter().map(|one| one.account.as_ref())),
+                accounts,
                 filter: FindFilter::CreatedBySelfSince {
                     since: earliest(first),
                 },
@@ -255,7 +257,7 @@ impl Run<'_> {
     ) -> Result<PendingUpload, Error> {
         Ok(PendingUpload {
             since: earliest(earlier.since),
-            accounts: accounts(destination, [earlier.account.as_ref()]),
+            accounts: self.accounts(destination, [earlier.account.as_ref()])?,
             taken: self
                 .store
                 .uploads_beside(repository, holder, &destination.id)?,
@@ -263,23 +265,28 @@ impl Run<'_> {
     }
 }
 
+impl Run<'_> {
+    /// Strait's accounts on a destination: the one it has now, then those that `sent` a
+    /// create, then every other it has written as on that instance (ST-17).
+    fn accounts<'a>(
+        &self,
+        destination: &Destination,
+        sent: impl IntoIterator<Item = Option<&'a Account>>,
+    ) -> Result<Vec<Account>, Error> {
+        let written = self.store.written_as(&destination.connected.instance)?;
+        let mut accounts: Vec<Account> = destination.account.iter().cloned().collect();
+        for account in sent.into_iter().flatten().cloned().chain(written) {
+            if accounts.iter().all(|known| known.id != account.id) {
+                accounts.push(account);
+            }
+        }
+        Ok(accounts)
+    }
+}
+
 /// The earliest a destination may say that it created what was sent at `sent`.
 pub(super) fn earliest(sent: Timestamp) -> Timestamp {
     sent.checked_sub(CLOCK_SKEW).unwrap_or(sent)
-}
-
-/// Strait's accounts on a destination: the one it has now, then those that `sent` a create.
-fn accounts<'a>(
-    destination: &Destination,
-    sent: impl IntoIterator<Item = Option<&'a Account>>,
-) -> Vec<Account> {
-    let mut accounts: Vec<Account> = destination.account.iter().cloned().collect();
-    for account in sent.into_iter().flatten() {
-        if accounts.iter().all(|known| known.id != account.id) {
-            accounts.push(account.clone());
-        }
-    }
-    accounts
 }
 
 /// The fingerprint of the fields a create sent, over `mask`. A label and a milestone, which

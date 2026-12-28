@@ -370,7 +370,23 @@ impl Run<'_> {
         })
     }
 
+    /// Starts a credential's connector, with the token the configuration names now.
     pub(super) fn connect(&self, credential_key: &str) -> Result<Connected, Error> {
+        self.connect_with(credential_key, None)
+    }
+
+    /// Starts the connector of a credential again, to pace its requests apart, with the token
+    /// it was probed with: one rotated since is the next probe's to check (CLI-14).
+    pub(super) fn reconnect(&self, connected: &Connected) -> Result<Connected, Error> {
+        let token = connected.transport.token().clone();
+        self.connect_with(&connected.credential_key, Some(token))
+    }
+
+    fn connect_with(
+        &self,
+        credential_key: &str,
+        probed: Option<Token>,
+    ) -> Result<Connected, Error> {
         let (instance_id, instance, credential) = self.config.instance_of(credential_key);
         let entry = self.registry.get(&instance.kind).ok_or_else(|| {
             Error::Config(ConfigError::key(
@@ -401,7 +417,10 @@ impl Run<'_> {
                 },
             )));
         }
-        let token = self.token(credential_key, (instance, credential), &kind.presentation)?;
+        let token = match probed {
+            Some(token) => token,
+            None => self.token(credential_key, (instance, credential), &kind.presentation)?,
+        };
         let credential = Credential {
             origins: instance
                 .origins()
