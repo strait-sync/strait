@@ -402,3 +402,56 @@ async fn a_delete_forgejo_refuses_is_refused_and_a_gone_replica_not_found() {
         "nothing is deleted at a path the replica isn't at"
     );
 }
+
+/// ENG-67, FJ-17: a replica someone renamed on Forgejo has its settings written at its path
+/// now, which the key written carries, whatever holds the path the sync state recorded.
+#[tokio::test]
+async fn settings_are_written_where_the_replicas_id_is() {
+    let replay = Replay::new([
+        respond(StatusCode::OK, repository_json(17, "replicas", "gears")),
+        respond(StatusCode::OK, repository_json(17, "replicas", "gears")),
+    ]);
+    let written = forgejo(&replay)
+        .write(vec![settings("replicas", "widgets")])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(written.key.key, "17");
+    assert_eq!(written.key.path.name, "gears", "where they were written");
+    assert_eq!(
+        requests(&replay),
+        [
+            ("GET".into(), "/api/v1/repositories/17".into()),
+            ("PATCH".into(), "/api/v1/repos/replicas/gears".into()),
+        ]
+    );
+}
+
+/// ENG-67: a replica its id no longer finds is `not_found`, and nothing is written to the
+/// repository at the path it was recorded at.
+#[tokio::test]
+async fn settings_of_a_gone_replica_are_not_found_and_written_nowhere() {
+    let replay = Replay::new([not_found()]);
+    let results = forgejo(&replay)
+        .write(vec![settings("replicas", "widgets")])
+        .await;
+    assert_eq!(results, [Err(Outcome::NotFound)]);
+    assert_eq!(
+        requests(&replay),
+        [("GET".into(), "/api/v1/repositories/17".into())]
+    );
+}
+
+/// An answer for another repository, which took the replica's path between the lookup and
+/// the write, is never reported as the replica's settings written.
+#[tokio::test]
+async fn settings_answered_for_another_repository_are_not_found() {
+    let replay = Replay::new([
+        located(),
+        respond(StatusCode::OK, repository_json(18, "replicas", "widgets")),
+    ]);
+    let results = forgejo(&replay)
+        .write(vec![settings("replicas", "widgets")])
+        .await;
+    assert_eq!(results, [Err(Outcome::NotFound)]);
+}

@@ -187,7 +187,8 @@ async fn a_replica_is_created_empty_and_private_in_the_source_object_format() {
 async fn names_are_encoded_in_their_path_segment() {
     let replay = Replay::new([
         respond(StatusCode::CREATED, repository_json(1, "a&b#c", "x")),
-        respond(StatusCode::OK, repository_json(1, "a&b#c", "x")),
+        respond(StatusCode::OK, repository_json(17, "a&b#c/é d", "w/x y")),
+        respond(StatusCode::OK, repository_json(17, "a&b#c/é d", "w/x y")),
     ]);
     forgejo(&replay)
         .write(vec![
@@ -200,7 +201,7 @@ async fn names_are_encoded_in_their_path_segment() {
         "https://forgejo.example/api/v1/orgs/a&b%23c%2F%C3%A9%20d/repos"
     );
     assert_eq!(
-        replay.request(1).uri(),
+        replay.request(2).uri(),
         "https://forgejo.example/api/v1/repos/a&b%23c%2F%C3%A9%20d/w%2Fx%20y"
     );
 }
@@ -257,16 +258,16 @@ async fn a_create_past_the_namespaces_repository_limit_is_namespace_full() {
 
 #[tokio::test]
 async fn replica_settings_turn_every_feature_off_and_set_the_website() {
-    let replay = Replay::new([respond(
-        StatusCode::OK,
-        repository_json(17, "replicas", "widgets"),
-    )]);
+    let replay = Replay::new([
+        located(),
+        respond(StatusCode::OK, repository_json(17, "replicas", "widgets")),
+    ]);
     let results = forgejo(&replay)
         .write(vec![settings("replicas", "widgets")])
         .await;
     assert!(results[0].is_ok());
 
-    let request = replay.request(0);
+    let request = replay.request(1);
     assert_eq!(request.method(), "PATCH");
     assert_eq!(
         request.uri(),
@@ -289,10 +290,13 @@ async fn replica_settings_turn_every_feature_off_and_set_the_website() {
 
 #[tokio::test]
 async fn a_201_on_a_patch_is_success() {
-    let replay = Replay::new([respond(
-        StatusCode::CREATED,
-        repository_json(17, "replicas", "widgets"),
-    )]);
+    let replay = Replay::new([
+        located(),
+        respond(
+            StatusCode::CREATED,
+            repository_json(17, "replicas", "widgets"),
+        ),
+    ]);
     let results = forgejo(&replay)
         .write(vec![settings("replicas", "widgets")])
         .await;
@@ -310,7 +314,7 @@ async fn statuses_map_to_outcomes() {
         (StatusCode::NOT_FOUND, Outcome::NotFound),
     ];
     for (status, expected) in cases {
-        let replay = Replay::new([respond(status, serde_json::json!({}))]);
+        let replay = Replay::new([located(), respond(status, serde_json::json!({}))]);
         let results = forgejo(&replay)
             .write(vec![settings("replicas", "widgets")])
             .await;
@@ -359,6 +363,7 @@ async fn a_batch_answers_one_result_per_item_in_order() {
             StatusCode::CREATED,
             repository_json(17, "replicas", "widgets"),
         ),
+        located(),
         respond(StatusCode::FORBIDDEN, serde_json::json!({})),
     ]);
     let results = forgejo(&replay)
