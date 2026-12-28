@@ -77,20 +77,16 @@ impl FakeForge {
     /// Sets the replica's fields the mask names, and reads back what the forge kept: a
     /// forge forcing private repositories keeps a widened one private, and its visibility
     /// is reported dropped; a topic the forge refuses is left out, and `topics` reported
-    /// degraded. A rename finds the replica by its key, wherever its path is now, so a
-    /// replayed one finds it renamed already; the key written carries its path after the
-    /// write.
+    /// degraded. The replica is found by its key first, wherever its path is now: a replayed
+    /// rename finds it renamed already, and another repository that took its path is never
+    /// written. The key written carries its path after the write.
     pub(crate) async fn update_repository(
         &self,
         replica: ReplicaKey,
         repository: ReplicaRepository,
         mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
-        let path = if mask.has("name") {
-            self.locate(&replica).await?
-        } else {
-            replica.path.clone()
-        };
+        let path = self.locate(&replica).await?;
         let url = self.api(["repositories", &path.owner, &path.name]);
         let topics: Vec<String> = repository
             .topics

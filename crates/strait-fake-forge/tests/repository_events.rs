@@ -242,6 +242,30 @@ async fn a_rename_finds_the_replica_by_its_key_and_answers_its_new_path() {
     assert_eq!(missing[0], Err(Outcome::NotFound));
 }
 
+/// FJ-17: a field update finds the replica by its key too, and leaves the repository that
+/// took the path it was recorded at as it is.
+#[tokio::test]
+async fn a_field_update_finds_the_replica_by_its_key() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let widgets = world.replica("widgets");
+    world.forge.rename("acme", "widgets", "gears");
+    world.forge.repository("acme", "widgets");
+    let other = world.forge.get("acme", "widgets").unwrap();
+    let described = ReplicaRepository {
+        description: Some("Widgets, synced.".into()),
+        ..fields("widgets")
+    };
+    let written = connector
+        .write(vec![update(&widgets, described, &["description"])])
+        .await
+        .remove(0);
+    assert_eq!(world.forge.get("acme", "widgets"), Some(other));
+    let gears = world.forge.get("acme", "gears").unwrap();
+    assert_eq!(gears.description.as_deref(), Some("Widgets, synced."));
+    assert_eq!(written.unwrap().key, world.replica("gears"));
+}
+
 /// PROTO-28: an item after a rename in the same batch names the replica by its old path,
 /// and is written at the new one.
 #[tokio::test]
