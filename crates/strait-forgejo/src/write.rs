@@ -41,17 +41,7 @@ pub(crate) async fn item(
             repositories::delete(transport, endpoints, replica).await
         }
         (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
-            repositories::write_settings(transport, endpoints, &replica.path, settings).await?;
-            Ok(Written {
-                dropped: Vec::new(),
-                unfinished: None,
-                key: replica,
-                degraded: Vec::new(),
-                copy: None,
-                url: None,
-                fingerprint: None,
-                failed_escapes: Vec::new(),
-            })
+            repositories::write_settings(transport, endpoints, replica, settings).await
         }
         (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
             let mask = FieldMask::new(&item.mask);

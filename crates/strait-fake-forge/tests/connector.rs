@@ -14,6 +14,7 @@ use strait_sdk::protocol::{
     Parse, Presentation, Rendering, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
     RepositoryPath, ResolvedSpan, Role, Side, SourceText, Target, TextKind, WriteItem,
 };
+use strait_sdk::transport::HttpService;
 use strait_sdk::{Connector, ConnectorContext};
 
 const ADA_TOKEN: &str = "fake-SENTINEL-ada-token";
@@ -533,18 +534,11 @@ async fn a_forge_refusing_visibility_changes_refuses_a_narrowing() {
     );
 }
 
-#[tokio::test]
-async fn replica_settings_switch_features_off_and_signpost_the_source() {
-    let world = World::new();
-    let connector = world.connector(BOT_TOKEN);
-    let replica = ReplicaKey {
-        key: world.forge.get("acme", "widgets").unwrap().id.to_string(),
-        path: RepositoryPath {
-            owner: "acme".into(),
-            name: "widgets".into(),
-        },
-    };
-    let settings = |features_off, signpost: Option<&str>| WriteItem {
+/// The source's page, which replica settings signpost.
+const SOURCE_PAGE: &str = "https://source.example/acme/widgets";
+
+fn settings(replica: &ReplicaKey, features_off: bool, signpost: Option<&str>) -> WriteItem {
+    WriteItem {
         action: Action::Update,
         replica: Some(replica.clone()),
         copy: None,
@@ -558,28 +552,26 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
             lfs_off: None,
         }),
         mask: Vec::new(),
-    };
+    }
+}
+
+#[tokio::test]
+async fn replica_settings_switch_features_off_and_signpost_the_source() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let replica = replica_of(&world, "acme", "widgets");
     let results = connector
-        .write(vec![settings(
-            true,
-            Some("https://source.example/acme/widgets"),
-        )])
+        .write(vec![settings(&replica, true, Some(SOURCE_PAGE))])
         .await;
     assert_eq!(results[0].as_ref().unwrap().key, replica);
     assert!(results[0].as_ref().unwrap().degraded.is_empty());
     let written = world.forge.get("acme", "widgets").unwrap();
     assert!(written.features_off);
-    assert_eq!(
-        written.website.as_deref(),
-        Some("https://source.example/acme/widgets")
-    );
+    assert_eq!(written.website.as_deref(), Some(SOURCE_PAGE));
 
     // A replayed write converges on the same end state.
     connector
-        .write(vec![settings(
-            true,
-            Some("https://source.example/acme/widgets"),
-        )])
+        .write(vec![settings(&replica, true, Some(SOURCE_PAGE))])
         .await[0]
         .as_ref()
         .unwrap();
@@ -588,9 +580,67 @@ async fn replica_settings_switch_features_off_and_signpost_the_source() {
     // A signpost longer than the forge keeps is dropped, and reported degraded: a loss
     // that depends on this replica's own value (ENG-39).
     let long = format!("https://source.example/acme/{}", "w".repeat(64));
-    let results = connector.write(vec![settings(true, Some(&long))]).await;
+    let results = connector
+        .write(vec![settings(&replica, true, Some(&long))])
+        .await;
     assert_eq!(results[0].as_ref().unwrap().degraded, ["signpost"]);
     assert_eq!(world.forge.get("acme", "widgets").unwrap().website, None);
+}
+
+/// ENG-67, FJ-17: settings land where the replica's id is, never on the repository that took
+/// the path it was recorded at, and a replica its id no longer finds is `not_found`.
+#[tokio::test]
+async fn replica_settings_are_written_where_the_replicas_id_is() {
+    let world = World::new();
+    let connector = world.connector(BOT_TOKEN);
+    let replica = replica_of(&world, "acme", "widgets");
+    world.forge.rename("acme", "widgets", "gears");
+    world.forge.repository("acme", "widgets");
+    let other = world.forge.get("acme", "widgets").unwrap();
+
+    let written = connector
+        .write(vec![settings(&replica, true, Some(SOURCE_PAGE))])
+        .await
+        .remove(0)
+        .unwrap();
+    assert_eq!(written.key.key, replica.key);
+    assert_eq!(written.key.path.name, "gears", "where they were written");
+    let gears = world.forge.get("acme", "gears").unwrap();
+    assert!(gears.features_off);
+    assert_eq!(gears.website.as_deref(), Some(SOURCE_PAGE));
+    assert_eq!(world.forge.get("acme", "widgets"), Some(other.clone()));
+
+    world.forge.delete("acme", "gears");
+    let results = connector
+        .write(vec![settings(&replica, true, Some(SOURCE_PAGE))])
+        .await;
+    assert_eq!(results, [Err(Outcome::NotFound)]);
+    assert_eq!(world.forge.get("acme", "widgets"), Some(other));
+}
+
+/// ENG-32: an answer for another repository, which took the replica's path between the
+/// lookup and the write, is never reported as the replica's settings written.
+#[tokio::test]
+async fn replica_settings_answered_for_another_repository_are_not_found() {
+    let world = World::new();
+    let replica = replica_of(&world, "acme", "widgets");
+    let (forge, transport) = (world.forge.clone(), world.forge.transport(BOT_TOKEN));
+    let connector = FakeForge::new(ConnectorContext {
+        instance: "fake".into(),
+        url: world.forge.url().clone(),
+        credential_kind: "token".into(),
+        transport: HttpService::new(tower::service_fn(move |request: http::Request<_>| {
+            if request.method() == http::Method::PATCH {
+                forge.rename("acme", "widgets", "gears");
+                forge.repository("acme", "widgets");
+            }
+            tower::ServiceExt::oneshot(transport.clone(), request)
+        })),
+    });
+    let results = connector
+        .write(vec![settings(&replica, true, Some(SOURCE_PAGE))])
+        .await;
+    assert_eq!(results, [Err(Outcome::NotFound)]);
 }
 
 #[tokio::test]

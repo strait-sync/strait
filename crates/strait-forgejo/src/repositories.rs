@@ -292,10 +292,7 @@ impl Edit<'_> {
         match call(transport, request).await {
             Ok(body) => {
                 let edited: Repository = decode(body)?;
-                // Another repository at the replica's path is never taken for it (ENG-32).
-                if edited.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
-                    return Err(Outcome::NotFound);
-                }
+                expect_replica(&edited, replica)?;
                 if let Some(branch) = &option.default_branch
                     && edited.default_branch.as_ref() != Some(branch)
                 {
@@ -328,6 +325,16 @@ async fn locate(
         key: replica.key,
         path,
     })
+}
+
+/// Refuses an edit's answer for another repository than the replica, which took its path
+/// between its lookup and the edit: it is never taken for it, but `not_found` (ENG-32).
+fn expect_replica(edited: &Repository, replica: &ReplicaKey) -> Result<(), Outcome> {
+    if edited.id.ok_or_else(|| missing("id"))?.to_string() == replica.key {
+        Ok(())
+    } else {
+        Err(Outcome::NotFound)
+    }
 }
 
 /// Deletes the replica, found by its id at its path now (CLI-22): one gone already is
@@ -404,9 +411,7 @@ async fn rename(
         }
         Err(outcome) => return Err(outcome),
     };
-    if renamed.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
-        return Err(Outcome::NotFound);
-    }
+    expect_replica(&renamed, &replica)?;
     Ok(ReplicaKey {
         key: replica.key,
         path: path_of(renamed)?,
@@ -485,13 +490,30 @@ fn kept_other(repository: &ReplicaRepository, private: bool) -> Vec<String> {
     }
 }
 
+/// Writes the replica's settings (FJ-15, ENG-67) where its id is: it is found by its id
+/// first, as for every write of the repository itself, so that they never land on another
+/// repository that took the path it was recorded at. The key written carries its path now.
 pub(crate) async fn write_settings(
     transport: &HttpService,
     endpoints: &Endpoints,
-    replica: &RepositoryPath,
+    replica: ReplicaKey,
     settings: ReplicaSettings,
-) -> Result<(), Outcome> {
-    let request = settings_request(endpoints, replica, &settings);
-    let _: Repository = decode(call(transport, request).await?)?;
-    Ok(())
+) -> Result<Written, Outcome> {
+    let replica = locate(transport, endpoints, replica).await?;
+    let request = settings_request(endpoints, &replica.path, &settings);
+    let edited: Repository = decode(call(transport, request).await?)?;
+    expect_replica(&edited, &replica)?;
+    Ok(Written {
+        dropped: Vec::new(),
+        unfinished: None,
+        key: ReplicaKey {
+            key: replica.key,
+            path: path_of(edited)?,
+        },
+        degraded: Vec::new(),
+        copy: None,
+        url: None,
+        fingerprint: None,
+        failed_escapes: Vec::new(),
+    })
 }

@@ -191,17 +191,7 @@ impl FakeForge {
                 self.delete_repository(replica).await
             }
             (Action::Update, ReplicaObject::ReplicaSettings(settings), Some(replica)) => {
-                let degraded = self.write_settings(&replica.path, settings).await?;
-                Ok(Written {
-                    dropped: Vec::new(),
-                    unfinished: None,
-                    key: replica,
-                    degraded,
-                    copy: None,
-                    url: None,
-                    fingerprint: None,
-                    failed_escapes: Vec::new(),
-                })
+                self.write_settings(replica, settings).await
             }
             (Action::Create, ReplicaObject::Issue(issue), Some(replica)) => {
                 self.create_issue(replica, issue, FieldMask::new(&item.mask))

@@ -77,25 +77,16 @@ impl FakeForge {
     /// Sets the replica's fields the mask names, and reads back what the forge kept: a
     /// forge forcing private repositories keeps a widened one private, and its visibility
     /// is reported dropped; a topic the forge refuses is left out, and `topics` reported
-    /// degraded. A rename finds the replica by its key, wherever its path is now, so a
-    /// replayed one finds it renamed already; the key written carries its path after the
-    /// write.
+    /// degraded. The replica is found by its key first, wherever its path is now: a replayed
+    /// rename finds it renamed already, and another repository that took its path is never
+    /// written. The key written carries its path after the write.
     pub(crate) async fn update_repository(
         &self,
         replica: ReplicaKey,
         repository: ReplicaRepository,
         mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
-        let path = if mask.has("name") {
-            let url = self.api(["repository-ids", &replica.key]);
-            let current: api::Repository = self.get(url).await?;
-            RepositoryPath {
-                owner: current.owner,
-                name: current.name,
-            }
-        } else {
-            replica.path.clone()
-        };
+        let path = self.locate(&replica).await?;
         let url = self.api(["repositories", &path.owner, &path.name]);
         let topics: Vec<String> = repository
             .topics
@@ -125,9 +116,7 @@ impl FakeForge {
             ..api::EditRepository::default()
         };
         let edited: api::Repository = self.call(Method::PATCH, url, Some(&edit)).await?;
-        if edited.id.to_string() != replica.key {
-            return Err(Outcome::NotFound);
-        }
+        let key = key_after(replica, &edited)?;
         let dropped = if mask.has("visibility") && edited.visibility != repository.visibility {
             vec!["visibility".to_string()]
         } else {
@@ -141,13 +130,7 @@ impl FakeForge {
         Ok(Written {
             dropped,
             unfinished: None,
-            key: ReplicaKey {
-                key: replica.key,
-                path: RepositoryPath {
-                    owner: edited.owner,
-                    name: edited.name,
-                },
-            },
+            key,
             degraded,
             copy: None,
             url: None,
@@ -172,16 +155,30 @@ impl FakeForge {
         Ok(derived)
     }
 
+    /// Where the replica is now, found by its key, whatever holds the path it is recorded at.
+    async fn locate(&self, replica: &ReplicaKey) -> Result<RepositoryPath, Outcome> {
+        let url = self.api(["repository-ids", &replica.key]);
+        let current: api::Repository = self.get(url).await?;
+        Ok(RepositoryPath {
+            owner: current.owner,
+            name: current.name,
+        })
+    }
+
     /// Every feature off, the source's URL as the website, and LFS off when asked. Setting
-    /// the same values again changes nothing, so a replayed write converges. Returns the
-    /// fields the forge didn't keep as sent: a website over [`api::WEBSITE_LIMIT`] is
-    /// dropped, a loss that depends on the URL's length and so on the object (ENG-39).
+    /// the same values again changes nothing, so a replayed write converges. The replica is
+    /// found by its key first, so that its settings never land on another repository that
+    /// took its path; an answer for one that took it meanwhile is `not_found`. The key
+    /// written carries its path now. A website over [`api::WEBSITE_LIMIT`] is dropped by
+    /// the forge, and `signpost` reported degraded: a loss that depends on the URL's
+    /// length and so on the object (ENG-39).
     pub(crate) async fn write_settings(
         &self,
-        replica: &RepositoryPath,
+        replica: ReplicaKey,
         settings: ReplicaSettings,
-    ) -> Result<Vec<String>, Outcome> {
-        let url = self.api(["repositories", &replica.owner, &replica.name]);
+    ) -> Result<Written, Outcome> {
+        let path = self.locate(&replica).await?;
+        let url = self.api(["repositories", &path.owner, &path.name]);
         let edit = api::EditRepository {
             features_off: settings.features_off.then_some(true),
             website: settings.signpost.clone(),
@@ -189,11 +186,21 @@ impl FakeForge {
             ..api::EditRepository::default()
         };
         let edited: api::Repository = self.call(Method::PATCH, url, Some(&edit)).await?;
+        let key = key_after(replica, &edited)?;
         let mut degraded = Vec::new();
         if settings.signpost.is_some() && edited.website != settings.signpost {
             degraded.push("signpost".to_string());
         }
-        Ok(degraded)
+        Ok(Written {
+            dropped: Vec::new(),
+            unfinished: None,
+            key,
+            degraded,
+            copy: None,
+            url: None,
+            fingerprint: None,
+            failed_escapes: Vec::new(),
+        })
     }
 
     /// A forge repository as a canonical one, its origin on this instance.
@@ -424,18 +431,15 @@ impl FakeForge {
     /// Deletes the replica, found by its key wherever its path is now: one already gone is
     /// `not_found`, and the forge refuses an account that doesn't own its namespace.
     pub(crate) async fn delete_repository(&self, replica: ReplicaKey) -> Result<Written, Outcome> {
-        let current: api::Repository = self.get(self.api(["repository-ids", &replica.key])).await?;
-        let url = self.api(["repositories", &current.owner, &current.name]);
+        let path = self.locate(&replica).await?;
+        let url = self.api(["repositories", &path.owner, &path.name]);
         self.send(Method::DELETE, url, None::<&()>).await?;
         Ok(Written {
             dropped: Vec::new(),
             unfinished: None,
             key: ReplicaKey {
                 key: replica.key,
-                path: RepositoryPath {
-                    owner: current.owner,
-                    name: current.name,
-                },
+                path,
             },
             degraded: Vec::new(),
             copy: None,
@@ -469,6 +473,21 @@ impl FakeForge {
             topics: stored.topics,
         })
     }
+}
+
+/// The replica's key after a write of it, at the path the answer carries. An answer for
+/// another repository, which took the replica's path meanwhile, is `not_found` (ENG-32).
+fn key_after(replica: ReplicaKey, edited: &api::Repository) -> Result<ReplicaKey, Outcome> {
+    if edited.id.to_string() != replica.key {
+        return Err(Outcome::NotFound);
+    }
+    Ok(ReplicaKey {
+        key: replica.key,
+        path: RepositoryPath {
+            owner: edited.owner.clone(),
+            name: edited.name.clone(),
+        },
+    })
 }
 
 /// A read's repository, `None` when the forge answers it isn't there.

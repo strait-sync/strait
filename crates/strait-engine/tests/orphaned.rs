@@ -139,6 +139,62 @@ async fn a_transfer_out_goes_orphaned_and_signposting_names_its_new_location() {
     assert_eq!(writes(&world), written);
 }
 
+/// ENG-63, ENG-67: an orphan's signposting lands on its replica where someone renamed it on
+/// the destination, and never on the repository that took the path it was recorded at.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_orphans_signposting_finds_its_replica_renamed_on_the_destination() {
+    let world = World::new().await;
+    world.source.organization("elsewhere");
+    world.run_once().await;
+    world.destination.rename("replicas", "widgets", "gears");
+    world.destination.repository("replicas", "widgets");
+    let other = world.destination.get("replicas", "widgets").unwrap();
+    world.source.transfer("acme", "widgets", "elsewhere");
+
+    let report = next_cycle(&world).await;
+    assert_eq!((report.orphaned, report.failures), (1, 0), "{report:?}");
+    let website = world
+        .destination
+        .get("replicas", "gears")
+        .unwrap()
+        .website
+        .unwrap();
+    assert!(website.ends_with("/elsewhere/widgets"), "{website}");
+    assert_eq!(world.destination.get("replicas", "widgets"), Some(other));
+
+    // Written once.
+    let written = writes(&world);
+    next_cycle(&world).await;
+    assert_eq!(writes(&world), written);
+}
+
+/// ENG-63: so do the unarchiving an archived orphan's signposting needs, and its archiving
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archived_orphan_renamed_on_the_destination_is_signposted_there() {
+    let world = World::new().await;
+    world.source.organization("elsewhere");
+    world.run_once().await;
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| widgets.archived = true);
+    next_cycle(&world).await;
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert!(replica.archived);
+    world.destination.rename("replicas", "widgets", "gears");
+    world.destination.repository("replicas", "widgets");
+    let other = world.destination.get("replicas", "widgets").unwrap();
+    world.source.transfer("acme", "widgets", "elsewhere");
+
+    let report = next_cycle(&world).await;
+    let gears = world.destination.get("replicas", "gears").unwrap();
+    let website = gears.website.unwrap();
+    assert!(website.ends_with("/elsewhere/widgets"), "{website}");
+    assert!(gears.archived);
+    assert_eq!(world.destination.get("replicas", "widgets"), Some(other));
+    assert_eq!((report.orphaned, report.failures), (1, 0), "{report:?}");
+}
+
 /// ENG-A16 (part): the same id coming back within 90 days recovers the replica by itself,
 /// its reads resuming from its own cursors, and signposting points back at the source.
 #[tokio::test(flavor = "multi_thread")]
