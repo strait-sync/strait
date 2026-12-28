@@ -32,7 +32,7 @@ mod tombstones;
 
 use std::collections::BTreeMap;
 
-pub(crate) use accounts::AccountStore;
+pub(crate) use accounts::{AccountStore, Recorded};
 pub(crate) use actors::{ActorStore, Crediting, Named, Outdated, People, ToCheck};
 pub(crate) use attachments::{AttachmentCopy, AttachmentStore};
 pub(crate) use capabilities::{CapabilityStore, Lowered, Probed, Scope, Source};

@@ -66,6 +66,15 @@ pub(crate) enum Token {
     Exchanged(Arc<Exchange>),
 }
 
+impl Token {
+    fn exchange(&self) -> Option<&Exchange> {
+        match self {
+            Token::Fixed(_) => None,
+            Token::Exchanged(exchange) => Some(exchange),
+        }
+    }
+}
+
 /// The header that presents `token` under `presentation`, whose value its `Debug` never
 /// shows; `None` for a token that can't go in one.
 fn presented(token: &Secret, presentation: &Presentation) -> Option<(HeaderName, HeaderValue)> {
@@ -198,29 +207,21 @@ impl Transport {
         &self.credential.token
     }
 
-    /// The GitHub App installation the credential is, if it is one.
+    /// The GitHub App installation the credential is, if it is one: the engine renews its
+    /// token itself.
     pub(crate) fn installation(&self) -> Option<u64> {
-        match &self.credential.token {
-            Token::Fixed(_) => None,
-            Token::Exchanged(exchange) => Some(exchange.installation()),
-        }
-    }
-
-    /// Whether the engine renews the credential's token itself.
-    pub(crate) fn renews(&self) -> bool {
-        matches!(self.credential.token, Token::Exchanged(_))
+        let exchange = self.credential.token.exchange();
+        exchange.map(Exchange::installation)
     }
 
     /// When the App's installation token the credential presents expires, `None` for a token
     /// the configuration names, whose expiry only its forge says.
     pub(crate) async fn token_expires_at(&self) -> Result<Option<Timestamp>, NoToken> {
-        match &self.credential.token {
-            Token::Fixed(_) => Ok(None),
-            Token::Exchanged(exchange) => {
-                let expires_at = exchange.expires_at(&self.http.client, &self.paced).await?;
-                Ok(Some(expires_at))
-            }
-        }
+        let Some(exchange) = self.credential.token.exchange() else {
+            return Ok(None);
+        };
+        let expires_at = exchange.expires_at(&self.http.client, &self.paced).await?;
+        Ok(Some(expires_at))
     }
 
     /// Holds a file's bytes for an upload through this transport, for as long as what it
@@ -411,9 +412,9 @@ impl Transport {
                 .map_err(|no| {
                     match no {
                         NoToken::Transient(error) => error,
-                        // The probe says so too, at the next cycle, which it stops.
+                        // Said once: only the next cycle's probe asks for a token again.
                         NoToken::Refused(error) => {
-                            tracing::warn!(credential = %self.paced.credential, "{error}");
+                            tracing::error!(credential = %self.paced.credential, "{error}");
                             TransportError::Unavailable
                         }
                     }
@@ -469,10 +470,10 @@ impl Transport {
         }
         // An App's token the forge no longer takes isn't presented again.
         if status == StatusCode::UNAUTHORIZED
-            && let Token::Exchanged(exchange) = &self.credential.token
+            && let Some(exchange) = self.credential.token.exchange()
             && let Some((_, value)) = &presented
         {
-            exchange.refused(value).await;
+            exchange.forget(value).await;
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
             self.paced.fail(origin, Failure::RateLimited, retry_after);

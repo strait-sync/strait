@@ -79,8 +79,8 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum CredentialCommand {
-    /// Accept the account a credential resolves to now. `run` stops when it is another than
-    /// before, such as with a rotated token that belongs to someone else.
+    /// Accept the other account that `run` found behind a credential, such as behind a new
+    /// token that belongs to someone else, and stopped for.
     Accept {
         /// The credential's key in the configuration.
         key: String,
@@ -302,7 +302,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
             command: CredentialCommand::Accept { key },
         } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
-            let accepted = credential::accept(&config, &data, &registry(), &pacing(), &key).await?;
+            let accepted = credential::accept(&config, &data, &key)?;
             println!(
                 "Accepted credentials.{} as {}, which was {}: `strait run` goes on with it.",
                 accepted.credential, accepted.now, accepted.before

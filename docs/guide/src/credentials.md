@@ -36,7 +36,7 @@ installation_id = 7890123
 private_key_file = "/etc/strait/secrets/github-acme.pem"
 ```
 
-The key is always a file: there is no key to put it in the configuration or in an environment variable. Strait makes the App's tokens from it itself, each good for an hour, and sends what the key signs to GitHub's API only. An installation that reaches no repository is refused, since Strait can't tell whose account it is on: create the organization's first repository before the first run.
+The key is always a file: there is no key to put it in the configuration or in an environment variable. Strait makes the App's tokens from it itself, each good for an hour, and sends what the key signs to GitHub's API only.
 
 An App is installed on each organization by itself, so two organizations need two credentials, with an `installation_id` each. They can share one App and its key if you register it with *Any account*.
 
@@ -74,7 +74,7 @@ Create it as for [an organization](#with-a-personal-token-instead), with two dif
 
 The permissions are the same: *Contents*, *Issues* and *Metadata*, read-only. So is the advice to give it an expiration date. Its kind is `github-pat`.
 
-A [GitHub App](#a-github-organization) installed on your own account works too: register it under your own *Settings → Developer settings → GitHub Apps*. Its installation id is at the end of `https://github.com/settings/installations/<installation id>`. Strait refuses an App installed on another account.
+A [GitHub App](#a-github-organization) installed on your own account works too: register it under your own *Settings → Developer settings → GitHub Apps*. Its installation id is at the end of `https://github.com/settings/installations/<installation id>`. Strait refuses an App installed on another account, and one that reaches no repository, since it can't tell whose account that one is on.
 
 ## A Forgejo organization
 
@@ -182,28 +182,34 @@ A sync can have a Forgejo and a GitLab destination at once, each a `[syncs.<name
 
 ## When a token expires
 
-Strait reads when each GitHub and GitLab token expires. From 30 days before ([`expiry_warning`](configuration.md)), each `--once` run, and the daemon once a day, logs a warning that names the credential:
+Strait reads when each GitHub and GitLab token expires. From 30 days before ([`expiry_warning`](configuration.md)), each `--once` run logs a warning that names the credential; the daemon logs it once, and says when the token no longer expires soon:
 
 ```text
 WARN the credential's token expires soon: replace it before then credential=github-acme expires_at=2027-01-09T21:40:57Z days_left=12
 ```
 
-Create a new token of the same account, with the same permissions, and put it in place of the old one: the daemon reads a `token_file` again on each cycle; restart it for a `token_env`, and under [the systemd unit](running.md#a-systemd-unit), which copies each secret when the service starts. Then revoke the old token. Forgejo's tokens don't expire, and Strait renews a GitHub App's itself.
+Create a new token **of the same account**, with the same permissions, and put it in place of the old one: the daemon reads a `token_file` again on each cycle; restart it for a `token_env`, and under [the systemd unit](running.md#a-systemd-unit), which copies each secret when the service starts. Then revoke the old token.
+
+A GitLab group access token has an account of its own, which a new token wouldn't have: choose *Rotate* beside it in the group's *Settings → Access tokens*, which keeps the account. The old token stops working at once, so put the new one in place right away.
+
+Forgejo's tokens don't expire, and Strait renews a GitHub App's itself.
 
 ## When a credential becomes another account's
 
-Strait records which account each credential is, by its id, at its first use. When a credential turns out to be another account, such as a new token made while signed in as someone else, `strait run` stops before it writes anything and exits `1`:
+Strait records which account each credential is, by its id, at its first use. When a credential turns out to be another account, such as a new token made while signed in as someone else, `strait run` stops before that cycle writes anything, and exits `1`:
 
 ```text
 strait: credentials.github-acme now resolves to another account (user:700001, not user:583231): nothing was changed. Put its former account's token back, or accept the new one with `strait credential accept github-acme`
 ```
 
-On a source, another account may see fewer repositories, which would look like deletions. If you put the wrong token in place, put the right one back and start Strait again. If you changed the account on purpose, accept it, then start Strait again. Stop the systemd service first: it starts Strait again after each failure.
+On a source, another account may see fewer repositories, which would look like deletions. If you put the wrong token in place, put the right one back and start Strait again. If you changed the account on purpose, accept it, then start Strait again:
 
 ```sh
 strait credential accept github-acme
 ```
 
-It asks the forge which account the credential is now, records it, and prints both. An account Strait would refuse, such as another user's for a personal namespace, isn't accepted. A credential whose account hasn't changed is refused, with exit code `3`.
+It records the account that `strait run` found, and prints both. It reads no token and asks no forge, so it works with the service stopped: stop the systemd service first, since it starts Strait again after each failure. Where no other account was found, there is nothing to accept, and the command exits `3`.
+
+A personal namespace takes its own user's credential alone. When the new account is someone else's, the message says so instead, and there is nothing to accept: put the former account's token back.
 
 Going from a personal token to a GitHub App under the same name in the configuration is a change of account too. Strait then names the App by its installation: `installation:7890123`.

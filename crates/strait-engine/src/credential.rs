@@ -3,37 +3,46 @@
 
 //! `strait credential accept <key>` (CLI-14, CLI-22, ADR 0010): a credential that resolves to
 //! another account than the one recorded stops `run`, until a person says that the new one is
-//! meant. The command asks the forge whose the credential is, rather than wait for `run` to
-//! find out, and writes nothing there.
+//! meant. The command takes the account `run` found, and asks no forge: it reads no secret,
+//! which a service manager may give to the service alone.
 
 use crate::config::Config;
-use crate::pacing::Pacing;
-use crate::replicate::Run;
-use crate::{DataDir, Error, Registry};
+use crate::pacing::budget::Account;
+use crate::store::{AccountStore, Recorded, Sqlite};
+use crate::{DataDir, Error};
 
-/// A credential whose new account was accepted: both accounts by id, `user:<id>` or
-/// `installation:<id>`.
+/// A credential whose new account was accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accepted {
     pub credential: String,
-    pub before: String,
-    pub now: String,
+    pub before: Account,
+    pub now: Account,
 }
 
-/// Records the account `credential`, a key of the configuration, resolves to now. Refused
-/// where nothing waits for it: an account that hasn't changed, or a credential not used yet.
-pub async fn accept(
-    config: &Config,
-    data: &DataDir,
-    registry: &Registry,
-    pacing: &Pacing,
-    credential: &str,
-) -> Result<Accepted, Error> {
-    if !config.credentials.contains_key(credential) {
+/// Records the account that `run` found behind `credential`, a key of the configuration, as
+/// its own. Refused where none waits for it.
+pub fn accept(config: &Config, data: &DataDir, credential: &str) -> Result<Accepted, Error> {
+    let Some(configured) = config.credentials.get(credential) else {
         return Err(Error::Usage(format!(
             "no credential {credential:?} in the configuration"
         )));
-    }
-    let mut run = Run::open(config, data, registry, pacing).await?;
-    run.accept_account(credential).await
+    };
+    let mut store = Sqlite::open(&data.state_file())?;
+    let recorded = store.credential_account(&configured.instance, credential)?;
+    let Some(Recorded {
+        account: before,
+        found: Some(now),
+    }) = recorded
+    else {
+        return Err(Error::Usage(format!(
+            "`strait run` found no other account behind credentials.{credential}: nothing \
+             waits to be accepted"
+        )));
+    };
+    store.record_credential_account(&configured.instance, credential, now)?;
+    Ok(Accepted {
+        credential: credential.to_string(),
+        before,
+        now,
+    })
 }

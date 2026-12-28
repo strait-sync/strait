@@ -52,26 +52,35 @@ const INSTALLATION: &str = "{installation_id}";
 /// What gets a credential's tokens: the App's installation and its key, from the
 /// configuration, where under the instance's API root, and the fields of the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Exchanged {
+pub(crate) struct ExchangeSpec {
     app: App,
     url: Url,
     token_field: String,
     expires_field: String,
 }
 
-impl Exchanged {
-    /// The exchange of `app` at `path` under `api_root`. Whatever a connector names there
-    /// stays under it.
-    pub(crate) fn new(
-        app: App,
-        api_root: &Url,
-        (path, token_field, expires_field): (&str, &str, &str),
-    ) -> Self {
+/// What a connector's manifest says of the exchange.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Declared<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) token_field: &'a str,
+    pub(crate) expires_field: &'a str,
+}
+
+impl ExchangeSpec {
+    /// The exchange of `app` at the path declared under `api_root`. Whatever a connector
+    /// names there stays under it.
+    pub(crate) fn new(app: App, api_root: &Url, declared: Declared<'_>) -> Self {
+        let Declared {
+            path,
+            token_field,
+            expires_field,
+        } = declared;
         let mut url = api_root.clone();
         let path = path.replace(INSTALLATION, &app.installation_id.to_string());
         let root = api_root.path().trim_end_matches('/');
         url.set_path(&format!("{root}/{}", path.trim_start_matches('/')));
-        Exchanged {
+        ExchangeSpec {
             app,
             url,
             token_field: token_field.to_string(),
@@ -83,8 +92,16 @@ impl Exchanged {
 /// The installation token of one credential, got when it is first needed.
 #[derive(Debug)]
 pub(crate) struct Exchange {
-    from: Exchanged,
-    minted: Mutex<Option<Minted>>,
+    from: ExchangeSpec,
+    state: Mutex<State>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    minted: Option<Minted>,
+    /// Whether the last exchange was refused, for a reason that lasts: only a probe asks
+    /// again.
+    refused: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -111,14 +128,14 @@ impl From<AppError> for NoToken {
 }
 
 impl Exchange {
-    pub(crate) fn new(from: Exchanged) -> Self {
+    pub(crate) fn new(from: ExchangeSpec) -> Self {
         Exchange {
             from,
-            minted: Mutex::default(),
+            state: Mutex::default(),
         }
     }
 
-    pub(crate) fn is_from(&self, from: &Exchanged) -> bool {
+    pub(crate) fn is_from(&self, from: &ExchangeSpec) -> bool {
         self.from == *from
     }
 
@@ -127,54 +144,71 @@ impl Exchange {
         self.from.app.installation_id
     }
 
-    /// The current token, renewed first if it is about to expire.
+    /// The current token, renewed first if it is about to expire. Once an exchange is
+    /// refused, there is none until a probe gets one: every request would be refused too.
     pub(crate) async fn token(
         &self,
         client: &reqwest::Client,
         paced: &Paced,
     ) -> Result<Secret, NoToken> {
-        self.current(client, paced).await.map(|minted| minted.token)
+        let current = self.current(client, paced, false).await;
+        current.map(|minted| minted.token)
     }
 
-    /// When the current token expires, as the forge said when it gave it (GH-9).
+    /// When the current token expires, as the forge said when it gave it (GH-9): what a probe
+    /// asks first.
     pub(crate) async fn expires_at(
         &self,
         client: &reqwest::Client,
         paced: &Paced,
     ) -> Result<Timestamp, NoToken> {
-        let current = self.current(client, paced).await;
+        let current = self.current(client, paced, true).await;
         current.map(|minted| minted.expires_at)
     }
 
     /// Forgets the token the forge refused, unless another took its place since: the next
     /// request gets a new one.
-    pub(crate) async fn refused(&self, presented: &HeaderValue) {
-        let mut minted = self.minted.lock().await;
-        let current = minted.as_ref().and_then(|minted| bearer(&minted.token));
+    pub(crate) async fn forget(&self, presented: &HeaderValue) {
+        let mut state = self.state.lock().await;
+        let current = state.minted.as_ref();
+        let current = current.and_then(|minted| bearer(&minted.token));
         if current.as_ref() == Some(presented) {
-            *minted = None;
+            state.minted = None;
         }
     }
 
-    async fn current(&self, client: &reqwest::Client, paced: &Paced) -> Result<Minted, NoToken> {
-        if let Some(minted) = self.fresh(&*self.minted.lock().await, paced) {
-            return Ok(minted);
-        }
-        // Waited for without the lock: each request may wait only so long.
+    async fn current(
+        &self,
+        client: &reqwest::Client,
+        paced: &Paced,
+        probes: bool,
+    ) -> Result<Minted, NoToken> {
         let origin = self.from.url.origin().ascii_serialization();
-        let held = |held| NoToken::Transient(TransportError::from(held));
-        paced.ready(&origin).await.map_err(held)?;
-        let mut current = self.minted.lock().await;
-        if let Some(minted) = self.fresh(&current, paced) {
-            return Ok(minted);
+        loop {
+            let mut state = self.state.lock().await;
+            if let Some(minted) = self.fresh(&state.minted, paced) {
+                return Ok(minted);
+            }
+            if state.refused && !probes {
+                return Err(NoToken::Transient(TransportError::Unavailable));
+            }
+            // Looked at under the lock: a request before this one may have begun it.
+            if paced.backing_off(&origin).is_none() {
+                let minted = self.mint(client, paced, &origin).await;
+                state.refused = matches!(minted, Err(NoToken::Refused(_)));
+                let minted = minted?;
+                tracing::debug!(
+                    credential = %paced.credential,
+                    expires_at = %minted.expires_at,
+                    "got an installation token"
+                );
+                return Ok(state.minted.insert(minted).clone());
+            }
+            // Waited for without it: each request may wait only so long.
+            drop(state);
+            let held = |held| NoToken::Transient(TransportError::from(held));
+            paced.ready(&origin).await.map_err(held)?;
         }
-        let minted = self.mint(client, paced, &origin).await?;
-        tracing::debug!(
-            credential = %paced.credential,
-            expires_at = %minted.expires_at,
-            "got an installation token"
-        );
-        Ok(current.insert(minted).clone())
     }
 
     fn fresh(&self, minted: &Option<Minted>, paced: &Paced) -> Option<Minted> {

@@ -8,6 +8,7 @@
 #[allow(dead_code)]
 mod support;
 
+use strait_engine::budget::Account;
 use strait_engine::config::Config;
 use strait_engine::{Daemon, Error, Stop, credential, run_once};
 use support::{DESTINATION_TOKEN, SOURCE_TOKEN, World, refs};
@@ -22,9 +23,8 @@ async fn run(world: &World) -> Result<(), Error> {
         .map(|report| assert_eq!(report.failures, 0, "{report:?}"))
 }
 
-async fn accept(world: &World, key: &str) -> Result<credential::Accepted, Error> {
-    let registry = (world.connectors)();
-    credential::accept(&world.config, &world.data, &registry, &world.pacing, key).await
+fn accept(world: &World, key: &str) -> Result<credential::Accepted, Error> {
+    credential::accept(&world.config, &world.data, key)
 }
 
 /// Puts `token` in the file of the `source` or `destination` credential.
@@ -55,8 +55,10 @@ fn written_as(world: &World) -> Vec<(String, u64)> {
     rows.map(Result::unwrap).collect()
 }
 
-fn id_of(account: &str) -> u64 {
-    account.strip_prefix("user:").unwrap().parse().unwrap()
+fn id_of(account: Account) -> u64 {
+    match account {
+        Account::User(id) | Account::Installation(id) => id,
+    }
 }
 
 /// ST-A6, CLI-A3: whichever credential changed account, `run` stops before it writes
@@ -85,10 +87,7 @@ async fn another_account_stops_the_run_until_it_is_accepted() {
             else {
                 panic!("{stopped}");
             };
-            assert_eq!(
-                (credential.as_str(), found),
-                (key, &format!("user:{other}"))
-            );
+            assert_eq!((credential.as_str(), found), (key, &Account::User(other)));
             let shown = stopped.to_string();
             assert!(
                 shown.contains(&format!("strait credential accept {key}")),
@@ -99,8 +98,14 @@ async fn another_account_stops_the_run_until_it_is_accepted() {
         assert_eq!(writes(&world, seen), [] as [String; 0], "{side}");
         assert_eq!(refs(&world.replica()), before);
 
-        let accepted = accept(&world, key).await.unwrap();
-        assert_eq!(accepted.now, format!("user:{other}"));
+        // It asks no forge, and needs no secret: a service manager may have taken it away.
+        let asked = || world.source.requests().len() + world.destination.requests().len();
+        let before_accept = asked();
+        std::fs::remove_file(world.dir.join(format!("{side}-token"))).unwrap();
+        let accepted = accept(&world, key).unwrap();
+        assert_eq!(asked(), before_accept);
+        rotate(&world, side, OTHER_TOKEN);
+        assert_eq!(accepted.now, Account::User(other));
         assert_eq!(
             writes(&world, seen),
             [] as [String; 0],
@@ -112,7 +117,7 @@ async fn another_account_stops_the_run_until_it_is_accepted() {
         // Strait's accounts there are both, the former one too (ST-17).
         if side == "destination" {
             let mut both = vec![
-                ("beta".to_string(), id_of(&accepted.before)),
+                ("beta".to_string(), id_of(accepted.before)),
                 ("beta".to_string(), other),
             ];
             both.sort();
@@ -134,36 +139,43 @@ async fn a_new_token_of_the_same_account_changes_nothing() {
 /// CLI-22: a decision nobody waits for is refused, saying so.
 #[tokio::test(flavor = "multi_thread")]
 async fn accepting_what_nothing_waits_for_is_refused() {
-    let mut world = World::new().await;
-    let refused = |error: Error| {
+    let world = World::new().await;
+    let refused = |key| {
+        let error = accept(&world, key).unwrap_err();
         assert!(matches!(error, Error::Usage(_)), "{error}");
         error.to_string()
     };
-    let error = refused(accept(&world, "ada").await.unwrap_err());
-    assert!(error.contains("credentials.ada wasn't used yet"), "{error}");
-    let error = refused(accept(&world, "nobody").await.unwrap_err());
-    assert!(error.contains("no credential \"nobody\""), "{error}");
-
+    let nothing = "found no other account behind credentials.ada: nothing waits";
+    assert!(refused("ada").contains(nothing), "not used yet");
+    assert!(refused("nobody").contains("no credential \"nobody\""));
     run(&world).await.unwrap();
-    let error = refused(accept(&world, "ada").await.unwrap_err());
     assert!(
-        error.contains("credentials.ada still resolves to the account recorded (user:"),
-        "{error}"
+        refused("ada").contains(nothing),
+        "its account hasn't changed"
     );
 
-    // A credential no sync uses any more can't be asked whose it is.
-    world.config = unused(&world);
-    let error = refused(accept(&world, "ada").await.unwrap_err());
-    assert!(error.contains("no sync uses credentials.ada"), "{error}");
+    // Nor once the former account's token is back, and `run` has seen it.
+    world.source.user("eve", OTHER_TOKEN);
+    rotate(&world, "source", OTHER_TOKEN);
+    run(&world).await.unwrap_err();
+    rotate(&world, "source", SOURCE_TOKEN);
+    run(&world).await.unwrap();
+    assert!(refused("ada").contains(nothing));
 }
 
-/// The world's configuration, its sync reading its source with another credential.
-fn unused(world: &World) -> Config {
-    let mut config = world.config.clone();
-    let ada = config.credentials["ada"].clone();
-    config.credentials.insert("again".into(), ada);
-    config.syncs.get_mut("main").unwrap().source.credential = "again".into();
-    config
+/// ST-17: an account whose role a destination refuses writes nothing there. It isn't one of
+/// Strait's, nor the one the right token is held to.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_refused_for_its_role_is_not_recorded() {
+    let world = World::new().await;
+    world.destination.user("eve", OTHER_TOKEN);
+    world.destination.set_can_create("replicas", "eve", false);
+    rotate(&world, "destination", OTHER_TOKEN);
+    assert_eq!(world.run_once().await.failures, 1);
+    assert_eq!(written_as(&world), []);
+    rotate(&world, "destination", DESTINATION_TOKEN);
+    run(&world).await.unwrap();
+    assert_eq!(written_as(&world).len(), 1);
 }
 
 /// A personal source takes its own user's credential alone (ADR 0017): another account is
@@ -214,14 +226,16 @@ async fn an_account_a_personal_namespace_refuses_is_never_the_credentials() {
     rotate(&world, "source", OTHER_TOKEN);
     let stopped = run(&world).await.unwrap_err();
     assert!(matches!(stopped, Error::AccountChanged { .. }), "{stopped}");
-    let refused = accept(&world, "ada").await.unwrap_err();
-    assert!(matches!(refused, Error::Namespace(_)), "{refused}");
+    let shown = stopped.to_string();
     assert!(
-        refused.to_string().contains("is another account"),
-        "{refused}"
+        shown.contains("read only with that user's own credential")
+            && !shown.contains("credential accept"),
+        "{shown}"
     );
-    let stopped = run(&world).await.unwrap_err();
-    assert!(matches!(stopped, Error::AccountChanged { .. }), "{stopped}");
+    let refused = accept(&world, "ada").unwrap_err();
+    assert!(matches!(refused, Error::Usage(_)), "{refused}");
+    rotate(&world, "source", SOURCE_TOKEN);
+    run(&world).await.unwrap();
 }
 
 /// The daemon stops as `run --once` does, and the token's former account starts it again

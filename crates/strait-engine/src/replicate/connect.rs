@@ -27,7 +27,7 @@ use crate::git::GitAuth;
 use crate::pacing::Paced;
 use crate::pacing::backoff::Failure;
 use crate::pacing::budget::Ticket;
-use crate::pacing::exchange::{Exchanged, NoToken};
+use crate::pacing::exchange::{self, ExchangeSpec, NoToken};
 use crate::pacing::transport::{Credential, Token, Transport};
 use crate::store::DestinationId;
 use crate::sync_log::CopyOf;
@@ -105,7 +105,11 @@ impl Connected {
         // After the wait, which may be longer than an App's token lasts.
         let presented = self.transport.presented(&url, &remote.presentation).await;
         let auth = presented
-            .map_err(|no| self.no_token(no, ConnectorOperation::GitRemote))?
+            .map_err(|no| {
+                self.no_token(no, |outcome| {
+                    outcome_error(ConnectorOperation::GitRemote, outcome)
+                })
+            })?
             .filter(|(name, _)| name == http::header::AUTHORIZATION)
             .and_then(|(_, value)| Some(GitAuth::new(&url, value.to_str().ok()?)));
         Ok(GitRemote {
@@ -115,10 +119,11 @@ impl Connected {
         })
     }
 
-    /// Why the credential presents no token to `operation`: a GitHub App's alone may not.
-    fn no_token(&self, no: NoToken, operation: ConnectorOperation) -> Error {
+    /// Why the credential presents no token, a GitHub App's alone may not: `passing` says so of
+    /// an outcome that passes by itself.
+    pub(super) fn no_token(&self, no: NoToken, passing: impl FnOnce(Outcome) -> Error) -> Error {
         match no {
-            NoToken::Transient(error) => outcome_error(operation, Outcome::from(error)),
+            NoToken::Transient(error) => passing(Outcome::from(error)),
             NoToken::Refused(error) => Error::App {
                 credential: self.credential_key.clone(),
                 error,
@@ -478,8 +483,12 @@ impl Run<'_> {
                 ConfigRule::AppKeys,
             ))
         })?;
-        let fields = (path.as_str(), token_field.as_str(), expires_field.as_str());
-        let from = Exchanged::new(app, &instance.api_root(), fields);
+        let declared = exchange::Declared {
+            path,
+            token_field,
+            expires_field,
+        };
+        let from = ExchangeSpec::new(app, &instance.api_root(), declared);
         Ok(Token::Exchanged(self.pacing.exchange(credential_key, from)))
     }
 }

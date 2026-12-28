@@ -290,9 +290,7 @@ async fn the_container_probes_run_at_their_triggers_only() {
     daemon.next_cycle().await.unwrap_err();
     assert_eq!(container_probes(&world), 2, "not accepted yet");
     drop(daemon);
-    credential::accept(&world.config, &world.data, &registry, &world.pacing, "bot")
-        .await
-        .unwrap();
+    credential::accept(&world.config, &world.data, "bot").unwrap();
     let mut daemon = self::daemon(&world, &registry).await;
     daemon.next_cycle().await.unwrap();
     assert_eq!(container_probes(&world), 3, "a new account");

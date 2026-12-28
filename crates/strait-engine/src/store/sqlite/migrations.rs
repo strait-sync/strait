@@ -466,6 +466,8 @@ CREATE TABLE credential_accounts (
     instance TEXT NOT NULL,
     credential TEXT NOT NULL,
     account TEXT NOT NULL,
+    found TEXT,
+    found_at TEXT,
     PRIMARY KEY (instance, credential)
 );
 CREATE TABLE written_as (

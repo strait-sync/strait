@@ -72,7 +72,7 @@ Each duration here is longer than `0` and at most `"3650d"`: another is refused.
 | --- | --- | --- |
 | `instances.<id>.kind` | required | `"github"`, `"forgejo"` or `"gitlab"`. A GitLab is a destination only. |
 | `instances.<id>.url` | required | The instance's root URL, such as `"https://github.com"` or `"https://forgejo.example"`. |
-| `instances.<id>.origins` | see meaning | The origins Strait presents this instance's credentials to, such as `["git.example", "api.example"]`. By default `github.com`, `api.github.com` and `uploads.github.com` for `https://github.com`, and the origin of `url` otherwise. A token never goes anywhere else. |
+| `instances.<id>.origins` | see meaning | The origins Strait presents this instance's credentials to, such as `["git.example", "api.example"]`. By default `github.com`, `api.github.com` and `uploads.github.com` for `https://github.com`, and the origin of `url` otherwise. A token never goes anywhere else. With a `"github-app"` credential, they must include the API's own, `api.github.com` for `https://github.com`. |
 | `instances.<id>.reserve` | `0.2` | The share of each rate-limit window Strait never spends, left for you and your other tools. From `0` up to, not including, `1`. |
 | `instances.<id>.budgets.<bucket>.windows[].limit` | per bucket | A budget window's number of requests. |
 | `instances.<id>.budgets.<bucket>.windows[].period` | per bucket | A budget window's length, a duration. |

@@ -57,6 +57,14 @@ fn pkcs1() -> String {
     pem("RSA PRIVATE KEY", &der.as_ref()[26..])
 }
 
+fn declared(path: &str) -> Declared<'_> {
+    Declared {
+        path,
+        token_field: "token",
+        expires_field: "expires_at",
+    }
+}
+
 type Seen = Arc<StdMutex<Vec<(String, HeaderMap)>>>;
 type Answer = Arc<StdMutex<Box<dyn FnMut() -> Response + Send>>>;
 
@@ -151,7 +159,7 @@ impl World {
     /// The transport of the App's credential, on an instance with `api` and those `origins`,
     /// as each connection starts one.
     fn transport(&self, api: &Url, origins: &[&Url]) -> Transport {
-        let from = Exchanged::new(self.app(), api, (PATH, "token", "expires_at"));
+        let from = ExchangeSpec::new(self.app(), api, declared(PATH));
         let paced = self
             .pacing
             .paced("gh", "c", InstanceBudgets::default(), Schedule::default());
@@ -246,7 +254,7 @@ fn a_path_stays_under_the_api_root() {
     let world = World::new();
     let url = |root: &str, path: &str| {
         let root = Url::parse(root).unwrap();
-        let from = Exchanged::new(world.app(), &root, (path, "token", "expires_at"));
+        let from = ExchangeSpec::new(world.app(), &root, declared(path));
         from.url.to_string()
     };
     assert_eq!(
@@ -371,6 +379,53 @@ async fn a_refusal_says_what_to_check() {
     assert_eq!(answered.unwrap_err(), TransportError::Unavailable);
 }
 
+/// Each request of a cycle would be refused as the first was: none asks again before the next
+/// probe does, which finds the App put right.
+#[tokio::test]
+async fn a_refused_app_is_asked_for_a_token_again_by_a_probe_alone() {
+    let (world, forge) = (World::new(), Forge::new().await);
+    let transport = world.transport(&forge.url, &[&forge.url]);
+    let (service, url) = (transport.clone().service(), forge.url.join("x").unwrap());
+    forge.answers(|| StatusCode::NOT_FOUND.into_response());
+    let requests = (0..4).map(|_| get(&service, url.clone()));
+    for answered in futures_util::future::join_all(requests).await {
+        assert_eq!(answered.unwrap_err(), TransportError::Unavailable);
+    }
+    assert_eq!(forge.requests().len(), 1);
+
+    assert!(matches!(
+        transport.token_expires_at().await,
+        Err(NoToken::Refused(_))
+    ));
+    forge.answers(|| minted("ghs_1", "2026-05-28T21:26:40Z"));
+    get(&service, url.clone()).await.unwrap_err();
+    assert_eq!(forge.exchanges(), 2);
+    transport.token_expires_at().await.unwrap();
+    get(&service, url).await.unwrap();
+    assert_eq!(forge.exchanges(), 3);
+}
+
+/// ENG-13: of requests side by side that find the forge down, each waits for the backoff that
+/// the one before it fed.
+#[tokio::test]
+async fn requests_side_by_side_wait_for_each_others_backoff() {
+    let (world, forge) = (World::new(), Forge::new().await);
+    let transport = world.transport(&forge.url, &[&forge.url]);
+    let asked = Arc::new(StdMutex::new(Vec::new()));
+    let (clock, times) = (world.clock.clone(), asked.clone());
+    forge.answers(move || {
+        let since = clock.now().duration_since(T0);
+        times.lock().unwrap().push(since.as_secs());
+        StatusCode::BAD_GATEWAY.into_response()
+    });
+    let requests = (0..4).map(|_| transport.token_expires_at());
+    for answered in futures_util::future::join_all(requests).await {
+        assert!(matches!(answered, Err(NoToken::Transient(_))));
+    }
+    // 30 s, then twice as long each time.
+    assert_eq!(*asked.lock().unwrap(), [0, 30, 90, 210]);
+}
+
 #[tokio::test]
 async fn an_answer_without_its_fields_is_unreadable() {
     let (world, forge) = (World::new(), Forge::new().await);
@@ -462,9 +517,9 @@ async fn a_key_that_isnt_one_is_refused_before_anything_is_sent() {
 fn neither_the_key_nor_a_token_shows_in_debug_output() {
     let world = World::new();
     let api = Url::parse("https://api.github.com/").unwrap();
-    let from = Exchanged::new(world.app(), &api, (PATH, "token", "expires_at"));
+    let from = ExchangeSpec::new(world.app(), &api, declared(PATH));
     let exchange = Exchange::new(from);
-    *exchange.minted.try_lock().unwrap() = Some(Minted {
+    exchange.state.try_lock().unwrap().minted = Some(Minted {
         token: Secret::new("ghs_SENTINEL"),
         expires_at: T0,
         renewed_from: T0,

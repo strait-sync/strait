@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{AttachmentLimits, NamespaceKind, Probe, ProbedNamespace};
+use strait_sdk::protocol::{AttachmentLimits, NamespaceKind, Probe, ProbedNamespace, Side};
 
 use super::{Connected, Run};
 use crate::store::{ConfigStore, NamespaceOf};
@@ -24,9 +24,8 @@ impl Run<'_> {
         named: &ConfiguredNamespace,
         of: NamespaceOf,
     ) -> Result<(ProbedNamespace, Declared), Error> {
-        let reached = self.reach(connected, named).await?;
-        self.check_account(connected, reached.account)?;
-        let probe = &reached.probe;
+        let probe = &self.reach(connected, named).await?;
+        self.check_account(connected, named, probe)?;
         let declared = Declared {
             namespace_owner: probe.namespace_owner == Some(true),
             size: probe.repository_size_limit,
@@ -48,8 +47,11 @@ impl Run<'_> {
             probe: probe.clone(),
         };
         let probed = check_probe(named, &connected.credential_key, probe)?;
-        self.record_account(connected, named.side, &reached)?;
-        self.warn_of_expiry(connected, &reached.probe);
+        // A destination's is recorded once its role is checked too.
+        if named.side == Side::Source {
+            self.record_account(connected, named.side, probe)?;
+        }
+        self.warn_of_expiry(connected, probe);
         self.store
             .record_namespace(&of, &named.namespace, &probed)?;
         Ok((probed, declared))

@@ -28,7 +28,7 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use jiff::{SignedDuration, Timestamp};
-use strait_sdk::protocol::{NamespaceKind, Outcome};
+use strait_sdk::protocol::{NamespaceKind, Outcome, Side};
 
 use super::backlog::Until;
 use super::connect::Reach;
@@ -432,7 +432,8 @@ impl<'a> Run<'a> {
         let (_, declared) = self.probe(&destination.connected, &named, of).await?;
         let probe = declared.probe.clone();
         destination.declared(declared);
-        self.probed(destination, &probe)
+        self.probed(destination, &probe)?;
+        self.record_account(&destination.connected, Side::Destination, &probe)
     }
 
     /// What comes before any read of a source and any other write (ENG-7, ENG-61): each

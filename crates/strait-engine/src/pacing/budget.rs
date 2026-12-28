@@ -113,7 +113,7 @@ pub(crate) struct InstanceBudgets {
 /// The account or installation a credential is, by its kind and id: what budgets are
 /// shared by (ENG-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Account {
+pub enum Account {
     /// A user, whose tokens all share its budgets: `user:<id>`.
     User(u64),
     /// A GitHub App installation, with budgets of its own: `installation:<id>`.

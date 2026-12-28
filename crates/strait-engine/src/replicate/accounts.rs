@@ -7,207 +7,132 @@
 //! before its token expires.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use jiff::{SignedDuration, Timestamp};
-use strait_sdk::protocol::{Outcome, Probe, Side};
+use strait_sdk::protocol::{Probe, Side};
 
 use super::namespaces::check_probe;
 use super::{Connected, Run};
-use crate::credential::Accepted;
 use crate::pacing::budget::Account;
-use crate::pacing::exchange::NoToken;
 use crate::store::AccountStore;
 use crate::{ConfiguredNamespace, Error, NamespaceError};
 
-/// How often a token about to expire is warned of, however short the cycle.
-const WARNED_EVERY: SignedDuration = SignedDuration::from_hours(24);
-
-/// When each credential was last warned of in this process, which the queues share.
+/// The credentials whose token is about to expire, as far as this process has said, which the
+/// queues share. Like any condition, it is said when it begins and when it clears (ADR 0016).
 #[derive(Clone, Default)]
-pub(crate) struct ExpiryWarnings(Rc<RefCell<BTreeMap<String, Timestamp>>>);
+pub(crate) struct ExpiryWarnings(Rc<RefCell<BTreeSet<String>>>);
 
 impl ExpiryWarnings {
-    /// Whether `credential` is due a warning, which counts as given.
-    fn due(&self, credential: &str, now: Timestamp) -> bool {
+    /// Notes whether `credential` expires `soon`, and says whether that is news.
+    fn changes(&self, credential: &str, soon: bool) -> bool {
         let mut warned = self.0.borrow_mut();
-        let due = warned
-            .get(credential)
-            .is_none_or(|last| now.duration_since(*last) >= WARNED_EVERY);
-        if due {
-            warned.insert(credential.to_string(), now);
+        match soon {
+            true => warned.insert(credential.to_string()),
+            false => warned.remove(credential),
         }
-        due
     }
-}
-
-/// What a credential answered about a namespace, and the account it is.
-pub(super) struct Reached {
-    pub(super) probe: Probe,
-    pub(super) account: Account,
 }
 
 impl Run<'_> {
     /// Probes a namespace with its credential, whose account shares its budgets with every
     /// other credential of it from then on (ENG-1). The expiry of a GitHub App's token is
-    /// the engine's own to add: no connector sees it (GH-9).
+    /// the engine's own to add: no connector sees it (GH-9, ADR 0011).
     pub(super) async fn reach(
         &mut self,
         connected: &Connected,
         named: &ConfiguredNamespace,
-    ) -> Result<Reached, Error> {
+    ) -> Result<Probe, Error> {
         let not_probed =
             |outcome| Error::Namespace(NamespaceError::NotProbed(named.clone(), outcome));
         // First, so that an App that gets no token says why.
         let token = connected.transport.token_expires_at().await;
-        let expires_at = token.map_err(|no| match no {
-            NoToken::Transient(error) => not_probed(Outcome::from(error)),
-            NoToken::Refused(error) => Error::App {
-                credential: connected.credential_key.clone(),
-                error,
-            },
-        })?;
+        let expires_at = token.map_err(|no| connected.no_token(no, not_probed))?;
         let probed = connected.connector.probe(&named.namespace).await;
         let mut probe = self.settle(connected, probed)?.map_err(not_probed)?;
         probe.expires_at = expires_at.or(probe.expires_at);
-        let account = connected.account(&probe);
-        self.pacing
-            .budgets()
-            .bind(&connected.instance, &connected.credential_key, account);
-        Ok(Reached { probe, account })
+        self.pacing.budgets().bind(
+            &connected.instance,
+            &connected.credential_key,
+            connected.account(&probe),
+        );
+        Ok(probe)
     }
 
     /// Refuses a credential that now resolves to another account than the one recorded,
-    /// which stops `run` until a person accepts it (CLI-14). Accounts are named by id, never
-    /// by login.
+    /// which stops `run` until a person accepts it (CLI-14). It waits for them unless the
+    /// namespace takes no such account: accepted, `run` would only refuse it there.
     pub(super) fn check_account(
-        &self,
+        &mut self,
         connected: &Connected,
-        account: Account,
+        named: &ConfiguredNamespace,
+        probe: &Probe,
     ) -> Result<(), Error> {
         let (instance, credential) = (&connected.instance, &connected.credential_key);
-        match self.store.credential_account(instance, credential)? {
-            Some(recorded) if recorded != account.to_string() => Err(Error::AccountChanged {
-                credential: credential.clone(),
-                recorded,
-                found: account.to_string(),
-            }),
-            _ => Ok(()),
+        let found = connected.account(probe);
+        let recorded = match self.store.credential_account(instance, credential)? {
+            Some(recorded) if recorded.account != found => recorded.account,
+            _ => return Ok(()),
+        };
+        let refused = match check_probe(named, credential, probe) {
+            Err(Error::Namespace(refused @ NamespaceError::OtherAccount { .. })) => {
+                Some(Box::new(refused))
+            }
+            _ => None,
+        };
+        if refused.is_none() {
+            let now = self.clock.now();
+            self.store
+                .record_found_account(instance, credential, found, now)?;
         }
+        Err(Error::AccountChanged {
+            credential: credential.clone(),
+            recorded,
+            found,
+            refused,
+        })
     }
 
-    /// Records the account a credential resolves to, at its first use on a namespace that
-    /// takes it, and, where it writes, that Strait writes as it (ST-17).
+    /// Records the account a credential resolves to, once a namespace takes it, and, where it
+    /// writes, that Strait writes as it (ST-17).
     pub(super) fn record_account(
         &mut self,
         connected: &Connected,
         side: Side,
-        reached: &Reached,
+        probe: &Probe,
     ) -> Result<(), Error> {
         let (instance, credential) = (&connected.instance, &connected.credential_key);
         self.store
-            .record_credential_account(instance, credential, &reached.account.to_string())?;
+            .record_credential_account(instance, credential, connected.account(probe))?;
         if side == Side::Destination {
-            self.store
-                .record_written_as(instance, &reached.probe.account)?;
+            self.store.record_written_as(instance, &probe.account)?;
         }
         Ok(())
     }
 
-    /// Warns of a token that expires within `expiry_warning` (ADR 0010), daily at most. A
-    /// GitHub App's is the engine's to renew.
+    /// Warns of a token that expires within `expiry_warning` (ADR 0010), and says when it no
+    /// longer does. A GitHub App's is the engine's to renew.
     pub(super) fn warn_of_expiry(&self, connected: &Connected, probe: &Probe) {
-        let Some(expires_at) = probe.expires_at.filter(|_| !connected.transport.renews()) else {
-            return;
-        };
         let (credential, now) = (&connected.credential_key, self.clock.now());
-        let left = expires_at.duration_since(now);
-        if left <= self.config.expiry_warning() && self.expiry_warnings.due(credential, now) {
-            tracing::warn!(
+        let renewed = connected.transport.installation().is_some();
+        let expires_at = probe.expires_at.filter(|expires_at| {
+            !renewed && expires_at.duration_since(now) <= self.config.expiry_warning()
+        });
+        if !self
+            .expiry_warnings
+            .changes(credential, expires_at.is_some())
+        {
+            return;
+        }
+        match expires_at {
+            Some(expires_at) => tracing::warn!(
                 %credential,
                 %expires_at,
-                days_left = left.as_hours().max(0) / 24,
+                days_left = expires_at.duration_since(now).as_hours().max(0) / 24,
                 "the credential's token expires soon: replace it before then"
-            );
+            ),
+            None => tracing::warn!(%credential, "the credential's token no longer expires soon"),
         }
-    }
-}
-
-impl Run<'_> {
-    /// Records the account a credential resolves to now in place of the one recorded, where
-    /// it is another (CLI-14, CLI-22). It is asked on every namespace the credential is for:
-    /// an account a personal one refuses isn't accepted, since `run` would refuse it next;
-    /// one that doesn't answer is no reason to refuse it, as long as another does.
-    pub(crate) async fn accept_account(&mut self, credential: &str) -> Result<Accepted, Error> {
-        let connected = self.connect(credential)?;
-        let recorded = self
-            .store
-            .credential_account(&connected.instance, credential)?;
-        let Some(before) = recorded else {
-            return Err(Error::Usage(format!(
-                "credentials.{credential} wasn't used yet: nothing waits to be accepted, and \
-                 `strait run` records its account at first use"
-            )));
-        };
-        let (mut now, mut failed) = (None, None);
-        for named in self.namespaces_of(credential) {
-            match self.reach(&connected, &named).await {
-                Ok(reached) => {
-                    let checked = check_probe(&named, credential, &reached.probe);
-                    if let Err(Error::Namespace(NamespaceError::OtherAccount { .. })) = checked {
-                        checked?;
-                    }
-                    now = Some(reached.account.to_string());
-                }
-                Err(error) => failed = failed.or(Some(error)),
-            }
-        }
-        self.record_pacing()?;
-        let Some(now) = now else {
-            return Err(failed.unwrap_or_else(|| {
-                Error::Usage(format!(
-                    "no sync uses credentials.{credential}: nothing waits to be accepted"
-                ))
-            }));
-        };
-        if now == before {
-            return Err(Error::Usage(format!(
-                "credentials.{credential} still resolves to the account recorded ({before}): \
-                 nothing waits to be accepted"
-            )));
-        }
-        self.store
-            .record_credential_account(&connected.instance, credential, &now)?;
-        Ok(Accepted {
-            credential: credential.to_string(),
-            before,
-            now,
-        })
-    }
-
-    /// The namespaces of the syncs a credential reads or writes.
-    fn namespaces_of(&self, credential: &str) -> Vec<ConfiguredNamespace> {
-        let mut named = Vec::new();
-        for (key, sync) in &self.config.syncs {
-            if sync.source.credential == credential {
-                named.push(ConfiguredNamespace {
-                    side: Side::Source,
-                    key: format!("syncs.{key}.source"),
-                    namespace: sync.source.namespace(),
-                });
-            }
-            for (name, destination) in &sync.destinations {
-                if destination.credential == credential {
-                    named.push(ConfiguredNamespace {
-                        side: Side::Destination,
-                        key: format!("syncs.{key}.destinations.{name}"),
-                        namespace: destination.namespace(),
-                    });
-                }
-            }
-        }
-        named
     }
 }
 
@@ -227,14 +152,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_credential_is_warned_of_daily() {
+    fn a_token_about_to_expire_is_news_once_until_it_no_longer_is() {
         let warnings = ExpiryWarnings::default();
-        let start = Timestamp::from_second(1_000_000).unwrap();
-        let after = |hours| start + SignedDuration::from_hours(hours);
-        assert!(warnings.due("gh", start));
-        assert!(!warnings.clone().due("gh", after(23)));
-        assert!(warnings.due("fj", after(23)));
-        assert!(warnings.due("gh", after(24)));
-        assert!(!warnings.due("gh", after(25)));
+        assert!(!warnings.changes("gh", false));
+        assert!(warnings.changes("gh", true));
+        assert!(!warnings.clone().changes("gh", true), "the queues share it");
+        assert!(warnings.changes("fj", true));
+        assert!(warnings.changes("gh", false), "replaced");
+        assert!(warnings.changes("gh", true));
     }
 }

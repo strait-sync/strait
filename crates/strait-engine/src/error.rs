@@ -9,6 +9,7 @@ use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{AccountRole, Namespace, NamespaceKind, Outcome, Side};
 
 use crate::address::AddressError;
+use crate::pacing::budget::Account;
 
 /// Why the engine stopped.
 #[derive(Debug, thiserror::Error)]
@@ -40,16 +41,17 @@ pub enum Error {
     #[error("{0}")]
     Namespace(#[from] NamespaceError),
     /// A credential that resolves to another account than the one recorded: `run` stops
-    /// until a person accepts it (CLI-14). Both are ids, never logins.
+    /// until a person accepts it (CLI-14). Accounts are named by their ids, never by login.
     #[error(
         "credentials.{credential} now resolves to another account ({found}, not {recorded}): \
-         nothing was changed. Put its former account's token back, or accept the new one with \
-         `strait credential accept {credential}`"
+         nothing was changed. {}", what_to_do(credential, refused.as_deref())
     )]
     AccountChanged {
         credential: String,
-        recorded: String,
-        found: String,
+        recorded: Account,
+        found: Account,
+        /// Why the namespace takes no such account, where accepting it would be no use.
+        refused: Option<Box<NamespaceError>>,
     },
     /// A GitHub App whose installation gives no token until a person does something.
     #[error("credentials.{credential}: {error}")]
@@ -87,6 +89,18 @@ pub enum AppError {
     Refused(u16),
     #[error("the forge's answer to the App is unreadable: {0}")]
     Unreadable(strait_sdk::protocol::Unreadable),
+}
+
+/// What a person does about a credential that is another account now: put the former one
+/// back, or accept the new one, unless its namespace takes no such account.
+fn what_to_do(credential: &str, refused: Option<&NamespaceError>) -> String {
+    match refused {
+        Some(refused) => format!("Put its former account's token back: {refused}"),
+        None => format!(
+            "Put its former account's token back, or accept the new one with \
+             `strait credential accept {credential}`"
+        ),
+    }
 }
 
 /// What a status GitHub refuses an App with means.
