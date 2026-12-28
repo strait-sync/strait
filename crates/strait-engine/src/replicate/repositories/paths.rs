@@ -121,6 +121,10 @@ impl Run<'_> {
         {
             return Ok(replica);
         }
+        // Unarchived, it was found where it is now: that is the path it keeps, if it does.
+        if let Some(found) = self.store.replica(origin, &destination.id)? {
+            replica.key.path = found.key.path;
+        }
         let item = WriteItem {
             action: Action::Update,
             replica: Some(replica.key.clone()),
@@ -128,6 +132,7 @@ impl Run<'_> {
             parent: None,
             mask: vec!["name".to_string()],
             object: ReplicaObject::Repository(ReplicaRepository {
+                path: None,
                 namespace: None,
                 name: chosen.name.clone(),
                 visibility: replica.visibility,

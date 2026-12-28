@@ -47,6 +47,7 @@ fn create(name: &str, format: ObjectFormat) -> WriteItem {
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
+            path: None,
             namespace: Some(acme()),
             name: name.into(),
             visibility: Visibility::Private,

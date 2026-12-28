@@ -203,6 +203,7 @@ fn widgets() -> ReplicaKey {
 /// The replica's fields, all but its name at their defaults.
 fn fields(name: &str) -> ReplicaRepository {
     ReplicaRepository {
+        path: None,
         namespace: None,
         name: name.into(),
         visibility: Visibility::Private,

@@ -440,8 +440,29 @@ async fn a_replica_reads_as_gitlab_stores_it() {
             default_branch: Some("main".into()),
             description: Some("Widgets".into()),
             topics: vec!["sync".into()],
+            path: Some(widgets().path),
             ..fields("widgets")
         })
+    );
+
+    // Found by its id, it says where it is: someone renamed it since its path was recorded.
+    let replay = Replay::new([project(json!({ "path": "gears" }))]);
+    let read = gitlab(&replay)
+        .read_copy(ReadCopy {
+            kind: strait_sdk::model::ObjectKind::Repository,
+            replica: widgets(),
+            copy: None,
+            parent: None,
+        })
+        .await
+        .unwrap();
+    let ReplicaObject::Repository(read) = read else {
+        panic!("{read:?}");
+    };
+    let path = read.path.unwrap();
+    assert_eq!(
+        (path.owner, path.name),
+        (widgets().path.owner, "gears".to_string())
     );
 }
 

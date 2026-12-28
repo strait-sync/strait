@@ -124,10 +124,7 @@ impl Run<'_> {
         };
         if !wanted.is_empty() {
             let oids: Vec<&str> = wanted.keys().map(String::as_str).collect();
-            let remote = destination
-                .connected
-                .git_remote(&replica.key.path, Side::Destination)
-                .await?;
+            let remote = self.replica_remote(destination, replica).await?;
             let uploaded = self
                 .git
                 .lfs_push(&cache, &remote.url, remote.auth.as_ref(), &oids)

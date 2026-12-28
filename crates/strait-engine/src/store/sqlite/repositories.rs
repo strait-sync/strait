@@ -5,7 +5,7 @@
 //! `refs`.
 
 use jiff::Timestamp;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use strait_sdk::model::{ObjectKind, Origin, Visibility};
 use strait_sdk::protocol::{ReplicaKey, RepositoryPath};
 
@@ -438,32 +438,7 @@ impl RepositoryStore for Sqlite {
         named_for: &str,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        let (instance, owner, name): (String, String, String) = transaction.query_row(
-            "SELECT copy_instance, copy_owner, copy_name FROM copies
-             WHERE instance = ?1 AND kind = 'repository' AND key = ?2
-               AND sync = ?3 AND destination = ?4",
-            params![
-                repository.instance,
-                repository.key,
-                destination.sync,
-                destination.destination
-            ],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        transaction.execute(
-            "UPDATE copies SET copy_owner = ?6, copy_name = ?7
-             WHERE sync = ?1 AND destination = ?2 AND copy_instance = ?3
-               AND copy_owner = ?4 AND copy_name = ?5",
-            params![
-                destination.sync,
-                destination.destination,
-                instance,
-                owner,
-                name,
-                path.owner,
-                path.name
-            ],
-        )?;
+        move_copies(&transaction, repository, destination, path)?;
         transaction.execute(
             "UPDATE authority SET named_for = ?5
              WHERE instance = ?1 AND repository = ?2 AND sync = ?3 AND destination = ?4",
@@ -476,6 +451,44 @@ impl RepositoryStore for Sqlite {
             ],
         )?;
         transaction.commit()
+    }
+
+    fn record_path(
+        &mut self,
+        destination: &DestinationId,
+        instance: &str,
+        replica: &ReplicaKey,
+    ) -> Result<bool> {
+        let transaction = self.connection.transaction()?;
+        let repository = transaction
+            .query_row(
+                "SELECT instance, key FROM copies
+                 WHERE copy_instance = ?1 AND kind = 'repository' AND copy_key = ?2
+                   AND sync = ?3 AND destination = ?4
+                   AND (copy_owner <> ?5 OR copy_name <> ?6)",
+                params![
+                    instance,
+                    replica.key,
+                    destination.sync,
+                    destination.destination,
+                    replica.path.owner,
+                    replica.path.name
+                ],
+                |row| {
+                    Ok(Origin {
+                        instance: row.get(0)?,
+                        kind: ObjectKind::Repository,
+                        key: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(repository) = repository else {
+            return Ok(false);
+        };
+        move_copies(&transaction, &repository, destination, &replica.path)?;
+        transaction.commit()?;
+        Ok(true)
     }
 
     fn set_archived(
@@ -561,6 +574,33 @@ impl RepositoryStore for Sqlite {
     }
 }
 
+/// Gives the copy of `repository` and those of its objects the path `path`: told by the
+/// repository and not by the path they had, which another replica may be recorded at.
+fn move_copies(
+    transaction: &Transaction<'_>,
+    repository: &Origin,
+    destination: &DestinationId,
+    path: &RepositoryPath,
+) -> Result<()> {
+    transaction.execute(
+        "UPDATE copies SET copy_owner = ?5, copy_name = ?6
+         WHERE instance = ?1 AND sync = ?3 AND destination = ?4
+           AND ((kind = 'repository' AND key = ?2)
+                OR EXISTS (SELECT 1 FROM objects o
+                            WHERE o.instance = copies.instance AND o.kind = copies.kind
+                              AND o.key = copies.key AND o.repository = ?2))",
+        params![
+            repository.instance,
+            repository.key,
+            destination.sync,
+            destination.destination,
+            path.owner,
+            path.name
+        ],
+    )?;
+    Ok(())
+}
+
 /// A visibility as `authority` stores it, in column `column`.
 pub(super) fn parse_visibility(column: usize, text: &str) -> rusqlite::Result<Visibility> {
     text.parse().map_err(|_| {
@@ -627,6 +667,14 @@ mod tests {
         // A rename moves the path of the replica and of its objects' copies.
         use crate::store::ObjectStore;
         let issue = issue("31");
+        store
+            .connection
+            .execute(
+                "INSERT INTO objects (instance, kind, key, repository, detected_at)
+                 VALUES ('github', 'issue', '31', ?1, '1970-01-01T00:00:00Z')",
+                [&repository().key],
+            )
+            .unwrap();
         store
             .record_copy(
                 &issue,
@@ -888,5 +936,133 @@ mod tests {
         assert_eq!(state(&other, &removed), Authority::Missing);
         // Stopped already: nothing more, and its `since` stays.
         assert_eq!(store.stop_removed(&[kept], at(4)).unwrap(), 0);
+    }
+
+    /// Records the copy of the issue `key` in `replica`, under the same key.
+    fn copy_in(store: &mut Sqlite, key: &str, replica: &ReplicaKey) {
+        use crate::store::ObjectStore;
+
+        store
+            .record_copy(
+                &issue(key),
+                &destination(),
+                &crate::store::CopyRecord {
+                    instance: "home",
+                    replica,
+                    copy: &strait_sdk::protocol::CopyKey {
+                        key: key.into(),
+                        number: Some(1),
+                    },
+                    written_fingerprint: None,
+                    field_mask: String::new(),
+                    source_fingerprint: "source",
+                    rendering_version: 1,
+                    rejection_stub: false,
+                    header_alone: false,
+                    uses: &crate::store::Uses::default(),
+                },
+            )
+            .unwrap();
+    }
+
+    /// GIT-34: a replica found at another path takes the copies of its objects with it, and
+    /// no other replica's, though that one is recorded at the path the first had: someone
+    /// swapped them. The source name its path was chosen for stays (ENG-66).
+    #[test]
+    fn a_replica_found_elsewhere_moves_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let at = |key: &str, name: &str| ReplicaKey {
+            key: key.into(),
+            path: RepositoryPath {
+                owner: "replicas".into(),
+                name: name.into(),
+            },
+        };
+        let gadgets = Origin {
+            key: "77".into(),
+            ..repository()
+        };
+        let now = Timestamp::UNIX_EPOCH;
+        for (repository, key, issue) in [
+            (repository(), at("17", "widgets"), "31"),
+            (gadgets.clone(), at("18", "widgets"), "32"),
+        ] {
+            store
+                .record_replica(
+                    &repository,
+                    &destination(),
+                    "home",
+                    &key,
+                    "widgets",
+                    Visibility::Private,
+                    true,
+                    now,
+                )
+                .unwrap();
+            store
+                .connection
+                .execute(
+                    "INSERT INTO objects (instance, kind, key, repository, detected_at)
+                     VALUES ('github', 'issue', ?1, ?2, '1970-01-01T00:00:00Z')",
+                    params![issue, repository.key],
+                )
+                .unwrap();
+            copy_in(&mut store, issue, &key);
+        }
+        let paths = |store: &Sqlite| -> Vec<(String, String)> {
+            let mut copies = store
+                .connection
+                .prepare("SELECT key, copy_name FROM copies ORDER BY CAST(key AS INTEGER)")
+                .unwrap();
+            let copies = copies.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+            copies.unwrap().map(rusqlite::Result::unwrap).collect()
+        };
+        let named = |names: [&str; 4]| -> Vec<(String, String)> {
+            let keys = ["31", "32", "77", "4242"];
+            keys.iter()
+                .zip(names)
+                .map(|(key, name)| (key.to_string(), name.to_string()))
+                .collect()
+        };
+
+        // Where it was recorded already, nothing changes; nor for a key no replica has there.
+        for (instance, found) in [
+            ("home", at("17", "widgets")),
+            ("home", at("99", "gears")),
+            ("elsewhere", at("17", "gears")),
+        ] {
+            assert!(!store.record_path(&destination(), instance, &found).unwrap());
+        }
+        assert_eq!(paths(&store), named(["widgets"; 4]));
+
+        let gears = at("17", "gears");
+        assert!(store.record_path(&destination(), "home", &gears).unwrap());
+        assert_eq!(
+            paths(&store),
+            named(["gears", "widgets", "widgets", "gears"])
+        );
+        let replica = store.replica(&repository(), &destination()).unwrap();
+        let replica = replica.unwrap();
+        assert_eq!(replica.key, gears);
+        assert_eq!(replica.named_for.as_deref(), Some("widgets"));
+
+        // A drain that loaded the replica before it was found writes a copy again: its path
+        // stays the replica's.
+        copy_in(&mut store, "31", &at("17", "widgets"));
+        assert_eq!(
+            paths(&store),
+            named(["gears", "widgets", "widgets", "gears"])
+        );
+
+        // A rename Strait makes moves one alone too.
+        let sprockets = at("18", "sprockets").path;
+        store
+            .set_path(&gadgets, &destination(), &sprockets, "sprockets")
+            .unwrap();
+        assert_eq!(
+            paths(&store),
+            named(["gears", "sprockets", "sprockets", "gears"])
+        );
     }
 }

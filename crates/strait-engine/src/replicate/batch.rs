@@ -22,7 +22,8 @@ use strait_sdk::protocol::{
 };
 
 use super::capabilities::{ARCHIVING, Why};
-use super::{Destination, Run, write_one};
+use super::repositories::moved;
+use super::{Destination, Run};
 use crate::Error;
 use crate::store::{DestinationId, Replica, RepositoryStore};
 
@@ -152,7 +153,8 @@ impl Run<'_> {
     /// - Someone archived it, or the account lost Write on it since the last probe: the batch
     ///   fails, once, and none of its items is rejected (ENG-79). An archive found is
     ///   recorded, and the next batch does what the source calls for. A replica that can't be
-    ///   read tells nothing, and its batch waits too.
+    ///   read tells nothing, and its batch waits too, as it does for one that moved: another
+    ///   repository may have refused.
     /// - The account lost the role `capability` takes: the probe lowers it, and what takes it
     ///   waits (FJ-6).
     pub(super) async fn replica_refuses(
@@ -171,6 +173,8 @@ impl Run<'_> {
                 self.store.set_archived(&origin, &destination.id, true)?;
                 "it is archived".to_string()
             }
+            // What refused was the repository that has the path it had.
+            Ok(current) if moved(replica, &current) => "it moved on the destination".to_string(),
             Ok(_) => {
                 let probed = destination
                     .connected
@@ -350,6 +354,7 @@ impl Run<'_> {
             parent: None,
             mask: vec!["archived".to_string()],
             object: ReplicaObject::Repository(ReplicaRepository {
+                path: None,
                 namespace: None,
                 name: replica.key.path.name.clone(),
                 visibility: replica.visibility,
@@ -361,7 +366,6 @@ impl Run<'_> {
                 topics: Vec::new(),
             }),
         };
-        let written = write_one(&destination.connected, item).await;
-        self.settle(&destination.connected, written)
+        self.write_replica(destination, item).await
     }
 }

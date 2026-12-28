@@ -17,6 +17,7 @@ use strait_sdk::protocol::{CopyKey, Outcome, ReadCopy, ReplicaObject};
 
 use super::copies::CopyWrite;
 use super::rejections::{Sorted, Subject};
+use super::repositories::moved;
 use super::{Destination, Run};
 use crate::Error;
 use crate::store::{Authority, DeletionStore, GapStore, RecordedCopy, Replica, RepositoryStore};
@@ -52,6 +53,9 @@ pub(super) struct Overwritten {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Access {
     Readable,
+    /// Readable, at another path than the one it was recorded at: what was asked of it there
+    /// was asked of no repository, or of another. Its path is recorded.
+    Moved,
     /// `disconnected` or `missing` now.
     Lost,
     /// The check itself failed, which is logged and counted.
@@ -142,6 +146,10 @@ impl Run<'_> {
                 match (access, outcome) {
                     (Access::Readable, Outcome::NotFound) => Found::Deleted,
                     (Access::Lost, _) => Found::Failed(Sorted::ReplicaLost),
+                    (Access::Moved, _) => {
+                        self.left_behind(destination, subject.repository);
+                        Found::Failed(Sorted::ReplicaLost)
+                    }
                     (Access::Readable, _) => {
                         tracing::warn!(
                             object = %subject.origin.key,
@@ -162,28 +170,19 @@ impl Run<'_> {
         }))
     }
 
-    /// Reads a replica itself, as its repository: whether it can be read (ENG-32). One Strait
-    /// can't read is `disconnected`. One its forge says isn't there is `missing` where the
-    /// account owns the namespace, which can't lose access to a repository there; elsewhere
-    /// a forge answers alike for a repository deleted and one the account lost, and the
-    /// replica is `disconnected`, checked each pass.
+    /// Reads a replica itself, as its repository: whether it can be read (ENG-32), and whether
+    /// it still is where `replica` has it. One Strait can't read is `disconnected`. One its
+    /// forge says isn't there is `missing` where the account owns the namespace, which can't
+    /// lose access to a repository there; elsewhere a forge answers alike for a repository
+    /// deleted and one the account lost, and the replica is `disconnected`, checked each pass.
     pub(super) async fn check_access(
         &mut self,
         destination: &Destination,
         repository: &Origin,
         replica: &Replica,
     ) -> Result<Access, Error> {
-        let read = destination
-            .connected
-            .connector
-            .read_copy(ReadCopy {
-                kind: repository.kind,
-                replica: replica.key.clone(),
-                copy: None,
-                parent: None,
-            })
-            .await;
-        Ok(match self.settle(&destination.connected, read)? {
+        Ok(match self.read_replica(destination, replica).await? {
+            Ok(current) if moved(replica, &current) => Access::Moved,
             Ok(_) => Access::Readable,
             Err(Outcome::NotFound) if destination.namespace_owner => {
                 self.lose(destination, repository, Authority::Missing)?;
@@ -205,6 +204,18 @@ impl Run<'_> {
         })
     }
 
+    /// Logs and counts a write that waits because its replica moved on the destination: the
+    /// next drain of a kind asks at the path it has now.
+    pub(super) fn left_behind(&mut self, destination: &Destination, repository: &Origin) {
+        tracing::warn!(
+            repository = %repository.key,
+            destination = %destination.id.destination,
+            "the replica isn't at the path its copies were asked at: they are tried again where \
+             it is now"
+        );
+        self.failure();
+    }
+
     /// Whether a repository's replica on a destination is written to this pass. A
     /// `disconnected` one is checked, and returns to `replicating` once it is readable
     /// (ADR 0002): its issues are written only once its own provisioning steps landed, so
@@ -220,7 +231,8 @@ impl Run<'_> {
         match replica.authority {
             authority if authority.writes() => Ok(true),
             Authority::Disconnected => {
-                if self.check_access(destination, repository, &replica).await? != Access::Readable {
+                let access = self.check_access(destination, repository, &replica).await?;
+                if !matches!(access, Access::Readable | Access::Moved) {
                     return Ok(false);
                 }
                 tracing::info!(

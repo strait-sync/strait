@@ -330,13 +330,12 @@ async fn a_not_found_on_an_unreadable_replica_disconnects_it_until_access_return
     assert_eq!(report.disconnected, 0, "{report:?}");
     let requests = destination_requests(&world, &mut seen);
     assert_eq!(writes(&requests), Vec::<String>::new());
+    let looked_up = |request: &&Recorded| request.path.starts_with("/api/repository-ids/");
+    assert_eq!(requests.iter().filter(looked_up).count(), 1, "{requests:?}");
     assert!(
         requests
             .iter()
-            .filter(|request| request
-                .path
-                .starts_with("/api/repositories/replicas/widgets"))
-            .all(|request| request.path == "/api/repositories/replicas/widgets"),
+            .all(|request| !request.path.contains("replicas/widgets")),
         "{requests:?}"
     );
 
@@ -400,6 +399,7 @@ async fn a_replica_gone_from_a_namespace_the_account_doesnt_own_is_disconnected(
     // A member with Write can lose access to a repository, and the forge answers alike for
     // one deleted and one lost (ENG-32).
     let (world, issue, _) = copied().await;
+    let id = world.destination.get("replicas", "widgets").unwrap().id;
     world.destination.set_owner("replicas", "strait-bot", false);
     world.destination.delete("replicas", "widgets");
     world.clock.advance(SignedDuration::from_mins(1));
@@ -429,10 +429,12 @@ async fn a_replica_gone_from_a_namespace_the_account_doesnt_own_is_disconnected(
     let requests = destination_requests(&world, &mut seen);
     let widgets: Vec<_> = requests
         .iter()
-        .filter(|request| request.path.contains("widgets"))
+        .filter(|request| {
+            request.path.contains("widgets") || request.path.contains("repository-ids")
+        })
         .map(|request| format!("{} {}", request.method, request.path))
         .collect();
-    assert_eq!(widgets, ["GET /api/repositories/replicas/widgets"]);
+    assert_eq!(widgets, [format!("GET /api/repository-ids/{id}")]);
     assert!(world.destination.get("replicas", "widgets").is_none());
 
     world.destination.set_owner("replicas", "strait-bot", true);

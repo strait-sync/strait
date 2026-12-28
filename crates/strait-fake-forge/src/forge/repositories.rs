@@ -517,7 +517,8 @@ pub(super) async fn delete_repository(
     }
 }
 
-/// The repository with an id, wherever its path is now.
+/// The repository with an id, wherever its path is now: `401` for one whose access was taken
+/// away, as at its path.
 pub(super) async fn by_id(
     State(forge): State<Forge>,
     Segments(id): Segments<u64>,
@@ -532,7 +533,13 @@ pub(super) async fn by_id(
         .values()
         .find(|repository| repository.id == id)
     {
-        Some(repository) => Json(state.listed(repository)).into_response(),
+        Some(repository) => {
+            let key = (repository.owner.clone(), repository.name.clone());
+            if state.revoked.contains(&key) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            Json(state.listed(repository)).into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

@@ -152,6 +152,9 @@ impl Run<'_> {
                 .check_access(destination, repository, into.replica)
                 .await?;
             if access != Access::Readable {
+                if access == Access::Moved {
+                    self.left_behind(destination, repository);
+                }
                 return Ok(false);
             }
             self.store.forget_copy(&holder, &destination.id)?;

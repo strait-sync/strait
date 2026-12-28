@@ -109,6 +109,7 @@ fn create_in(kind: NamespaceKind, login: &str, name: &str) -> WriteItem {
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
+            path: None,
             namespace: Some(Namespace {
                 kind,
                 login: login.into(),

@@ -131,7 +131,7 @@ pub async fn plan(
     address: &str,
     selector: &Selector,
 ) -> Result<Plan, Error> {
-    let run = Run::open(config, data, registry, pacing).await?;
+    let mut run = Run::open(config, data, registry, pacing).await?;
     let repository = address::resolve(&run.store, address)?;
     let origin = &repository.origin;
     let cache = run.cache(origin);

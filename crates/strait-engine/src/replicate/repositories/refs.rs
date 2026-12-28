@@ -10,7 +10,7 @@ use std::path::Path;
 
 use strait_sdk::marker;
 use strait_sdk::model::Origin;
-use strait_sdk::protocol::{Outcome, Side, Swept};
+use strait_sdk::protocol::{Outcome, Swept};
 
 use super::chunks::TooBig;
 use super::copy_of;
@@ -324,16 +324,13 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Every ref the replica holds, Strait's own included.
+    /// Every ref the replica holds, Strait's own included, wherever it is now (GIT-34).
     pub(crate) async fn list_replica(
-        &self,
+        &mut self,
         destination: &Destination,
         replica: &Replica,
     ) -> Result<Refs, Error> {
-        let remote = destination
-            .connected
-            .git_remote(&replica.key.path, Side::Destination)
-            .await?;
+        let remote = self.replica_remote(destination, replica).await?;
         self.git
             .ls_remote_all(&remote.url, remote.auth.as_ref())
             .await
@@ -409,8 +406,8 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Pushes `updates` to the replica, unarchived first if its batch calls for it (ENG-25):
-    /// an archived repository takes no push.
+    /// Pushes `updates` to the replica where it is now, or nothing (GIT-34), unarchived first if
+    /// its batch calls for it (ENG-25): an archived repository takes no push.
     pub(crate) async fn push(
         &mut self,
         destination: &Destination,
@@ -424,10 +421,7 @@ impl Run<'_> {
                 Outcome::refused("an unarchived replica"),
             ));
         }
-        let remote = destination
-            .connected
-            .git_remote(&replica.key.path, Side::Destination)
-            .await?;
+        let remote = self.replica_remote(destination, replica).await?;
         self.git
             .push(cache, &remote.url, remote.auth.as_ref(), updates)
             .await

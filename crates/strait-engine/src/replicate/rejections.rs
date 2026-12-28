@@ -18,6 +18,7 @@ use super::attachments::logged;
 use super::capabilities::Why;
 use super::drift::Access;
 use super::removals::{WITHDRAWN, of_withdrawn};
+use super::repositories::moved;
 use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
@@ -111,7 +112,8 @@ pub(super) enum Sorted {
     Waits,
     /// Set aside until a retry trigger.
     Rejected,
-    /// Its replica is `disconnected` or `missing` now.
+    /// Its replica is `disconnected` or `missing` now, or moved: this drain writes nothing more
+    /// to the path it has it at.
     ReplicaLost,
 }
 
@@ -316,6 +318,9 @@ impl Run<'_> {
                 {
                     return Ok(Sorted::Waits);
                 }
+                if self.answered_elsewhere(destination, write).await? {
+                    return Ok(Sorted::ReplicaLost);
+                }
                 self.reject(destination, write, outcome)?;
                 return Ok(Sorted::Rejected);
             }
@@ -323,6 +328,9 @@ impl Run<'_> {
                 if *outcome != Outcome::Unavailable || !answered {
                     // The origin's failure, not the copy's: it doesn't count.
                 } else if self.poisonous(destination, write)? {
+                    if self.answered_elsewhere(destination, write).await? {
+                        return Ok(Sorted::ReplicaLost);
+                    }
                     self.reject(destination, write, outcome)?;
                     return Ok(Sorted::Rejected);
                 }
@@ -344,6 +352,10 @@ impl Run<'_> {
                 match access {
                     Access::Readable => {}
                     Access::Lost => return Ok(Sorted::ReplicaLost),
+                    Access::Moved => {
+                        self.left_behind(destination, write.repository);
+                        return Ok(Sorted::ReplicaLost);
+                    }
                     // Logged and counted by the check.
                     Access::Unknown => return Ok(Sorted::Waits),
                 }
@@ -363,6 +375,22 @@ impl Run<'_> {
         );
         self.failure();
         Ok(Sorted::Waits)
+    }
+
+    /// Whether the replica isn't at the path a copy was asked at: another repository may have
+    /// answered for it, and the copy isn't set aside for that (ENG-32). One that can't be read
+    /// tells nothing.
+    async fn answered_elsewhere(
+        &mut self,
+        destination: &Destination,
+        write: &Subject<'_>,
+    ) -> Result<bool, Error> {
+        let read = self.read_replica(destination, write.replica).await?;
+        let elsewhere = read.is_ok_and(|current| moved(write.replica, &current));
+        if elsewhere {
+            self.left_behind(destination, write.repository);
+        }
+        Ok(elsewhere)
     }
 
     /// Whether a copy that got `unavailable` from a forge that answers got it as many times

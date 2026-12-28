@@ -320,7 +320,7 @@ async fn locate(
     replica: ReplicaKey,
 ) -> Result<ReplicaKey, Outcome> {
     let by_id = endpoints.request(&Route::RepositoryById(&replica.key), None);
-    let path = path_of(decode(call(transport, by_id).await?)?)?;
+    let path = path_of(&decode(call(transport, by_id).await?)?)?;
     Ok(ReplicaKey {
         key: replica.key,
         path,
@@ -414,18 +414,18 @@ async fn rename(
     expect_replica(&renamed, &replica)?;
     Ok(ReplicaKey {
         key: replica.key,
-        path: path_of(renamed)?,
+        path: path_of(&renamed)?,
     })
 }
 
 /// A repository's path, as Forgejo answers it.
-pub(crate) fn path_of(repository: Repository) -> Result<RepositoryPath, Outcome> {
+pub(crate) fn path_of(repository: &Repository) -> Result<RepositoryPath, Outcome> {
+    let owner = repository.owner.as_ref();
     Ok(RepositoryPath {
-        owner: repository
-            .owner
-            .and_then(|owner| owner.login)
+        owner: owner
+            .and_then(|owner| owner.login.clone())
             .ok_or_else(|| missing("owner"))?,
-        name: repository.name.ok_or_else(|| missing("name"))?,
+        name: repository.name.clone().ok_or_else(|| missing("name"))?,
     })
 }
 
@@ -508,7 +508,7 @@ pub(crate) async fn write_settings(
         unfinished: None,
         key: ReplicaKey {
             key: replica.key,
-            path: path_of(edited)?,
+            path: path_of(&edited)?,
         },
         degraded: Vec::new(),
         copy: None,

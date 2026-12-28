@@ -167,6 +167,7 @@ fn delete(key: &str) -> WriteItem {
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
+            path: None,
             namespace: None,
             name: "widgets".into(),
             visibility: Visibility::Private,

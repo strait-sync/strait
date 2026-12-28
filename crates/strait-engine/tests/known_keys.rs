@@ -198,7 +198,7 @@ async fn a_namespace_renamed_on_its_forge_keeps_its_key() {
     }
     assert_eq!(refs(&world.replica())["refs/heads/main"], tip);
 
-    // On a destination too, though its replicas' own addresses follow with #65 alone.
+    // On a destination too, where each replica is found by its id at the next Git command to it.
     world.destination.rename_organization("replicas", "mirror");
     let home = main_sync(&mut world.config).destinations.get_mut("home");
     home.unwrap().org = Some("mirror".into());

@@ -18,7 +18,7 @@ use super::copy_of;
 use crate::Error;
 use crate::replicate::capabilities::SETTINGS;
 use crate::replicate::rejections::{Sorted, Subject};
-use crate::replicate::{Destination, Run, write_one};
+use crate::replicate::{Destination, Run};
 use crate::store::{RefStore, Replica, RepositoryStore};
 
 impl Run<'_> {
@@ -66,9 +66,8 @@ impl Run<'_> {
             stands_in: false,
         };
         let answered = self.answers(&destination.connected);
-        let written = write_one(&destination.connected, item).await;
         let copy = copy_of(destination, replica);
-        match self.settle(&destination.connected, written)? {
+        match self.write_replica(destination, item).await? {
             // What was degraded is logged before the fields are recorded written: a log that
             // fails leaves them to be written, and degraded, again.
             Ok(written) => {
@@ -138,6 +137,7 @@ fn fields(
         mask.push("default_branch".to_string());
     }
     let fields = ReplicaRepository {
+        path: None,
         namespace: None,
         name: String::new(),
         visibility: Visibility::Private,

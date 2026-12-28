@@ -111,8 +111,8 @@ pub(super) enum Wrote {
     /// Created or updated with a command run in it: its repository is halted, and the copy was
     /// restored once, or couldn't be. Nothing more is written to its replica (ENG-57).
     Halted { created: bool },
-    /// Its replica can't be read or is gone, and is `disconnected` or `missing` now: nothing
-    /// more is written to it (ENG-32).
+    /// Its replica can't be read or is gone, and is `disconnected` or `missing` now, or it
+    /// moved: nothing more is written to it by this drain (ENG-32).
     ReplicaLost,
 }
 
@@ -295,6 +295,9 @@ impl Run<'_> {
         // An archived replica is unarchived first, once a batch (ENG-25).
         if !self.ready(destination).await? {
             return Ok(Wrote::Failed);
+        }
+        if created && self.path_outdated(destination, write.repository, write.replica)? {
+            return Ok(Wrote::ReplicaLost);
         }
         // One deleted there has no copy left to name.
         let subject = Subject {

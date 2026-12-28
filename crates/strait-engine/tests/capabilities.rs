@@ -655,7 +655,7 @@ async fn a_new_replica_gets_nothing_before_its_settings() {
 /// nothing but the probes: no copy or collection is read on a schedule, and the container
 /// probe, daily, reads the account's permissions on the replica, never its content. The
 /// daily listing of the replica's refs belongs to its kept tips' expiry (GIT-16), and isn't
-/// counted here.
+/// counted here, but for the lookup of where the replica is that comes before it (GIT-34).
 #[tokio::test(flavor = "multi_thread")]
 async fn quiet_cycles_send_the_destination_nothing_a_drift_check_would() {
     let world = World::new().await;
@@ -686,7 +686,9 @@ async fn quiet_cycles_send_the_destination_nothing_a_drift_check_would() {
         .filter(|request| !probes.contains(&request.path.as_str()))
         .map(|request| format!("{} {}", request.method, request.path))
         .collect();
-    assert!(other.is_empty(), "{other:?}");
+    let replica = world.destination.get("replicas", "widgets").unwrap().id;
+    let lookup = format!("GET /api/repository-ids/{replica}");
+    assert_eq!(other, [lookup.clone(), lookup], "daily");
     let containers = requests[before..]
         .iter()
         .filter(|request| request.path.ends_with("/permissions"))

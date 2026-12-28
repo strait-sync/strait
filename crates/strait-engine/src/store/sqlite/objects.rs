@@ -7,7 +7,7 @@
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use strait_sdk::model::{ObjectKind, Origin};
-use strait_sdk::protocol::{CopyKey, Cursor, KnownCount};
+use strait_sdk::protocol::{CopyKey, Cursor, KnownCount, RepositoryPath};
 
 use super::references::{self, CURRENT};
 use super::relations;
@@ -326,6 +326,30 @@ impl ObjectStore for Sqlite {
         record: &CopyRecord<'_>,
     ) -> Result<()> {
         let transaction = self.connection.transaction()?;
+        // Its path is its replica's, as last recorded: the replica may have been found
+        // elsewhere since `record` was given the one it had (GIT-34).
+        let path = transaction
+            .query_row(
+                "SELECT r.copy_owner, r.copy_name FROM objects o JOIN copies r
+                    ON r.instance = o.instance AND r.kind = 'repository' AND r.key = o.repository
+                 WHERE o.instance = ?1 AND o.kind = ?2 AND o.key = ?3
+                   AND r.sync = ?4 AND r.destination = ?5",
+                params![
+                    origin.instance,
+                    origin.kind.as_str(),
+                    origin.key,
+                    destination.sync,
+                    destination.destination
+                ],
+                |row| {
+                    Ok(RepositoryPath {
+                        owner: row.get(0)?,
+                        name: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        let path = path.as_ref().unwrap_or(&record.replica.path);
         transaction.execute(
             "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance, copy_key,
                                  copy_owner, copy_name, status, copy_number,
@@ -355,8 +379,8 @@ impl ObjectStore for Sqlite {
                 destination.destination,
                 record.instance,
                 record.copy.key,
-                record.replica.path.owner,
-                record.replica.path.name,
+                path.owner,
+                path.name,
                 record.copy.number.map(stored),
                 record.written_fingerprint,
                 &record.field_mask,

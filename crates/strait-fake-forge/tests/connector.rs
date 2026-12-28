@@ -284,6 +284,7 @@ fn create(namespace: Namespace, name: &str, format: ObjectFormat) -> WriteItem {
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
+            path: None,
             namespace: Some(namespace),
             name: name.into(),
             visibility: Visibility::Private,
@@ -383,6 +384,7 @@ fn update(
         copy: None,
         parent: None,
         object: ReplicaObject::Repository(ReplicaRepository {
+            path: None,
             namespace: None,
             name: replica.path.name.clone(),
             visibility,
@@ -1436,12 +1438,13 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
             created_at: Some(issue.created_at),
         }))
     );
-    // With no copy, the replica itself: its visibility, and whether it is archived.
+    // With no copy, the replica itself: its path, its visibility, and whether it is archived.
     assert_eq!(
         connector
             .read_copy(read(ObjectKind::Repository, None))
             .await,
         Ok(ReplicaObject::Repository(ReplicaRepository {
+            path: Some(widgets_path()),
             namespace: None,
             name: "widgets".into(),
             visibility: Visibility::Public,
@@ -1480,7 +1483,24 @@ async fn a_copy_is_read_as_stored_and_a_lost_repository_tells_no_access_from_not
     }
     world.forge.set_access("acme", "widgets", true);
 
-    // Another repository at the replica's path is not the replica.
+    // Renamed, it is read where it is now, though another repository took its path.
+    world.forge.rename("acme", "widgets", "gears");
+    world.forge.repository("acme", "widgets");
+    let read_there = connector
+        .read_copy(read(ObjectKind::Repository, None))
+        .await;
+    let Ok(ReplicaObject::Repository(renamed)) = read_there else {
+        panic!("{read_there:?}");
+    };
+    let gears = RepositoryPath {
+        name: "gears".into(),
+        ..widgets_path()
+    };
+    assert_eq!(renamed.path, Some(gears));
+    world.forge.delete("acme", "widgets");
+    world.forge.rename("acme", "gears", "widgets");
+
+    // Another repository at the replica's path is not the replica, which is gone here.
     let elsewhere = ReadCopy {
         kind: ObjectKind::Repository,
         replica: ReplicaKey {

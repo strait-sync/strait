@@ -20,6 +20,7 @@ use crate::comments::stored_comment;
 use crate::endpoints::{Endpoints, Route};
 use crate::labels::stored_label;
 use crate::milestones::stored_milestone;
+use crate::repositories::path_of;
 use crate::write::stored_issue;
 use crate::{call, decode, missing, releases};
 
@@ -144,45 +145,45 @@ fn copy_id(copy: &CopyKey, kind: &str) -> Result<u64, Outcome> {
 }
 
 /// What a copy's `404` means once the replica is checked (FJ-36): `not_found` while the
-/// replica answers, `no_access` when it answers `404` too, and the check's own outcome
-/// otherwise.
+/// replica answers from the path the copy was asked at, `no_access` when it answers `404` too,
+/// and the check's own outcome otherwise. `no_access` too when the replica is at another path
+/// by now: the `404` is then another repository's, or a redirect's, and says nothing of it.
 pub(crate) async fn not_found_or_no_access(
     transport: &HttpService,
     endpoints: &Endpoints,
     replica: &ReplicaKey,
 ) -> Outcome {
     match repository(transport, endpoints, replica).await {
-        Ok(_) => Outcome::NotFound,
+        Ok(found) if found.path.as_ref() == Some(&replica.path) => Outcome::NotFound,
+        Ok(_) => Outcome::NoAccess,
         Err(Outcome::NotFound) => Outcome::NoAccess,
         Err(outcome) => outcome,
     }
 }
 
-/// The replica as Forgejo stores it: its name, its visibility, whether it is archived, its
-/// object format and its default branch (FJ-9, FJ-18). A `404` is `not_found`, which
-/// Forgejo answers for a deleted repository and for one the token lost alike: the engine
-/// tells them apart by the account's role (ENG-32). Another repository at the replica's
-/// path is `not_found` too: replicas are keyed by id, and one is never taken for another.
+/// The replica as Forgejo stores it: its path, its visibility, whether it is archived, its
+/// object format and its default branch (FJ-9, FJ-18). It is found by its id, wherever a
+/// rename on Forgejo moved it (FJ-17), so that a repository that took its path is never taken
+/// for it. A `404` is `not_found`, which Forgejo answers for a deleted repository and for one
+/// the token lost alike: the engine tells them apart by the account's role (ENG-32).
 pub(crate) async fn repository(
     transport: &HttpService,
     endpoints: &Endpoints,
     replica: &ReplicaKey,
 ) -> Result<ReplicaRepository, Outcome> {
-    let request = endpoints.request(&Route::Repository(&replica.path), None);
-    let stored: Repository = decode(call(transport, request).await?)?;
-    if stored.id.ok_or_else(|| missing("id"))?.to_string() != replica.key {
-        return Err(Outcome::NotFound);
-    }
-    stored_repository(stored)
+    let request = endpoints.request(&Route::RepositoryById(&replica.key), None);
+    stored_repository(decode(call(transport, request).await?)?)
 }
 
 /// A repository as Forgejo answered it, as the protocol reads a replica. Its visibility and
 /// its archived flag must be stated: neither is ever guessed.
 pub(crate) fn stored_repository(stored: Repository) -> Result<ReplicaRepository, Outcome> {
     let private = stored.private.ok_or_else(|| missing("private"))?;
+    let path = path_of(&stored)?;
     Ok(ReplicaRepository {
         namespace: None,
-        name: stored.name.ok_or_else(|| missing("name"))?,
+        name: path.name.clone(),
+        path: Some(path),
         visibility: if private {
             Visibility::Private
         } else {

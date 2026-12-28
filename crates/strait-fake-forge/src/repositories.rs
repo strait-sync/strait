@@ -449,20 +449,21 @@ impl FakeForge {
         })
     }
 
-    /// The replica itself, as the forge stores it, its fields the engine writes: another
-    /// repository at its path is `not_found`.
+    /// The replica itself, as the forge stores it: its fields the engine writes, and its path
+    /// now. It is found by its key, so that another repository at the path it was recorded at
+    /// is never taken for it.
     pub(crate) async fn read_replica(
         &self,
         replica: &ReplicaKey,
     ) -> Result<ReplicaRepository, Outcome> {
-        let url = self.api(["repositories", &replica.path.owner, &replica.path.name]);
+        let url = self.api(["repository-ids", &replica.key]);
         let stored: api::Repository = self.get(url).await?;
-        // Another repository at the replica's path is not the replica.
-        if stored.id.to_string() != replica.key {
-            return Err(Outcome::NotFound);
-        }
         Ok(ReplicaRepository {
             namespace: None,
+            path: Some(RepositoryPath {
+                owner: stored.owner,
+                name: stored.name.clone(),
+            }),
             name: stored.name,
             visibility: stored.visibility,
             archived: Some(stored.archived),
