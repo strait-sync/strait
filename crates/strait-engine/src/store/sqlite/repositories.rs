@@ -938,13 +938,38 @@ mod tests {
         assert_eq!(store.stop_removed(&[kept], at(4)).unwrap(), 0);
     }
 
+    /// Records the copy of the issue `key` in `replica`, under the same key.
+    fn copy_in(store: &mut Sqlite, key: &str, replica: &ReplicaKey) {
+        use crate::store::ObjectStore;
+
+        store
+            .record_copy(
+                &issue(key),
+                &destination(),
+                &crate::store::CopyRecord {
+                    instance: "home",
+                    replica,
+                    copy: &strait_sdk::protocol::CopyKey {
+                        key: key.into(),
+                        number: Some(1),
+                    },
+                    written_fingerprint: None,
+                    field_mask: String::new(),
+                    source_fingerprint: "source",
+                    rendering_version: 1,
+                    rejection_stub: false,
+                    header_alone: false,
+                    uses: &crate::store::Uses::default(),
+                },
+            )
+            .unwrap();
+    }
+
     /// GIT-34: a replica found at another path takes the copies of its objects with it, and
     /// no other replica's, though that one is recorded at the path the first had: someone
     /// swapped them. The source name its path was chosen for stays (ENG-66).
     #[test]
     fn a_replica_found_elsewhere_moves_alone() {
-        use crate::store::ObjectStore;
-        let issue_of = issue;
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
         let at = |key: &str, name: &str| ReplicaKey {
@@ -983,27 +1008,7 @@ mod tests {
                     params![issue, repository.key],
                 )
                 .unwrap();
-            store
-                .record_copy(
-                    &issue_of(issue),
-                    &destination(),
-                    &crate::store::CopyRecord {
-                        instance: "home",
-                        replica: &key,
-                        copy: &strait_sdk::protocol::CopyKey {
-                            key: issue.into(),
-                            number: Some(1),
-                        },
-                        written_fingerprint: None,
-                        field_mask: String::new(),
-                        source_fingerprint: "source",
-                        rendering_version: 1,
-                        rejection_stub: false,
-                        header_alone: false,
-                        uses: &crate::store::Uses::default(),
-                    },
-                )
-                .unwrap();
+            copy_in(&mut store, issue, &key);
         }
         let paths = |store: &Sqlite| -> Vec<(String, String)> {
             let mut copies = store
@@ -1041,6 +1046,14 @@ mod tests {
         let replica = replica.unwrap();
         assert_eq!(replica.key, gears);
         assert_eq!(replica.named_for.as_deref(), Some("widgets"));
+
+        // A drain that loaded the replica before it was found writes a copy again: its path
+        // stays the replica's.
+        copy_in(&mut store, "31", &at("17", "widgets"));
+        assert_eq!(
+            paths(&store),
+            named(["gears", "widgets", "widgets", "gears"])
+        );
 
         // A rename Strait makes moves one alone too.
         let sprockets = at("18", "sprockets").path;
