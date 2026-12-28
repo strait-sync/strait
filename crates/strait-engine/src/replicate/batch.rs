@@ -18,7 +18,8 @@
 
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{
-    Action, Outcome, ProbeContainer, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
+    Action, Outcome, ProbeContainer, ReplicaKey, ReplicaObject, ReplicaRepository, Swept,
+    WriteItem, Written,
 };
 
 use super::capabilities::{ARCHIVING, Why};
@@ -40,6 +41,10 @@ pub(crate) struct Batch {
     /// Whether the destination refused a write of the batch that the next cycle tries
     /// again, such as a ref push: the replica's first archiving waits for it.
     owed: bool,
+    /// The key of the replica, while the last read or write of it in this batch answered where
+    /// it is and no Git command ran since: what is created in it goes there, with no lookup of
+    /// its own (ENG-32).
+    located: Option<String>,
 }
 
 impl Run<'_> {
@@ -58,6 +63,7 @@ impl Run<'_> {
             unarchived: false,
             refused: false,
             owed: false,
+            located: None,
         });
         let Some(replica) = self.store.replica(origin, &destination.id)? else {
             return Ok(true);
@@ -213,6 +219,23 @@ impl Run<'_> {
         Ok(true)
     }
 
+    /// Whether the open batch knows where the replica is, for a create in it.
+    pub(super) fn is_located(&self, destination: &Destination, replica: &ReplicaKey) -> bool {
+        self.batch.as_ref().is_some_and(|batch| {
+            batch.destination == destination.id && batch.located.as_ref() == Some(&replica.key)
+        })
+    }
+
+    /// Records that the destination just answered where `replica` is, or, for none, that what
+    /// the open batch knew of it may hold no more.
+    pub(super) fn set_located(&mut self, destination: &Destination, replica: Option<&ReplicaKey>) {
+        if let Some(batch) = &mut self.batch
+            && batch.destination == destination.id
+        {
+            batch.located = replica.map(|replica| replica.key.clone());
+        }
+    }
+
     /// Records that the destination refused a write of the open batch, which the next cycle
     /// tries again: until it lands, the replica isn't archived for the first time (ENG-62).
     pub(super) fn left_owed(&mut self) {
@@ -260,6 +283,7 @@ impl Run<'_> {
             unarchived: false,
             refused: false,
             owed: false,
+            located: None,
         });
     }
 

@@ -12,6 +12,8 @@ use strait_sdk::protocol::{
 };
 
 use crate::replicate::connect::GitRemote;
+use crate::replicate::drift::Access;
+use crate::replicate::rejections::Sorted;
 use crate::replicate::{Destination, Run, outcome_error, write_one};
 use crate::store::{Replica, RepositoryStore};
 use crate::{ConnectorOperation, Error};
@@ -37,20 +39,38 @@ impl Run<'_> {
         Ok(located.map(|(_, path)| path))
     }
 
-    /// Whether `replica` was loaded before its path was last recorded: a create sent there
-    /// could land in another repository. It is logged and counted, and waits.
-    pub(crate) fn path_outdated(
+    /// `replica` where something is about to be created in it: a create names no copy its forge
+    /// would miss, so one sent to the path the replica was recorded at could land in another
+    /// repository, a comment on that one's issue of the same number. The replica is looked for
+    /// by its key first, unless the open batch knows where it is: one lookup serves all that a
+    /// batch creates, until a Git command runs. A replica that isn't there any more, or couldn't
+    /// be looked for, gets nothing.
+    pub(in crate::replicate) async fn replica_to_create_in(
         &mut self,
         destination: &Destination,
         repository: &Origin,
         replica: &Replica,
-    ) -> Result<bool, Error> {
-        let recorded = self.store.replica(repository, &destination.id)?;
-        let outdated = recorded.is_some_and(|recorded| recorded.key.path != replica.key.path);
-        if outdated {
-            self.left_behind(destination, repository);
+    ) -> Result<Result<Replica, Sorted>, Error> {
+        if !self.is_located(destination, &replica.key) {
+            match self.check_access(destination, repository, replica).await? {
+                Access::Readable | Access::Moved => {}
+                Access::Lost => return Ok(Err(Sorted::ReplicaLost)),
+                // Logged and counted by the check.
+                Access::Unknown => return Ok(Err(Sorted::Waits)),
+            }
         }
-        Ok(outdated)
+        self.last_found(destination, repository, replica).map(Ok)
+    }
+
+    /// `replica` at the path it was last found at, maybe since it was loaded.
+    pub(crate) fn last_found(
+        &self,
+        destination: &Destination,
+        repository: &Origin,
+        replica: &Replica,
+    ) -> Result<Replica, Error> {
+        let recorded = self.store.replica(repository, &destination.id)?;
+        Ok(recorded.unwrap_or_else(|| replica.clone()))
     }
 
     /// The Git remote of the replica at the path it has now, for the one command about to run:
@@ -66,6 +86,8 @@ impl Run<'_> {
             .replica_path(destination, replica)
             .await?
             .map_err(|outcome| outcome_error(ConnectorOperation::ReadCopy, outcome))?;
+        // The command may take long: what is created after it looks for the replica again.
+        self.set_located(destination, None);
         destination
             .connected
             .git_remote(&path, Side::Destination)
@@ -79,6 +101,7 @@ impl Run<'_> {
         destination: &Destination,
         item: WriteItem,
     ) -> Result<Result<Written, Outcome>, Error> {
+        self.set_located(destination, None);
         let written = write_one(&destination.connected, item).await;
         let written = self.settle(&destination.connected, written)?;
         if let Ok(written) = &written {
@@ -93,6 +116,8 @@ impl Run<'_> {
         destination: &Destination,
         replica: &Replica,
     ) -> Result<Result<(ReplicaRepository, RepositoryPath), Outcome>, Error> {
+        // Where it was found before says nothing once it isn't found, or can't be looked for.
+        self.set_located(destination, None);
         let read = destination
             .connected
             .connector
@@ -127,6 +152,7 @@ impl Run<'_> {
         destination: &Destination,
         replica: &ReplicaKey,
     ) -> Result<(), Error> {
+        self.set_located(destination, Some(replica));
         let instance = &destination.connected.instance;
         if self.store.record_path(&destination.id, instance, replica)? {
             tracing::info!(

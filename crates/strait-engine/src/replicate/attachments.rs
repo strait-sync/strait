@@ -320,9 +320,16 @@ impl Run<'_> {
         if !self.ready(destination).await? {
             return Ok(Attachment::Waits);
         }
-        if self.path_outdated(destination, repository, replica)? {
-            return Ok(Attachment::ReplicaLost);
-        }
+        let looked_for = self.replica_to_create_in(destination, repository, replica);
+        let replica = &match looked_for.await? {
+            Ok(replica) => replica,
+            Err(Sorted::ReplicaLost) => return Ok(Attachment::ReplicaLost),
+            Err(Sorted::Waits | Sorted::Rejected) => {
+                self.attachments_waiting.insert(attempt);
+                return Ok(Attachment::Waits);
+            }
+        };
+        let subject = Subject { replica, ..subject };
         let creating = Creating {
             origin: &origin,
             repository,
