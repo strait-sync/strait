@@ -10,10 +10,11 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use strait_sdk::protocol::{Probe, Side};
+use strait_sdk::protocol::{Outcome, Probe, Side};
 
 use super::namespaces::check_probe;
 use super::{Connected, Run};
+use crate::pacing::Pacing;
 use crate::pacing::budget::Account;
 use crate::store::AccountStore;
 use crate::{ConfiguredNamespace, Error, NamespaceError};
@@ -36,26 +37,17 @@ impl ExpiryWarnings {
 
 impl Run<'_> {
     /// Probes a namespace with its credential, whose account shares its budgets with every
-    /// other credential of it from then on (ENG-1). The expiry of a GitHub App's token is
-    /// the engine's own to add: no connector sees it (GH-9, ADR 0011).
+    /// other credential of it from then on (ENG-1).
     pub(super) async fn reach(
         &mut self,
         connected: &Connected,
         named: &ConfiguredNamespace,
     ) -> Result<Probe, Error> {
-        let not_probed =
-            |outcome| Error::Namespace(NamespaceError::NotProbed(named.clone(), outcome));
-        // First, so that an App that gets no token says why.
-        let token = connected.transport.token_expires_at().await;
-        let expires_at = token.map_err(|no| connected.no_token(no, not_probed))?;
-        let probed = connected.connector.probe(&named.namespace).await;
-        let mut probe = self.settle(connected, probed)?.map_err(not_probed)?;
-        probe.expires_at = expires_at.or(probe.expires_at);
-        self.pacing.budgets().bind(
-            &connected.instance,
-            &connected.credential_key,
-            connected.account(&probe),
-        );
+        let probed = connected.ask(named).await?;
+        let probe = self
+            .settle(connected, probed)?
+            .map_err(|outcome| not_probed(named, outcome))?;
+        connected.share_budgets(self.pacing, &probe);
         Ok(probe)
     }
 
@@ -136,7 +128,37 @@ impl Run<'_> {
     }
 }
 
+/// A namespace whose probe didn't answer.
+pub(crate) fn not_probed(named: &ConfiguredNamespace, outcome: Outcome) -> Error {
+    Error::Namespace(NamespaceError::NotProbed(named.clone(), outcome))
+}
+
 impl Connected {
+    /// What the connector answers of a namespace. The expiry of a GitHub App's token is the
+    /// engine's own to add: no connector sees it (GH-9, ADR 0011).
+    pub(crate) async fn ask(
+        &self,
+        named: &ConfiguredNamespace,
+    ) -> Result<Result<Probe, Outcome>, Error> {
+        // First, so that an App that gets no token says why.
+        let token = self.transport.token_expires_at().await;
+        let expires_at =
+            token.map_err(|no| self.no_token(no, |outcome| not_probed(named, outcome)))?;
+        let probed = self.connector.probe(&named.namespace).await;
+        Ok(probed.map(|mut probe| {
+            probe.expires_at = expires_at.or(probe.expires_at);
+            probe
+        }))
+    }
+
+    /// Has the credential share its budgets with every other of the account a probe found.
+    pub(crate) fn share_budgets(&self, pacing: &Pacing, probe: &Probe) {
+        let account = self.account(probe);
+        pacing
+            .budgets()
+            .bind(&self.instance, &self.credential_key, account);
+    }
+
     /// The account a probe shows the credential to be: a GitHub App's is its installation,
     /// which has budgets of its own (ENG-1), and any other the token's user.
     fn account(&self, probe: &Probe) -> Account {

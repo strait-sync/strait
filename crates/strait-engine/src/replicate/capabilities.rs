@@ -22,12 +22,13 @@ use std::collections::BTreeSet;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use strait_sdk::field_mask::SET_AT_CREATE;
-use strait_sdk::model::{ObjectKind, Visibility};
+use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
-    CapabilityLevel, CapabilityReason, CapabilityScopeKind, LowerCapability, NamespaceKind,
-    Outcome, Probe, ProbeContainer, ProbedContainer, ReplicaKey,
+    CapabilityLevel, CapabilityScopeKind, LowerCapability, Outcome, Probe, ProbeContainer,
+    ProbedContainer, ReplicaKey,
 };
 
+use super::namespaces::check_role;
 use super::{Destination, Run};
 use crate::store::{CapabilityStore, Lowered, Probed, Scope, Source};
 use crate::sync_log::{Entry, Kind};
@@ -327,29 +328,7 @@ impl Run<'_> {
     /// visibility under a ceiling above private (GL-7), and records the result for the
     /// instance and the namespace, which may lift a downgrade.
     pub(super) fn probed(&mut self, destination: &Destination, probe: &Probe) -> Result<(), Error> {
-        if destination.namespace.kind == NamespaceKind::Organization
-            && probe.namespace_owner == Some(false)
-            && probe.can_create == Some(false)
-        {
-            return Err(Error::Namespace(NamespaceError::NoRole {
-                at: destination.named(),
-                role: probe.role.clone().map(Box::new),
-            }));
-        }
-        // An account whose role keeps it from changing a visibility could widen no replica,
-        // nor narrow one a person widened: it is taken where every replica is private.
-        let cannot_change_visibility = probe.lower.iter().any(|lower| {
-            lower.capability == WIDENING
-                && lower.level == CapabilityLevel::NotHeld
-                && lower.reason == CapabilityReason::Role
-        });
-        if cannot_change_visibility && destination.ceiling != Visibility::Private {
-            return Err(Error::Namespace(NamespaceError::NoOwner {
-                at: destination.named(),
-                ceiling: destination.ceiling,
-                role: probe.role.clone().map(Box::new),
-            }));
-        }
+        check_role(&destination.named(), destination.ceiling, probe)?;
         let Some(id) = destination.namespace_id else {
             return Ok(());
         };

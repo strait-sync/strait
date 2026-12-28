@@ -52,7 +52,7 @@ impl DataDir {
 
     /// The sync state, `state.sqlite` (ST-2).
     pub fn state_file(&self) -> PathBuf {
-        self.root.join("state.sqlite")
+        state_file(&self.root)
     }
 
     /// The sync log, `log.sqlite`, apart from the state so that a backup can leave it out
@@ -67,6 +67,11 @@ impl DataDir {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| self.root.join("git"))
     }
+}
+
+/// The sync state of the data directory `root`, for what reads it without the lock.
+pub(crate) fn state_file(root: &Path) -> PathBuf {
+    root.join("state.sqlite")
 }
 
 #[cfg(test)]

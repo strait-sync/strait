@@ -32,7 +32,7 @@ mod tombstones;
 use std::path::Path;
 
 use jiff::Timestamp;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use migrations::MIGRATIONS;
 
@@ -52,7 +52,41 @@ impl Sqlite {
         Ok(store)
     }
 
-    fn migrate(&mut self) -> std::result::Result<(), crate::Error> {
+    /// Opens the state to read it alone, beside a process that writes it, and leaves its files
+    /// as they are: it migrates nothing, so that an earlier release's state may lack what this
+    /// one holds. There is nothing to read where no release wrote a state.
+    pub(crate) fn read(path: &Path) -> std::result::Result<Option<Sqlite>, crate::Error> {
+        let reading = || crate::Error::io(format!("reading {}", path.display()));
+        let path = std::path::absolute(path).map_err(reading())?;
+        match std::fs::metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            found => found.map_err(reading())?,
+        };
+        let mut uri = url::Url::from_file_path(&path).expect("an absolute path");
+        // A log beside it holds what isn't in the file yet, and the index that goes with it is
+        // there too. With none, SQLite would make both: nothing writes, so it needs neither.
+        let mut log = path.into_os_string();
+        log.push("-wal");
+        if !Path::new(&log).exists() {
+            uri.set_query(Some("immutable=1"));
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let connection = Connection::open_with_flags(uri.as_str(), flags)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        let store = Sqlite { connection };
+        // The keys took their form in version 2, before the first release.
+        Ok((store.version()? >= 2).then_some(store))
+    }
+
+    /// Whether the state is at this release's version.
+    pub(crate) fn is_current(&self) -> std::result::Result<bool, crate::Error> {
+        Ok(self.version()? == MIGRATIONS.len())
+    }
+
+    /// How many migrations the state has run. More than this release knows is refused.
+    fn version(&self) -> std::result::Result<usize, crate::Error> {
         let version: i64 = self
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -63,6 +97,11 @@ impl Sqlite {
                 known: MIGRATIONS.len(),
             });
         }
+        Ok(done)
+    }
+
+    fn migrate(&mut self) -> std::result::Result<(), crate::Error> {
+        let done = self.version()?;
         if done == MIGRATIONS.len() {
             return Ok(());
         }

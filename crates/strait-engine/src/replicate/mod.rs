@@ -58,8 +58,10 @@ mod stubs;
 mod sweep;
 mod techniques;
 
+pub(crate) use accounts::not_probed;
 pub(crate) use backlog::{Pending, Until};
-pub(crate) use connect::{Connected, Destination};
+pub(crate) use connect::{Connected, Connecting, Destination};
+pub(crate) use namespaces::{check_probe, check_role};
 pub(crate) use queues::Queues;
 pub use report::Report;
 

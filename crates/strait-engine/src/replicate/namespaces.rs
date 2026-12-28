@@ -6,9 +6,13 @@
 
 use std::collections::BTreeSet;
 
-use strait_sdk::model::ObjectKind;
-use strait_sdk::protocol::{AttachmentLimits, NamespaceKind, Probe, ProbedNamespace, Side};
+use strait_sdk::model::{ObjectKind, Visibility};
+use strait_sdk::protocol::{
+    AttachmentLimits, CapabilityLevel, CapabilityReason, NamespaceKind, Probe, ProbedNamespace,
+    Side,
+};
 
+use super::capabilities::WIDENING;
 use super::{Connected, Run};
 use crate::store::{ConfigStore, NamespaceOf};
 use crate::{ConfiguredNamespace, Error, NamespaceError};
@@ -72,7 +76,7 @@ fn kind_fields<'a>(
 /// whose account is that namespace, since a personal source is read only with its own
 /// user's credential and a personal destination written only with its owner's, a site
 /// administrator's refused too (ADR 0017). An account is named by its id, never its login.
-pub(super) fn check_probe(
+pub(crate) fn check_probe(
     named: &ConfiguredNamespace,
     credential: &str,
     probe: &Probe,
@@ -95,6 +99,41 @@ pub(super) fn check_probe(
         }));
     }
     Ok(namespace)
+}
+
+/// What a destination asks of the account's role: one that can neither own nor create a
+/// repository in an organization is refused (FJ-6), and so is one that can't change a
+/// repository's visibility under a ceiling above private (GL-7, CLI-11).
+pub(crate) fn check_role(
+    named: &ConfiguredNamespace,
+    ceiling: Visibility,
+    probe: &Probe,
+) -> Result<(), Error> {
+    let role = || probe.role.clone().map(Box::new);
+    if named.namespace.kind == NamespaceKind::Organization
+        && probe.namespace_owner == Some(false)
+        && probe.can_create == Some(false)
+    {
+        return Err(Error::Namespace(NamespaceError::NoRole {
+            at: named.clone(),
+            role: role(),
+        }));
+    }
+    // An account whose role keeps it from changing a visibility could widen no replica,
+    // nor narrow one a person widened: it is taken where every replica is private.
+    let cannot_change_visibility = probe.lower.iter().any(|lower| {
+        lower.capability == WIDENING
+            && lower.level == CapabilityLevel::NotHeld
+            && lower.reason == CapabilityReason::Role
+    });
+    if cannot_change_visibility && ceiling != Visibility::Private {
+        return Err(Error::Namespace(NamespaceError::NoOwner {
+            at: named.clone(),
+            ceiling,
+            role: role(),
+        }));
+    }
+    Ok(())
 }
 
 /// What a probe declares of its instance besides the namespace: on a destination, whether

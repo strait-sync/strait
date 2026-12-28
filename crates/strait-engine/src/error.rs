@@ -339,6 +339,26 @@ pub struct ConfiguredNamespace {
     pub namespace: Namespace,
 }
 
+impl ConfiguredNamespace {
+    /// The source of the sync `sync`.
+    pub(crate) fn source(sync: &str, namespace: Namespace) -> Self {
+        ConfiguredNamespace {
+            side: Side::Source,
+            key: format!("syncs.{sync}.source"),
+            namespace,
+        }
+    }
+
+    /// The destination `name` of the sync `sync`.
+    pub(crate) fn destination(sync: &str, name: &str, namespace: Namespace) -> Self {
+        ConfiguredNamespace {
+            side: Side::Destination,
+            key: format!("syncs.{sync}.destinations.{name}"),
+            namespace,
+        }
+    }
+}
+
 /// The namespace as a process log may name it: by its configuration key, and by its login
 /// only for an organization. A user's login identifies a person, and a log line never
 /// carries one (ADR 0016).

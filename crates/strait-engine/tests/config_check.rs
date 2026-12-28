@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! `strait config check` against the example connector: it finds what a run would refuse, all
+//! of it at once, and changes nothing on any side (CLI-3, CLI-11, CLI-12, ST-4).
+
+#[allow(dead_code)]
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use strait_engine::check::{Checked, Mounts, check};
+use strait_engine::config::{Config, Sync};
+use strait_engine::pacing::Pacing;
+use strait_engine::{Daemon, Error, Stop, run_once};
+use strait_fake_forge::Answer;
+use strait_sdk::model::Visibility;
+use support::{World, sh};
+
+/// Another user's token, on either forge.
+const OTHER_TOKEN: &str = "fake-SENTINEL-other-token";
+
+/// No mount but local ones.
+fn local() -> Mounts {
+    Mounts::listed("21 1 0:19 / / rw,relatime - btrfs /dev/sda1 rw\n")
+}
+
+async fn check_in(world: &World, data_dir: &Path, mounts: &Mounts) -> Result<Checked, Error> {
+    let registry = (world.connectors)();
+    check(&world.config, data_dir, &registry, &world.pacing, mounts).await
+}
+
+/// What the check refuses of the world's configuration, having changed nothing: no file of the
+/// data directory, and nothing on either forge.
+async fn refusals(world: &World) -> Vec<String> {
+    let data_dir = world.dir.join("data");
+    let (files, seen) = (files(&data_dir), world.destination.requests().len());
+    let source_seen = world.source.requests().len();
+    let checked = check_in(world, &data_dir, &local()).await.unwrap();
+    assert_eq!(files_changed(&files, &data_dir), [] as [String; 0]);
+    let requests = (
+        world.source.requests().split_off(source_seen),
+        world.destination.requests().split_off(seen),
+    );
+    for request in requests.0.iter().chain(&requests.1) {
+        assert_eq!(request.method, http::Method::GET, "{}", request.path);
+        assert!(!request.path.starts_with("/git/"), "{}", request.path);
+    }
+    assert!(checked.warnings.is_empty());
+    checked.refusals.iter().map(ToString::to_string).collect()
+}
+
+/// Every file under `dir` with its bytes, but SQLite's index of a log in use, where whoever
+/// reads marks how far.
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    sh(dir, "find . -type f ! -name '*-shm'")
+        .lines()
+        .map(|name| (name.to_string(), std::fs::read(dir.join(name)).unwrap()))
+        .collect()
+}
+
+fn files_changed(before: &BTreeMap<String, Vec<u8>>, dir: &Path) -> Vec<String> {
+    let now = files(dir);
+    let names = before.keys().chain(now.keys());
+    names
+        .filter(|name| before.get(*name) != now.get(*name))
+        .cloned()
+        .collect()
+}
+
+fn main_sync(config: &mut Config) -> &mut Sync {
+    config.syncs.get_mut("main").unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_a_run_takes_is_accepted_before_and_after_it() {
+    let world = World::new().await;
+    assert_eq!(refusals(&world).await, [] as [String; 0]);
+    let registry = (world.connectors)();
+    run_once(&world.config, &world.data, &registry, &world.pacing)
+        .await
+        .unwrap();
+    assert_eq!(refusals(&world).await, [] as [String; 0]);
+}
+
+/// A data directory that isn't there yet isn't made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_data_directory_stays_missing() {
+    let world = World::new().await;
+    let nowhere = world.dir.join("nested/data");
+    let checked = check_in(&world, &nowhere, &local()).await.unwrap();
+    assert!(checked.refusals.is_empty(), "{:?}", checked.refusals);
+    assert!(!world.dir.join("nested").exists());
+}
+
+/// CLI-A14 (part), CLI-11: what a probe says of a namespace, for each side, all in one check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_namespace_a_run_would_refuse_is_refused_without_one() {
+    let mut world = World::new().await;
+    let main = main_sync(&mut world.config);
+    // `ada` is a user, and `replicas` an organization.
+    main.source.org = Some("ada".into());
+    let home = main.destinations.get_mut("home").unwrap();
+    (home.org, home.user) = (None, Some("replicas".into()));
+    let mut gone = home.clone();
+    (gone.org, gone.user) = (Some("nowhere".into()), None);
+    main.destinations.insert("gone".into(), gone);
+    assert_eq!(
+        refusals(&world).await,
+        [
+            "syncs.main.source: org names a user, not an organization: name it with user",
+            "syncs.main.destinations.gone (org \"nowhere\") doesn't resolve; nothing was changed",
+            "syncs.main.destinations.home: user names an organization, not a user: name it with \
+             org",
+        ]
+    );
+}
+
+/// CLI-A14 (part), GH-9, FJ-6: a personal namespace is its own user's to read and to write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_personal_namespace_takes_only_its_own_users_credential() {
+    let mut world = World::new().await;
+    world.source.user("eve", OTHER_TOKEN);
+    world.destination.user("eve", OTHER_TOKEN);
+    let main = main_sync(&mut world.config);
+    (main.source.org, main.source.user) = (None, Some("ada".into()));
+    let home = main.destinations.get_mut("home").unwrap();
+    (home.org, home.user) = (None, Some("strait-bot".into()));
+    assert_eq!(refusals(&world).await, [] as [String; 0]);
+
+    for side in ["source", "destination"] {
+        std::fs::write(world.dir.join(format!("{side}-token")), OTHER_TOKEN).unwrap();
+    }
+    let refused = refusals(&world).await;
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    assert!(
+        refused[0].starts_with("syncs.main.source (user) is read only with that user's own")
+            && refused[0].contains("credentials.ada is another account"),
+        "{refused:?}"
+    );
+    assert!(
+        refused[1].starts_with("syncs.main.destinations.home (user) is written only with its")
+            && refused[1].contains("credentials.bot is another account"),
+        "{refused:?}"
+    );
+    let shown = refused.concat();
+    assert!(
+        !shown.contains("eve") && !shown.contains("SENTINEL"),
+        "{shown}"
+    );
+}
+
+/// CLI-11, GL-7: a role that can't change a visibility is enough under a private ceiling
+/// alone; one that can create nothing is never enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_is_checked_against_the_ceiling() {
+    let mut world = World::new().await;
+    let forge = world.destination.clone();
+    forge.set_owner("replicas", "strait-bot", false);
+    forge.set_visibility_for_owners(true);
+    assert_eq!(refusals(&world).await, [] as [String; 0]);
+
+    for ceiling in [Visibility::Internal, Visibility::Public] {
+        let home = main_sync(&mut world.config).destinations.get_mut("home");
+        home.unwrap().ceiling = Some(ceiling);
+        let refused = refusals(&world).await;
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let expected = format!("ceiling = \"{ceiling}\" needs an account that can change");
+        assert!(refused[0].contains(&expected), "{refused:?}");
+    }
+
+    let home = main_sync(&mut world.config).destinations.get_mut("home");
+    home.unwrap().ceiling = None;
+    forge.set_can_create("replicas", "strait-bot", false);
+    let refused = refusals(&world).await;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].contains("may create no repository in it"),
+        "{refused:?}"
+    );
+}
+
+/// CLI-A2 (part), ST-A6 (part): the keys a daemon's state knows, read while it holds the lock
+/// and before its log is in the file, are checked with the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_the_state_knows_is_checked_beside_the_daemon_that_writes_it() {
+    let world = World::new().await;
+    let registry = (world.connectors)();
+    let stop = Stop::default();
+    let mut daemon = Daemon::open(&world.config, &world.data, &registry, &world.pacing, &stop)
+        .await
+        .unwrap();
+    daemon.next_cycle().await.unwrap();
+    assert!(world.dir.join("data/state.sqlite-wal").exists());
+
+    let mut config = world.config.clone();
+    let main = main_sync(&mut config);
+    let home = main.destinations.remove("home").unwrap();
+    main.destinations.insert("forgejo".into(), home);
+    main.source.org = Some("nowhere".into());
+    let data_dir = world.dir.join("data");
+    let before = files(&data_dir);
+    let checked = |config: Config| {
+        let (registry, pacing, data_dir) = (&registry, &world.pacing, &data_dir);
+        async move {
+            let checked = check(&config, data_dir, registry, pacing, &local()).await;
+            let refusals = checked.unwrap().refusals;
+            refusals.iter().map(ToString::to_string).collect::<Vec<_>>()
+        }
+    };
+    let refused = checked(config.clone()).await;
+    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert!(
+        refused[0].contains("syncs.main.source: the state knows it"),
+        "{refused:?}"
+    );
+    assert!(
+        refused[1].contains("syncs.main.destinations.home: the state knows it by this key"),
+        "{refused:?}"
+    );
+    assert!(refused[2].contains("doesn't resolve"), "{refused:?}");
+
+    // What may change does: an instance's address, and a destination that goes.
+    let mut config = world.config.clone();
+    let beta = config.instances.get_mut("beta").unwrap();
+    beta.url = beta
+        .url
+        .as_str()
+        .replace("127.0.0.1", "localhost")
+        .parse()
+        .unwrap();
+    assert_eq!(checked(config.clone()).await, [] as [String; 0]);
+    main_sync(&mut config).destinations.clear();
+    assert_eq!(checked(config.clone()).await, [] as [String; 0]);
+    assert_eq!(files_changed(&before, &data_dir), [] as [String; 0]);
+}
+
+/// ENG-5: a forge that told a run to wait isn't asked by the check either, which says so
+/// rather than wait an hour.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forge_that_said_to_wait_is_left_alone() {
+    let world = World::new().await;
+    let registry = (world.connectors)();
+    world
+        .destination
+        .answer_api([Answer::RateLimited { retry_after: 3_600 }]);
+    run_once(&world.config, &world.data, &registry, &world.pacing)
+        .await
+        .unwrap();
+    let asked = world.destination.requests().len();
+    // Another process, which knows only what the state says.
+    let pacing = Pacing::with_jitter(Arc::new(world.clock.clone()), Arc::new(|ceiling| ceiling));
+    let data_dir = world.dir.join("data");
+    let checked = check(&world.config, &data_dir, &registry, &pacing, &local())
+        .await
+        .unwrap();
+    let refused: Vec<_> = checked.refusals.iter().map(ToString::to_string).collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].starts_with("syncs.main.destinations.home (org \"replicas\") wasn't probed"),
+        "{refused:?}"
+    );
+    assert_eq!(world.destination.requests().len(), asked);
+}
+
+/// A credential that can't be used is said once, though both sides need theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_that_cant_be_read_is_refused_once() {
+    let mut world = World::new().await;
+    let main = main_sync(&mut world.config);
+    let mut other = main.destinations["home"].clone();
+    other.org = Some("elsewhere".into());
+    main.destinations.insert("other".into(), other);
+    std::fs::remove_file(world.dir.join("destination-token")).unwrap();
+    let refused = refusals(&world).await;
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].contains("credentials.bot"), "{refused:?}");
+}
+
+/// ST-A1 (part), CLI-A1 (part): a data directory on NFS is warned of, not refused, whether or
+/// not it was made yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_data_directory_on_a_network_filesystem_is_warned_of() {
+    let world = World::new().await;
+    let device = rustix::fs::stat(&world.dir).unwrap().st_dev;
+    let (major, minor) = (rustix::fs::major(device), rustix::fs::minor(device));
+    let mounted = Mounts::listed(&format!(
+        "21 1 0:1 / / rw - ext4 /dev/sda1 rw\n\
+         88 21 {major}:{minor} / /srv rw,relatime shared:44 - nfs4 nas:/export rw,vers=4.2\n"
+    ));
+    for data_dir in [world.dir.join("data"), world.dir.join("later/data")] {
+        let checked = check_in(&world, &data_dir, &mounted).await.unwrap();
+        let warnings: Vec<_> = checked.warnings.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            warnings,
+            [format!(
+                "the data directory {} is on a network filesystem (nfs4), where the state can be \
+                 corrupted: move it to a local one",
+                data_dir.display()
+            )]
+        );
+        assert!(checked.refusals.is_empty(), "{:?}", checked.refusals);
+    }
+}
