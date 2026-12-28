@@ -320,6 +320,9 @@ impl Run<'_> {
         if !self.ready(destination).await? {
             return Ok(Attachment::Waits);
         }
+        if self.path_outdated(destination, repository, replica)? {
+            return Ok(Attachment::ReplicaLost);
+        }
         let creating = Creating {
             origin: &origin,
             repository,

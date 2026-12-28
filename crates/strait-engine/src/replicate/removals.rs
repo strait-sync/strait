@@ -48,7 +48,7 @@ pub(super) enum Removed {
     Waits,
     /// The destination refuses it.
     Refused(Outcome),
-    /// Its replica is `disconnected` or `missing` now.
+    /// Its replica is `disconnected` or `missing` now, or moved.
     ReplicaLost,
 }
 
@@ -76,7 +76,7 @@ pub(super) enum Withdrawal {
     /// It stays, and nothing waits for it: the destination refused to remove it, which is set
     /// aside, or takes no write of its kind, or it is kept for native objects (ENG-74).
     Stays,
-    /// Its replica is `disconnected` or `missing` now.
+    /// Its replica is `disconnected` or `missing` now, or moved.
     ReplicaLost,
 }
 
@@ -287,6 +287,11 @@ impl Run<'_> {
                     Access::Readable if outcome == Outcome::NotFound => None,
                     Access::Readable => Some(outcome),
                     Access::Lost => return Ok(Answered::ReplicaLost),
+                    // Another repository has no such copy: that says nothing of this one.
+                    Access::Moved => {
+                        self.left_behind(destination, removal.repository);
+                        return Ok(Answered::ReplicaLost);
+                    }
                     // Logged and counted by the check.
                     Access::Unknown => return Ok(Answered::Unknown),
                 }

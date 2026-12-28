@@ -11,7 +11,6 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::Origin;
-use strait_sdk::protocol::Side;
 
 use super::tracked;
 use crate::config::KeepTips;
@@ -60,10 +59,7 @@ impl Run<'_> {
             return Ok(());
         }
         // The tip's objects are on the replica only: fetched into the cache first.
-        let remote = destination
-            .connected
-            .git_remote(&replica.key.path, Side::Destination)
-            .await?;
+        let remote = self.replica_remote(destination, replica).await?;
         let incoming = incoming(&destination.id);
         let fetched = self
             .git
@@ -101,7 +97,7 @@ impl Run<'_> {
     /// rewritten tip of that ref already points at the same commit. A tip whose objects the
     /// cache no longer holds can't be pushed, and isn't kept.
     pub(crate) async fn rewritten_backups(
-        &self,
+        &mut self,
         destination: &Destination,
         replica: &Replica,
         cache: &Path,

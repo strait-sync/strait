@@ -12,15 +12,15 @@
 //! downgrades the instance's widening capability, once: its replicas stay private, which is
 //! fail-closed, and are reported capped.
 
-use strait_sdk::model::{ObjectKind, Origin, Repository, Visibility};
+use strait_sdk::model::{Origin, Repository, Visibility};
 use strait_sdk::protocol::{
-    Action, Outcome, ReadCopy, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
+    Action, Outcome, ReplicaObject, ReplicaRepository, Swept, WriteItem, Written,
 };
 
 use super::visibility_dropped;
 use crate::replicate::capabilities::{ARCHIVING, Why};
 use crate::replicate::drift::Access;
-use crate::replicate::{Destination, Run, outcome_error, write_one};
+use crate::replicate::{Destination, Run, outcome_error};
 use crate::store::{Authority, Replica, RepositoryStore, StopReason};
 use crate::{ConnectorOperation, Error};
 
@@ -528,35 +528,6 @@ impl Run<'_> {
         }
     }
 
-    /// Reads the replica, as the destination holds it.
-    pub(crate) async fn read_replica(
-        &mut self,
-        destination: &Destination,
-        replica: &Replica,
-    ) -> Result<Result<ReplicaRepository, Outcome>, Error> {
-        let read = destination
-            .connected
-            .connector
-            .read_copy(ReadCopy {
-                kind: ObjectKind::Repository,
-                replica: replica.key.clone(),
-                copy: None,
-                parent: None,
-            })
-            .await;
-        match self.settle(&destination.connected, read)? {
-            Ok(ReplicaObject::Repository(current)) => Ok(Ok(current)),
-            Ok(_) => {
-                let detail = "a replica read answered another kind".to_string();
-                Err(outcome_error(
-                    ConnectorOperation::Read,
-                    Outcome::ProtocolError { detail },
-                ))
-            }
-            Err(outcome) => Ok(Err(outcome)),
-        }
-    }
-
     /// Unarchives a replica for a write its destination refuses on an archived repository,
     /// at `visibility`, its visibility now. The state first keeps that it is to be archived
     /// again, so that a stop in between archives it again on the next cycle (ENG-25). The
@@ -672,8 +643,7 @@ impl Run<'_> {
                 topics: Vec::new(),
             }),
         };
-        let written = write_one(&destination.connected, item).await;
-        self.settle(&destination.connected, written)
+        self.write_replica(destination, item).await
     }
 
     /// What a failed update of the replica came to.
@@ -706,7 +676,8 @@ impl Run<'_> {
             match self.check_access(destination, origin, replica).await? {
                 Access::Readable => Change::Refused(Outcome::NoAccess),
                 Access::Lost => Change::Lost,
-                Access::Unknown => Change::Transient(Outcome::Unavailable),
+                // One that moved may have done so between its lookup and its change.
+                Access::Moved | Access::Unknown => Change::Transient(Outcome::Unavailable),
             },
         )
     }

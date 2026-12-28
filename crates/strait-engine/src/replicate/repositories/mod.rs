@@ -17,6 +17,7 @@ mod selection;
 mod settings;
 mod unanswered;
 mod visibility;
+mod whereabouts;
 
 use std::sync::atomic::Ordering;
 
@@ -44,6 +45,7 @@ use unanswered::{Unanswered, may_be_untold};
 pub(crate) use lfs::LfsWait;
 pub(crate) use refs::tracked;
 pub(crate) use settings::Takes;
+pub(crate) use whereabouts::moved;
 
 /// Why a repository isn't provisioned on a full namespace: a person makes room, or has the
 /// limit raised, such as by asking Codeberg (FJ-42).

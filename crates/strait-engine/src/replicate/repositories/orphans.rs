@@ -311,8 +311,7 @@ impl Run<'_> {
             mask: Vec::new(),
             object: ReplicaObject::ReplicaSettings(settings),
         };
-        let written = write_one(&destination.connected, item).await;
-        let written = self.settle(&destination.connected, written)?;
+        let written = self.write_replica(destination, item).await?;
         if replica.archived {
             self.archive_again(destination, origin, replica, replica.visibility)
                 .await?;

@@ -278,6 +278,14 @@ impl Run<'_> {
         };
         let (mut releases, tagged) = self.releases_due(into, &staying, work)?;
         let held = self.set_lost_tags_apart(into, &mut releases).await?;
+        // Written where their tags were just found: the replica may have moved (GIT-34).
+        let Some(replica) = self.store.replica(repository, &destination.id)? else {
+            return Ok(false);
+        };
+        let into = ReleaseDrain {
+            replica: &replica,
+            ..into
+        };
         let mut complete = listed && tagged && held && staying.is_empty();
         let wrote = !releases.is_empty();
         for queued in releases {

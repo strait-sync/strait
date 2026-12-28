@@ -13,7 +13,7 @@ use super::copy_of;
 use crate::config::Protections;
 use crate::replicate::capabilities::SETTINGS;
 use crate::replicate::rejections::{Sorted, Subject};
-use crate::replicate::{Connected, Destination, Run, outcome_error, path_of, write_one};
+use crate::replicate::{Connected, Destination, Run, outcome_error, path_of};
 use crate::store::Replica;
 use crate::{ConnectorOperation, Error};
 
@@ -64,8 +64,7 @@ impl Run<'_> {
             stands_in: false,
         };
         let answered = self.answers(&destination.connected);
-        let written = write_one(&destination.connected, item).await;
-        let written = match self.settle(&destination.connected, written)? {
+        let written = match self.write_replica(destination, item).await? {
             Ok(written) => written,
             Err(outcome) => {
                 let sorted = self.sort(destination, &subject, &outcome, answered).await?;

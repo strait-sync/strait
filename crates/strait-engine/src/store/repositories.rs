@@ -203,6 +203,16 @@ pub(crate) trait RepositoryStore {
         path: &RepositoryPath,
         named_for: &str,
     ) -> Result<()>;
+    /// Records the path a replica is at now, found by its key on `instance`: someone may have
+    /// renamed it there. The source name its path was chosen for stays, so that nothing is
+    /// renamed for it (ENG-66), and the copies of its objects name the path too. Whether it was
+    /// recorded at another.
+    fn record_path(
+        &mut self,
+        destination: &DestinationId,
+        instance: &str,
+        replica: &ReplicaKey,
+    ) -> Result<bool>;
     /// Records whether a replica is archived.
     fn set_archived(
         &mut self,

@@ -73,18 +73,25 @@ impl Run<'_> {
         let Some(first) = pending.iter().map(|pending| pending.since).min() else {
             return Ok(());
         };
-        let Some(replica) = self
+        let Some(mut replica) = self
             .store
             .replica(repository, &destination.id)?
             .filter(|replica| replica.authority.writes())
         else {
             return Ok(());
         };
-        let within = Some(&replica.key);
-        let found = match self
-            .find_created(destination, (kind, within), &pending, first)
-            .await?
-        {
+        // Looked for where the replica is now: another repository at the path it had doesn't
+        // hold them, and each would be created twice.
+        let found = match self.replica_path(destination, &replica).await? {
+            Ok(path) => {
+                replica.key.path = path;
+                let within = Some(&replica.key);
+                self.find_created(destination, (kind, within), &pending, first)
+                    .await?
+            }
+            Err(outcome) => Err(outcome),
+        };
+        let found = match found {
             Ok(found) => found.candidates,
             Err(outcome) => {
                 if matches!(outcome, Outcome::NotFound | Outcome::NoAccess) {
