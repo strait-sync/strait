@@ -35,3 +35,4 @@ tower = { workspace = true, optional = true }
 strait-fake-forge = { path = ".", features = ["forge"] }
 tempfile.workspace = true
 tokio.workspace = true
+tower.workspace = true
