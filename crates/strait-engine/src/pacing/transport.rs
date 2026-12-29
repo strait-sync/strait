@@ -39,8 +39,8 @@ use strait_sdk::transport::{
     Bucket, Held, HttpService, Meter, Redirected, RefusedBody, ServerErrors, TransportError,
 };
 use tokio::io::AsyncWriteExt;
-use tower::Service;
 use tower::util::BoxCloneSyncService;
+use tower::{Service, ServiceExt};
 use url::Url;
 
 use crate::USER_AGENT;
@@ -177,6 +177,15 @@ impl Transport {
     /// The transport as the service a connector gets.
     pub(crate) fn service(self) -> HttpService {
         BoxCloneSyncService::new(self)
+    }
+
+    /// The same, whose requests all go without the credential, as a browser with no session
+    /// sends them.
+    pub(crate) fn anonymous(self) -> HttpService {
+        BoxCloneSyncService::new(self.map_request(|mut request: Request<Bytes>| {
+            request.extensions_mut().insert(Anonymous);
+            request
+        }))
     }
 
     /// The origins the credential may be presented to.
