@@ -201,7 +201,9 @@ fn connector_with(replay: &Replay, url: &str, credential_kind: &str) -> GitHub {
     GitHub::new(ConnectorContext {
         instance: "gh".into(),
         url: Url::parse(url).unwrap(),
+        credential: "test".into(),
         credential_kind: credential_kind.into(),
+        engine: Default::default(),
         transport: replay.service(),
     })
 }

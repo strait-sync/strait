@@ -24,5 +24,6 @@ pub mod protocol;
 pub mod request;
 pub mod techniques;
 pub mod transport;
+pub mod wire;
 
 pub use connector::{Connector, ConnectorContext};

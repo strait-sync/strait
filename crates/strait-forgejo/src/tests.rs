@@ -93,7 +93,9 @@ fn forgejo(replay: &Replay) -> Forgejo {
     Forgejo::new(ConnectorContext {
         instance: "home".into(),
         url: Url::parse("https://forgejo.example/").unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport: replay.service(),
     })
 }
@@ -340,7 +342,7 @@ async fn a_5xx_is_validation_only_where_it_is_pinned() {
     let mut request = Request::new(Bytes::new());
     request
         .extensions_mut()
-        .insert(RefusedBody(&[StatusCode::INTERNAL_SERVER_ERROR]));
+        .insert(RefusedBody(vec![StatusCode::INTERNAL_SERVER_ERROR].into()));
     let replay = Replay::new([respond(
         StatusCode::INTERNAL_SERVER_ERROR,
         serde_json::json!({}),
@@ -870,7 +872,9 @@ fn forgejo_without_read_organization(account: serde_json::Value) -> (Forgejo, Re
     let forgejo = Forgejo::new(ConnectorContext {
         instance: "home".into(),
         url: Url::parse("https://forgejo.example/").unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport: service,
     });
     (forgejo, replay)

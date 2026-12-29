@@ -11,8 +11,8 @@ use std::sync::atomic::AtomicBool;
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Namespace,
-    ObjectPath, Outcome, Presentation, RepositoryPath, Side,
+    Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Handshake,
+    Namespace, ObjectPath, Outcome, Presentation, RepositoryPath, Side,
 };
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
@@ -487,7 +487,9 @@ impl Connecting<'_> {
         let connector = (entry.start)(ConnectorContext {
             instance: instance_id.to_string(),
             url: instance.url.clone(),
+            credential: credential_key.to_string(),
             credential_kind: kind.name.clone(),
+            engine: Handshake::current().capabilities,
             transport: transport.clone().service(),
         });
         Ok(Connected {

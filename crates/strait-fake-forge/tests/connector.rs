@@ -69,7 +69,9 @@ impl World {
         FakeForge::new(ConnectorContext {
             instance: "fake".into(),
             url: self.forge.url().clone(),
+            credential: "test".into(),
             credential_kind: "token".into(),
+            engine: Default::default(),
             transport: self.forge.transport(token),
         })
     }
@@ -630,7 +632,9 @@ async fn replica_settings_answered_for_another_repository_are_not_found() {
     let connector = FakeForge::new(ConnectorContext {
         instance: "fake".into(),
         url: world.forge.url().clone(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport: HttpService::new(tower::service_fn(move |request: http::Request<_>| {
             if request.method() == http::Method::PATCH {
                 forge.rename("acme", "widgets", "gears");

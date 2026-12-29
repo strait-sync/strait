@@ -30,7 +30,9 @@ fn context(instance: &str, url: &str) -> ConnectorContext {
     ConnectorContext {
         instance: instance.into(),
         url: url.parse().unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport: offline,
     }
 }

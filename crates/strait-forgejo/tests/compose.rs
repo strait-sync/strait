@@ -30,7 +30,9 @@ fn connector() -> Forgejo {
     Forgejo::new(ConnectorContext {
         instance: "codeberg".into(),
         url: Url::parse("https://forgejo.example").unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport,
     })
 }

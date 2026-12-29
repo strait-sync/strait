@@ -241,7 +241,7 @@ async fn exchange(
     transport: &HttpService,
     request: Request<Bytes>,
 ) -> Result<Response<Bytes>, Outcome> {
-    let pinned = request.extensions().get::<RefusedBody>().copied();
+    let pinned = request.extensions().get::<RefusedBody>().cloned();
     let response = send(transport, request).await?;
     if response.status().is_success() {
         Ok(response)

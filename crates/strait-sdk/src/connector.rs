@@ -9,10 +9,10 @@ use url::Url;
 use crate::protocol::{
     Actors, ActorsFound, BlobRequest, BlobSource, BlobUpload, CandidatesFound, Carriers,
     CarriersFound, Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection,
-    Estimate, Find, GitRemote, Keys, KeysFound, KeysIn, Known, List, Listed, Manifest, Namespace,
-    ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer, ProbeTechniques,
-    ProbedContainer, ProbedTechniques, Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath,
-    Side, WriteItem, Written,
+    EngineCapabilities, Estimate, Find, GitRemote, Keys, KeysFound, KeysIn, Known, List, Listed,
+    Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer,
+    ProbeTechniques, ProbedContainer, ProbedTechniques, Read, ReadCopy, ReadObject, ReplicaObject,
+    RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -23,9 +23,13 @@ pub struct ConnectorContext {
     pub instance: String,
     /// The instance's base URL, from the configuration.
     pub url: Url,
-    /// The kind of the credential, one of those the connector's manifest names. The
-    /// credential itself never reaches a connector (PROTO-23).
+    /// The credential's key in the configuration. The credential itself never reaches a
+    /// connector (PROTO-23).
+    pub credential: String,
+    /// The kind of the credential, one of those the connector's manifest names.
     pub credential_kind: String,
+    /// What the engine can do, as its handshake says it (ADR 0011).
+    pub engine: EngineCapabilities,
     /// The engine's transport, already bound to the instance's credential.
     pub transport: HttpService,
 }

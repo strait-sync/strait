@@ -37,7 +37,9 @@ impl World {
         let connector = FakeForge::new(ConnectorContext {
             instance: "fake".into(),
             url: forge.url().clone(),
+            credential: "test".into(),
             credential_kind: "token".into(),
+            engine: Default::default(),
             transport: forge.transport(TOKEN),
         });
         World {

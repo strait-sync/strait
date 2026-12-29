@@ -40,7 +40,9 @@ impl World {
         ConnectorContext {
             instance: "fake".into(),
             url: self.forge.url().clone(),
+            credential: "test".into(),
             credential_kind: "token".into(),
+            engine: Default::default(),
             transport: self.forge.transport(ADA_TOKEN),
         }
     }

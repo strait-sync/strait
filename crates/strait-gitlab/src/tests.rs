@@ -185,7 +185,9 @@ fn gitlab_at(url: &str, replay: &Replay) -> GitLab {
     GitLab::new(ConnectorContext {
         instance: "lab".into(),
         url: Url::parse(url).unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport: replay.service(),
     })
 }

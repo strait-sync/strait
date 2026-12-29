@@ -44,7 +44,9 @@ async fn replica_body(origin: &Origin, source: &str) -> String {
     let forgejo = strait_forgejo::Forgejo::new(ConnectorContext {
         instance: "codeberg".into(),
         url: "https://forgejo.example".parse().unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport,
     });
     let composed = forgejo

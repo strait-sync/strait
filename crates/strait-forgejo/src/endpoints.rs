@@ -656,7 +656,7 @@ impl Endpoints {
         request.extensions_mut().insert(API);
         request
             .extensions_mut()
-            .insert(RefusedBody(route.refused_body()));
+            .insert(RefusedBody(route.refused_body().into()));
         request
     }
 

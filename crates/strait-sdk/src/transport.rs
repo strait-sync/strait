@@ -7,6 +7,7 @@
 //! counts. The connector reports what each response says about its cost with [`report`]
 //! (ENG-4).
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,8 +32,15 @@ pub struct Bucket(pub &'static str);
 /// (KIT-C5), set as a request extension. The engine hands such an answer to the connector,
 /// which reclassifies it as `validation`; it assigns `unavailable` to every other `5xx`
 /// (PROTO-25).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedBody(pub Cow<'static, [StatusCode]>);
+
+/// Set by the engine's client adapter on the request of a connector over the wire: the
+/// transport hands over every `5xx` as the answer it is, once it has counted the failure,
+/// where it would answer [`TransportError::Unavailable`] to a connector in process. The SDK's
+/// harness does that at the other end (PROTO-25).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RefusedBody(pub &'static [StatusCode]);
+pub struct ServerErrors;
 
 /// Why the engine's transport answered no response.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
