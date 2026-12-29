@@ -22,6 +22,15 @@ pub const REPLICA_REF: &str = "refs/strait/replica";
 /// The first line of a replica body: the header block's opening marker (ENG-45).
 pub const HEADER_OPENING: &str = "<!-- strait:attribution -->";
 
+/// The opening marker of a minimized comment's collapse (ENG-45).
+pub const MINIMIZED_OPENING: &str = "<!-- strait:minimized -->";
+
+/// The opening marker of the reactions footer (ENG-45).
+pub const REACTIONS_OPENING: &str = "<!-- strait:reactions -->";
+
+/// The closing marker of each block (ENG-45).
+pub const BLOCK_CLOSING: &str = "<!-- /strait -->";
+
 /// An origin's marker.
 pub fn encode(origin: &Origin) -> String {
     format!(

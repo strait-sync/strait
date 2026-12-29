@@ -11,15 +11,11 @@
 //! moves to the end of the header block, and a minimized comment's text goes inside the
 //! collapse as a fenced code block (ENG-46).
 
-use strait_sdk::marker::HEADER_OPENING;
+use strait_sdk::marker::{BLOCK_CLOSING, HEADER_OPENING, MINIMIZED_OPENING, REACTIONS_OPENING};
 use strait_sdk::model::Reaction;
 use strait_sdk::protocol::{ByteRange, ComposeText, Rendering, ResolvedSpan, TextKind};
 
 use super::Resolved;
-
-const MINIMIZED_OPENING: &str = "<!-- strait:minimized -->";
-const REACTIONS_OPENING: &str = "<!-- strait:reactions -->";
-pub(super) const BLOCK_CLOSING: &str = "<!-- /strait -->";
 
 /// What stands in the text for a span: `compose` replaces it whole, so it is fixed, never a
 /// value from the source that the destination's scan could read as Markdown.
