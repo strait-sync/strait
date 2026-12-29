@@ -76,7 +76,8 @@ where
     }
     .run(Messages::new(input))
     .await;
-    // What was answered is written first.
+    // What was answered is written first. An engine that no longer reads it closes its own end
+    // too, which is what ends this one.
     let _ = lines.send(None);
     let _ = writer.await;
     match ended {

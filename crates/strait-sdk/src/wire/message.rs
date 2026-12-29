@@ -204,20 +204,23 @@ impl<R: AsyncRead + Unpin> Messages<R> {
     }
 }
 
-/// Writes each message sent to it on its line, until a `None`, or until every sender is gone or
-/// the peer stops reading, then closes the stream.
+/// Writes each message sent to it on its line, until a `None` or until every sender is gone,
+/// then closes the stream. It answers why it stopped before that, when the peer no longer
+/// reads.
 pub(crate) async fn write<W: AsyncWrite + Unpin>(
     mut output: W,
     mut messages: mpsc::UnboundedReceiver<Option<String>>,
-) {
+) -> Result<(), Crash> {
     while let Some(Some(mut message)) = messages.recv().await {
         message.push('\n');
-        let written = output.write_all(message.as_bytes()).await;
-        if written.is_err() || output.flush().await.is_err() {
-            return;
-        }
+        let written = match output.write_all(message.as_bytes()).await {
+            Ok(()) => output.flush().await,
+            failed => failed,
+        };
+        written.map_err(|error| Crash::Stream(error.kind()))?;
     }
     let _ = output.shutdown().await;
+    Ok(())
 }
 
 #[cfg(test)]

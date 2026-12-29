@@ -3,11 +3,16 @@
 
 //! The framing (PROTO-6, PROTO-A8): one message to a line, and any other line is a crash.
 
-use serde_json::json;
-use strait_sdk::protocol::{DerivePath, DerivedPath, Outcome};
-use strait_sdk::wire::Crash;
+use std::io::ErrorKind;
+use std::time::Duration;
 
-use crate::support::{offline, plugin};
+use serde_json::{Value, json};
+use strait_sdk::protocol::{DerivePath, DerivedPath, Handshake, Outcome, SurfaceVersions};
+use strait_sdk::wire::{ConnectError, Crash, Session};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+use tokio::time::timeout;
+
+use crate::support::{context, manifest, offline, plugin};
 
 fn name(name: &str) -> DerivePath {
     DerivePath { name: name.into() }
@@ -120,4 +125,46 @@ async fn the_end_of_the_session_closes_the_connectors_input() {
     assert!(derived.is_ok(), "the connector holds the session");
     drop(connector);
     assert_eq!(peer.line().await, None);
+}
+
+/// A connector that closed its input and not its output says nothing more, and its silence is
+/// no reason to wait: not for the handshake, nor for a call.
+#[tokio::test]
+async fn a_connector_that_no_longer_reads_is_a_crash() {
+    let patience = Duration::from_secs(5);
+    let broken = Crash::Stream(ErrorKind::BrokenPipe);
+
+    let (input, _said) = duplex(64 * 1024);
+    let (output, heard) = duplex(64 * 1024);
+    drop(heard);
+    let session = timeout(
+        patience,
+        Session::connect(input, output, Handshake::current()),
+    )
+    .await;
+    let refused = session.expect("the handshake ends").unwrap_err();
+    assert_eq!(refused, ConnectError::Crashed(broken));
+
+    let (input, mut says) = duplex(64 * 1024);
+    let (output, hears) = duplex(64 * 1024);
+    let (session, ()) = tokio::join!(
+        Session::connect(input, output, Handshake::current()),
+        async {
+            let mut hears = BufReader::new(hears);
+            let mut line = String::new();
+            hears.read_line(&mut line).await.unwrap();
+            let shaking: Value = serde_json::from_str(&line).unwrap();
+            let manifest = manifest(&SurfaceVersions::current());
+            let answer = json!({ "jsonrpc": "2.0", "id": shaking["id"], "result": manifest });
+            says.write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    );
+    let session = session.unwrap();
+    let connector = session.connector(context(offline()));
+    let derived = timeout(patience, connector.derive_path(name("a"))).await;
+    assert_eq!(derived.expect("the call ends"), Err(Outcome::Unavailable));
+    let crash = timeout(patience, session.crashed()).await;
+    assert_eq!(crash.expect("the session ends"), broken);
 }

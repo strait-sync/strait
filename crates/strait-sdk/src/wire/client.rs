@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use serde_json::{Value, json};
 use strait_schema::Version;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use self::remote::Remote;
 use super::contract::CONTRACT;
@@ -228,7 +228,12 @@ impl Wire {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (lines, written) = mpsc::unbounded_channel();
-        tokio::spawn(message::write(output, written));
+        let (broke, broken) = oneshot::channel();
+        tokio::spawn(async move {
+            if let Err(crash) = message::write(output, written).await {
+                let _ = broke.send(crash);
+            }
+        });
         let wire = Wire {
             lines,
             calls: Arc::default(),
@@ -238,21 +243,29 @@ impl Wire {
         // Weak: the session's end closes the connector's input, and the connector's its output.
         let lines = wire.lines.downgrade();
         tokio::spawn(async move {
-            let mut messages = Messages::new(input);
-            let crash = loop {
-                let refused = match messages.next().await {
-                    Ok(message) => received(&calls, message),
-                    Err(crash) => break crash,
-                };
-                match refused {
-                    Ok(()) => {}
-                    Err(Refused::Request(refusal)) => {
-                        if let Some(lines) = lines.upgrade() {
-                            let _ = lines.send(Some(refusal));
+            let reading = async {
+                let mut messages = Messages::new(input);
+                loop {
+                    let refused = match messages.next().await {
+                        Ok(message) => received(&calls, message),
+                        Err(crash) => break crash,
+                    };
+                    match refused {
+                        Ok(()) => {}
+                        Err(Refused::Request(refusal)) => {
+                            if let Some(lines) = lines.upgrade() {
+                                let _ = lines.send(Some(refusal));
+                            }
                         }
+                        Err(Refused::Crash(crash)) => break crash,
                     }
-                    Err(Refused::Crash(crash)) => break crash,
                 }
+            };
+            let crash = tokio::select! {
+                // What the connector said last tells more than that it no longer reads.
+                biased;
+                crash = reading => crash,
+                Ok(crash) = broken => crash,
             };
             {
                 let mut calls = locked(&calls);
@@ -368,7 +381,7 @@ impl InFlight {
     }
 
     fn send(&self, line: String) {
-        // Nobody reads any more: the reader's end says why.
+        // Nobody reads any more: the crash says why.
         let _ = self.lines.send(Some(line));
     }
 
