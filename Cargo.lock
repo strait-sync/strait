@@ -2995,6 +2995,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "strait-kit"
+version = "0.0.3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "strait-fake-forge",
+ "strait-sdk",
+ "tempfile",
+ "tokio",
+ "tower",
+ "url",
+]
+
+[[package]]
 name = "strait-schema"
 version = "0.0.3"
 dependencies = [

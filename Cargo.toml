@@ -21,6 +21,7 @@ strait-fake-forge = { path = "crates/strait-fake-forge", version = "=0.0.3" }
 strait-forgejo = { path = "crates/strait-forgejo", version = "=0.0.3" }
 strait-github = { path = "crates/strait-github", version = "=0.0.3" }
 strait-gitlab = { path = "crates/strait-gitlab", version = "=0.0.3" }
+strait-kit = { path = "crates/strait-kit", version = "=0.0.3" }
 strait-schema = { path = "crates/strait-schema", version = "=0.0.3" }
 strait-sdk = { path = "crates/strait-sdk", version = "=0.0.3" }
 

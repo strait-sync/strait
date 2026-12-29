@@ -33,6 +33,7 @@ CRATE_ROLES = {
     "strait-schema": BUILDING_CONNECTORS,  # canonical model, connector protocol, control messages
     "strait-sdk": BUILDING_CONNECTORS,
     "strait-fake-forge": BUILDING_CONNECTORS,  # the example connector (PROTO-34)
+    "strait-kit": BUILDING_CONNECTORS,  # the conformance kit (KIT-1)
     "strait-engine": PERFORMING_SYNC,
     "strait-github": PERFORMING_SYNC,  # core connector
     "strait-gitlab": PERFORMING_SYNC,  # core connector

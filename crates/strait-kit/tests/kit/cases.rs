@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: The Strait contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The kit on the example connector, with no network (KIT-2, KIT-A1).
+
+use super::fake::{DEPRECATED, Driven, Fake, Flavour, TOKENS};
+use strait_fake_forge::Disagreement::*;
+use strait_fake_forge::Forge;
+use strait_kit::{CaseId, CaseResult, Report, run};
+use strait_sdk::pins::Routes;
+
+const FLAVOURS: [Flavour; 2] = [Flavour::Plain, Flavour::Numbering];
+
+/// When the forge says its route ends, as RFC 9745 and RFC 8594 write it.
+fn announcing(fake: &Fake) {
+    fake.forge
+        .deprecate(DEPRECATED, "@1735689600", "Wed, 31 Dec 2031 23:59:59 GMT");
+}
+
+async fn runs(driven: Driven) -> Vec<Report> {
+    let mut reports = Vec::new();
+    for flavour in FLAVOURS {
+        let fake = Fake::new();
+        announcing(&fake);
+        reports.push(run(&fake.subject(flavour, driven), "a1").await);
+    }
+    reports
+}
+
+/// No case fails, and each passes whole, none of its parts skipped, on one of the two at least.
+fn every_case_passes(reports: &[Report]) {
+    for report in reports {
+        assert!(report.passed(), "{report}");
+        let cases: Vec<_> = report.cases.iter().map(|case| case.case).collect();
+        let all: Vec<_> = (1..=25).map(CaseId::new).collect();
+        assert_eq!(cases, all, "KIT-C1 to KIT-C25, once each");
+    }
+    for case in CaseId::ALL {
+        let mut held = reports.iter().filter_map(|report| report.case(case));
+        let whole = held.any(|case| case.parts.iter().all(|part| part.passed()));
+        assert!(whole, "no run passes all of {case}");
+    }
+}
+
+#[tokio::test]
+async fn every_case_passes_in_process() {
+    every_case_passes(&runs(Driven::InProcess).await);
+}
+
+#[tokio::test]
+async fn every_case_passes_over_the_wire() {
+    every_case_passes(&runs(Driven::OverTheWire).await);
+}
+
+fn fails_alone(case: u8, report: &Report) {
+    let failed = report.ended(CaseResult::Fail);
+    assert_eq!(failed, [CaseId::new(case)], "{report}");
+}
+
+/// KIT-A1: a forge that no longer answers as pinned fails the case that pins it, and no other.
+macro_rules! disagreeing {
+    ($($test:ident: $case:literal, $flavour:ident, $change:expr;)*) => {$(
+        #[tokio::test]
+        async fn $test() {
+            let fake = Fake::new();
+            announcing(&fake);
+            let change: fn(&Forge) = $change;
+            change(&fake.forge);
+            let subject = fake.subject(Flavour::$flavour, Driven::InProcess);
+            fails_alone($case, &run(&subject, "a1").await);
+        }
+    )*};
+}
+
+disagreeing! {
+    colors_that_change: 1, Plain, |forge| forge.disagree(ColorsChange);
+    edits_that_change_nothing: 1, Plain, |forge| forge.disagree(EditsAreIgnored);
+    comments_that_move_no_date: 2, Plain, |forge| forge.disagree(CommentsMoveNoDate);
+    a_lesser_role_answered_404: 3, Plain, |forge| forge.disagree(LesserRoleIs404);
+    a_missing_object_answered_410: 4, Plain, |forge| forge.disagree(MissingIs410);
+    moves_that_say_nothing: 4, Plain, |forge| forge.disagree(MovesAreSilent);
+    a_nul_character_answered_422: 5, Plain, |forge| forge.disagree(NulIs422);
+    comment_lines_dropped: 7, Plain, |forge| forge.disagree(CommentLinesAreDropped);
+    scopes_across_a_zero_width_space: 8, Numbering, |forge| forge.disagree(ZeroWidthScopes);
+    links_across_comments: 9, Numbering, |forge| forge.set_links_across_comments(true);
+    links_past_the_connectors_own_proof: 9, Numbering, |forge| forge.disagree(LinksPastTheProof);
+    an_endpoint_that_renders_apart: 10, Plain, |forge| forge.disagree(EndpointRendersApart);
+    commands_run_in_code: 11, Plain, |forge| forge.disagree(CommandsRunInCode);
+    refused_names_taken: 12, Plain, |forge| forge.disagree(TakesRefusedNames);
+    a_name_refused_that_none_pins: 12, Plain, |forge| forge.disagree(RefusesDottedNames);
+    due_dates_that_shift: 13, Plain, |forge| forge.disagree(DueDatesShift);
+    gaps_that_are_filled: 14, Numbering, |forge| forge.disagree(GapsAreFilled);
+    uploads_listed_for_all: 15, Numbering, |forge| forge.disagree(UploadsListedForAll);
+    moves_that_break_uploads: 16, Plain, |forge| forge.disagree(MovesBreakUploads);
+    private_uploads_served: 17, Plain, |forge| forge.disagree(PrivateUploadsServed);
+    owners_hidden: 18, Plain, |forge| forge.disagree(OwnersAreHidden);
+    workflows_run_anyway: 19, Plain, |forge| forge.disagree(WorkflowsRunAnyway);
+    schedules_run_anyway: 19, Plain, |forge| forge.disagree(SchedulesRunAnyway);
+    shorter_titles: 20, Plain, |forge| forge.disagree(ShorterTitles);
+    shorter_topics: 20, Plain, |forge| forge.disagree(ShorterTopics);
+    locks_without_a_reason: 21, Plain, |forge| forge.disagree(LocksWithoutReason);
+    releases_dated_by_their_tag: 22, Plain, |forge| forge.disagree(ReleasesDatedByTag);
+    a_full_namespace_answered_422: 24, Plain, |forge| forge.disagree(FullIs422);
+    collaborations_listed: 25, Plain, |forge| forge.disagree(CollaborationsListed);
+}
+
+/// KIT-C6: the forge stops announcing what it was to announce.
+#[tokio::test]
+async fn a_route_whose_end_is_no_longer_announced_fails_its_case_alone() {
+    let fake = Fake::new();
+    let subject = fake.subject(Flavour::Plain, Driven::InProcess);
+    fails_alone(6, &run(&subject, "a1").await);
+}
+
+/// KIT-C19: without a runner's sign of life for each of the three, that none ran proves nothing.
+#[tokio::test]
+async fn a_schedule_that_never_comes_round_fails_its_case_alone() {
+    let fake = Fake::new();
+    announcing(&fake);
+    fake.forge.disagree(SchedulesNeverRun);
+    let subject = fake.subject(Flavour::Plain, Driven::InProcess);
+    let report = run(&subject, "a1").await;
+    fails_alone(19, &report);
+    assert!(report.to_string().contains("on a schedule"), "{report}");
+}
+
+/// KIT-C23, KIT-5: what every credential asks for counts, a user's second one's included.
+#[tokio::test]
+async fn a_request_of_a_users_other_credential_is_one_of_the_run() {
+    let fake = Fake::new();
+    announcing(&fake);
+    let mut subject = fake.subject(Flavour::Plain, Driven::InProcess);
+    let none = Routes::Closed(&[]);
+    let other = fake.party(TOKENS[3], none, Flavour::Plain, Driven::InProcess);
+    subject.personal.as_mut().unwrap().others = vec![other];
+    fails_alone(23, &run(&subject, "a1").await);
+}
+
+/// KIT-C23: a connector whose list lacks a request it builds.
+#[tokio::test]
+async fn a_request_off_the_closed_list_fails_its_case_alone() {
+    let fake = Fake::new();
+    announcing(&fake);
+    let mut pins = strait_fake_forge::pins::pins();
+    let Routes::Closed(routes) = pins.routes else {
+        panic!("the fake forge's list is closed");
+    };
+    // Without the first request every probe makes.
+    pins.routes = Routes::Closed(&routes[1..]);
+    let subject = fake.pinned(pins, Flavour::Plain, Driven::InProcess);
+    fails_alone(23, &run(&subject, "a1").await);
+}
