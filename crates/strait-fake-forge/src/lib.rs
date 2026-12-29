@@ -31,6 +31,7 @@ mod labels;
 mod manifest;
 mod milestones;
 mod outcome;
+pub mod pins;
 mod relations;
 mod releases;
 mod repositories;
@@ -57,12 +58,12 @@ use strait_sdk::protocol::{
     Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
-use strait_sdk::transport::{Bucket, HttpService, send};
+use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 #[cfg(feature = "forge")]
-pub use forge::{Answer, Forge, PushFault, Recorded};
+pub use forge::{Answer, Disagreement, Forge, PushFault, Recorded, Runs, WORKFLOWS};
 pub use manifest::{manifest, numbering_manifest};
 
 use manifest::{ARCHIVING, ASSET_BYTES, ATTACHMENTS, DELETE, FROM_OWNERS, SETTINGS, VISIBILITY};
@@ -145,6 +146,18 @@ impl FakeForge {
         url: Url,
         body: Option<&impl Serialize>,
     ) -> Result<http::Response<Bytes>, Outcome> {
+        self.exchange_pinned(method, url, body, &[]).await
+    }
+
+    /// The same, on a route that answers one of `refused`, each a `5xx`, for a body it refuses:
+    /// the engine hands that answer over, where any other `5xx` is `unavailable` (PROTO-25).
+    async fn exchange_pinned(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&impl Serialize>,
+        refused: &'static [http::StatusCode],
+    ) -> Result<http::Response<Bytes>, Outcome> {
         let body = body
             .map(|body| serde_json::to_vec(body).expect("the API's types always serialize"))
             .unwrap_or_default();
@@ -159,6 +172,9 @@ impl FakeForge {
             .body(Bytes::from(body))
             .expect("a request built from a parsed URL is valid");
         request.extensions_mut().insert(API);
+        if !refused.is_empty() {
+            request.extensions_mut().insert(RefusedBody(refused.into()));
+        }
         Ok(send(&self.transport, request).await?)
     }
 
@@ -383,7 +399,7 @@ impl Connector for FakeForge {
                     needed: "Creator".to_string(),
                 }
             }),
-            expires_at: None,
+            expires_at: account.expires_at,
             tier: role.and_then(|role| role.tier),
             bucket_limits: Vec::new(),
             version: limits.version.clone(),

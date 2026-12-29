@@ -14,8 +14,9 @@ use axum::{Json, Router};
 use base64::Engine as _;
 
 use super::{
-    Answer, Forge, Recorded, accounts, assets, attachments, capabilities, carriers, comments, git,
-    issues, keys, labels, milestones, relations, releases, rendering, repositories, search,
+    Answer, Disagreement, Forge, Recorded, accounts, assets, attachments, capabilities, carriers,
+    comments, downloads, git, issues, keys, labels, milestones, relations, releases, rendering,
+    repositories, search,
 };
 use crate::api;
 
@@ -177,6 +178,11 @@ impl Forge {
                 "/api/repositories/{owner}/{name}/comments/{comment}/attachments/{id}",
                 get(attachments::embedded_in_comment).delete(attachments::delete_from_comment),
             )
+            .route(
+                "/{owner}/{name}/releases/download/{tag}/{asset}",
+                get(downloads::asset),
+            )
+            .route("/attachments/{id}", get(downloads::attachment))
             .fallback(git::git)
             .layer(middleware::from_fn_with_state(self.clone(), record))
             .with_state(self.clone())
@@ -220,6 +226,7 @@ pub(super) async fn record(State(forge): State<Forge>, request: Request, next: N
         at: forge.now(),
     };
     let at = recorded.at;
+    let (method, route) = (request.method().clone(), request.uri().path().to_string());
     let api = recorded.path.starts_with("/api/");
     let answer = {
         let mut state = forge.state();
@@ -263,6 +270,9 @@ pub(super) async fn record(State(forge): State<Forge>, request: Request, next: N
         Some(Answer::NotFound) => StatusCode::NOT_FOUND.into_response(),
         Some(Answer::Unavailable(status) | Answer::Refused(status)) => failed(status),
     };
+    forge
+        .state()
+        .announce(method.as_str(), &route, &mut response);
     // Every answer carries the forge's time when the request arrived, by its clock, which
     // a cursor keeps in place of the local one (GH-41).
     response.headers_mut().insert(
@@ -358,5 +368,7 @@ async fn role(
     let Some(namespace) = state.namespace(&login) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    Json(state.role(&namespace, &account.login)).into_response()
+    let mut role = state.role(&namespace, &account.login);
+    role.owner &= !state.disagrees(Disagreement::OwnersAreHidden);
+    Json(role).into_response()
 }

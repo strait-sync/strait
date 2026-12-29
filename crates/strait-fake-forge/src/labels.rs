@@ -14,7 +14,7 @@ use url::Url;
 
 use crate::issues::id;
 use crate::releases::{deleted, named};
-use crate::{FakeForge, api};
+use crate::{FakeForge, api, pins};
 
 impl FakeForge {
     /// Every label of a repository.
@@ -50,6 +50,7 @@ impl FakeForge {
         label: ReplicaLabel,
         mask: FieldMask<'_>,
     ) -> Result<Written, Outcome> {
+        let label = self.unscoped(label);
         let create = api::CreateLabel {
             name: label.name.clone(),
             color: label.color.clone(),
@@ -74,6 +75,7 @@ impl FakeForge {
             });
         };
         let label_id = id(&copy.key)?;
+        let label = self.unscoped(label);
         let edit = api::EditLabel {
             name: mask.has("name").then(|| label.name.clone()),
             color: mask.has("color").then(|| label.color.clone()),
@@ -103,6 +105,19 @@ impl FakeForge {
     ) -> Result<ReplicaLabel, Outcome> {
         let url = self.labels_url(&replica.path, Some(id(&copy.key)?));
         Ok(stored_label(self.get(url).await?))
+    }
+
+    /// A label under the name this forge takes for no scope, where its labels may have one, as
+    /// GitLab's: two of a source sharing a prefix both stay on an issue (GL-39).
+    fn unscoped(&self, label: ReplicaLabel) -> ReplicaLabel {
+        if !self.numbering {
+            return label;
+        }
+        let scoped = pins::SCOPED_LABELS;
+        ReplicaLabel {
+            name: label.name.replace(scoped.separator, scoped.written),
+            ..label
+        }
     }
 
     async fn reread_label(

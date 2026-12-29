@@ -9,9 +9,9 @@ use axum::extract::{Path as Segments, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
-use strait_sdk::model::IssueState;
+use strait_sdk::model::{IssueState, ObjectKind};
 
-use super::{Forge, ForgeState, authenticated};
+use super::{Disagreement, Forge, ForgeState, authenticated};
 use crate::api;
 
 impl Forge {
@@ -208,6 +208,13 @@ impl ForgeState {
     pub(super) fn next_number(&self, repository: u64) -> u64 {
         let next = self.next_numbers.get(&repository).copied().unwrap_or(1);
         let issues = self.issues.get(&repository);
+        if self.disagrees(Disagreement::GapsAreFilled) {
+            let free = |number: &u64| {
+                !self.issue_redirects.contains_key(&(repository, *number))
+                    && issues.is_none_or(|issues| !issues.contains_key(number))
+            };
+            return (1..).find(free).unwrap_or(next);
+        }
         let last = issues.and_then(|issues| issues.keys().next_back());
         last.map_or(1, |last| last + 1).max(next)
     }
@@ -220,7 +227,8 @@ impl ForgeState {
         now: Timestamp,
     ) -> api::Issue {
         let id = self.next_id();
-        let (body, ran_command) = self.capabilities.after_commands(create.body);
+        let (body, ran_command) = self.stored_text(create.body, ObjectKind::Issue);
+        let labels = self.kept_labels(repository, create.labels);
         let next = self.next_number(repository);
         let issues = self.issues.entry(repository).or_default();
         let number = create.number.unwrap_or(next);
@@ -240,7 +248,7 @@ impl ForgeState {
             lock_reason: None,
             reactions: Vec::new(),
             comments: 0,
-            labels: create.labels,
+            labels,
             milestone: create.milestone,
             milestone_title: None,
             ran_command,
@@ -324,7 +332,7 @@ pub(super) async fn create_issue(
     }
     let now = forge.now();
     let mut state = forge.state();
-    if !fits(&state.limits, &create.title) {
+    if !state.fits(&create.title) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
     if !state.owners.contains(&(owner, account.login.clone())) {
@@ -368,6 +376,12 @@ pub(super) async fn get_issue(
                 [(http::header::LOCATION, there)],
             )
                 .into_response(),
+            // One that never was, not one deleted.
+            None if state.next_numbers.get(&repository).copied().unwrap_or(1) <= number
+                && state.disagrees(Disagreement::MissingIs410) =>
+            {
+                StatusCode::GONE.into_response()
+            }
             None => StatusCode::NOT_FOUND.into_response(),
         },
     }
@@ -409,16 +423,15 @@ pub(super) async fn edit_issue(
     }
     let now = forge.now();
     let mut state = forge.state();
-    if edit
-        .title
-        .as_ref()
-        .is_some_and(|title| !fits(&state.limits, title))
-    {
+    if edit.title.as_ref().is_some_and(|title| !state.fits(title)) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
     let edited = edit
         .body
-        .map(|body| state.capabilities.after_commands(Some(body)));
+        .map(|body| state.stored_text(Some(body), ObjectKind::Issue));
+    let labels = edit
+        .labels
+        .map(|labels| state.kept_labels(repository, labels));
     let Some(issue) = state
         .issues
         .get_mut(&repository)
@@ -438,7 +451,7 @@ pub(super) async fn edit_issue(
         }
         issue.state = state;
     }
-    if let Some(labels) = edit.labels {
+    if let Some(labels) = labels {
         issue.labels = labels;
     }
     if let Some(milestone) = edit.milestone {
@@ -449,11 +462,38 @@ pub(super) async fn edit_issue(
     Json(state.served(repository, &issue)).into_response()
 }
 
-/// Whether a title is within the forge's limit.
-fn fits(limits: &api::Limits, title: &str) -> bool {
-    limits
-        .title
-        .is_none_or(|limit| title.chars().count() as u64 <= limit)
+impl ForgeState {
+    /// Whether a title is within the forge's limit.
+    fn fits(&self, title: &str) -> bool {
+        let less = u64::from(self.disagrees(Disagreement::ShorterTitles));
+        self.limits
+            .title
+            .is_none_or(|limit| title.chars().count() as u64 <= limit - less)
+    }
+
+    /// The labels an issue keeps of those given: of two that exclude each other, sharing what is
+    /// before their last `::`, the later alone, on a tier that has them, as GitLab's.
+    fn kept_labels(&self, repository: u64, labels: Vec<u64>) -> Vec<u64> {
+        if !self.scopes_labels() {
+            return labels;
+        }
+        let held = self.labels.get(&repository);
+        let scope = |id: &u64| {
+            let name = &held?.get(id)?.name;
+            let zero_width = name.rsplit_once(":\u{200b}:");
+            let zero_width = zero_width.filter(|_| self.disagrees(Disagreement::ZeroWidthScopes));
+            let (scope, _) = name.rsplit_once("::").or(zero_width)?;
+            Some(scope.to_string())
+        };
+        let mut kept: Vec<u64> = Vec::new();
+        for label in labels {
+            if let Some(scoped) = scope(&label) {
+                kept.retain(|other| scope(other).as_ref() != Some(&scoped));
+            }
+            kept.push(label);
+        }
+        kept
+    }
 }
 
 /// Locks an issue with the reason given, which the forge requires: `422` without one, as
@@ -464,9 +504,10 @@ pub(super) async fn lock_issue(
     headers: HeaderMap,
     Json(lock): Json<api::Lock>,
 ) -> Response {
-    let Some(reason) = lock.reason.filter(|reason| !reason.is_empty()) else {
+    let reason = lock.reason.unwrap_or_default();
+    if reason.is_empty() && !forge.state().disagrees(Disagreement::LocksWithoutReason) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
-    };
+    }
     set_lock(&forge, &headers, &owner, &name, number, Some(reason))
 }
 

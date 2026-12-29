@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::issues::issues_of;
-use super::{Forge, ForgeState};
+use super::{Disagreement, Forge, ForgeState};
 use crate::api;
 
 impl Forge {
@@ -140,13 +140,16 @@ pub(super) async fn get_label(
         Ok((_, repository)) => repository,
         Err(response) => return response,
     };
-    match forge
-        .state()
-        .labels
-        .get(&repository)
-        .and_then(|labels| labels.get(&id))
-    {
-        Some(label) => Json(label.clone()).into_response(),
+    let state = forge.state();
+    let labels = state.labels.get(&repository);
+    match labels.and_then(|labels| labels.get(&id)) {
+        Some(label) => {
+            let mut label = label.clone();
+            if state.disagrees(Disagreement::ColorsChange) {
+                label.color = format!("#{:06x}", state.requests.len());
+            }
+            Json(label).into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }

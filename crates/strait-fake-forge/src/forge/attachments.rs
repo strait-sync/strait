@@ -15,7 +15,7 @@ use strait_sdk::request::url_with_segments;
 
 use super::assets::{refusal, signed};
 use super::issues::issues_of;
-use super::{Forge, ForgeState};
+use super::{Disagreement, Forge, ForgeState};
 use crate::api;
 
 /// What the forge takes for its own address, which isn't the one it answers at.
@@ -25,6 +25,8 @@ const ROOT_URL: &str = "http://root-url.invalid/";
 /// it is in no list, and in no repository the forge says.
 pub(super) struct Held {
     repository: Option<u64>,
+    /// Where its repository was when it was uploaded.
+    path: Option<(String, String)>,
     attachment: api::Attachment,
     content: Option<Bytes>,
 }
@@ -114,6 +116,16 @@ impl Forge {
             endings.iter().map(|ending| ending.to_string()).collect();
     }
 
+    /// The repository that holds the attachment `id`, and whether it moved since.
+    pub(super) fn attachment_holder(&self, id: u64) -> Option<(u64, bool)> {
+        let state = self.state();
+        let held = state.attachments.get(&id)?;
+        let repository = held.repository?;
+        let path = held.path.as_ref();
+        let now = path.and_then(|path| state.repositories.get(path));
+        Some((repository, now.is_none_or(|now| now.id != repository)))
+    }
+
     /// The bytes of the attachment `id`, wherever it is held.
     pub(super) fn attachment_content(&self, id: u64) -> Option<Bytes> {
         self.state().attachments.get(&id)?.content.clone()
@@ -144,8 +156,11 @@ impl ForgeState {
             },
             url: format!("{ROOT_URL}attachments/{id}"),
         };
+        let mut repositories = self.repositories.iter();
+        let at = repositories.find(|(_, held)| Some(held.id) == repository);
         let held = Held {
             repository,
+            path: at.map(|(path, _)| path.clone()),
             attachment: attachment.clone(),
             content: Some(content),
         };
@@ -230,10 +245,21 @@ pub(super) async fn list_on_repository(
     Segments((owner, name)): Segments<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    match issues_of(&forge, &headers, &owner, &name) {
-        Ok((_, repository)) => listed(&forge, repository, List::Own),
-        Err(response) => response,
+    let (account, repository) = match issues_of(&forge, &headers, &owner, &name) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let listed_for = {
+        let state = forge.state();
+        let owns = state
+            .owners
+            .contains(&(owner.clone(), account.login.clone()));
+        owns || owner == account.login || state.disagrees(Disagreement::UploadsListedForAll)
+    };
+    if !listed_for {
+        return StatusCode::FORBIDDEN.into_response();
     }
+    listed(&forge, repository, List::Own)
 }
 
 pub(super) async fn list_on_issue(

@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::NamespaceKind;
 
-use super::{Forge, ForgeState, authenticated};
+use super::{Disagreement, Forge, ForgeState, authenticated};
 use crate::api;
 
 impl Forge {
@@ -216,15 +216,13 @@ impl Forge {
     }
 
     /// Records a push to `owner/name` at the clock's time, as a test that changed the bare
-    /// repository's refs directly tells the forge.
+    /// repository's refs directly tells the forge, and runs its workflows.
     pub fn pushed(&self, owner: &str, name: &str) {
         let now = self.now();
-        let mut state = self.state();
-        let repository = state
-            .repositories
-            .get_mut(&(owner.to_string(), name.to_string()))
-            .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
-        repository.pushed_at = Some(now);
+        self.update_repository(owner, name, |repository| {
+            repository.pushed_at = Some(now);
+        });
+        self.run_pushed(owner, name);
     }
 
     /// Changes `owner/name` as `change` does, as its owner would on the forge: to make it a
@@ -241,6 +239,24 @@ impl Forge {
             .get_mut(&(owner.to_string(), name.to_string()))
             .unwrap_or_else(|| panic!("no repository {owner}/{name}"));
         change(repository);
+    }
+
+    /// Has the user `login` collaborate on `owner/name`, which another owns: no listing of what
+    /// the user owns holds it.
+    pub fn collaborate(&self, login: &str, owner: &str, name: &str) {
+        let mut state = self.state();
+        state.repository_id(owner, name);
+        let repository = (owner.to_string(), name.to_string());
+        state.collaborations.insert((login.to_string(), repository));
+    }
+
+    /// Sets how many repositories the namespace `login` may hold, of its own.
+    pub fn set_repository_limit(&self, login: &str, limit: Option<u64>) {
+        let mut state = self.state();
+        match limit {
+            Some(limit) => state.repository_limits.insert(login.to_string(), limit),
+            None => state.repository_limits.remove(login),
+        };
     }
 
     /// Keeps every repository private from now on, as an instance with Forgejo's
@@ -261,6 +277,13 @@ impl Forge {
     /// takes, or lifts the refusal.
     pub fn refuse_visibility_changes(&self, refuse: bool) {
         self.state().refuse_visibility = refuse;
+    }
+
+    /// The names of the repositories the namespace `owner` holds.
+    pub fn repositories_of(&self, owner: &str) -> Vec<String> {
+        let state = self.state();
+        let held = state.repositories.keys().filter(|(held, _)| held == owner);
+        held.map(|(_, name)| name.clone()).collect()
     }
 
     /// The repository `owner/name`, as the forge holds it.
@@ -384,10 +407,15 @@ pub(super) async fn repositories(
     let Some(namespace) = state.namespace(&login) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let collaborates = |repository: &api::Repository| {
+        let key = (repository.owner.clone(), repository.name.clone());
+        state.disagrees(Disagreement::CollaborationsListed)
+            && state.collaborations.contains(&(login.clone(), key))
+    };
     let repositories = state
         .repositories
         .values()
-        .filter(|repository| repository.owner == login)
+        .filter(|repository| repository.owner == login || collaborates(repository))
         .map(|repository| state.listed(repository))
         .collect();
     Json(api::Repositories {
@@ -421,20 +449,33 @@ pub(super) async fn create(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !api::valid_name(&create.name) {
+    let taken_anyway = forge.state().disagrees(Disagreement::TakesRefusedNames);
+    let refuses_dotted = forge.state().disagrees(Disagreement::RefusesDottedNames);
+    if refuses_dotted && create.name.starts_with('.') {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    let full = {
+    if !api::valid_name(&create.name) && !(taken_anyway && create.name.ends_with(".git")) {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
+    let (full, unsaid) = {
         let state = forge.state();
         let held = state
             .repositories
             .keys()
             .filter(|(owner, _)| *owner == login);
-        state
-            .limits
-            .repositories
-            .is_some_and(|limit| held.count() as u64 >= limit)
+        let held = held.count() as u64;
+        let limits = [
+            state.limits.repositories,
+            state.repository_limits.get(&login).copied(),
+        ];
+        (
+            limits.into_iter().flatten().any(|limit| held >= limit),
+            state.disagrees(Disagreement::FullIs422),
+        )
     };
+    if full && unsaid {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
     if full {
         let refusal = api::Refusal {
             scopes: Vec::new(),
@@ -467,6 +508,13 @@ pub(super) async fn get_repository(
     let key = (owner, name);
     match (state.repositories.get(&key), state.redirects.get(&key)) {
         (Some(repository), _) => Json(state.listed(repository)).into_response(),
+        (None, Some(id)) if state.disagrees(Disagreement::MovesAreSilent) => {
+            let mut held = state.repositories.values();
+            match held.find(|repository| repository.id == *id) {
+                Some(repository) => Json(state.listed(repository)).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
         // The old path of a transferred repository, as GitHub answers it.
         (None, Some(id)) => {
             let location = forge
@@ -509,7 +557,11 @@ pub(super) async fn delete_repository(
         NamespaceKind::Organization => state.owners.contains(&(owner.clone(), account.login)),
     };
     if !owns {
-        return StatusCode::FORBIDDEN.into_response();
+        let status = match state.disagrees(Disagreement::LesserRoleIs404) {
+            true => StatusCode::NOT_FOUND,
+            false => StatusCode::FORBIDDEN,
+        };
+        return status.into_response();
     }
     match forge.remove(&mut state, &owner, &name) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -616,6 +668,10 @@ pub(super) async fn edit(
     {
         return status.into_response();
     }
+    let longest = match state.disagrees(Disagreement::ShorterTopics) {
+        true => api::TOPIC_LIMIT - 1,
+        false => api::TOPIC_LIMIT,
+    };
     let repository = state
         .repositories
         .get_mut(&(owner, name))
@@ -629,7 +685,7 @@ pub(super) async fn edit(
     if let Some(topics) = edit.topics {
         repository.topics = topics
             .into_iter()
-            .filter(|topic| api::valid_topic(topic))
+            .filter(|topic| api::valid_topic(topic) && topic.len() <= longest)
             .collect();
     }
     if let Some(archived) = edit.archived {

@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 
 use super::issues::issues_of;
-use super::{Forge, ForgeState};
+use super::{Disagreement, Forge, ForgeState};
 use crate::api;
 
 impl Forge {
@@ -88,6 +88,15 @@ impl Forge {
             Some(id) => state.latest_releases.insert(repository, id),
             None => state.latest_releases.remove(&repository),
         };
+    }
+
+    /// When the tag `tag` was made, or the commit it is on without a tagger.
+    fn tag_date(&self, owner: &str, name: &str, tag: &str) -> Option<Timestamp> {
+        let reference = format!("refs/tags/{tag}");
+        let format = "--format=%(creatordate:unix)";
+        let dated = self.git(owner, name, &["for-each-ref", format, &reference]);
+        let dated = String::from_utf8(dated.ok()?.stdout).ok()?;
+        Timestamp::from_second(dated.trim().parse().ok()?).ok()
     }
 
     /// Whether the bare repository of `owner/name` holds the tag `tag`.
@@ -180,7 +189,7 @@ pub(super) async fn create_release(
     State(forge): State<Forge>,
     Segments((owner, name)): Segments<(String, String)>,
     headers: HeaderMap,
-    Json(create): Json<api::CreateRelease>,
+    Json(mut create): Json<api::CreateRelease>,
 ) -> Response {
     let (account, repository) = match issues_of(&forge, &headers, &owner, &name) {
         Ok(found) => found,
@@ -190,6 +199,9 @@ pub(super) async fn create_release(
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
     let now = forge.now();
+    if create.published_at.is_none() && forge.state().disagrees(Disagreement::ReleasesDatedByTag) {
+        create.published_at = forge.tag_date(&owner, &name, &create.tag);
+    }
     let mut state = forge.state();
     let taken = |releases: &std::collections::BTreeMap<u64, api::Release>| {
         releases.values().any(|release| release.tag == create.tag)

@@ -59,9 +59,9 @@
 //! | `DELETE /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | `204` |
 //! | `GET /api/repositories/{owner}/{name}/assets/{asset}` | `302` to the asset's bytes on the storage, another origin, at a signed URL: a request there that carries an `Authorization` is `400`, as S3 answers one |
 //! | `POST /api/repositories/{owner}/{name}/attachments?name=…`, or under `…/issues/{number}/` or `…/comments/{id}/`, whose list then holds it | the file's bytes → `201` [`Attachment`]; `413` over [`Limits::attachment_size`], `422` with a [`Refusal`] naming [`ATTACHMENT_TYPE`] a type it refuses, or any file to a forge that takes none |
-//! | `GET` on the same three | the [`Attachment`]s it holds, oldest first |
+//! | `GET` on the same three | the [`Attachment`]s it holds, oldest first; a repository's own to an owner of its namespace alone, `403` to another account |
 //! | `GET /api/repositories/{owner}/{name}/issues/{number}/attachments/{id}`, or `…/comments/{id}/…` | the [`SignedAttachment`] of a file that issue's or comment's body embeds, or `404`: its bytes on the storage, as an asset's are |
-//! | `/attachments/{id}` | an attachment, as a body embeds it: never served here |
+//! | `/{owner}/{name}/releases/download/{tag}/{asset}`, `/attachments/{id}` | a file by its link, wherever its repository moved: a public one's to anyone, a private one's to no token |
 //! | `/git/{owner}/{name}.git/…` | Git's smart HTTP; `403` a push to an archived repository or one the account has no push to |
 //!
 //! Every other write under `/api/repositories/{owner}/{name}/…`, to an issue, a comment, a
@@ -119,6 +119,10 @@ pub fn valid_topic(topic: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
+
+/// The tier whose labels exclude each other by what is before their last `::`, as GitLab's
+/// scoped labels do from Premium on.
+pub const SCOPING_TIER: &str = "premium";
 
 /// An account's role in a namespace: whether it owns it, as its personal namespace or as an
 /// owner of the organization, and whether it may create repositories there, as Forgejo's
@@ -275,6 +279,9 @@ impl Default for Fields {
 pub struct Account {
     pub id: u64,
     pub login: String,
+    /// When the token presented expires, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
 }
 
 /// An organization or a user's personal namespace.

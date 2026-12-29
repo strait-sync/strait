@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use strait_sdk::model::MilestoneState;
 
 use super::issues::issues_of;
-use super::{Forge, ForgeState};
+use super::{Disagreement, Forge, ForgeState};
 use crate::api;
 
 impl Forge {
@@ -129,6 +129,11 @@ pub(super) async fn list_milestones(
         .map(|milestones| milestones.values().cloned().collect())
         .unwrap_or_default();
     milestones.sort_by_key(|milestone| milestone.number);
+    if state.disagrees(Disagreement::DueDatesShift) {
+        for due in milestones.iter_mut().filter_map(|one| one.due.as_mut()) {
+            *due = due.tomorrow().unwrap_or(*due);
+        }
+    }
     Json(milestones).into_response()
 }
 

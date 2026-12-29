@@ -10,9 +10,10 @@ use axum::extract::{Path as Segments, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
+use strait_sdk::model::ObjectKind;
 
 use super::issues::issues_of;
-use super::{Forge, ForgeState};
+use super::{Disagreement, Forge, ForgeState};
 use crate::api;
 
 impl Forge {
@@ -152,7 +153,7 @@ impl ForgeState {
         {
             return None;
         }
-        let (body, ran_command) = self.capabilities.after_commands(Some(body));
+        let (body, ran_command) = self.stored_text(Some(body), ObjectKind::Comment);
         let comment = api::Comment {
             id: self.next_id(),
             issue: number,
@@ -191,6 +192,9 @@ impl ForgeState {
 
     /// Moves an issue's update date, as a comment on it does on GitHub.
     fn touch_issue(&mut self, repository: u64, number: u64, now: Timestamp) {
+        if self.disagrees(Disagreement::CommentsMoveNoDate) {
+            return;
+        }
         if let Some(issue) = self
             .issues
             .get_mut(&repository)
@@ -238,6 +242,9 @@ pub(super) async fn create_comment(
     };
     let now = forge.now();
     let mut state = forge.state();
+    if create.body.contains('\0') {
+        return state.nul_refused().into_response();
+    }
     let owns = state.owners.contains(&(owner, account.login.clone()));
     let created_at = create.created_at.filter(|_| owns).unwrap_or(now);
     let author = Some(api::User {
@@ -283,7 +290,11 @@ pub(super) async fn edit_comment(
     };
     let now = forge.now();
     let mut state = forge.state();
-    let (body, ran_command) = state.capabilities.after_commands(Some(edit.body));
+    if edit.body.contains('\0') {
+        return state.nul_refused().into_response();
+    }
+    let ignored = state.disagrees(Disagreement::EditsAreIgnored);
+    let (body, ran_command) = state.stored_text(Some(edit.body), ObjectKind::Comment);
     let Some(comment) = state
         .comments
         .get_mut(&repository)
@@ -291,8 +302,10 @@ pub(super) async fn edit_comment(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    (comment.body, comment.ran_command) = (body, ran_command);
-    comment.updated_at = now;
+    if !ignored {
+        (comment.body, comment.ran_command) = (body, ran_command);
+        comment.updated_at = now;
+    }
     let (comment, number) = (comment.clone(), comment.issue);
     state.touch_issue(repository, number, now);
     Json(comment).into_response()
