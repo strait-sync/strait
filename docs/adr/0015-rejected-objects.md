@@ -13,14 +13,14 @@ The engine sorts each outcome into one class, from a fixed table. A connector re
 | Class | Outcomes | What waits | Until |
 |---|---|---|---|
 | **Transient** | `unavailable` (new, below), `rate_limited` | the instance origin | the backoff ends |
-| **Rejected** | `validation`; `refused` while the probe reports the role present; `path_taken` on an object (a label name a native label holds); `protocol_error`; `incomplete` on a destination read | that copy on that destination | a retry trigger (below) |
+| **Rejected** | `validation`; `refused` while the probe reports the role present; `path_taken` on an object (a label name a native label holds); `protocol_error`; `incomplete` on a destination read; _added by [A `500` on a write](#a-500-on-a-write-amendment):_ `failed_alone` | that copy on that destination | a retry trigger (below) |
 | **Capability** | `refused` for a role the account lacks | the capability, for its scope (ADR 0014) | the next probe |
 | **Repository** | `no_access` or `not_found` on the parent repository after the access check (ADR 0002: `disconnected`, `missing`); `path_taken` on provisioning (ADR 0009: not provisioned); _added by [ADR 0017](0017-personal-namespaces.md#a-destination-namespace-that-is-full):_ `namespace_full` on provisioning (not provisioned) | that repository on that destination | the existing ADRs' transitions |
 
 - **`not_found` on the object itself,** with the parent repository readable, is a copy deleted on the destination: drift, recreated as ADR 0002 says. Not a rejection.
 - **`protocol_error` and `incomplete` are rejections reported as bugs.** They usually mean the connector, not the object, is wrong. A faulty connector can reject hundreds of items at once: each gets its own rejection record and its own `rejected` entry, and a new connector version retries them all (Retry triggers, below).
 - **A failure after the write was sent** (a timeout, an `incomplete` re-read) leaves the item's `writing` flag set, so the retry goes through the crash path (Crash safety, below).
-- **A failure of the batch choreography** (ADR 0011: the unarchive before a batch, the archive after it) fails every item in the batch. It is classed like any outcome, a `5xx` as transient and a refused unarchive as a missing role, and is not N rejections. It changes no authority state.
+- **A failure of the batch choreography** (ADR 0011: the unarchive before a batch, the archive after it) fails every item in the batch. It is classed like any outcome, a `5xx` as transient and a refused unarchive as a missing role, and is not N rejections. It changes no authority state. _Amended by [A `500` on a write](#a-500-on-a-write-amendment): one that fails alone waits for the next cycle too, and the instance doesn't back off._
 
 ### `unavailable` (amends ADR 0011)
 
@@ -29,13 +29,31 @@ The engine sorts each outcome into one class, from a fixed table. A connector re
 - **A connector may reclassify one `5xx` as `validation`,** only where the kit pins that the forge answers that status for a body it refuses.
 - **A minor protocol version.** Protocol enums are closed and follow their surface's versioning (ADR 0012), and the handshake settles the minor. No connector on an older minor ever sends the value, since only the engine assigns it.
 
+### A `500` on a write (amendment)
+
+_Added after the conformance kit's first live runs, on Forgejo 17.0._ Above, every `5xx` is `unavailable`, and an object that causes one is told from an outage only at its third in a row. That pauses the whole instance three times for one object, and every replica on it waits.
+
+- **A `500` can be about the object and not say so.** Forgejo 17.0 answers a bare one to a repository create past the namespace's limit, and, on PostgreSQL, to a milestone's title, a label's name or a label's description over 255 characters, which SQLite keeps whole. GitLab 19.6 answers one to a milestone title from about 2,700 letters.
+- **So one read follows a `500` on a write,** whatever the object and whichever the forge, on the same instance, before any backoff. The connector names it with the write: a cheap one that is on its route list, such as `GET /user`.
+  - **The read is answered:** the instance works, and the write's outcome is `failed_alone`. The instance doesn't back off. Any answer but a `5xx` or a `429` counts, a refusal included.
+  - **It isn't:** `unavailable`, and the instance backs off, as before.
+- **Only a `500`, and only on a write.** A `502`, a `503`, a `504`, a timeout and a network error speak of the instance, and are `unavailable` at once, with no read. So are a `500` that carries a `Retry-After`, and any `5xx` to a read.
+- **`failed_alone` rejects the copy at the first,** and the rest of its batch is written. The record and the sync log keep it as `unavailable`: like the poison item below, it is tried again every 24 hours, since nothing else tells that the forge now takes it.
+- **The cause is only probable,** and the log, `status` and the docs word it so. A forge can fail on one write for a reason that isn't the object's, and then answer a read.
+- **A repository create that fails alone is `namespace_full`** ([ADR 0017](0017-personal-namespaces.md#a-destination-namespace-that-is-full)).
+- **The object may exist all the same.** Its pending row stays, and is resolved before anything else is created in its place: a retry, or the stub of a rejected issue.
+- **The stub of a rejected issue isn't given up at its first `failed_alone`,** but at its third, as for `unavailable`: the numbers after it would shift for good.
+- **A write with no copy to set aside never halts its repository for it.** A narrowing, the removal of a release turned back into a draft, and the batch choreography wait for the next cycle, as after an `unavailable`.
+- **An instance that answers reads and fails on every write is down all the same.** Once four different writes in a row got such a `500` on an origin, with none taken in between, the next different one is `unavailable` with no read, and so is every one after it: the origin backs off. A write it takes ends the count, which a restart forgets. _What this costs:_ an instance that takes no write at all for a while, with five or more such objects tried again meanwhile, is taken for down too, until it takes one.
+- **A connector may send such a write once more,** where its forge is known to fail on it in passing and can't make the object twice. Forgejo's release create is one: it can cross the row Forgejo writes for the tag just pushed, and PostgreSQL then refuses it.
+
 ## Transient failures
 
 - **Backoff is per instance origin** (ADR 0011's origins), not per destination: two destinations on one Forgejo fail together, and so do a source and a destination on the same instance. _Amended by [ADR 0016](0016-observability.md): the start of the current run of failures is persisted in the sync state, so a restart doesn't reset the condition's escalation; the current delay stays in memory._
 - **`Retry-After` is honoured when present.** Otherwise the backoff is exponential from 30 seconds, doubling to a 30-minute cap, with full jitter. A success resets it. Configurable per instance. _Amended after [the milestone spec](../spec/README.md): full jitter can draw a wait near zero, which would retry a rate limit blindly against ADR 0008. A `rate_limited` without `Retry-After` waits at least 60 seconds, as GitHub advises for its secondary limits, then the drawn backoff if longer._
 - **A create that timed out or got a `5xx` may exist.** Before it is retried, its pending row is resolved exactly as after a crash (ADR 0006): Strait lists what its account created and completes the row on a matching origin marker. A blind retry would duplicate the object.
 - **An unavailable source read doesn't advance the cursor,** since the cursor moves only on recorded results (ADR 0006, ADR 0008).
-- **Poison item:** once the origin's backoff has reset, so other requests succeed, an item that gets `unavailable` on 3 consecutive attempts becomes rejected with outcome `unavailable`. One body can't pause a destination for ever.
+- **Poison item:** once the origin's backoff has reset, so other requests succeed, an item that gets `unavailable` on 3 consecutive attempts becomes rejected with outcome `unavailable`. One body can't pause a destination for ever. _Amended by [A `500` on a write](#a-500-on-a-write-amendment): one that gets a `500` which the forge answers a read right after is rejected at the first, and pauses nothing._
 - **A long outage changes no authority state.** The repository stays `replicating`. `disconnected` stays about access (ADR 0002), and the backlog and lag show the outage (ADR 0008).
 
 ## Rejected copies
@@ -167,8 +185,8 @@ Pending rows cover creates (ADR 0006), and an expected rendering is never drift 
 - **ADR 0009, refused refs.** A ref a destination's hook refuses is remembered and retried on triggers, in a push of its own ([Refused refs](#refused-refs-amends-adr-0009)).
 - **ADR 0010, commands.** `strait retry`. `strait resync` clears rejection records in its scope.
 - **ADR 0010, the account behind a credential.** The open line on old copies the new account can't edit is closed with no separate path. A GitLab Maintainer can edit and delete other accounts' notes and releases and edit their issues, and Forgejo's Write is enough for comments, issues and releases (GitLab v19.6.3-ee, `lib/api/helpers/notes_helpers.rb`, `config/authz/roles/maintainer.yml`; Forgejo v17.0.3, `routers/api/v1/repo/issue_comment.go`, `routers/api/v1/permissions/req_edit_issue.go`). The new account is probed like any credential (ADR 0011), and a destination whose account is below the required role is refused: below Maintainer on GitLab (ADR 0010), below Write on the replicas on Forgejo. ADR 0010 states no Forgejo minimum, so this ADR sets it: Write is what locking an issue (ADR 0013) and editing or deleting comments, issues and releases need. _Amended after [the milestone spec](../spec/README.md): Write stays enough for issues, comments, releases and the lock, but not for repository operations. Creating a replica needs organization Owner or a team allowed to create repositories, its settings need Admin on it, and deleting it needs Owner ([ADR 0010](0010-running-strait.md#forgejo-destinations))._ The warning that the new account "may be unable to edit" the old one's comments is dropped. A `refused` on one object while the probe reports the role present is a per-object rejection; only a missing role is a capability downgrade.
-- **ADR 0011, outcomes.** `unavailable`, assigned by the engine. A connector may reclassify a `5xx` the kit pins as `validation`.
-- **ADR 0011, conformance kit.** It also pins: each forge's `5xx` answers that mean `validation`; that GitLab accepts an explicit `iid` below the current highest and that a native issue never fills a gap; GitLab's project uploads listing, the version it appeared in and the role it needs.
+- **ADR 0011, outcomes.** `unavailable`, assigned by the engine. A connector may reclassify a `5xx` the kit pins as `validation`. _Amended:_ and `failed_alone`, a `500` on a write whose instance answers the read after it.
+- **ADR 0011, conformance kit.** It also pins: each forge's `5xx` answers that mean `validation`; _amended:_ the length past which a forge's database may fail on a text, with a `500` that a read right after tells is about the text; that GitLab accepts an explicit `iid` below the current highest and that a native issue never fills a gap; GitLab's project uploads listing, the version it appeared in and the role it needs.
 - **ADR 0013, refused removals.** A refused deletion stays `pending-delete` with a rejection record. A refused fail-closed removal halts the repository.
 - **ADR 0014, milestone title.** A title an ancestor group's milestone uses is a `validation` rejection; issues are written without the milestone.
 - **ADR 0016, lag.** A ref a hook refused enters neither lag nor backlog while it waits for a retry trigger ([Refused refs](#refused-refs-amends-adr-0009)).
@@ -181,6 +199,8 @@ Pending rows cover creates (ADR 0006), and an expected rendering is never drift 
 - **Pushing a refused ref again every cycle,** in a push of its own: one push per refused ref, every five minutes for ever, each a failure in the forge's own logs. The person who lifts the protection can run `strait retry`, and otherwise waits a day at most.
 - **Remembering every refused ref, whatever refused it:** a branch renamed from `a` to `a/b` can be refused once, only because the same push still held `a`. It would wait a day for nothing.
 - **Connectors assigning `unavailable`:** the engine makes every request, and owns `429` already.
+- **Pinning each `500` that is about its object,** as for `validation`: Forgejo's carries no word of its cause, and the same text is refused on one database and kept on another. The list would never be whole, and each case left out would pause an instance.
+- **Matching the text of a `500`:** Forgejo gives it only to a site administrator, which Strait's account shouldn't be.
 - **Backoff per destination:** two destinations on one instance would hammer it in turn.
 - **`disconnected` for a long outage:** it mixes "the forge is down" with "Strait lost access".
 - **Blocking issues on a rejected label or milestone:** one label could freeze hundreds of issues.
