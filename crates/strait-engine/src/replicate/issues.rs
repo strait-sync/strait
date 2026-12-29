@@ -432,10 +432,11 @@ impl Run<'_> {
             let resolved = resolve_issue(&mut resolver, read, milestones).await?;
             let mut uses = resolver.uses;
             uses.actors = credited(&issue).map(|(actor, _)| actor.into()).collect();
-            let render = |run: &Run<'_>, command_ran| {
+            let render = async |run: &Run<'_>, command_ran| {
                 run.render_issue(source, destination, &path, (&issue, &resolved), command_ran)
+                    .await
             };
-            let rendered = render(self, false)?;
+            let rendered = render(self, false).await?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -451,7 +452,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded: rendered.degraded,
-                        render_restore: Some(&|run| render(run, true)),
+                        render_restore: Some(&async |run: &Run<'_>| render(run, true).await),
                         uses,
                         stands_in: false,
                         file: None,
@@ -548,7 +549,7 @@ impl Run<'_> {
     /// `compose` on the destination, the title cut to the destination's limit (ENG-42, FJ-21),
     /// and its lock (ENG-68). `command_ran` renders its restore, once the destination ran a
     /// command in it (ENG-57). Each fallback `compose` used is a degraded field.
-    fn render_issue(
+    async fn render_issue(
         &self,
         source: &Connected,
         destination: &Destination,
@@ -562,10 +563,12 @@ impl Run<'_> {
             issue.milestone = None;
         }
         let issue = &issue;
-        let (forge, url) = source.page_of(&ObjectPath::Issue {
-            repository: path.clone(),
-            number: issue.number,
-        })?;
+        let (forge, url) = source
+            .page_of(&ObjectPath::Issue {
+                repository: path.clone(),
+                number: issue.number,
+            })
+            .await?;
         let [title, body] = render::compose_issue(
             issue,
             &render::Source {
@@ -574,8 +577,12 @@ impl Run<'_> {
             },
             (&resolved.texts, &resolved.relations),
             destination.title_limit,
-            |texts| self.compose(destination, [texts.title, texts.body], command_ran),
-        )?;
+            async |texts: render::Texts| {
+                self.compose(destination, [texts.title, texts.body], command_ran)
+                    .await
+            },
+        )
+        .await?;
         let mut fallbacks = Vec::new();
         if !title.degraded.is_empty() {
             fallbacks.push("title".to_string());
@@ -639,7 +646,7 @@ async fn resolve_issue(
         None => None,
     };
     Ok(ResolvedIssue {
-        relations: resolver.relations(&issue.origin)?,
+        relations: resolver.relations(&issue.origin).await?,
         texts: resolver.texts(parsed).await?,
         labels,
         milestone: milestone.filter(|_| milestones),

@@ -240,3 +240,9 @@ strait refs purge acme/api --ref main          # every kept tip of one branch
 The repository is its GitHub full name, or `id:<n>` for its GitHub id. The command prints exactly what it will delete and asks first; `--yes` skips the question, and without a terminal and without `--yes` it deletes nothing. It never touches `refs/strait/replica`, Strait's marker on each replica.
 
 A purge deletes refs, not the objects, nor Git LFS objects: Strait's [cache](configuration.md#top-level) keeps a commit's LFS objects under `<instance>/<id>.git/lfs/objects/`, and Forgejo keeps them on its LFS server, where an Admin of the replica deletes them in the repository's *Settings → LFS*. Forgejo keeps unreachable objects until its own garbage collection runs. On your own Forgejo, a site administrator can run it at once from *Site administration → Dashboard*, with its garbage-collection operation on repositories. On a forge you don't run, ask its administrators, and follow its procedure for removing sensitive data.
+
+## A connector on its own
+
+`strait connector serve github`, `forgejo` or `gitlab` runs one of Strait's connectors over its standard input and output, in the connector protocol: JSON-RPC 2.0, one message to a line. It is for working on the protocol, and `strait run` needs none of it.
+
+The process reads no configuration and no token, and sends nothing to a forge: each request it needs, it asks whoever started it to send. It ends with `0` once its input closes, and with `1` on a line that isn't a message. Only messages go to standard output; the log goes to standard error.

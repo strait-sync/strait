@@ -14,6 +14,7 @@ use strait_sdk::protocol::{
     Parse, Presentation, Rendering, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
     RepositoryPath, ResolvedSpan, Role, Side, SourceText, Target, TextKind, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::HttpService;
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -65,13 +66,18 @@ impl World {
     }
 
     /// The connector for the instance `fake`, with `token`'s credential.
-    fn connector(&self, token: &str) -> FakeForge {
-        FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential_kind: "token".into(),
-            transport: self.forge.transport(token),
-        })
+    fn connector(&self, token: &str) -> Arc<dyn Connector> {
+        start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(token),
+            },
+        )
     }
 }
 
@@ -627,18 +633,23 @@ async fn replica_settings_answered_for_another_repository_are_not_found() {
     let world = World::new();
     let replica = replica_of(&world, "acme", "widgets");
     let (forge, transport) = (world.forge.clone(), world.forge.transport(BOT_TOKEN));
-    let connector = FakeForge::new(ConnectorContext {
-        instance: "fake".into(),
-        url: world.forge.url().clone(),
-        credential_kind: "token".into(),
-        transport: HttpService::new(tower::service_fn(move |request: http::Request<_>| {
-            if request.method() == http::Method::PATCH {
-                forge.rename("acme", "widgets", "gears");
-                forge.repository("acme", "widgets");
-            }
-            tower::ServiceExt::oneshot(transport.clone(), request)
-        })),
-    });
+    let connector = start(
+        FakeForge::new,
+        ConnectorContext {
+            instance: "fake".into(),
+            url: world.forge.url().clone(),
+            credential: "test".into(),
+            credential_kind: "token".into(),
+            engine: Default::default(),
+            transport: HttpService::new(tower::service_fn(move |request: http::Request<_>| {
+                if request.method() == http::Method::PATCH {
+                    forge.rename("acme", "widgets", "gears");
+                    forge.repository("acme", "widgets");
+                }
+                tower::ServiceExt::oneshot(transport.clone(), request)
+            })),
+        },
+    );
     let results = connector
         .write(vec![settings(&replica, true, Some(SOURCE_PAGE))])
         .await;
@@ -654,7 +665,7 @@ async fn git_remotes_and_pages_are_under_the_forges_url() {
         name: "widgets".into(),
     };
     for side in [Side::Source, Side::Destination] {
-        let remote = connector.git_remote(&path, side).unwrap();
+        let remote = connector.git_remote(&path, side).await.unwrap();
         assert_eq!(
             remote.url,
             format!("{}git/acme/widgets.git", world.forge.url())
@@ -676,6 +687,7 @@ async fn git_remotes_and_pages_are_under_the_forges_url() {
             owner: repository.owner.clone(),
             name: repository.name.clone(),
         })
+        .await
         .unwrap();
     assert_eq!(page.as_str(), format!("{}acme/widgets", world.forge.url()));
 }
@@ -1546,6 +1558,7 @@ async fn an_issue_named_by_its_number_is_a_span() {
                 text: text.into(),
             }],
         })
+        .await
         .unwrap();
     let found: Vec<_> = parsed[0]
         .spans
@@ -1581,6 +1594,7 @@ async fn no_reference_starts_inside_another() {
                 text: text.into(),
             }],
         })
+        .await
         .unwrap();
     let found: Vec<_> = parsed[0]
         .spans
@@ -1614,6 +1628,7 @@ async fn a_title_takes_a_link_s_text_alone() {
             command_ran: None,
             techniques: Vec::new(),
         })
+        .await
         .unwrap();
     let composed: Vec<_> = composed.iter().map(|composed| &*composed.text).collect();
     assert_eq!(

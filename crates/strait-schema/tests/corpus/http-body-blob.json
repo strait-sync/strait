@@ -1,0 +1,15 @@
+{
+  "type": "HttpBody",
+  "about": "an upload around bytes the engine holds",
+  "value": {
+    "kind": "blob",
+    "before": "LS1i",
+    "blob": {
+      "id": "5f0c",
+      "size": 1048576
+    },
+    "after": "LS1iLS0="
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

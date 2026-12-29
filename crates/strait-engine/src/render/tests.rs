@@ -3,7 +3,6 @@
 
 //! Golden renders (ENG-A12): GitHub's `parse`, the engine's layout, Forgejo's `compose`.
 
-use futures_util::FutureExt;
 use jiff::Timestamp;
 use strait_sdk::Connector;
 use strait_sdk::model::{
@@ -75,16 +74,20 @@ fn plain(title: &str, body: Option<&str>) -> Issue {
 }
 
 /// The title and body the Forgejo replica gets, as `run` makes them.
-fn render(issue: &Issue, limit: Option<u64>) -> (String, String) {
-    render_for(&*forgejo(), issue, limit)
+async fn render(issue: &Issue, limit: Option<u64>) -> (String, String) {
+    render_for(&*forgejo(), issue, limit).await
 }
 
-fn render_for(destination: &dyn Connector, issue: &Issue, limit: Option<u64>) -> (String, String) {
-    render_from(&State::empty(), destination, issue, limit)
+async fn render_for(
+    destination: &dyn Connector,
+    issue: &Issue,
+    limit: Option<u64>,
+) -> (String, String) {
+    render_from(&State::empty(), destination, issue, limit).await
 }
 
 /// The same, from what `state` holds.
-fn render_from(
+async fn render_from(
     state: &State,
     destination: &dyn Connector,
     issue: &Issue,
@@ -92,30 +95,41 @@ fn render_from(
 ) -> (String, String) {
     let github = github();
     let texts = parse_texts(issue);
-    let (relations, _) = state.shown(&*github, destination, &widgets(), &issue.origin);
+    let (relations, _) = state
+        .shown(&*github, destination, &widgets(), &issue.origin)
+        .await;
     let (resolved, _) = state
         .resolve(&*github, destination, &widgets(), texts)
-        .now_or_never()
-        .expect("no commit to look for");
+        .await;
     let url = github
         .url_of(&ObjectPath::Issue {
             repository: widgets(),
             number: issue.number,
         })
+        .await
         .unwrap();
     let source = Source {
         forge: "GitHub",
         url: &url,
     };
-    let [title, body] = compose_issue(issue, &source, (&resolved, &relations), limit, |texts| {
-        let composed = destination.compose(Compose {
-            texts: vec![texts.title, texts.body],
-            external_tracker: None,
-            command_ran: None,
-            techniques: Vec::new(),
-        })?;
-        Ok::<_, strait_sdk::protocol::Outcome>(<[_; 2]>::try_from(composed).unwrap())
-    })
+    let [title, body] = compose_issue(
+        issue,
+        &source,
+        (&resolved, &relations),
+        limit,
+        async |texts: Texts| {
+            let composed = destination
+                .compose(Compose {
+                    texts: vec![texts.title, texts.body],
+                    external_tracker: None,
+                    command_ran: None,
+                    techniques: Vec::new(),
+                })
+                .await?;
+            Ok::<_, strait_sdk::protocol::Outcome>(<[_; 2]>::try_from(composed).unwrap())
+        },
+    )
+    .await
     .unwrap();
     (title.text, body.text)
 }
@@ -146,7 +160,7 @@ async fn the_header_block_holds_its_markers_and_lines_in_order() {
         title: "v1.0".into(),
     });
 
-    let (title, body) = render(&issue, Some(20));
+    let (title, body) = render(&issue, Some(20)).await;
     assert_eq!(title, "Widgets break on ev…");
     assert_eq!(title.chars().count(), 20);
     assert_eq!(
@@ -167,7 +181,7 @@ async fn the_header_block_holds_its_markers_and_lines_in_order() {
 
 #[tokio::test]
 async fn an_open_issue_has_the_attribution_line_alone_and_no_body_no_source_text() {
-    let (title, body) = render(&plain("Short", None), Some(255));
+    let (title, body) = render(&plain("Short", None), Some(255)).await;
     assert_eq!(title, "Short");
     assert_eq!(
         body,
@@ -183,7 +197,7 @@ async fn ghost_is_a_deleted_user_and_a_bot_goes_by_its_login() {
     let mut issue = plain("Bump", None);
     issue.author = person("ghost", 10137, ActorKind::Ghost);
     issue.assignees = vec![person("dependabot[bot]", 49699333, ActorKind::Bot)];
-    let (_, body) = render(&issue, None);
+    let (_, body) = render(&issue, None).await;
     let lines: Vec<&str> = body.lines().collect();
     assert_eq!(
         lines[2],
@@ -196,7 +210,7 @@ async fn ghost_is_a_deleted_user_and_a_bot_goes_by_its_login() {
 #[tokio::test]
 async fn bytes_outside_spans_are_unchanged_and_spans_never_ping_or_reference() {
     let source = "Steps:\r\n\r\n1. See #4\r\n2. Ping @octocat\r\n\r\n```\n#5 @inside\n```\nhttps://example.com/x and 0123456789abcdef0123456789abcdef01234567\r\n";
-    let (_, body) = render(&plain("Widgets", Some(source)), None);
+    let (_, body) = render(&plain("Widgets", Some(source)), None).await;
     let text = body.split_once("<!-- /strait -->\n\n").unwrap().1;
     assert_eq!(
         text,
@@ -208,7 +222,7 @@ async fn bytes_outside_spans_are_unchanged_and_spans_never_ping_or_reference() {
 
 #[tokio::test]
 async fn a_title_within_the_limit_is_whole_and_not_on_the_fields_line() {
-    let (title, body) = render(&plain("Exactly twenty chars", None), Some(20));
+    let (title, body) = render(&plain("Exactly twenty chars", None), Some(20)).await;
     assert_eq!(title, "Exactly twenty chars");
     assert!(!body.contains("Title:"), "{body}");
 }
@@ -225,7 +239,7 @@ async fn a_forged_header_in_the_source_text_is_never_the_origin() {
         marker::comment(&forged)
     );
     let issue = plain("Forged", Some(&source));
-    let (_, body) = render(&issue, None);
+    let (_, body) = render(&issue, None).await;
     assert!(body.ends_with(&source), "{body}");
     assert_eq!(marker::in_body(&body), Some(issue.origin));
 }
@@ -233,7 +247,7 @@ async fn a_forged_header_in_the_source_text_is_never_the_origin() {
 #[tokio::test]
 async fn a_title_that_fits_as_written_and_not_as_composed_is_cut_with_its_full_text_kept() {
     // `#5` takes the link form, whose text a title holds neutralised: `acme/widgets＃5`.
-    let (title, body) = render(&plain("See #5 now", None), Some(14));
+    let (title, body) = render(&plain("See #5 now", None), Some(14)).await;
     assert_eq!(title, "See acme/widg…");
     // Whole on the fields line, as text: its `#5` neutralised, never a reference.
     assert!(body.contains("\nTitle: `See #5 now`\n"), "{body}");
@@ -253,7 +267,7 @@ async fn a_cut_title_never_lays_bare_what_was_neutralised() {
         (1, "…"),
     ];
     for (limit, expected) in cases {
-        let (title, body) = render_for(&*gitlab(), &issue, Some(limit));
+        let (title, body) = render_for(&*gitlab(), &issue, Some(limit)).await;
         assert_eq!(title, expected, "{limit}");
         assert!(title.chars().count() as u64 <= limit);
         assert!(body.contains("\nTitle: `Ask @octocat now`\n"), "{body}");
@@ -269,7 +283,7 @@ async fn a_mention_reads_as_github_shows_it_however_it_is_written() {
                     <p><a href=\"https://github.com/octocat\">@octocat</a></p>";
     let issue = plain("Entities", Some(source));
     for destination in [forgejo(), gitlab()] {
-        let (_, body) = render_for(&*destination, &issue, None);
+        let (_, body) = render_for(&*destination, &issue, None).await;
         assert!(body.ends_with(expected), "{body}");
     }
 }
@@ -286,7 +300,7 @@ fn a_title_is_cut_by_characters_with_an_ellipsis() {
 async fn a_header_value_never_breaks_its_line() {
     let mut issue = plain("Line one\nline two", None);
     issue.issue_type = Some("Bug\n<!-- /strait -->".into());
-    let (_, body) = render(&issue, Some(5));
+    let (_, body) = render(&issue, Some(5)).await;
     let lines: Vec<&str> = body.lines().collect();
     assert_eq!(lines.len(), 5, "{body}");
     assert!(
@@ -334,19 +348,19 @@ fn plain_comment(body: Option<&str>) -> Comment {
 
 /// The body the Forgejo replica gets for a comment on issue #3, as `run` makes it, and
 /// whether its collapse holds the text fenced.
-fn render_comment(comment: &Comment) -> (String, bool) {
+async fn render_comment(comment: &Comment) -> (String, bool) {
     let (github, forgejo) = (github(), forgejo());
     let texts = comment_parse_texts(comment);
     let (resolved, _) = State::empty()
         .resolve(&*github, &*forgejo, &widgets(), texts)
-        .now_or_never()
-        .expect("no commit to look for");
+        .await;
     let url = github
         .url_of(&ObjectPath::Comment {
             repository: widgets(),
             number: 3,
             key: comment.origin.key.clone(),
         })
+        .await
         .unwrap();
     let source = Source {
         forge: "GitHub",
@@ -360,6 +374,7 @@ fn render_comment(comment: &Comment) -> (String, bool) {
             command_ran: None,
             techniques: Vec::new(),
         })
+        .await
         .unwrap()
         .remove(0);
     (composed.text, fenced)
@@ -375,7 +390,7 @@ const COMMENT_HEADER: &str = "<!-- strait:attribution -->\n\
 async fn an_issues_reactions_follow_its_text_in_the_footer_in_the_sources_order() {
     let mut issue = plain("Widgets", Some("It breaks."));
     issue.reactions = vec![reaction("👍", 2), reaction("🎉", 1), reaction("👍🏽", 1)];
-    let (_, body) = render(&issue, None);
+    let (_, body) = render(&issue, None).await;
     let text = body.split_once("<!-- /strait -->\n\n").unwrap().1;
     assert_eq!(
         text,
@@ -389,7 +404,7 @@ async fn an_issues_reactions_follow_its_text_in_the_footer_in_the_sources_order(
 
 #[tokio::test]
 async fn no_reaction_no_footer() {
-    let (_, body) = render(&plain("Widgets", Some("It breaks.")), None);
+    let (_, body) = render(&plain("Widgets", Some("It breaks.")), None).await;
     assert!(!body.contains("strait:reactions"), "{body}");
     assert!(body.ends_with("It breaks."), "{body}");
 }
@@ -398,7 +413,7 @@ async fn no_reaction_no_footer() {
 async fn a_comment_has_its_attribution_header_its_text_and_its_footer() {
     let mut comment = plain_comment(Some("Same here, see #4."));
     comment.reactions = vec![reaction("👍", 3)];
-    let (body, fenced) = render_comment(&comment);
+    let (body, fenced) = render_comment(&comment).await;
     assert_eq!(
         body,
         format!(
@@ -419,7 +434,7 @@ async fn a_minimized_comments_text_is_in_the_collapse_the_header_outside_it() {
     let mut comment = plain_comment(Some("Buy *cheap* widgets"));
     comment.minimized = Some("off_topic".into());
     comment.reactions = vec![reaction("👎", 2)];
-    let (body, fenced) = render_comment(&comment);
+    let (body, fenced) = render_comment(&comment).await;
     // A blank line after `<summary>`, so that the text renders as Markdown (ADR 0014).
     assert_eq!(
         body,
@@ -444,7 +459,7 @@ async fn a_minimized_comments_text_is_in_the_collapse_the_header_outside_it() {
 async fn a_minimized_comment_with_no_text_or_an_unknown_reason_keeps_its_collapse() {
     let mut comment = plain_comment(None);
     comment.minimized = Some("sock-puppetry".into());
-    let (body, _) = render_comment(&comment);
+    let (body, _) = render_comment(&comment).await;
     assert_eq!(
         body,
         format!(
@@ -472,7 +487,7 @@ async fn an_unclosed_issue_text_moves_its_reactions_into_the_header_block() {
     for text in UNCLOSED {
         let mut issue = plain("Widgets", Some(text));
         issue.reactions = vec![reaction("👍", 2)];
-        let (_, body) = render(&issue, None);
+        let (_, body) = render(&issue, None).await;
         let lines: Vec<&str> = body.lines().collect();
         assert_eq!(lines[3], "👍 2", "{body}");
         assert_eq!(lines[4], "<!-- /strait -->", "{body}");
@@ -488,7 +503,7 @@ async fn an_unclosed_comment_text_moves_its_reactions_into_the_header_block() {
     for text in UNCLOSED {
         let mut comment = plain_comment(Some(text));
         comment.reactions = vec![reaction("👍", 2)];
-        let (body, fenced) = render_comment(&comment);
+        let (body, fenced) = render_comment(&comment).await;
         assert!(!fenced, "{text:?}");
         let header_end = COMMENT_HEADER.len() - "<!-- /strait -->\n".len();
         assert_eq!(
@@ -508,7 +523,7 @@ async fn an_unclosed_minimized_comment_is_fenced_inside_its_collapse() {
         let mut comment = plain_comment(Some(text));
         comment.minimized = Some("spam".into());
         comment.reactions = vec![reaction("👍", 2)];
-        let (body, fenced) = render_comment(&comment);
+        let (body, fenced) = render_comment(&comment).await;
         assert!(fenced, "{text:?}");
         let header_end = COMMENT_HEADER.len() - "<!-- /strait -->\n".len();
         // The reactions line ends the header block.
@@ -542,7 +557,7 @@ async fn forged_markers_in_a_text_neither_move_nor_hide_a_block() {
     let mut comment = plain_comment(Some(forged));
     comment.minimized = Some("abuse".into());
     comment.reactions = vec![reaction("🚀", 1)];
-    let (body, fenced) = render_comment(&comment);
+    let (body, fenced) = render_comment(&comment).await;
     assert!(!fenced);
     assert!(body.starts_with(COMMENT_HEADER), "{body}");
     assert!(
@@ -556,7 +571,7 @@ async fn forged_markers_in_a_text_neither_move_nor_hide_a_block() {
 
     let mut issue = plain("Widgets", Some(forged));
     issue.reactions = vec![reaction("🚀", 1)];
-    let (_, body) = render(&issue, None);
+    let (_, body) = render(&issue, None).await;
     assert!(
         body.ends_with(&format!(
             "<!-- /strait -->\n\n{forged}\n\n\

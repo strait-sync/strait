@@ -4,12 +4,15 @@
 //! Relations through the example connector, in process: read with their issue, on their own
 //! for the issues a detection names, and detected at the cadence the engine keeps.
 
+use std::sync::Arc;
+
 use jiff::Timestamp;
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{ObjectKind, Origin, RelationKind};
 use strait_sdk::protocol::{
     Cursor, Detection, IssueRelations, Known, List, Namespace, NamespaceKind, RepositoryPath,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 const TOKEN: &str = "fake-SENTINEL-ada-token";
@@ -17,7 +20,7 @@ const TOKEN: &str = "fake-SENTINEL-ada-token";
 struct World {
     _dir: tempfile::TempDir,
     forge: Forge,
-    connector: FakeForge,
+    connector: Arc<dyn Connector>,
 }
 
 impl World {
@@ -34,12 +37,17 @@ impl World {
                 forge.open_issue("acme", name, "ada", &format!("Issue {number}"), None);
             }
         }
-        let connector = FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: forge.url().clone(),
-            credential_kind: "token".into(),
-            transport: forge.transport(TOKEN),
-        });
+        let connector = start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: forge.transport(TOKEN),
+            },
+        );
         World {
             _dir: dir,
             forge,

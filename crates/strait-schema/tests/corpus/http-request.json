@@ -1,0 +1,25 @@
+{
+  "type": "HttpRequest",
+  "about": "a request with a JSON body the forge may refuse with a 500",
+  "value": {
+    "call": 4,
+    "method": "POST",
+    "url": "https://forgejo.example/api/v1/repos/acme/widgets/issues",
+    "headers": [
+      {
+        "name": "content-type",
+        "value": "application/json"
+      }
+    ],
+    "body": {
+      "kind": "text",
+      "text": "{\"title\":\"T\"}"
+    },
+    "bucket": "api",
+    "refused_body": [
+      500
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

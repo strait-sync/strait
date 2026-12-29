@@ -1,0 +1,16 @@
+{
+  "type": "HttpRequest",
+  "about": "only a 5xx can be pinned as a refusal of the body",
+  "value": {
+    "call": 4,
+    "method": "GET",
+    "url": "https://forgejo.example/",
+    "bucket": "api",
+    "refused_body": [
+      404
+    ]
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "the types hold a number, whatever its range"
+}

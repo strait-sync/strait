@@ -67,6 +67,11 @@ enum Command {
         #[command(subcommand)]
         command: CredentialCommand,
     },
+    /// The core connectors: those Strait ships.
+    Connector {
+        #[command(subcommand)]
+        command: ConnectorCommand,
+    },
     /// Try again what a destination refused, once you fixed why (a token's scopes, a
     /// setting, a protection): the capabilities its answers downgraded, the objects it
     /// rejected and the refs its hooks refused. The next cycle writes them. Without
@@ -101,6 +106,17 @@ enum CredentialCommand {
     Accept {
         /// The credential's key in the configuration.
         key: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ConnectorCommand {
+    /// Serve a core connector over the standard input and output, in the connector protocol:
+    /// one JSON-RPC message to a line. For testing the protocol; `strait run` needs none of it.
+    /// It reads no configuration, and the requests it needs are its caller's to send.
+    Serve {
+        /// The connector: the kind of the instances it is for.
+        name: String,
     },
 }
 
@@ -305,6 +321,12 @@ async fn run(cli: Cli) -> Result<ExitCode, Error> {
         } => {
             let (config, data) = open(cli.config, cli.data_dir)?;
             replica_delete(&config, &data, &repository, &destination, yes).await
+        }
+        Command::Connector {
+            command: ConnectorCommand::Serve { name },
+        } => {
+            let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
+            registry().serve(&name, input, output).await
         }
         Command::Retry {
             repository,

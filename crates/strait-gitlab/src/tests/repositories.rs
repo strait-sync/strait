@@ -467,12 +467,13 @@ async fn a_replica_reads_as_gitlab_stores_it() {
 }
 
 /// GL-18, by the pinned rule.
-#[test]
-fn a_name_gitlab_refuses_derives_a_path() {
+#[tokio::test]
+async fn a_name_gitlab_refuses_derives_a_path() {
     let connector = gitlab(&Replay::new([]));
-    let derived = |name: &str| {
+    let derived = async |name: &str| {
         connector
             .derive_path(DerivePath { name: name.into() })
+            .await
             .map(|derived| derived.name)
     };
     let cases = [
@@ -500,14 +501,18 @@ fn a_name_gitlab_refuses_derives_a_path() {
         (".wikis.", "wikis-repo"),
     ];
     for (name, path) in cases {
-        assert_eq!(derived(name).as_deref(), Ok(path), "{name}");
-        assert_eq!(derived(path).as_deref(), Ok(path), "{path} is one already");
+        assert_eq!(derived(name).await.as_deref(), Ok(path), "{name}");
+        assert_eq!(
+            derived(path).await.as_deref(),
+            Ok(path),
+            "{path} is one already"
+        );
     }
     let long = format!("{}.{}", "a".repeat(254), "b".repeat(20));
-    assert_eq!(derived(&long), Ok("a".repeat(254)));
+    assert_eq!(derived(&long).await, Ok("a".repeat(254)));
     for name in ["", "...", "-", "é"] {
         assert_eq!(
-            derived(name),
+            derived(name).await,
             Err(Outcome::Validation {
                 field: Some("name".into())
             }),
@@ -518,25 +523,26 @@ fn a_name_gitlab_refuses_derives_a_path() {
 
 /// `strait replica delete` shows the page of the replica it is about to delete (CLI-21). No
 /// page is a source's: this connector has none.
-#[test]
-fn a_replicas_page_is_its_projects() {
+#[tokio::test]
+async fn a_replicas_page_is_its_projects() {
     let gitlab = gitlab(&Replay::new([]));
-    let page = |owner: &str, name: &str| {
-        gitlab.url_of(&ObjectPath::Repository {
+    let page = async |owner: &str, name: &str| {
+        let repository = ObjectPath::Repository {
             owner: owner.into(),
             name: name.into(),
-        })
+        };
+        gitlab.url_of(&repository).await
     };
     assert_eq!(
-        page("acme/replicas", "wid gets").unwrap().as_str(),
+        page("acme/replicas", "wid gets").await.unwrap().as_str(),
         "https://gitlab.example/acme/replicas/wid%20gets"
     );
 }
 
 /// ENG-43: what a URL to a copied object is rewritten to. An account or a team has no page
 /// here: a mention never links a destination account.
-#[test]
-fn each_object_a_replica_holds_has_its_page() {
+#[tokio::test]
+async fn each_object_a_replica_holds_has_its_page() {
     let connector = gitlab(&Replay::new([]));
     let repository = || RepositoryPath {
         owner: "acme/replicas".into(),
@@ -602,7 +608,7 @@ fn each_object_a_replica_holds_has_its_page() {
         ),
     ];
     for (object, page) in cases {
-        let url = connector.url_of(&object).unwrap();
+        let url = connector.url_of(&object).await.unwrap();
         assert_eq!(
             url.as_str(),
             format!("https://gitlab.example/acme/replicas/widgets/-/{page}")
@@ -622,6 +628,6 @@ fn each_object_a_replica_holds_has_its_page() {
             team: "core".into(),
         },
     ] {
-        assert!(connector.url_of(&object).is_err());
+        assert!(connector.url_of(&object).await.is_err());
     }
 }

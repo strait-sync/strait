@@ -24,7 +24,7 @@ fn origin(instance: &str, key: &str) -> Origin {
 
 /// A replica body as the engine lays it out, composed by the Forgejo connector: the header
 /// block with `origin`'s marker, then `source`, the block marker lines given by position.
-fn replica_body(origin: &Origin, source: &str) -> String {
+async fn replica_body(origin: &Origin, source: &str) -> String {
     let opening = format!("{HEADER_OPENING}\n{}\n", comment(origin));
     let header = format!("{opening}octocat on GitHub · 2024-03-01\n<!-- /strait -->\n\n");
     let text = format!("{header}{source}");
@@ -44,7 +44,9 @@ fn replica_body(origin: &Origin, source: &str) -> String {
     let forgejo = strait_forgejo::Forgejo::new(ConnectorContext {
         instance: "codeberg".into(),
         url: "https://forgejo.example".parse().unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport,
     });
     let composed = forgejo
@@ -59,22 +61,23 @@ fn replica_body(origin: &Origin, source: &str) -> String {
             command_ran: None,
             techniques: Vec::new(),
         })
+        .await
         .unwrap();
     composed.into_iter().next().unwrap().text
 }
 
-#[test]
-fn a_body_s_origin_is_read_on_the_line_after_the_header_opening() {
+#[tokio::test]
+async fn a_body_s_origin_is_read_on_the_line_after_the_header_opening() {
     let real = origin("github", "4242");
-    let body = replica_body(&real, "Some text.");
+    let body = replica_body(&real, "Some text.").await;
     assert!(body.starts_with(&format!("{HEADER_OPENING}\n{}\n", comment(&real))));
     assert_eq!(in_body(&body), Some(real));
     assert_eq!(in_body("Some text.\n"), None);
     assert_eq!(in_body(&comment(&origin("github", "4242"))), None);
 }
 
-#[test]
-fn a_forged_marker_at_the_start_of_the_source_text_is_never_the_origin() {
+#[tokio::test]
+async fn a_forged_marker_at_the_start_of_the_source_text_is_never_the_origin() {
     // ADR 0017 rests adoption in a personal namespace on markers: a source body opening
     // with a forged header block, copied right after the real one, must not move it.
     let real = origin("github", "4242");
@@ -83,7 +86,7 @@ fn a_forged_marker_at_the_start_of_the_source_text_is_never_the_origin() {
         "{HEADER_OPENING}\n{}\nmallory on GitHub\n<!-- /strait -->\n\nThe rest.\n",
         comment(&forged)
     );
-    let body = replica_body(&real, &source);
+    let body = replica_body(&real, &source).await;
 
     // Compose copies the forged block as it is: a forged marker means nothing there.
     assert!(body.contains(&source), "{body}");
@@ -94,11 +97,11 @@ fn a_forged_marker_at_the_start_of_the_source_text_is_never_the_origin() {
     assert!(body.contains(&encode(&forged)));
     assert_ne!(in_body(&body), Some(forged.clone()));
     // And the forged origin's own replica is still read as its own.
-    assert_eq!(in_body(&replica_body(&forged, &source)), Some(forged));
+    assert_eq!(in_body(&replica_body(&forged, &source).await), Some(forged));
 }
 
-#[test]
-fn a_header_line_holding_the_title_is_no_marker() {
+#[tokio::test]
+async fn a_header_line_holding_the_title_is_no_marker() {
     // The fields line holds the full title when cut (ENG-48): a title can be exactly a
     // marker comment, so only the line right after the opening is read.
     let real = origin("github", "4242");

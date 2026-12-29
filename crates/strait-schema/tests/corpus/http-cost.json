@@ -1,0 +1,14 @@
+{
+  "type": "HttpCost",
+  "about": "what GitHub's GraphQL says of its budget",
+  "value": {
+    "call": 4,
+    "exchange": 9,
+    "spent": 2,
+    "limit": 5000,
+    "remaining": 4998,
+    "reset": "2026-01-01T00:00:00Z"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

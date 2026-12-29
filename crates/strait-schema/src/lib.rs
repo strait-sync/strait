@@ -21,6 +21,7 @@ mod generated;
 mod methods;
 mod outcome;
 mod values;
+mod versions;
 
 pub use generated::{control, model, protocol, round_trip};
 

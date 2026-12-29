@@ -1,0 +1,22 @@
+{
+  "type": "HttpResponse",
+  "about": "an answer reached through a redirect, after a wait",
+  "value": {
+    "exchange": 9,
+    "status": 200,
+    "headers": [
+      {
+        "name": "etag",
+        "value": "\"x\""
+      }
+    ],
+    "body": {
+      "kind": "text",
+      "text": "{}"
+    },
+    "redirected": "https://github.com/acme/gadgets/issues/7",
+    "held_ms": 1200
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

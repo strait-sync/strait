@@ -1,0 +1,10 @@
+{
+  "type": "HttpBody",
+  "about": "text",
+  "value": {
+    "kind": "text",
+    "text": "a\nb"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

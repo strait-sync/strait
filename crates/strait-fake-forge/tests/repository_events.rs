@@ -7,6 +7,8 @@
 //! but its unarchiving, and `derive_path` (ticket #15: GH-12, ENG-62, ENG-66, FJ-16,
 //! FJ-17, FJ-19, GIT-15).
 
+use std::sync::Arc;
+
 use jiff::Timestamp;
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::Visibility;
@@ -15,6 +17,7 @@ use strait_sdk::protocol::{
     ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, RepositoryEvent,
     RepositoryEventKind, RepositoryPath, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 const ADA_TOKEN: &str = "fake-SENTINEL-ada-token";
@@ -38,13 +41,18 @@ impl World {
         World { _dir: dir, forge }
     }
 
-    fn connector(&self, token: &str) -> FakeForge {
-        FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential_kind: "token".into(),
-            transport: self.forge.transport(token),
-        })
+    fn connector(&self, token: &str) -> Arc<dyn Connector> {
+        start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(token),
+            },
+        )
     }
 
     fn id(&self, name: &str) -> String {
@@ -418,13 +426,20 @@ async fn an_archived_repository_takes_nothing_but_its_unarchiving() {
     assert_eq!(world.forge.issues("acme", "widgets").len(), 1);
 }
 
-#[test]
-fn derive_path_takes_a_name_the_forge_takes_and_derives_one_it_refuses() {
+#[tokio::test]
+async fn derive_path_takes_a_name_the_forge_takes_and_derives_one_it_refuses() {
     let world = World::new();
     let connector = world.connector(BOT_TOKEN);
-    let derive = |name: &str| connector.derive_path(DerivePath { name: name.into() });
+    let derive = async |name: &str| {
+        connector
+            .derive_path(DerivePath { name: name.into() })
+            .await
+    };
     let derived = |name: &str| Ok(DerivedPath { name: name.into() });
-    assert_eq!(derive("widgets"), derived("widgets"));
-    assert_eq!(derive("x.git"), derived("x-git"));
-    assert!(matches!(derive(".."), Err(Outcome::Validation { .. })));
+    assert_eq!(derive("widgets").await, derived("widgets"));
+    assert_eq!(derive("x.git").await, derived("x-git"));
+    assert!(matches!(
+        derive("..").await,
+        Err(Outcome::Validation { .. })
+    ));
 }

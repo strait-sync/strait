@@ -5,7 +5,7 @@
 
 use strait_sdk::protocol::{
     AttachmentHolder, CapabilityDeclaration, CapabilityScopeKind, CredentialKind, Manifest,
-    Presentation, Role,
+    Presentation, Role, SurfaceVersions,
 };
 use strait_sdk::techniques::NEUTRALISATION;
 
@@ -19,6 +19,7 @@ pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        versions: SurfaceVersions::current(),
         name: Some("Fake Forge".to_string()),
         roles: vec![Role::Source, Role::Destination],
         credential_kinds: vec![CredentialKind {

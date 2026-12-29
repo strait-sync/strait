@@ -4,12 +4,15 @@
 //! A repository the sweep no longer finds, read where it is now (ENG-63), and a replica's
 //! delete, which only an owner of its namespace may ask for (CLI-22).
 
+use std::sync::Arc;
+
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{ObjectKind, Origin, Snapshot, Visibility};
 use strait_sdk::protocol::{
     Action, Outcome, Read, ReadObject, ReplicaKey, ReplicaObject, ReplicaRepository,
     RepositoryPath, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 const ADA_TOKEN: &str = "fake-SENTINEL-ada-token";
@@ -35,13 +38,18 @@ impl World {
         World { _dir: dir, forge }
     }
 
-    fn connector(&self, token: &str) -> FakeForge {
-        FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential_kind: "token".into(),
-            transport: self.forge.transport(token),
-        })
+    fn connector(&self, token: &str) -> Arc<dyn Connector> {
+        start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(token),
+            },
+        )
     }
 
     fn id(&self, owner: &str, name: &str) -> String {

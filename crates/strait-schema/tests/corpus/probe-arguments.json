@@ -1,0 +1,13 @@
+{
+  "type": "ProbeArguments",
+  "about": "what the credential reaches in a namespace",
+  "value": {
+    "tag": "namespace",
+    "data": {
+      "kind": "organization",
+      "login": "acme"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -20,6 +20,7 @@
 //!
 //! Nothing it logs holds a token, a path or a query.
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -35,7 +36,7 @@ use sha2::{Digest, Sha256};
 use strait_sdk::blob::BlobBody;
 use strait_sdk::protocol::{BlobRequest, Presentation};
 use strait_sdk::transport::{
-    Bucket, Held, HttpService, Meter, Redirected, RefusedBody, TransportError,
+    Bucket, Held, HttpService, Meter, Redirected, RefusedBody, ServerErrors, TransportError,
 };
 use tokio::io::AsyncWriteExt;
 use tower::Service;
@@ -375,7 +376,8 @@ impl Transport {
         let refusals = request
             .extensions()
             .get::<RefusedBody>()
-            .map_or(&[][..], |pinned| pinned.0);
+            .map_or_else(Cow::default, |pinned| pinned.0.clone());
+        let every_answer = request.extensions().get::<ServerErrors>().is_some();
         let (mut parts, body) = request.into_parts();
         let upload = parts.extensions.remove::<BlobBody>();
         let anonymous = parts.extensions.remove::<Anonymous>().is_some();
@@ -450,7 +452,7 @@ impl Transport {
             elsewhere,
         };
         if elsewhere {
-            if status.is_server_error() {
+            if status.is_server_error() && !every_answer {
                 return Err(TransportError::Unavailable);
             }
             return Ok(opened);
@@ -463,10 +465,14 @@ impl Transport {
             opened.charge.block_until(until);
         }
         // The engine assigns `unavailable` to a 5xx before a connector sees it (ADR 0015),
-        // but for one the connector pins as a refusal of this body: the forge is up.
+        // but for one the connector pins as a refusal of this body: the forge is up. The
+        // adapter of one over the wire hands it the answer, and assigns it afterwards.
         if status.is_server_error() && !refusals.contains(&status) {
             self.paced.fail(origin, Failure::Unavailable, retry_after);
-            return Err(TransportError::Unavailable);
+            return match every_answer {
+                true => Ok(opened),
+                false => Err(TransportError::Unavailable),
+            };
         }
         // An App's token the forge no longer takes isn't presented again.
         if status == StatusCode::UNAUTHORIZED
@@ -937,7 +943,9 @@ mod tests {
         let service = transport(&url, Presentation::Bearer, &pacing);
         let pinning = |statuses: &'static [StatusCode]| {
             let mut request = request(&url.join("down").unwrap(), Some(Bucket("api")));
-            request.extensions_mut().insert(RefusedBody(statuses));
+            request
+                .extensions_mut()
+                .insert(RefusedBody(statuses.into()));
             request
         };
         let response = send(&service, pinning(&[StatusCode::BAD_GATEWAY]))

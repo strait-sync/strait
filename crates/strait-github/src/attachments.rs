@@ -12,7 +12,7 @@
 use serde::Deserialize;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{BlobRequest, BlobSource, EmbeddedIn, Outcome, RepositoryPath};
-use strait_sdk::request::{path_segments, url_with_segments};
+use strait_sdk::request::{path_segments, uri, url_with_segments};
 use url::Url;
 
 use crate::client::{Client, REST};
@@ -80,7 +80,7 @@ pub(crate) async fn download(
     let url = signed.unwrap_or(linked);
     Ok(BlobRequest {
         name: Some(file_name(&url, key)),
-        url: url.into(),
+        url: uri(&url),
         headers: Vec::new(),
         bucket: REST.0.to_string(),
         anonymous: Some(true),

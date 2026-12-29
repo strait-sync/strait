@@ -6,6 +6,8 @@
 //! drops, a number and a date it takes from an owner alone, a command it runs, and a token
 //! scope the token lacks (PROTO-30, PROTO-31).
 
+use std::sync::Arc;
+
 use strait_fake_forge::{Answer, FakeForge, Forge};
 use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
 use strait_sdk::protocol::{
@@ -14,6 +16,7 @@ use strait_sdk::protocol::{
     ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
     Syntax, TextKind, WriteItem,
 };
+use strait_sdk::testing::{start, start_here};
 use strait_sdk::{Connector, ConnectorContext};
 
 const BOT_TOKEN: &str = "fake-SENTINEL-bot-token";
@@ -35,23 +38,33 @@ impl World {
         World { _dir: dir, forge }
     }
 
-    fn connector(&self) -> FakeForge {
-        FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential_kind: "token".into(),
-            transport: self.forge.transport(BOT_TOKEN),
-        })
+    fn connector(&self) -> Arc<dyn Connector> {
+        start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(BOT_TOKEN),
+            },
+        )
     }
 
     /// The connector of a forge that takes numbers and dates from an owner.
-    fn numbering(&self) -> FakeForge {
-        FakeForge::numbering(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential_kind: "token".into(),
-            transport: self.forge.transport(BOT_TOKEN),
-        })
+    fn numbering(&self) -> Arc<dyn Connector> {
+        start_here(
+            FakeForge::numbering,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(BOT_TOKEN),
+            },
+        )
     }
 
     fn replica(&self) -> ReplicaKey {
@@ -525,29 +538,32 @@ async fn a_command_the_forge_ran_is_a_failed_escape() {
         text(TextKind::Title, "/T"),
         text(TextKind::Body, "Steps\n/close\nDone"),
     ];
-    let composed = |command_ran| {
+    let composed = async |command_ran| {
         let arguments = Compose {
             texts: texts.clone(),
             external_tracker: None,
             command_ran,
             techniques: Vec::new(),
         };
-        let composed = world.connector().compose(arguments).unwrap();
+        let composed = world.connector().compose(arguments).await.unwrap();
         composed
             .into_iter()
             .map(|composed| composed.text)
             .collect::<Vec<_>>()
     };
-    assert_eq!(composed(None), ["/T", "Steps\n/close\nDone"]);
-    assert_eq!(composed(Some(true)), ["/T", "Steps\n`/close`\nDone"]);
+    assert_eq!(composed(None).await, ["/T", "Steps\n/close\nDone"]);
+    assert_eq!(composed(Some(true)).await, ["/T", "Steps\n`/close`\nDone"]);
 
     // Each fallback is told, in the text's order.
-    let composed = world.connector().compose(Compose {
-        texts: vec![text(TextKind::Body, "ABC-1\n/close ABC-2\nSee ABC-3")],
-        external_tracker: Some(true),
-        command_ran: Some(true),
-        techniques: Vec::new(),
-    });
+    let composed = world
+        .connector()
+        .compose(Compose {
+            texts: vec![text(TextKind::Body, "ABC-1\n/close ABC-2\nSee ABC-3")],
+            external_tracker: Some(true),
+            command_ran: Some(true),
+            techniques: Vec::new(),
+        })
+        .await;
     let [composed] = composed.unwrap().try_into().unwrap();
     assert_eq!(composed.text, "`ABC-1`\n`/close ABC-2`\nSee `ABC-3`");
     let syntaxes: Vec<_> = composed.degraded.iter().map(|told| told.syntax).collect();

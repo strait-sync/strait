@@ -1,0 +1,11 @@
+{
+  "type": "HttpRequest",
+  "about": "a request that names no budget",
+  "value": {
+    "call": 4,
+    "method": "GET",
+    "url": "https://forgejo.example/"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

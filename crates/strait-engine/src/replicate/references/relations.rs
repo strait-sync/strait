@@ -18,7 +18,7 @@ impl Resolver<'_> {
     /// The relations `issue` shows, in the order of the line: a target with a copy on the
     /// destination as a native reference, any other in the link form. An item's targets go by
     /// their number, those of the issue's own repository first.
-    pub(in crate::replicate) fn relations(
+    pub(in crate::replicate) async fn relations(
         &mut self,
         issue: &Origin,
     ) -> Result<Vec<ShownRelation>, Error> {
@@ -41,18 +41,21 @@ impl Resolver<'_> {
                 let path = (place.path.owner.clone(), place.path.name.clone());
                 (place.repository != *self.repository, path, place.number)
             });
-            let targets = targets
-                .into_iter()
-                .map(|(place, target)| self.target(place, &target))
-                .collect::<Result<_, _>>()?;
-            items.push(ShownRelation { shown, targets });
+            let mut renderings = Vec::with_capacity(targets.len());
+            for (place, target) in targets {
+                renderings.push(self.target(place, &target).await?);
+            }
+            items.push(ShownRelation {
+                shown,
+                targets: renderings,
+            });
         }
         Ok(items)
     }
 
     /// An issue by its origin, at `place` on the source: a native reference to its copy on the
     /// destination, or the link form.
-    pub(in crate::replicate) fn target(
+    pub(in crate::replicate) async fn target(
         &mut self,
         place: Place,
         issue: &Origin,
@@ -64,6 +67,6 @@ impl Resolver<'_> {
                 issue: issue.clone(),
             })?;
         }
-        self.reference(named, (&path, number))
+        self.reference(named, (&path, number)).await
     }
 }

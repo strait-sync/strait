@@ -438,6 +438,296 @@ pub mod types {
         pub end: u64,
         pub start: u64,
     }
+    ///A call of the engine to a connector, for each operation of the closed set: `tag` is the JSON-RPC method and `data` its arguments. On the wire the `params` are `{"connection": Connection, "arguments": data}`, and those of `handshake`, which no instance is for yet, its data alone. There is no other method: a new need is a new operation in a new version (PROTO-26).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "tag", content = "data")]
+    pub enum Call {
+        #[serde(rename = "handshake")]
+        Handshake(Handshake),
+        #[serde(rename = "probe")]
+        Probe(ProbeArguments),
+        #[serde(rename = "probe_techniques")]
+        ProbeTechniques(ProbeTechniques),
+        #[serde(rename = "detect")]
+        Detect(Detect),
+        #[serde(rename = "estimate")]
+        Estimate(Pass),
+        #[serde(rename = "list")]
+        List(List),
+        #[serde(rename = "keys")]
+        Keys(KeysArguments),
+        #[serde(rename = "actors")]
+        Actors(Actors),
+        #[serde(rename = "cursor_now")]
+        CursorNow(CursorNow),
+        #[serde(rename = "read")]
+        Read(ReadArguments),
+        #[serde(rename = "carriers")]
+        Carriers(Carriers),
+        #[serde(rename = "find")]
+        Find(Find),
+        #[serde(rename = "write")]
+        Write(WriteBatch),
+        #[serde(rename = "blob_source")]
+        BlobSource(BlobSource),
+        #[serde(rename = "blob_upload")]
+        BlobUpload(BlobUpload),
+        #[serde(rename = "derive_path")]
+        DerivePath(DerivePath),
+        #[serde(rename = "git_remote")]
+        GitRemote(GitRemoteArguments),
+        #[serde(rename = "parse")]
+        Parse(Parse),
+        #[serde(rename = "compose")]
+        Compose(Compose),
+        #[serde(rename = "url_of")]
+        UrlOf(ObjectPath),
+    }
+    impl ::std::convert::From<Handshake> for Call {
+        fn from(value: Handshake) -> Self {
+            Self::Handshake(value)
+        }
+    }
+    impl ::std::convert::From<ProbeArguments> for Call {
+        fn from(value: ProbeArguments) -> Self {
+            Self::Probe(value)
+        }
+    }
+    impl ::std::convert::From<ProbeTechniques> for Call {
+        fn from(value: ProbeTechniques) -> Self {
+            Self::ProbeTechniques(value)
+        }
+    }
+    impl ::std::convert::From<Detect> for Call {
+        fn from(value: Detect) -> Self {
+            Self::Detect(value)
+        }
+    }
+    impl ::std::convert::From<Pass> for Call {
+        fn from(value: Pass) -> Self {
+            Self::Estimate(value)
+        }
+    }
+    impl ::std::convert::From<List> for Call {
+        fn from(value: List) -> Self {
+            Self::List(value)
+        }
+    }
+    impl ::std::convert::From<KeysArguments> for Call {
+        fn from(value: KeysArguments) -> Self {
+            Self::Keys(value)
+        }
+    }
+    impl ::std::convert::From<Actors> for Call {
+        fn from(value: Actors) -> Self {
+            Self::Actors(value)
+        }
+    }
+    impl ::std::convert::From<CursorNow> for Call {
+        fn from(value: CursorNow) -> Self {
+            Self::CursorNow(value)
+        }
+    }
+    impl ::std::convert::From<ReadArguments> for Call {
+        fn from(value: ReadArguments) -> Self {
+            Self::Read(value)
+        }
+    }
+    impl ::std::convert::From<Carriers> for Call {
+        fn from(value: Carriers) -> Self {
+            Self::Carriers(value)
+        }
+    }
+    impl ::std::convert::From<Find> for Call {
+        fn from(value: Find) -> Self {
+            Self::Find(value)
+        }
+    }
+    impl ::std::convert::From<WriteBatch> for Call {
+        fn from(value: WriteBatch) -> Self {
+            Self::Write(value)
+        }
+    }
+    impl ::std::convert::From<BlobSource> for Call {
+        fn from(value: BlobSource) -> Self {
+            Self::BlobSource(value)
+        }
+    }
+    impl ::std::convert::From<BlobUpload> for Call {
+        fn from(value: BlobUpload) -> Self {
+            Self::BlobUpload(value)
+        }
+    }
+    impl ::std::convert::From<DerivePath> for Call {
+        fn from(value: DerivePath) -> Self {
+            Self::DerivePath(value)
+        }
+    }
+    impl ::std::convert::From<GitRemoteArguments> for Call {
+        fn from(value: GitRemoteArguments) -> Self {
+            Self::GitRemote(value)
+        }
+    }
+    impl ::std::convert::From<Parse> for Call {
+        fn from(value: Parse) -> Self {
+            Self::Parse(value)
+        }
+    }
+    impl ::std::convert::From<Compose> for Call {
+        fn from(value: Compose) -> Self {
+            Self::Compose(value)
+        }
+    }
+    impl ::std::convert::From<ObjectPath> for Call {
+        fn from(value: ObjectPath) -> Self {
+            Self::UrlOf(value)
+        }
+    }
+    ///What answers a `Call` that succeeds: `tag` is the call's method and `data` the JSON-RPC `result`. One that fails is answered with a JSON-RPC error whose `data` is a `Failure`.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "tag", content = "data")]
+    pub enum CallAnswer {
+        #[serde(rename = "handshake")]
+        Handshake(Manifest),
+        #[serde(rename = "probe")]
+        Probe(ProbeAnswer),
+        #[serde(rename = "probe_techniques")]
+        ProbeTechniques(ProbedTechniques),
+        #[serde(rename = "detect")]
+        Detect(Detection),
+        #[serde(rename = "estimate")]
+        Estimate(Estimate),
+        #[serde(rename = "list")]
+        List(Listed),
+        #[serde(rename = "keys")]
+        Keys(KeysFound),
+        #[serde(rename = "actors")]
+        Actors(ActorsFound),
+        #[serde(rename = "cursor_now")]
+        CursorNow(Cursor),
+        #[serde(rename = "read")]
+        Read(ReadAnswer),
+        #[serde(rename = "carriers")]
+        Carriers(CarriersFound),
+        #[serde(rename = "find")]
+        Find(CandidatesFound),
+        #[serde(rename = "write")]
+        Write(WriteAnswer),
+        #[serde(rename = "blob_source")]
+        BlobSource(BlobRequest),
+        #[serde(rename = "blob_upload")]
+        BlobUpload(ItemResult),
+        #[serde(rename = "derive_path")]
+        DerivePath(DerivedPath),
+        #[serde(rename = "git_remote")]
+        GitRemote(GitRemote),
+        #[serde(rename = "parse")]
+        Parse(ParsedTexts),
+        #[serde(rename = "compose")]
+        Compose(ComposedTexts),
+        #[serde(rename = "url_of")]
+        UrlOf(PageUrl),
+    }
+    impl ::std::convert::From<Manifest> for CallAnswer {
+        fn from(value: Manifest) -> Self {
+            Self::Handshake(value)
+        }
+    }
+    impl ::std::convert::From<ProbeAnswer> for CallAnswer {
+        fn from(value: ProbeAnswer) -> Self {
+            Self::Probe(value)
+        }
+    }
+    impl ::std::convert::From<ProbedTechniques> for CallAnswer {
+        fn from(value: ProbedTechniques) -> Self {
+            Self::ProbeTechniques(value)
+        }
+    }
+    impl ::std::convert::From<Detection> for CallAnswer {
+        fn from(value: Detection) -> Self {
+            Self::Detect(value)
+        }
+    }
+    impl ::std::convert::From<Estimate> for CallAnswer {
+        fn from(value: Estimate) -> Self {
+            Self::Estimate(value)
+        }
+    }
+    impl ::std::convert::From<Listed> for CallAnswer {
+        fn from(value: Listed) -> Self {
+            Self::List(value)
+        }
+    }
+    impl ::std::convert::From<KeysFound> for CallAnswer {
+        fn from(value: KeysFound) -> Self {
+            Self::Keys(value)
+        }
+    }
+    impl ::std::convert::From<ActorsFound> for CallAnswer {
+        fn from(value: ActorsFound) -> Self {
+            Self::Actors(value)
+        }
+    }
+    impl ::std::convert::From<Cursor> for CallAnswer {
+        fn from(value: Cursor) -> Self {
+            Self::CursorNow(value)
+        }
+    }
+    impl ::std::convert::From<ReadAnswer> for CallAnswer {
+        fn from(value: ReadAnswer) -> Self {
+            Self::Read(value)
+        }
+    }
+    impl ::std::convert::From<CarriersFound> for CallAnswer {
+        fn from(value: CarriersFound) -> Self {
+            Self::Carriers(value)
+        }
+    }
+    impl ::std::convert::From<CandidatesFound> for CallAnswer {
+        fn from(value: CandidatesFound) -> Self {
+            Self::Find(value)
+        }
+    }
+    impl ::std::convert::From<WriteAnswer> for CallAnswer {
+        fn from(value: WriteAnswer) -> Self {
+            Self::Write(value)
+        }
+    }
+    impl ::std::convert::From<BlobRequest> for CallAnswer {
+        fn from(value: BlobRequest) -> Self {
+            Self::BlobSource(value)
+        }
+    }
+    impl ::std::convert::From<ItemResult> for CallAnswer {
+        fn from(value: ItemResult) -> Self {
+            Self::BlobUpload(value)
+        }
+    }
+    impl ::std::convert::From<DerivedPath> for CallAnswer {
+        fn from(value: DerivedPath) -> Self {
+            Self::DerivePath(value)
+        }
+    }
+    impl ::std::convert::From<GitRemote> for CallAnswer {
+        fn from(value: GitRemote) -> Self {
+            Self::GitRemote(value)
+        }
+    }
+    impl ::std::convert::From<ParsedTexts> for CallAnswer {
+        fn from(value: ParsedTexts) -> Self {
+            Self::Parse(value)
+        }
+    }
+    impl ::std::convert::From<ComposedTexts> for CallAnswer {
+        fn from(value: ComposedTexts) -> Self {
+            Self::Compose(value)
+        }
+    }
+    impl ::std::convert::From<PageUrl> for CallAnswer {
+        fn from(value: PageUrl) -> Self {
+            Self::UrlOf(value)
+        }
+    }
     ///An object `find` found.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -935,6 +1225,41 @@ pub mod types {
         pub degraded: ::std::vec::Vec<Fallback>,
         pub text: ::std::string::String,
     }
+    ///What `compose` answers: one result per text, in order (NEU-2).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ComposedTexts {
+        pub texts: ::std::vec::Vec<Composed>,
+    }
+    ///What a call is for: one forge instance through one credential. One process serves them all, so every call but `handshake` names it, and a connector keeps what it remembers of an instance apart for each (ADR 0011).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Connection {
+        ///The credential's key in the configuration, never the secret, which no connector gets (PROTO-23).
+        pub credential: ::std::string::String,
+        ///The kind of the credential, one of those the manifest names.
+        pub credential_kind: ::std::string::String,
+        ///The Strait-assigned instance id, which every origin the connector builds carries.
+        pub instance: ::std::string::String,
+        ///The instance's base URL, from the configuration.
+        pub url: ::std::string::String,
+    }
+    ///The `params` of `handshake`, a client's first message, and its `result`: the versions of the control surface the sender speaks. They settle on the highest both share, and with none in common the client is refused (PROTO-11).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ControlHandshake {
+        pub versions: ::std::vec::Vec<ControlVersion>,
+    }
+    ///A line of the control surface one side speaks: a major and its highest minor, or a 0.x minor and its highest patch (ADR 0012).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ControlVersion {
+        pub major: u64,
+        pub minor: u64,
+        ///The highest patch of a 0.x minor. Nothing depends on one from 1.0. Absent is 0.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub patch: ::std::option::Option<u64>,
+    }
     ///An object's copy inside a replica: its native key on the destination, and its number there, the number map (ST-7). A comment's number, where its forge finds one only under its issue, is its issue's (GL-26); an asset's, where its bytes are an upload the forge keeps apart, is that upload's id (GL-33).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1023,6 +1348,16 @@ pub mod types {
     #[serde(deny_unknown_fields)]
     pub struct DerivedPath {
         pub name: ::std::string::String,
+    }
+    ///The arguments of `detect`: a source namespace, the cursor its last sweep left, and what the engine knows of it (ENG-16, ENG-58).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Detect {
+        ///Absent on the first sweep.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub cursor: ::std::option::Option<Cursor>,
+        pub known: Known,
+        pub namespace: Namespace,
     }
     ///What `detect` found in one source namespace: the repositories it owns (ENG-58).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1121,6 +1456,22 @@ pub mod types {
         pub number: u64,
         pub origin: Origin,
     }
+    ///What the engine itself can do, for a connector to use only what it finds here (ADR 0011). Every flag is optional: one that is absent is off, and a later version adds more.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Debug,
+        Default,
+        Eq,
+        PartialEq
+    )]
+    #[serde(deny_unknown_fields)]
+    pub struct EngineCapabilities {
+        ///Whether the engine takes `http.cost`, what a response says about its cost (PROTO-22).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub costs: ::std::option::Option<bool>,
+    }
     ///What `estimate` answers: what a pass will cost on each bucket of the manifest, in the units its budget counts, before it runs. The engine plans on it and corrects on what the pass actually cost (ENG-6, ADR 0011). A bucket left out is estimated at nothing.
     #[derive(
         ::serde::Deserialize,
@@ -1139,6 +1490,22 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub costs: ::std::vec::Vec<BucketCost>,
+    }
+    ///Why a call or a write item has no result: the `data` of the JSON-RPC error that answers a call (PROTO-27).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", content = "outcome")]
+    pub enum Failure {
+        ///One of the closed set. `unavailable` is the engine's alone to assign: a connector that answers it gets `protocol_error` (PROTO-25).
+        #[serde(rename = "outcome")]
+        Outcome(Outcome),
+        ///A request it depends on met no answer from the forge: a timeout, a network error, or a `5xx` the request didn't name in `refused_body`. The engine, which sent that request, assigns `unavailable` (PROTO-25).
+        #[serde(rename = "unanswered")]
+        Unanswered,
+    }
+    impl ::std::convert::From<Outcome> for Failure {
+        fn from(value: Outcome) -> Self {
+            Self::Outcome(value)
+        }
     }
     ///One occurrence of a syntax neutralised with a fallback that works by construction (NEU-18).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1270,12 +1637,137 @@ pub mod types {
         pub presentation: Presentation,
         pub url: ::std::string::String,
     }
+    ///The arguments of `git_remote`: a repository, and the side of the sync it is on (GIT-3).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct GitRemoteArguments {
+        pub repository: RepositoryPath,
+        pub side: Side,
+    }
+    ///The arguments of `handshake`, the first call of a connection, which the connector answers with its manifest: each side computes from the two lists the version of each surface they settle on (PROTO-11, PROTO-26).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct Handshake {
+        pub capabilities: EngineCapabilities,
+        pub versions: SurfaceVersions,
+    }
+    ///The body of a request or of a response.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum HttpBody {
+        ///UTF-8 text.
+        #[serde(rename = "text")]
+        Text { text: ::std::string::String },
+        ///Any other bytes.
+        #[serde(rename = "base64")]
+        Base64 {
+            ///The bytes, in base64 with its padding.
+            base64: ::std::string::String,
+        },
+        ///An upload around a blob whose bytes the engine holds: they never cross the protocol (PROTO-24).
+        #[serde(rename = "blob")]
+        Blob {
+            ///What it wants after them, in base64.
+            after: ::std::string::String,
+            ///What the forge's upload endpoint wants before the bytes, in base64.
+            before: ::std::string::String,
+            blob: Blob,
+        },
+    }
+    ///The `params` of `http.cost`, a notification: what one answer says about its cost, each figure for the bucket its request named (PROTO-22, ENG-4). The engine's own count of requests stays a floor a report can't lower.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct HttpCost {
+        ///The id of the call the request served, still in flight.
+        pub call: u64,
+        ///The answer's number.
+        pub exchange: u64,
+        ///The bucket's limit in its current window.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub limit: ::std::option::Option<u64>,
+        ///What is left of it after this request.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub remaining: ::std::option::Option<u64>,
+        ///When the current window resets.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub reset: ::std::option::Option<::jiff::Timestamp>,
+        ///The forge refused the request under a secondary limit. Absent is false.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub secondary_limit: ::std::option::Option<bool>,
+        ///What the request cost in the bucket's units, when the answer says.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub spent: ::std::option::Option<u64>,
+    }
+    ///Why `http.request` has no answer: the `data` of the JSON-RPC error that answers it. It carries no outcome (PROTO-25).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum HttpFailure {
+        ///A timeout or a network error.
+        #[serde(rename = "unanswered")]
+        Unanswered,
+        ///Not sent: its budget or its origin's backoff would have held it for `retry_after` seconds, past the time its work has (ENG-23).
+        #[serde(rename = "held")]
+        Held { retry_after: u64 },
+        ///The engine doesn't send such a request.
+        #[serde(rename = "refused")]
+        Refused { reason: ::std::string::String },
+    }
     ///One header of a request a connector describes.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct HttpHeader {
         pub name: ::std::string::String,
         pub value: ::std::string::String,
+    }
+    ///The `params` of `http.request`, the connector's call back to the engine, which sends the request with the credential, within its budget (PROTO-22).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct HttpRequest {
+        ///Absent, the request has none.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub body: ::std::option::Option<HttpBody>,
+        ///The bucket of the manifest it draws on.
+        pub bucket: ::std::string::String,
+        ///The id of the call the request serves, which must still be in flight.
+        pub call: u64,
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub headers: ::std::vec::Vec<HttpHeader>,
+        pub method: ::std::string::String,
+        ///The `5xx` statuses the conformance kit pins as the forge refusing this request's body, which the connector may answer `validation` for (PROTO-25, KIT-C5).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub refused_body: ::std::vec::Vec<i64>,
+        pub url: ::std::string::String,
+    }
+    ///The `result` of `http.request`: what the forge answered, whatever its status (PROTO-25).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct HttpResponse {
+        ///Absent, it is empty.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub body: ::std::option::Option<HttpBody>,
+        ///The engine's number for this answer among those of the call, which `http.cost` names.
+        pub exchange: u64,
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub headers: ::std::vec::Vec<HttpHeader>,
+        ///How long the engine held the request back before sending it, in milliseconds: no part of the forge's time (GH-11). Absent is 0.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub held_ms: ::std::option::Option<u64>,
+        ///Where the answer comes from, when the engine followed a redirect to it (GH-22).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub redirected: ::std::option::Option<::std::string::String>,
+        pub status: i64,
     }
     ///An object a connector couldn't read in full: the fields it couldn't read and why, never an empty value (PROTO-9).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -1412,6 +1904,20 @@ pub mod types {
             value.parse()
         }
     }
+    ///What became of one write item, or of an upload.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "kind", deny_unknown_fields)]
+    pub enum ItemResult {
+        #[serde(rename = "written")]
+        Written {
+            ///The item is unfinished because a later request of it met no answer from the forge: it stands in for `unfinished`, whose outcome is then the engine's to assign (PROTO-25). Absent is false.
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            unanswered: ::std::option::Option<bool>,
+            written: Written,
+        },
+        #[serde(rename = "failed")]
+        Failed { failure: Failure },
+    }
     ///The arguments of `keys`: a repository's objects of one kind, all of them, listed by key and never with their content (PROTO-26, ADR 0011).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1424,6 +1930,25 @@ pub mod types {
         pub reconciling: ::std::option::Option<bool>,
         ///The repository's origin.
         pub repository: Origin,
+    }
+    ///The arguments of `keys`: a source repository's objects of one kind, or a replica's.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "tag", content = "data")]
+    pub enum KeysArguments {
+        #[serde(rename = "source")]
+        Source(Keys),
+        #[serde(rename = "destination")]
+        Destination(KeysIn),
+    }
+    impl ::std::convert::From<Keys> for KeysArguments {
+        fn from(value: Keys) -> Self {
+            Self::Source(value)
+        }
+    }
+    impl ::std::convert::From<KeysIn> for KeysArguments {
+        fn from(value: KeysIn) -> Self {
+            Self::Destination(value)
+        }
     }
     ///What `keys` listed, whole: a listing cut off is `incomplete`, never a shorter one, since the engine takes an object it leaves out for missing (ENG-20, GH-36).
     #[derive(
@@ -1679,6 +2204,8 @@ pub mod types {
         pub roles: ::std::vec::Vec<Role>,
         ///The connector's own version: another one retries what a destination refused under this one (ST-8, ADR 0015).
         pub version: ::std::string::String,
+        ///The versions of each surface it speaks (PROTO-30).
+        pub versions: SurfaceVersions,
     }
     ///A text as its source wrote it, raw, with its dialect: references and mentions are resolved at render time (ADR 0004, ADR 0007).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2107,6 +2634,12 @@ pub mod types {
         #[serde(rename = "unavailable")]
         Unavailable,
     }
+    ///What `url_of` answers: the object's page (GH-39).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct PageUrl {
+        pub url: ::std::string::String,
+    }
     ///The arguments of `parse`: every text of one source object, batched (PROTO-26, ENG-42).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -2128,6 +2661,12 @@ pub mod types {
             deserialize_with = "crate::values::null_as_empty"
         )]
         pub spans: ::std::vec::Vec<Span>,
+    }
+    ///What `parse` answers: one result per text, in order (NEU-1).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct ParsedTexts {
+        pub texts: ::std::vec::Vec<Parsed>,
     }
     ///The arguments of `estimate`: a pass the engine is about to run on a source, described by what the engine knows of it, since a connector never reads the sync state (ENG-6, ADR 0008).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2334,6 +2873,44 @@ pub mod types {
         )]
         pub visibilities: ::std::vec::Vec<Visibility>,
     }
+    ///What `probe` answers, tagged as its arguments are.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "tag", content = "data")]
+    pub enum ProbeAnswer {
+        #[serde(rename = "namespace")]
+        Namespace(Probe),
+        #[serde(rename = "container")]
+        Container(ProbedContainer),
+    }
+    impl ::std::convert::From<Probe> for ProbeAnswer {
+        fn from(value: Probe) -> Self {
+            Self::Namespace(value)
+        }
+    }
+    impl ::std::convert::From<ProbedContainer> for ProbeAnswer {
+        fn from(value: ProbedContainer) -> Self {
+            Self::Container(value)
+        }
+    }
+    ///The arguments of `probe`: what the credential reaches in a namespace, or what one existing replica allows it (ADR 0011, ADR 0014).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "tag", content = "data")]
+    pub enum ProbeArguments {
+        #[serde(rename = "namespace")]
+        Namespace(Namespace),
+        #[serde(rename = "container")]
+        Container(ProbeContainer),
+    }
+    impl ::std::convert::From<Namespace> for ProbeArguments {
+        fn from(value: Namespace) -> Self {
+            Self::Namespace(value)
+        }
+    }
+    impl ::std::convert::From<ProbeContainer> for ProbeArguments {
+        fn from(value: ProbeContainer) -> Self {
+            Self::Container(value)
+        }
+    }
     ///The arguments of `probe_container`: one existing replica of a destination namespace, whose capabilities at the repository scope it reads (ADR 0014, ENG-36). The replica is the one its key names: a repository answering at its path under another key is not it, and the connector reads the replica by its key instead (ENG-32).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -2455,6 +3032,44 @@ pub mod types {
         ///The origin of the repository the object belongs to.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub repository: ::std::option::Option<Origin>,
+    }
+    ///What `read` answers, tagged as its arguments are.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "tag", content = "data")]
+    pub enum ReadAnswer {
+        #[serde(rename = "source")]
+        Source(ReadObject),
+        #[serde(rename = "destination")]
+        Destination(ReplicaObject),
+    }
+    impl ::std::convert::From<ReadObject> for ReadAnswer {
+        fn from(value: ReadObject) -> Self {
+            Self::Source(value)
+        }
+    }
+    impl ::std::convert::From<ReplicaObject> for ReadAnswer {
+        fn from(value: ReplicaObject) -> Self {
+            Self::Destination(value)
+        }
+    }
+    ///The arguments of `read`: an object of a source, or a copy or a replica on a destination (ADR 0011).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(tag = "tag", content = "data")]
+    pub enum ReadArguments {
+        #[serde(rename = "source")]
+        Source(Read),
+        #[serde(rename = "destination")]
+        Destination(ReadCopy),
+    }
+    impl ::std::convert::From<Read> for ReadArguments {
+        fn from(value: Read) -> Self {
+            Self::Source(value)
+        }
+    }
+    impl ::std::convert::From<ReadCopy> for ReadArguments {
+        fn from(value: ReadCopy) -> Self {
+            Self::Destination(value)
+        }
     }
     ///The arguments of a destination `read`: one object as the destination stores it, normalised as a written fingerprint takes it, for read before write (ADR 0002, ENG-29, FJ-35). A copy by its key in its replica; with no copy, the replica itself, found by its key wherever its path is now, never by the path it was recorded at (FJ-17), and answered as its repository with that path, its visibility and whether it is archived: read before a narrowing or a widening (ENG-61) and before each Git command to it (GIT-34), and the access check before a copy is recreated (ENG-32). A copy gone with its replica readable is `not_found`, and with the replica unreadable `no_access`: where the forge answers `404` for both, the connector checks the replica before saying `not_found` (FJ-36). A replica its forge answers `404` for is `not_found`; the engine reads it as deleted or as lost by the account's role in the namespace (ENG-32).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2629,7 +3244,10 @@ pub mod types {
         Text { text: ::std::string::String },
         ///A URL, written as it is.
         #[serde(rename = "url")]
-        Url { url: ::std::string::String },
+        Url {
+            ///The replica's page, or the URL as the source's text has it, whether or not RFC 3986 takes it (ADR 0007).
+            url: ::std::string::String,
+        },
     }
     ///A release's asset as the engine writes it to one destination, in its release's copy. Its bytes go through `blob_upload`, and an update changes the rest; a `create` item makes one with no bytes, which has a `url` (SCOPE-11).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -3390,6 +4008,23 @@ pub mod types {
         ///The native key of its repository.
         pub repository: ::std::string::String,
     }
+    ///A line of a surface's versions one side speaks: a major and its highest minor. Before 1.0 a minor may break, so each 0.x minor is a line of its own, given with its highest patch (ADR 0012).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct SurfaceVersion {
+        pub major: u64,
+        pub minor: u64,
+        ///The highest patch of a 0.x minor. Nothing depends on one from 1.0. Absent is 0.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub patch: ::std::option::Option<u64>,
+    }
+    ///The versions one side speaks of each surface that crosses the wire. In the handshake each surface settles on its own, on the highest version both sides share; with none in common the connector is refused at start (PROTO-4, PROTO-11).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct SurfaceVersions {
+        pub model: ::std::vec::Vec<SurfaceVersion>,
+        pub protocol: ::std::vec::Vec<SurfaceVersion>,
+    }
     ///One repository as the sweep saw it, with the facts outside the model the engine needs (GH-12).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -3564,6 +4199,7 @@ pub mod types {
             ///The object of the source the URL is the page of, when it is an issue, a comment, a commit, a file or a directory. None for any other URL, a pull request's included, which is written as it is.
             #[serde(skip_serializing_if = "::std::option::Option::is_none")]
             object: ::std::option::Option<ObjectPath>,
+            ///As the source's text has it, whether or not RFC 3986 takes it (ADR 0007).
             url: ::std::string::String,
         },
         ///A mention of an account: `@login`.
@@ -3842,6 +4478,18 @@ pub mod types {
             value.parse()
         }
     }
+    ///What `write` answers: one result per item, in the batch's order.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct WriteAnswer {
+        pub items: ::std::vec::Vec<ItemResult>,
+    }
+    ///The arguments of `write`: one repository's batch, in order. A replayed batch converges on the same end state (PROTO-28).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct WriteBatch {
+        pub items: ::std::vec::Vec<WriteItem>,
+    }
     ///One item of a write batch.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -3956,47 +4604,52 @@ pub mod model {
 }
 /// Strait's connector protocol
 ///
-/// The arguments and results of the operations connectors serve (ADR 0011). Only those the connectors use so far.
+/// The arguments and results of the operations connectors serve (ADR 0011). The messages that carry them are JSON-RPC 2.0, one to a line (ADR 0012).
 pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 31,
+        minor: 32,
         patch: 0,
     };
     pub use super::types::{
         Account, AccountRole, Action, Actors, ActorsFound, AttachmentHolder,
         AttachmentLimits, Blob, BlobRequest, BlobSource, BlobUpload, BucketCost,
-        BucketLimit, ByteRange, Candidate, CandidatesFound, CapabilityDeclaration,
-        CapabilityLevel, CapabilityReason, CapabilityScopeKind, Carrier, CarrierKind,
-        Carriers, CarriersFound, Changed, CheckedActor, Compose, ComposeText, Composed,
-        CopyKey, CredentialKind, Cursor, CursorNow, DeclaredTechnique, DerivePath,
-        DerivedPath, Detection, EmbeddedIn, Estimate, Fallback, FeatureAccess,
-        FeatureAccessLevel, Find, FindFilter, GitRemote, HttpHeader, IncompleteObject,
-        IssueRelations, Keys, KeysFound, KeysIn, KindFields, Known, KnownCount, List,
-        Listed, LowerCapability, Manifest, Namespace, NamespaceKind, ObjectKey,
-        ObjectPath, Outcome, Parse, Parsed, Pass, PendingUpload, Presentation, Probe,
-        ProbeContainer, ProbeTechniques, ProbedContainer, ProbedNamespace,
-        ProbedTechniques, Read, ReadCopy, ReadObject, Readable, RelationEnd, Rendering,
-        ReplicaAsset, ReplicaAttachment, ReplicaComment, ReplicaIssue, ReplicaKey,
-        ReplicaLabel, ReplicaMilestone, ReplicaObject, ReplicaRelease, ReplicaRepository,
-        ReplicaSettings, ReportReason, ReportedReplica, RepositoryEvent,
-        RepositoryEventKind, RepositoryPath, ResolvedSpan, RevisionKind, Role,
-        ScratchFailure, ScratchNamespace, ScratchProof, Side, SourceText, Span,
-        Successor, Swept, Syntax, SyntaxPlace, Target, Technique, TechniqueReason,
-        TextKind, Unreadable, WriteItem, Written,
+        BucketLimit, ByteRange, Call, CallAnswer, Candidate, CandidatesFound,
+        CapabilityDeclaration, CapabilityLevel, CapabilityReason, CapabilityScopeKind,
+        Carrier, CarrierKind, Carriers, CarriersFound, Changed, CheckedActor, Compose,
+        ComposeText, Composed, ComposedTexts, Connection, CopyKey, CredentialKind,
+        Cursor, CursorNow, DeclaredTechnique, DerivePath, DerivedPath, Detect, Detection,
+        EmbeddedIn, EngineCapabilities, Estimate, Failure, Fallback, FeatureAccess,
+        FeatureAccessLevel, Find, FindFilter, GitRemote, GitRemoteArguments, Handshake,
+        HttpBody, HttpCost, HttpFailure, HttpHeader, HttpRequest, HttpResponse,
+        IncompleteObject, IssueRelations, ItemResult, Keys, KeysArguments, KeysFound,
+        KeysIn, KindFields, Known, KnownCount, List, Listed, LowerCapability, Manifest,
+        Namespace, NamespaceKind, ObjectKey, ObjectPath, Outcome, PageUrl, Parse, Parsed,
+        ParsedTexts, Pass, PendingUpload, Presentation, Probe, ProbeAnswer,
+        ProbeArguments, ProbeContainer, ProbeTechniques, ProbedContainer,
+        ProbedNamespace, ProbedTechniques, Read, ReadAnswer, ReadArguments, ReadCopy,
+        ReadObject, Readable, RelationEnd, Rendering, ReplicaAsset, ReplicaAttachment,
+        ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone,
+        ReplicaObject, ReplicaRelease, ReplicaRepository, ReplicaSettings, ReportReason,
+        ReportedReplica, RepositoryEvent, RepositoryEventKind, RepositoryPath,
+        ResolvedSpan, RevisionKind, Role, ScratchFailure, ScratchNamespace, ScratchProof,
+        Side, SourceText, Span, Successor, SurfaceVersion, SurfaceVersions, Swept,
+        Syntax, SyntaxPlace, Target, Technique, TechniqueReason, TextKind, Unreadable,
+        WriteAnswer, WriteBatch, WriteItem, Written,
     };
 }
 /// Strait's control messages
 ///
-/// What control clients and the daemon exchange over the control socket (PROTO-6). None yet: the commands and the status output come with the control socket.
+/// What control clients and the daemon exchange over the control socket (PROTO-6), framed as the connector protocol is. The handshake alone: the commands and the status output come with the control socket.
 pub mod control {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
         minor: 1,
-        patch: 0,
+        patch: 1,
     };
+    pub use super::types::{ControlHandshake, ControlVersion};
 }
 /// Reads `value` as the type the schema names `name`, and writes it back: `None`
 /// when the schema defines no such type. For the fixture corpus (PROTO-8).
@@ -4032,6 +4685,8 @@ pub fn round_trip(
             "BucketCost" => through::<types::BucketCost>(value),
             "BucketLimit" => through::<types::BucketLimit>(value),
             "ByteRange" => through::<types::ByteRange>(value),
+            "Call" => through::<types::Call>(value),
+            "CallAnswer" => through::<types::CallAnswer>(value),
             "Candidate" => through::<types::Candidate>(value),
             "CandidatesFound" => through::<types::CandidatesFound>(value),
             "CapabilityDeclaration" => through::<types::CapabilityDeclaration>(value),
@@ -4050,6 +4705,10 @@ pub fn round_trip(
             "Compose" => through::<types::Compose>(value),
             "ComposeText" => through::<types::ComposeText>(value),
             "Composed" => through::<types::Composed>(value),
+            "ComposedTexts" => through::<types::ComposedTexts>(value),
+            "Connection" => through::<types::Connection>(value),
+            "ControlHandshake" => through::<types::ControlHandshake>(value),
+            "ControlVersion" => through::<types::ControlVersion>(value),
             "CopyKey" => through::<types::CopyKey>(value),
             "CredentialKind" => through::<types::CredentialKind>(value),
             "Cursor" => through::<types::Cursor>(value),
@@ -4057,10 +4716,13 @@ pub fn round_trip(
             "DeclaredTechnique" => through::<types::DeclaredTechnique>(value),
             "DerivePath" => through::<types::DerivePath>(value),
             "DerivedPath" => through::<types::DerivedPath>(value),
+            "Detect" => through::<types::Detect>(value),
             "Detection" => through::<types::Detection>(value),
             "Dialect" => through::<types::Dialect>(value),
             "EmbeddedIn" => through::<types::EmbeddedIn>(value),
+            "EngineCapabilities" => through::<types::EngineCapabilities>(value),
             "Estimate" => through::<types::Estimate>(value),
+            "Failure" => through::<types::Failure>(value),
             "Fallback" => through::<types::Fallback>(value),
             "FeatureAccess" => through::<types::FeatureAccess>(value),
             "FeatureAccessLevel" => through::<types::FeatureAccessLevel>(value),
@@ -4068,12 +4730,21 @@ pub fn round_trip(
             "Find" => through::<types::Find>(value),
             "FindFilter" => through::<types::FindFilter>(value),
             "GitRemote" => through::<types::GitRemote>(value),
+            "GitRemoteArguments" => through::<types::GitRemoteArguments>(value),
+            "Handshake" => through::<types::Handshake>(value),
+            "HttpBody" => through::<types::HttpBody>(value),
+            "HttpCost" => through::<types::HttpCost>(value),
+            "HttpFailure" => through::<types::HttpFailure>(value),
             "HttpHeader" => through::<types::HttpHeader>(value),
+            "HttpRequest" => through::<types::HttpRequest>(value),
+            "HttpResponse" => through::<types::HttpResponse>(value),
             "IncompleteObject" => through::<types::IncompleteObject>(value),
             "Issue" => through::<types::Issue>(value),
             "IssueRelations" => through::<types::IssueRelations>(value),
             "IssueState" => through::<types::IssueState>(value),
+            "ItemResult" => through::<types::ItemResult>(value),
             "Keys" => through::<types::Keys>(value),
+            "KeysArguments" => through::<types::KeysArguments>(value),
             "KeysFound" => through::<types::KeysFound>(value),
             "KeysIn" => through::<types::KeysIn>(value),
             "KindFields" => through::<types::KindFields>(value),
@@ -4097,12 +4768,16 @@ pub fn round_trip(
             "ObjectPath" => through::<types::ObjectPath>(value),
             "Origin" => through::<types::Origin>(value),
             "Outcome" => through::<types::Outcome>(value),
+            "PageUrl" => through::<types::PageUrl>(value),
             "Parse" => through::<types::Parse>(value),
             "Parsed" => through::<types::Parsed>(value),
+            "ParsedTexts" => through::<types::ParsedTexts>(value),
             "Pass" => through::<types::Pass>(value),
             "PendingUpload" => through::<types::PendingUpload>(value),
             "Presentation" => through::<types::Presentation>(value),
             "Probe" => through::<types::Probe>(value),
+            "ProbeAnswer" => through::<types::ProbeAnswer>(value),
+            "ProbeArguments" => through::<types::ProbeArguments>(value),
             "ProbeContainer" => through::<types::ProbeContainer>(value),
             "ProbeTechniques" => through::<types::ProbeTechniques>(value),
             "ProbedContainer" => through::<types::ProbedContainer>(value),
@@ -4110,6 +4785,8 @@ pub fn round_trip(
             "ProbedTechniques" => through::<types::ProbedTechniques>(value),
             "Reaction" => through::<types::Reaction>(value),
             "Read" => through::<types::Read>(value),
+            "ReadAnswer" => through::<types::ReadAnswer>(value),
+            "ReadArguments" => through::<types::ReadArguments>(value),
             "ReadCopy" => through::<types::ReadCopy>(value),
             "ReadObject" => through::<types::ReadObject>(value),
             "Readable" => through::<types::Readable>(value),
@@ -4146,6 +4823,8 @@ pub fn round_trip(
             "SourceText" => through::<types::SourceText>(value),
             "Span" => through::<types::Span>(value),
             "Successor" => through::<types::Successor>(value),
+            "SurfaceVersion" => through::<types::SurfaceVersion>(value),
+            "SurfaceVersions" => through::<types::SurfaceVersions>(value),
             "Swept" => through::<types::Swept>(value),
             "Syntax" => through::<types::Syntax>(value),
             "SyntaxPlace" => through::<types::SyntaxPlace>(value),
@@ -4156,6 +4835,8 @@ pub fn round_trip(
             "Timestamp" => through::<::jiff::Timestamp>(value),
             "Unreadable" => through::<types::Unreadable>(value),
             "Visibility" => through::<types::Visibility>(value),
+            "WriteAnswer" => through::<types::WriteAnswer>(value),
+            "WriteBatch" => through::<types::WriteBatch>(value),
             "WriteItem" => through::<types::WriteItem>(value),
             "Written" => through::<types::Written>(value),
             _ => return ::std::option::Option::None,

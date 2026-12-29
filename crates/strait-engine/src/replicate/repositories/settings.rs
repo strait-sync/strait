@@ -9,6 +9,8 @@ use strait_sdk::protocol::{
     Action, Manifest, ObjectPath, ReplicaObject, ReplicaSettings, RepositoryPath, Swept, WriteItem,
 };
 
+use strait_sdk::request::uri;
+
 use super::copy_of;
 use crate::config::Protections;
 use crate::replicate::capabilities::SETTINGS;
@@ -32,7 +34,7 @@ impl Run<'_> {
         replica: &Replica,
     ) -> Result<Result<(), Sorted>, Error> {
         let origin = &swept.repository.origin;
-        let Some(settings) = settings_of(source, destination, swept, replica)? else {
+        let Some(settings) = settings_of(source, destination, swept, replica).await? else {
             return Ok(Ok(()));
         };
         let mask = settings_mask(&settings);
@@ -41,7 +43,9 @@ impl Run<'_> {
         if self.lowered(destination, Some(&replica.key.key), SETTINGS)? {
             return Ok(Err(Sorted::Waits));
         }
-        let fingerprint = self.own_fingerprint(source, destination, swept, replica)?;
+        let fingerprint = self
+            .own_fingerprint(source, destination, swept, replica)
+            .await?;
         let item = WriteItem {
             action: Action::Update,
             replica: Some(replica.key.clone()),
@@ -78,7 +82,7 @@ impl Run<'_> {
 }
 
 /// The settings a replica of a swept repository takes, signposted to its source's URL.
-pub(super) fn settings_of(
+pub(super) async fn settings_of(
     source: &Connected,
     destination: &Destination,
     swept: &Swept,
@@ -89,13 +93,14 @@ pub(super) fn settings_of(
         destination.takes,
         replica.lfs,
         &swept.repository,
-        |path| url_of(source, path),
+        async |path| url_of(source, path).await,
     )
+    .await
 }
 
 /// The page of an object at `path` on the source.
-pub(super) fn url_of(source: &Connected, path: &ObjectPath) -> Result<url::Url, Error> {
-    let url = source.connector.url_of(path);
+pub(super) async fn url_of(source: &Connected, path: &ObjectPath) -> Result<url::Url, Error> {
+    let url = source.connector.url_of(path).await;
     url.map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
 }
 
@@ -126,15 +131,15 @@ impl Takes {
 /// The settings a destination's protections call for on `repository`'s replica, among those
 /// it `takes`, with LFS off on a replica that takes no LFS objects, or none when there is
 /// nothing to set (ENG-67, GL-15, GIT-24).
-fn replica_settings(
+async fn replica_settings(
     protections: &Protections,
     takes: Takes,
     lfs: bool,
     repository: &Repository,
-    url_of: impl Fn(&ObjectPath) -> Result<url::Url, Error>,
+    url_of: impl AsyncFn(&ObjectPath) -> Result<url::Url, Error>,
 ) -> Result<Option<ReplicaSettings>, Error> {
     let mut settings = if protections.signposting {
-        signposting(takes, &path_of(repository), url_of)?
+        signposting(takes, &path_of(repository), url_of).await?
     } else {
         NOTHING
     };
@@ -161,19 +166,20 @@ const NOTHING: ReplicaSettings = ReplicaSettings {
 
 /// The signposting alone of a replica whose source is at `path`: its URL, and its issues as
 /// the replica's tracker where the destination takes one (GL-15).
-pub(super) fn signposting(
+pub(super) async fn signposting(
     takes: Takes,
     path: &RepositoryPath,
-    url_of: impl Fn(&ObjectPath) -> Result<url::Url, Error>,
+    url_of: impl AsyncFn(&ObjectPath) -> Result<url::Url, Error>,
 ) -> Result<ReplicaSettings, Error> {
     let source = url_of(&ObjectPath::Repository {
         owner: path.owner.clone(),
         name: path.name.clone(),
-    })?;
+    })
+    .await?;
     Ok(ReplicaSettings {
-        signpost: Some(source.to_string()),
+        signpost: Some(uri(&source)),
         issue_tracker: if takes.issue_tracker {
-            issues_page(path, url_of)?
+            issues_page(path, url_of).await?
         } else {
             None
         },
@@ -183,15 +189,16 @@ pub(super) fn signposting(
 
 /// The page of a repository's issues, which each one's own is under by its number; none on
 /// a source whose issues' pages aren't.
-fn issues_page(
+async fn issues_page(
     path: &RepositoryPath,
-    url_of: impl Fn(&ObjectPath) -> Result<url::Url, Error>,
+    url_of: impl AsyncFn(&ObjectPath) -> Result<url::Url, Error>,
 ) -> Result<Option<String>, Error> {
     let first = url_of(&ObjectPath::Issue {
         repository: path.clone(),
         number: 1,
-    })?;
-    Ok(first.as_str().strip_suffix("/1").map(str::to_string))
+    })
+    .await?;
+    Ok(uri(&first).strip_suffix("/1").map(str::to_string))
 }
 
 /// The fields a write of `settings` sets, as a refusal of one names it.
@@ -237,7 +244,7 @@ mod tests {
         .unwrap()
     }
 
-    fn url_of(path: &ObjectPath) -> Result<url::Url, Error> {
+    async fn url_of(path: &ObjectPath) -> Result<url::Url, Error> {
         let page = match path {
             ObjectPath::Repository { owner, name } => format!("{owner}/{name}"),
             ObjectPath::Issue { repository, number } => {
@@ -248,12 +255,18 @@ mod tests {
         Ok(url::Url::parse(&format!("https://github.com/{page}")).unwrap())
     }
 
-    fn settings(protections: &Protections, takes: Takes, lfs: bool) -> Option<ReplicaSettings> {
-        replica_settings(protections, takes, lfs, &widgets(Some("main")), url_of).unwrap()
+    async fn settings(
+        protections: &Protections,
+        takes: Takes,
+        lfs: bool,
+    ) -> Option<ReplicaSettings> {
+        replica_settings(protections, takes, lfs, &widgets(Some("main")), url_of)
+            .await
+            .unwrap()
     }
 
-    #[test]
-    fn replica_settings_follow_the_destinations_protections() {
+    #[tokio::test]
+    async fn replica_settings_follow_the_destinations_protections() {
         let on = Protections::default();
         let forgejo = ReplicaSettings {
             features_off: true,
@@ -264,13 +277,13 @@ mod tests {
             lfs_off: None,
         };
         let everywhere = Takes::default();
-        assert_eq!(settings(&on, everywhere, true), Some(forgejo.clone()));
+        assert_eq!(settings(&on, everywhere, true).await, Some(forgejo.clone()));
         let no_signpost = Protections {
             signposting: false,
             ..Protections::default()
         };
         assert_eq!(
-            settings(&no_signpost, everywhere, true),
+            settings(&no_signpost, everywhere, true).await,
             Some(ReplicaSettings {
                 signpost: None,
                 ..forgejo.clone()
@@ -281,9 +294,9 @@ mod tests {
             features_off: false,
             ..Protections::default()
         };
-        assert_eq!(settings(&off, everywhere, true), None);
+        assert_eq!(settings(&off, everywhere, true).await, None);
         assert_eq!(
-            settings(&off, everywhere, false),
+            settings(&off, everywhere, false).await,
             Some(ReplicaSettings {
                 features_off: false,
                 signpost: None,
@@ -292,16 +305,16 @@ mod tests {
             }),
             "LFS off is written with every protection off"
         );
-        let lfs_off = settings(&on, everywhere, false).unwrap().lfs_off;
+        let lfs_off = settings(&on, everywhere, false).await.unwrap().lfs_off;
         assert_eq!(lfs_off, Some(true));
     }
 
     /// GitLab's own (GL-15), each switched off by its key, and none where the connector
     /// doesn't declare it.
-    #[test]
-    fn a_destination_gets_the_settings_its_connector_declares() {
+    #[tokio::test]
+    async fn a_destination_gets_the_settings_its_connector_declares() {
         let on = Protections::default();
-        let gitlab = settings(&on, ALL, true).unwrap();
+        let gitlab = settings(&on, ALL, true).await.unwrap();
         assert_eq!(gitlab.forking_off, Some(true));
         assert_eq!(gitlab.protected_branch.as_deref(), Some("main"));
         assert_eq!(
@@ -318,7 +331,7 @@ mod tests {
                 "issue_tracker"
             ]
         );
-        let empty = replica_settings(&on, ALL, true, &widgets(None), url_of);
+        let empty = replica_settings(&on, ALL, true, &widgets(None), url_of).await;
         assert_eq!(empty.unwrap().unwrap().protected_branch, None);
 
         let off = Protections {
@@ -328,44 +341,44 @@ mod tests {
             branch_protection: false,
             ..Protections::default()
         };
-        assert_eq!(settings(&off, ALL, true), None);
+        assert_eq!(settings(&off, ALL, true).await, None);
         let forking = Protections {
             forking_off: true,
             ..off.clone()
         };
-        let forking = settings(&forking, ALL, true).unwrap();
+        let forking = settings(&forking, ALL, true).await.unwrap();
         assert_eq!(settings_mask(&forking), ["forking_off"]);
         let branch = Protections {
             branch_protection: true,
             ..off
         };
-        let branch = settings(&branch, ALL, true).unwrap();
+        let branch = settings(&branch, ALL, true).await.unwrap();
         assert_eq!(settings_mask(&branch), ["protected_branch"]);
     }
 
-    #[test]
-    fn issues_whose_pages_arent_under_one_by_number_have_no_tracker() {
+    #[tokio::test]
+    async fn issues_whose_pages_arent_under_one_by_number_have_no_tracker() {
         let elsewhere =
-            |_: &ObjectPath| Ok(url::Url::parse("https://x.example/issue?n=1").unwrap());
+            async |_: &ObjectPath| Ok(url::Url::parse("https://x.example/issue?n=1").unwrap());
         let path = path_of(&widgets(None));
-        assert_eq!(issues_page(&path, elsewhere).unwrap(), None);
+        assert_eq!(issues_page(&path, elsewhere).await.unwrap(), None);
     }
 
     /// An orphaned replica gets the signposting of where its source went and nothing else
     /// (ENG-63), GitLab's tracker with it.
-    #[test]
-    fn signposting_alone_leaves_every_other_setting() {
+    #[tokio::test]
+    async fn signposting_alone_leaves_every_other_setting() {
         let moved = RepositoryPath {
             owner: "globex".into(),
             name: "gears".into(),
         };
-        let gitlab = signposting(ALL, &moved, url_of).unwrap();
+        let gitlab = signposting(ALL, &moved, url_of).await.unwrap();
         assert_eq!(settings_mask(&gitlab), ["signpost", "issue_tracker"]);
         assert_eq!(
             gitlab.issue_tracker.as_deref(),
             Some("https://github.com/globex/gears/issues")
         );
-        let forgejo = signposting(Takes::default(), &moved, url_of).unwrap();
+        let forgejo = signposting(Takes::default(), &moved, url_of).await.unwrap();
         assert_eq!(settings_mask(&forgejo), ["signpost"]);
     }
 }

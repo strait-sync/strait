@@ -9,10 +9,10 @@ use url::Url;
 use crate::protocol::{
     Actors, ActorsFound, BlobRequest, BlobSource, BlobUpload, CandidatesFound, Carriers,
     CarriersFound, Compose, Composed, Cursor, CursorNow, DerivePath, DerivedPath, Detection,
-    Estimate, Find, GitRemote, Keys, KeysFound, KeysIn, Known, List, Listed, Manifest, Namespace,
-    ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer, ProbeTechniques,
-    ProbedContainer, ProbedTechniques, Read, ReadCopy, ReadObject, ReplicaObject, RepositoryPath,
-    Side, WriteItem, Written,
+    EngineCapabilities, Estimate, Find, GitRemote, Keys, KeysFound, KeysIn, Known, List, Listed,
+    Manifest, Namespace, ObjectPath, Outcome, Parse, Parsed, Pass, Probe, ProbeContainer,
+    ProbeTechniques, ProbedContainer, ProbedTechniques, Read, ReadCopy, ReadObject, ReplicaObject,
+    RepositoryPath, Side, WriteItem, Written,
 };
 use crate::transport::HttpService;
 
@@ -23,9 +23,13 @@ pub struct ConnectorContext {
     pub instance: String,
     /// The instance's base URL, from the configuration.
     pub url: Url,
-    /// The kind of the credential, one of those the connector's manifest names. The
-    /// credential itself never reaches a connector (PROTO-23).
+    /// The credential's key in the configuration. The credential itself never reaches a
+    /// connector (PROTO-23).
+    pub credential: String,
+    /// The kind of the credential, one of those the connector's manifest names.
     pub credential_kind: String,
+    /// What the engine can do, as its handshake says it (ADR 0011).
+    pub engine: EngineCapabilities,
     /// The engine's transport, already bound to the instance's credential.
     pub transport: HttpService,
 }
@@ -203,27 +207,31 @@ pub trait Connector: Send + Sync {
     /// when no path can be hosted (ADR 0009, ADR 0011, FJ-16). The engine calls it at
     /// provisioning and on a source rename only, and checks that a derived path takes no
     /// other source repository's name (ENG-66).
-    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+    async fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
         let _ = arguments;
         Err(not_in_role("derive_path"))
     }
 
     /// The Git remote of a repository on this forge (GIT-3).
-    fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
+    async fn git_remote(
+        &self,
+        repository: &RepositoryPath,
+        side: Side,
+    ) -> Result<GitRemote, Outcome> {
         let _ = (repository, side);
         Err(not_in_role("git_remote"))
     }
 
     /// Source: the spans of every text of one object that the forge autolinks, and whether
     /// each text is closed, one result per text in order (NEU-1, ENG-42).
-    fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
+    async fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
         let _ = arguments;
         Err(not_in_role("parse"))
     }
 
     /// Destination: every text of one object in the destination's dialect, its resolved spans
     /// formatted and the rest neutralised, one result per text in order (NEU-2, ENG-42).
-    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+    async fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
         let _ = arguments;
         Err(not_in_role("compose"))
     }
@@ -233,7 +241,7 @@ pub trait Connector: Send + Sync {
     /// which `strait replica delete` shows before it deletes it (CLI-21), and of what a
     /// replica holds, which the URLs of its source are rewritten to (ENG-43); never an
     /// account's or a team's, since a mention links no destination account.
-    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+    async fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         let _ = object;
         Err(not_in_role("url_of"))
     }

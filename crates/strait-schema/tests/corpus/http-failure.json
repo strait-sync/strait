@@ -1,0 +1,9 @@
+{
+  "type": "HttpFailure",
+  "about": "a timeout, which names no outcome",
+  "value": {
+    "kind": "unanswered"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

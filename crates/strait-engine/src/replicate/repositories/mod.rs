@@ -196,7 +196,9 @@ impl Run<'_> {
         let rejection = self.store.rejection(origin, &destination.id)?;
         let set_aside = match &rejection {
             Some(rejection) => {
-                let now = self.own_fingerprint(source, destination, swept, &replica)?;
+                let now = self
+                    .own_fingerprint(source, destination, swept, &replica)
+                    .await?;
                 !self.retried(destination, origin, &replica, rejection, &now)?
             }
             None => false,
@@ -208,7 +210,7 @@ impl Run<'_> {
         };
         // Whether the settings it is to have now are those it last took.
         let settings =
-            strait_sdk::fingerprint::of(&settings_of(source, destination, swept, &replica)?);
+            strait_sdk::fingerprint::of(&settings_of(source, destination, swept, &replica).await?);
         let protected = signposted && replica.settings.as_deref() == Some(settings.as_str());
         // A rejection may be theirs: retried, they go again before it is cleared. And they go
         // again when they changed since: a new default branch is protected before it is
@@ -250,7 +252,9 @@ impl Run<'_> {
         // the replica holds it.
         if own != Err(Sorted::Rejected) {
             let settled = own.is_ok();
-            let now = self.own_fingerprint(source, destination, swept, &replica)?;
+            let now = self
+                .own_fingerprint(source, destination, swept, &replica)
+                .await?;
             own = self
                 .write_fields(destination, swept, &replica, &now)
                 .await?;
@@ -313,7 +317,7 @@ impl Run<'_> {
     ) -> Result<Option<Replica>, Error> {
         let repository = &swept.repository;
         let origin = &repository.origin;
-        let path = match self.choose_path(destination, (swept, sweep))? {
+        let path = match self.choose_path(destination, (swept, sweep)).await? {
             Ok(path) => path,
             Err(outcome) => {
                 let why = format!("the destination has no path for it: {outcome}");
@@ -539,14 +543,14 @@ impl Run<'_> {
 
     /// The source fingerprint of a repository's own copy, which its settings and its fields
     /// make up: they are set aside together, and a change to either retries them (ENG-78).
-    fn own_fingerprint(
+    async fn own_fingerprint(
         &self,
         source: &Connected,
         destination: &Destination,
         swept: &Swept,
         replica: &Replica,
     ) -> Result<String, Error> {
-        let settings = settings_of(source, destination, swept, replica)?;
+        let settings = settings_of(source, destination, swept, replica).await?;
         let fields = self.fields_of(destination, swept)?;
         Ok(strait_sdk::fingerprint::of(&(settings, fields)))
     }

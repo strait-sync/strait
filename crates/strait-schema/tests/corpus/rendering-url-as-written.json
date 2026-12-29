@@ -1,0 +1,10 @@
+{
+  "type": "Rendering",
+  "about": "a URL left as its author wrote it, with what RFC 3986 has none of",
+  "value": {
+    "kind": "url",
+    "url": "https://github.com/acme/widgets/blob/main/pages/[slug].tsx"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

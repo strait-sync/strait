@@ -16,6 +16,7 @@ use strait_sdk::protocol::{
     ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, RevisionKind,
     Side, Unreadable, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
@@ -89,13 +90,19 @@ fn located() -> Response<Bytes> {
     respond(StatusCode::OK, repository_json(17, "replicas", "widgets"))
 }
 
-fn forgejo(replay: &Replay) -> Forgejo {
-    Forgejo::new(ConnectorContext {
+fn forgejo(replay: &Replay) -> Arc<dyn Connector> {
+    start(Forgejo::new, context(replay))
+}
+
+fn context(replay: &Replay) -> ConnectorContext {
+    ConnectorContext {
         instance: "home".into(),
         url: Url::parse("https://forgejo.example/").unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport: replay.service(),
-    })
+    }
 }
 
 fn create(organization: &str, name: &str) -> WriteItem {
@@ -340,7 +347,7 @@ async fn a_5xx_is_validation_only_where_it_is_pinned() {
     let mut request = Request::new(Bytes::new());
     request
         .extensions_mut()
-        .insert(RefusedBody(&[StatusCode::INTERNAL_SERVER_ERROR]));
+        .insert(RefusedBody(vec![StatusCode::INTERNAL_SERVER_ERROR].into()));
     let replay = Replay::new([respond(
         StatusCode::INTERNAL_SERVER_ERROR,
         serde_json::json!({}),
@@ -384,24 +391,26 @@ async fn the_git_remote_takes_the_token_as_basic_auth() {
         owner: "replicas".into(),
         name: "wid gets".into(),
     };
-    let remote = forgejo.git_remote(&path, Side::Destination).unwrap();
+    let remote = forgejo.git_remote(&path, Side::Destination).await.unwrap();
     assert_eq!(
         remote.url.as_str(),
         "https://forgejo.example/replicas/wid%20gets.git"
     );
     assert!(matches!(remote.presentation, Presentation::Basic { .. }));
-    assert!(forgejo.git_remote(&path, Side::Source).is_err());
+    assert!(forgejo.git_remote(&path, Side::Source).await.is_err());
 }
 
 /// `strait replica delete` shows the page of the replica it is about to delete (CLI-21). No
 /// page is a source's: this connector has none.
-#[test]
-fn a_replicas_page_is_its_repositorys() {
+#[tokio::test]
+async fn a_replicas_page_is_its_repositorys() {
     let forgejo = forgejo(&Replay::new([]));
-    let page = forgejo.url_of(&ObjectPath::Repository {
-        owner: "replicas".into(),
-        name: "wid gets".into(),
-    });
+    let page = forgejo
+        .url_of(&ObjectPath::Repository {
+            owner: "replicas".into(),
+            name: "wid gets".into(),
+        })
+        .await;
     assert_eq!(
         page.unwrap().as_str(),
         "https://forgejo.example/replicas/wid%20gets"
@@ -410,8 +419,8 @@ fn a_replicas_page_is_its_repositorys() {
 
 /// ENG-43: what a URL to a copied object is rewritten to. An account or a team has no page
 /// here: a mention never links a destination account.
-#[test]
-fn each_object_a_replica_holds_has_its_page() {
+#[tokio::test]
+async fn each_object_a_replica_holds_has_its_page() {
     let connector = forgejo(&Replay::new([]));
     let repository = || RepositoryPath {
         owner: "replicas".into(),
@@ -477,7 +486,7 @@ fn each_object_a_replica_holds_has_its_page() {
         ),
     ];
     for (object, page) in cases {
-        let url = connector.url_of(&object).unwrap();
+        let url = connector.url_of(&object).await.unwrap();
         assert_eq!(
             url.as_str(),
             format!("https://forgejo.example/replicas/widgets/{page}")
@@ -497,7 +506,7 @@ fn each_object_a_replica_holds_has_its_page() {
             team: "core".into(),
         },
     ] {
-        assert!(connector.url_of(&object).is_err());
+        assert!(connector.url_of(&object).await.is_err());
     }
 }
 
@@ -839,7 +848,7 @@ async fn the_owners_own_token_is_its_personal_namespace_from_get_user_alone() {
 /// A Forgejo that answers as v17.0.3 does a token without `read:organization`: it checks
 /// the scope of every `/orgs/` route before looking the name up, so even a login that is no
 /// organization gets a `403`, never a `404` (`routers/api/v1/api.go`).
-fn forgejo_without_read_organization(account: serde_json::Value) -> (Forgejo, Replay) {
+fn forgejo_without_read_organization(account: serde_json::Value) -> (Arc<dyn Connector>, Replay) {
     let replay = Replay::default();
     let requests = replay.requests.clone();
     let service = BoxCloneSyncService::new(service_fn(move |request: Request<Bytes>| {
@@ -865,12 +874,17 @@ fn forgejo_without_read_organization(account: serde_json::Value) -> (Forgejo, Re
             Ok::<_, TransportError>(response)
         }
     }));
-    let forgejo = Forgejo::new(ConnectorContext {
-        instance: "home".into(),
-        url: Url::parse("https://forgejo.example/").unwrap(),
-        credential_kind: "token".into(),
-        transport: service,
-    });
+    let forgejo = start(
+        Forgejo::new,
+        ConnectorContext {
+            instance: "home".into(),
+            url: Url::parse("https://forgejo.example/").unwrap(),
+            credential: "test".into(),
+            credential_kind: "token".into(),
+            engine: Default::default(),
+            transport: service,
+        },
+    );
     (forgejo, replay)
 }
 

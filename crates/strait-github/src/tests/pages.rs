@@ -63,7 +63,7 @@ async fn a_timed_out_page_is_asked_again_at_half_and_the_page_grows_back() {
         page(None, 100),
         collections(),
     ]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     github
         .detect(&org("acme"), None, &Known::default())
         .await
@@ -92,7 +92,7 @@ async fn the_page_halves_until_a_call_answers_and_stays_while_calls_are_slow() {
         page(None, 2_499),
         collections(),
     ]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     github
         .detect(&org("acme"), None, &Known::default())
         .await
@@ -109,7 +109,7 @@ async fn the_next_sweep_starts_at_the_page_the_cursor_kept() {
         page(None, 3_000),
         collections(),
     ]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     let first = github
         .detect(&org("acme"), None, &Known::default())
         .await
@@ -124,7 +124,7 @@ async fn the_next_sweep_starts_at_the_page_the_cursor_kept() {
 #[tokio::test(start_paused = true)]
 async fn a_5xx_that_comes_at_once_is_the_forge_failing_never_the_page() {
     let replay = Replay::new([status(StatusCode::BAD_GATEWAY)]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     let outcome = github
         .detect(&org("acme"), None, &Known::default())
         .await
@@ -146,7 +146,7 @@ async fn a_page_of_one_that_times_out_is_the_sweeps_outcome() {
         timed_out(),
         timed_out(),
     ]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     let outcome = github
         .detect(&org("acme"), None, &Known::default())
         .await
@@ -195,7 +195,7 @@ async fn a_wait_of_the_engines_pacing_is_never_taken_for_the_forges_time() {
     // The retry waits out the origin's backoff, 30 seconds, then GitHub fails at once: the
     // forge failing, never the page.
     let replay = Replay::new([timed_out(), held(status(StatusCode::BAD_GATEWAY), 30_000)]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     let outcome = github
         .detect(&org("acme"), None, &Known::default())
         .await
@@ -205,13 +205,13 @@ async fn a_wait_of_the_engines_pacing_is_never_taken_for_the_forges_time() {
 
     // A fast answer after a long wait grows the page back all the same.
     let replay = Replay::new([timed_out(), held(page(None, 100), 30_000), collections()]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     let first = github
         .detect(&org("acme"), None, &Known::default())
         .await
         .unwrap();
     let replay_next = Replay::new([page(None, 100), collections()]);
-    connector(&replay_next, "https://github.com")
+    connector_here(&replay_next, "https://github.com")
         .detect(&org("acme"), Some(&first.cursor), &Known::default())
         .await
         .unwrap();

@@ -18,6 +18,7 @@ use strait_engine::sync_log::{Logged, SyncLog};
 use strait_engine::{DataDir, Registry, Report, purge, replica, run_once};
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::{Connector, testing};
 
 pub const SOURCE_TOKEN: &str = "fake-SENTINEL-source-token";
 pub const DESTINATION_TOKEN: &str = "fake-SENTINEL-destination-token";
@@ -368,19 +369,29 @@ impl World {
     }
 }
 
-/// The connectors the engine runs: the example connector only.
+/// The connectors the engine runs: the example connector only, which [`testing::SERVED_BY`]'s
+/// binary serves over the wire when it is set.
 pub fn registry() -> Registry {
-    Registry::new().with(strait_fake_forge::manifest, |context| {
-        Arc::new(FakeForge::new(context))
-    })
+    match testing::served(strait_fake_forge::KIND) {
+        Some(session) => Registry::new().with_session(session),
+        None => Registry::new().with(strait_fake_forge::manifest, |context| {
+            Arc::new(FakeForge::new(context))
+        }),
+    }
 }
 
 /// The connectors for forges whose copies take their source's numbers and dates from an owner
-/// of the organization alone, as GitLab's do.
+/// of the organization alone, as GitLab's do. No binary serves it: over the wire, it is behind
+/// the harness in this process.
 pub fn numbering_registry() -> Registry {
-    Registry::new().with(strait_fake_forge::numbering_manifest, |context| {
-        Arc::new(FakeForge::numbering(context))
-    })
+    if std::env::var_os(testing::SERVED_BY).is_none() {
+        return Registry::new().with(strait_fake_forge::numbering_manifest, |context| {
+            Arc::new(FakeForge::numbering(context))
+        });
+    }
+    let start = |context| -> Arc<dyn Connector> { Arc::new(FakeForge::numbering(context)) };
+    let session = testing::looped(strait_fake_forge::numbering_manifest(), start);
+    Registry::new().with_session(session)
 }
 
 /// The sync `main` of a world's configuration.

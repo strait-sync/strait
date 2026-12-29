@@ -11,8 +11,8 @@ use std::sync::atomic::AtomicBool;
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Namespace,
-    ObjectPath, Outcome, Presentation, RepositoryPath, Side,
+    Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Handshake,
+    Namespace, ObjectPath, Outcome, Presentation, RepositoryPath, Side,
 };
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
@@ -66,10 +66,11 @@ pub(crate) struct GitRemote {
 impl Connected {
     /// Where the forge shows an object, and the forge's name, as its copies' headers give them
     /// (ENG-47).
-    pub(crate) fn page_of(&self, object: &ObjectPath) -> Result<(String, Url), Error> {
+    pub(crate) async fn page_of(&self, object: &ObjectPath) -> Result<(String, Url), Error> {
         let url = self
             .connector
             .url_of(object)
+            .await
             .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
         let manifest = self.connector.manifest();
         Ok((manifest.name.unwrap_or(manifest.id), url))
@@ -86,6 +87,7 @@ impl Connected {
         let remote = self
             .connector
             .git_remote(repository, side)
+            .await
             .map_err(|outcome| outcome_error(ConnectorOperation::GitRemote, outcome))?;
         let url = Url::parse(&remote.url).map_err(|_| {
             let detail = "the remote isn't a URL".to_string();
@@ -311,18 +313,19 @@ impl Destination {
     /// The texts of one object as its connector writes them with `techniques` (ENG-42).
     /// `command_ran` composes their restore, once the destination ran a command in them
     /// (ENG-57).
-    pub(super) fn compose<const TEXTS: usize>(
+    pub(super) async fn compose<const TEXTS: usize>(
         &self,
         texts: [ComposeText; TEXTS],
         techniques: Vec<DeclaredTechnique>,
         command_ran: bool,
     ) -> Result<[Composed; TEXTS], Error> {
-        let composed = self.connected.connector.compose(Compose {
+        let compose = Compose {
             texts: texts.into(),
             external_tracker: self.tracks_issues().then_some(true),
             command_ran: command_ran.then_some(true),
             techniques,
-        });
+        };
+        let composed = self.connected.connector.compose(compose).await;
         let composed = composed.and_then(|composed| {
             <[_; TEXTS]>::try_from(composed).map_err(|_| Outcome::ProtocolError {
                 detail: "compose answered another number of texts".into(),
@@ -435,7 +438,7 @@ impl Connecting<'_> {
                 ConfigRule::NoConnector(instance.kind.clone()),
             ))
         })?;
-        let manifest = (entry.manifest)();
+        let manifest = &entry.manifest;
         let kind = manifest.credential_kind(&credential.kind).ok_or_else(|| {
             Error::Config(ConfigError::key(
                 format!("credentials.{credential_key}"),
@@ -484,7 +487,9 @@ impl Connecting<'_> {
         let connector = (entry.start)(ConnectorContext {
             instance: instance_id.to_string(),
             url: instance.url.clone(),
+            credential: credential_key.to_string(),
             credential_kind: kind.name.clone(),
+            engine: Handshake::current().capabilities,
             transport: transport.clone().service(),
         });
         Ok(Connected {

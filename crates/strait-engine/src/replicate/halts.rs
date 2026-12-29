@@ -126,7 +126,7 @@ impl Run<'_> {
     ) -> Result<(), Error> {
         let (rendered, mut degraded) = match write.render_restore {
             Some(render) => {
-                let rendered = render(self)?;
+                let rendered = render.render(self).await?;
                 (rendered.object, rendered.degraded)
             }
             None => (write.rendered.clone(), Vec::new()),

@@ -7,6 +7,7 @@ use std::fmt;
 
 use strait_sdk::model::Visibility;
 use strait_sdk::protocol::{AccountRole, Namespace, NamespaceKind, Outcome, Side};
+use strait_sdk::wire::Crash;
 
 use crate::address::AddressError;
 use crate::pacing::budget::Account;
@@ -32,6 +33,9 @@ pub enum Error {
     /// A command's arguments that name nothing it can act on.
     #[error("{0}")]
     Usage(String),
+    /// The other end of `strait connector serve` stopped speaking the protocol.
+    #[error("serving the connector: {0}")]
+    Served(Crash),
     /// An address that names no single repository: a usage error.
     #[error("{0}")]
     Address(#[from] AddressError),

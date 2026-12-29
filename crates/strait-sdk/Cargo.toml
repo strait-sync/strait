@@ -10,12 +10,21 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# The engine's end of the wire: a connector in another process behind the trait. A connector
+# needs none of it.
+client = ["dep:jsonschema"]
+# What a connector's own suite runs it over the wire with.
+testing = ["client", "tokio/process", "tokio/rt-multi-thread"]
+
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
 data-encoding.workspace = true
+futures-util.workspace = true
 http.workspace = true
 jiff.workspace = true
+jsonschema = { workspace = true, optional = true }
 mime.workspace = true
 percent-encoding.workspace = true
 pulldown-cmark.workspace = true
@@ -24,8 +33,14 @@ serde_json.workspace = true
 sha2.workspace = true
 strait-schema.workspace = true
 thiserror.workspace = true
+# Not the workspace's, whose features are the engine's: a plugin links what the wire needs.
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync"] }
 tower.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
+
+[[test]]
+name = "wire"
+required-features = ["client"]

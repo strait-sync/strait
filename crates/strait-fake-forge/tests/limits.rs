@@ -6,12 +6,14 @@
 //! GIT-27).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     Action, Known, Namespace, NamespaceKind, Outcome, ReplicaObject, ReplicaRepository, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 const BOT_TOKEN: &str = "fake-SENTINEL-bot-token";
@@ -23,13 +25,18 @@ fn acme() -> Namespace {
     }
 }
 
-fn connector(forge: &Forge) -> FakeForge {
-    FakeForge::new(ConnectorContext {
-        instance: "fake".into(),
-        url: forge.url().clone(),
-        credential_kind: "token".into(),
-        transport: forge.transport(BOT_TOKEN),
-    })
+fn connector(forge: &Forge) -> Arc<dyn Connector> {
+    start(
+        FakeForge::new,
+        ConnectorContext {
+            instance: "fake".into(),
+            url: forge.url().clone(),
+            credential: "test".into(),
+            credential_kind: "token".into(),
+            engine: Default::default(),
+            transport: forge.transport(BOT_TOKEN),
+        },
+    )
 }
 
 /// A forge with the organization `acme` and Strait's account `strait-bot`.

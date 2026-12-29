@@ -653,7 +653,11 @@ impl Connector for FakeForge {
 
     /// The same remote on either side: the fake forge takes the token as the password of
     /// basic auth.
-    fn git_remote(&self, repository: &RepositoryPath, _side: Side) -> Result<GitRemote, Outcome> {
+    async fn git_remote(
+        &self,
+        repository: &RepositoryPath,
+        _side: Side,
+    ) -> Result<GitRemote, Outcome> {
         let name = format!("{}.git", repository.name);
         Ok(GitRemote {
             url: url_with_segments(&self.url, ["git", &repository.owner, &name]).to_string(),
@@ -665,20 +669,20 @@ impl Connector for FakeForge {
 
     /// A name ending in `.git`, which the forge refuses, takes a `-` for that `.`; any
     /// other name the forge takes is kept as it is.
-    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+    async fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
         let name = self.derive(&arguments.name)?;
         Ok(DerivedPath { name })
     }
 
-    fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
+    async fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
         Ok(text::parse(&arguments, &self.url))
     }
 
-    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+    async fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
         text::compose(arguments)
     }
 
-    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+    async fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         Ok(match object {
             ObjectPath::Repository { owner, name } => {
                 url_with_segments(&self.url, [owner.as_str(), name.as_str()])

@@ -1,0 +1,9 @@
+{
+  "type": "PageUrl",
+  "about": "the page of an issue",
+  "value": {
+    "url": "https://github.com/acme/widgets/issues/12"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

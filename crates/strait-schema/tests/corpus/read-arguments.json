@@ -1,0 +1,26 @@
+{
+  "type": "ReadArguments",
+  "about": "an object of a source",
+  "value": {
+    "tag": "source",
+    "data": {
+      "origin": {
+        "instance": "github",
+        "kind": "issue",
+        "key": "900003"
+      },
+      "repository": {
+        "instance": "github",
+        "kind": "repository",
+        "key": "4242"
+      },
+      "path": {
+        "owner": "acme",
+        "name": "widgets"
+      },
+      "number": 3
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

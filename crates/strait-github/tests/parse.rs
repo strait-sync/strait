@@ -12,23 +12,29 @@ use strait_github::GitHub;
 use strait_sdk::protocol::{
     ObjectPath, Parse, Parsed, RepositoryPath, SourceText, Span, Target, TextKind,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
 use tower::util::BoxCloneSyncService;
 use url::Url;
 
-fn connector() -> GitHub {
+fn connector() -> Arc<dyn Connector> {
     // `parse` sends nothing: a transport that answers nothing proves it.
     let transport = BoxCloneSyncService::new(service_fn(|_: Request<Bytes>| async {
         Err::<http::Response<Bytes>, _>(TransportError::Unavailable)
     }));
-    GitHub::new(ConnectorContext {
-        instance: "github".into(),
-        url: Url::parse("https://github.com").unwrap(),
-        credential_kind: "github-pat".into(),
-        transport,
-    })
+    start(
+        GitHub::new,
+        ConnectorContext {
+            instance: "github".into(),
+            url: Url::parse("https://github.com").unwrap(),
+            credential: "test".into(),
+            credential_kind: "github-pat".into(),
+            engine: Default::default(),
+            transport,
+        },
+    )
 }
 
 fn repository(owner: &str, name: &str) -> RepositoryPath {
@@ -97,6 +103,7 @@ async fn parse(texts: &[(TextKind, &str)]) -> Vec<Parsed> {
                 })
                 .collect(),
         })
+        .await
         .unwrap()
 }
 
@@ -353,6 +360,23 @@ async fn a_url_names_the_object_it_is_the_page_of() {
     }
 }
 
+/// ENG-43: a URL that isn't rewritten stays as its author wrote it, and one can hold what
+/// RFC 3986 has none of.
+#[tokio::test]
+async fn a_url_is_answered_as_it_is_written() {
+    let text = "https://github.com/octo/widgets/blob/main/pages/[slug].tsx#L1";
+    let parsed = &parse(&[(TextKind::Body, text)]).await[0];
+    let [span] = &parsed.spans[..] else {
+        panic!("one span: {parsed:?}");
+    };
+    assert_eq!((span.start, span.end), (0, text.len() as u64));
+    let Target::Url { url, object } = &span.target else {
+        panic!("a URL: {span:?}");
+    };
+    assert_eq!(url, text);
+    assert!(object.is_some());
+}
+
 #[tokio::test]
 async fn any_other_url_names_no_object() {
     let urls = [
@@ -509,7 +533,7 @@ async fn url_of_is_the_github_com_page_of_each_kind() {
         ),
     ];
     for (object, page) in cases {
-        let url = github.url_of(&object).unwrap();
+        let url = github.url_of(&object).await.unwrap();
         assert_eq!(url.as_str(), format!("https://github.com/{page}"));
     }
 }

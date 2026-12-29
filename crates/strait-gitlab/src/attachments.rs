@@ -10,6 +10,8 @@
 
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{BlobUpload, CopyKey, Outcome, ReplicaKey, ReplicaObject, Written};
+use strait_sdk::request::uri;
+use url::Url;
 
 use crate::client::Client;
 use crate::projects::id_of;
@@ -50,7 +52,7 @@ pub(crate) async fn upload(client: &Client, arguments: BlobUpload) -> Result<Wri
             key,
             number: uploaded.id,
         }),
-        url: Some(url),
+        url: Url::parse(&url).ok().map(|url| uri(&url)),
         fingerprint: Some(FieldMask::new(&mask).fingerprint(&attachment)),
         ..written(replica, Vec::new(), Vec::new())
     })

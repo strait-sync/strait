@@ -1,6 +1,35 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Strait's control messages",
-  "description": "What control clients and the daemon exchange over the control socket (PROTO-6). None yet: the commands and the status output come with the control socket.",
-  "$defs": {}
+  "description": "What control clients and the daemon exchange over the control socket (PROTO-6), framed as the connector protocol is. The handshake alone: the commands and the status output come with the control socket.",
+  "$defs": {
+    "ControlVersion": {
+      "description": "A line of the control surface one side speaks: a major and its highest minor, or a 0.x minor and its highest patch (ADR 0012).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["major", "minor"],
+      "properties": {
+        "major": { "type": "integer", "minimum": 0 },
+        "minor": { "type": "integer", "minimum": 0 },
+        "patch": {
+          "description": "The highest patch of a 0.x minor. Nothing depends on one from 1.0. Absent is 0.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "ControlHandshake": {
+      "description": "The `params` of `handshake`, a client's first message, and its `result`: the versions of the control surface the sender speaks. They settle on the highest both share, and with none in common the client is refused (PROTO-11).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["versions"],
+      "properties": {
+        "versions": {
+          "type": "array",
+          "items": { "$ref": "control.json#/$defs/ControlVersion" },
+          "minItems": 1
+        }
+      }
+    }
+  }
 }

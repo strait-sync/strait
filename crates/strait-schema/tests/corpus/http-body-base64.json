@@ -1,0 +1,10 @@
+{
+  "type": "HttpBody",
+  "about": "bytes that are no text",
+  "value": {
+    "kind": "base64",
+    "base64": "//4="
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

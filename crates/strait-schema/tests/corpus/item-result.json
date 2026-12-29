@@ -1,0 +1,18 @@
+{
+  "type": "ItemResult",
+  "about": "an item written",
+  "value": {
+    "kind": "written",
+    "written": {
+      "key": {
+        "key": "17",
+        "path": {
+          "owner": "acme",
+          "name": "widgets"
+        }
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

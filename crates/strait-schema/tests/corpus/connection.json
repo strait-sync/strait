@@ -1,0 +1,12 @@
+{
+  "type": "Connection",
+  "about": "an instance through one credential, named by its key",
+  "value": {
+    "instance": "github",
+    "url": "https://github.com",
+    "credential": "gh",
+    "credential_kind": "github-pat"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

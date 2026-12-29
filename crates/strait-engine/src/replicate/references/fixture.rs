@@ -30,7 +30,9 @@ fn context(instance: &str, url: &str) -> ConnectorContext {
     ConnectorContext {
         instance: instance.into(),
         url: url.parse().unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport: offline,
     }
 }
@@ -235,7 +237,7 @@ impl State {
     }
 
     /// The relations an issue of `path`, the repository whose key is 4242, shows.
-    pub(crate) fn shown(
+    pub(crate) async fn shown(
         &self,
         source: &dyn Connector,
         destination: &dyn Connector,
@@ -244,7 +246,7 @@ impl State {
     ) -> (Vec<ShownRelation>, Uses) {
         let repository = origin(ObjectKind::Repository, "4242");
         let mut resolver = self.resolver(source, destination, issue, (&repository, path));
-        let relations = resolver.relations(issue).unwrap();
+        let relations = resolver.relations(issue).await.unwrap();
         (relations, resolver.uses)
     }
 
@@ -282,7 +284,7 @@ impl State {
         // An object the state doesn't know, and which nothing here depends on.
         let object = origin(ObjectKind::Issue, "embedding");
         let mut resolver = self.resolver(source, destination, &object, (&repository, path));
-        let parsed = parse(source, path, texts).unwrap();
+        let parsed = parse(source, path, texts).await.unwrap();
         let resolved = resolver.texts(parsed).await.unwrap();
         (resolved, resolver.uses)
     }

@@ -1,0 +1,16 @@
+{
+  "type": "SurfaceVersions",
+  "about": "a surface no version is spoken of",
+  "value": {
+    "model": [],
+    "protocol": [
+      {
+        "major": 2,
+        "minor": 5
+      }
+    ]
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "the types hold a list, which can be empty"
+}

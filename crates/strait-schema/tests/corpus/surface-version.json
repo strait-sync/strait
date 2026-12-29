@@ -1,0 +1,10 @@
+{
+  "type": "SurfaceVersion",
+  "about": "a line from 1.0: a major and its highest minor",
+  "value": {
+    "major": 2,
+    "minor": 5
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

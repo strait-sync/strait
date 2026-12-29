@@ -92,21 +92,42 @@ fn no_value_is_written_as_absent_never_as_null() {
         assert!(!written.contains_key(key), "{key} is written: {written:?}");
     }
     assert_eq!(serde_json::to_value(Known::default()).unwrap(), json!({}));
+    let versions = json!({
+        "model": [{ "major": 1, "minor": 0 }],
+        "protocol": [{ "major": 1, "minor": 2 }]
+    });
     let manifest: Manifest = read(json!({
         "id": "org.example.forge",
         "version": "0.1.0",
+        "versions": versions,
         "roles": ["source"],
         "credential_kinds": null,
         "buckets": null
     }));
     assert_eq!(
         serde_json::to_value(&manifest).unwrap(),
-        json!({ "id": "org.example.forge", "version": "0.1.0", "roles": ["source"] })
+        json!({
+            "id": "org.example.forge",
+            "version": "0.1.0",
+            "versions": versions,
+            "roles": ["source"]
+        })
     );
 }
 
 #[test]
 fn a_required_list_is_never_null() {
-    let manifest = json!({ "id": "github", "version": "0.1.0", "roles": null });
-    assert!(serde_json::from_value::<Manifest>(manifest).is_err());
+    let manifest = |roles: Value| {
+        serde_json::from_value::<Manifest>(json!({
+            "id": "github",
+            "version": "0.1.0",
+            "versions": {
+                "model": [{ "major": 1, "minor": 0 }],
+                "protocol": [{ "major": 1, "minor": 2 }]
+            },
+            "roles": roles
+        }))
+    };
+    assert!(manifest(json!(["source"])).is_ok());
+    assert!(manifest(Value::Null).is_err());
 }

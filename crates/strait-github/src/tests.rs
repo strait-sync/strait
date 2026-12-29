@@ -14,6 +14,7 @@ use strait_sdk::protocol::{
     Account, Cursor, Known, Namespace, NamespaceKind, Outcome, Presentation, ProbedNamespace,
     RepositoryPath, Side, Unreadable,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::Held;
 use strait_sdk::transport::{Bucket, Cost, HttpService, Meter, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
@@ -193,17 +194,29 @@ fn status(status: StatusCode) -> Response<Bytes> {
         .unwrap()
 }
 
-fn connector(replay: &Replay, url: &str) -> GitHub {
+fn connector(replay: &Replay, url: &str) -> Arc<dyn Connector> {
     connector_with(replay, url, "github-pat")
 }
 
-fn connector_with(replay: &Replay, url: &str, credential_kind: &str) -> GitHub {
-    GitHub::new(ConnectorContext {
+fn connector_with(replay: &Replay, url: &str, credential_kind: &str) -> Arc<dyn Connector> {
+    start(GitHub::new, context(replay, url, credential_kind))
+}
+
+/// In process whatever serves the others: for a test that pauses the clock the connector waits
+/// by.
+fn connector_here(replay: &Replay, url: &str) -> GitHub {
+    GitHub::new(context(replay, url, "github-pat"))
+}
+
+fn context(replay: &Replay, url: &str, credential_kind: &str) -> ConnectorContext {
+    ConnectorContext {
         instance: "gh".into(),
         url: Url::parse(url).unwrap(),
+        credential: "test".into(),
         credential_kind: credential_kind.into(),
+        engine: Default::default(),
         transport: replay.service(),
-    })
+    }
 }
 
 #[tokio::test]
@@ -407,7 +420,7 @@ async fn octocrab_reads_a_listing_whole_across_absolute_and_relative_links() {
         page(Some(r#"</organizations/1/repos?page=3>; rel="next""#)),
         page(None),
     ]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
 
     let first = github
         .client
@@ -442,7 +455,7 @@ async fn octocrab_reads_a_listing_whole_across_absolute_and_relative_links() {
 #[tokio::test]
 async fn a_304_reaches_the_connector_as_a_304() {
     let replay = Replay::new([status(StatusCode::NOT_MODIFIED)]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     let response = github
         .client
         .octocrab
@@ -478,7 +491,7 @@ async fn the_git_remote_presents_basic_auth_as_x_access_token() {
         owner: "acme".into(),
         name: "widgets".into(),
     };
-    let remote = github.git_remote(&path, Side::Source).unwrap();
+    let remote = github.git_remote(&path, Side::Source).await.unwrap();
     assert_eq!(remote.url.as_str(), "https://github.com/acme/widgets.git");
     assert_eq!(
         remote.presentation,
@@ -486,7 +499,7 @@ async fn the_git_remote_presents_basic_auth_as_x_access_token() {
             username: "x-access-token".into()
         }
     );
-    assert!(github.git_remote(&path, Side::Destination).is_err());
+    assert!(github.git_remote(&path, Side::Destination).await.is_err());
 }
 
 #[test]
@@ -503,7 +516,7 @@ fn another_base_url_takes_the_enterprise_layout() {
 #[tokio::test]
 async fn relative_requests_resolve_under_an_api_root_with_a_path() {
     let replay = Replay::new([ok(ORG_REPOS)]);
-    let github = connector(&replay, "http://127.0.0.1:8080");
+    let github = connector_here(&replay, "http://127.0.0.1:8080");
     github
         .client
         .octocrab
@@ -813,7 +826,7 @@ async fn the_rest_rate_limit_headers_are_reported() {
             .unwrap()
     };
     let replay = Replay::new([page("core"), page("search")]);
-    let github = connector(&replay, "https://github.com");
+    let github = connector_here(&replay, "https://github.com");
     for _ in 0..2 {
         github
             .client

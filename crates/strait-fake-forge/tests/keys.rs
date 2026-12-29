@@ -13,6 +13,7 @@ use strait_sdk::protocol::{
     Keys, KeysFound, KeysIn, Known, KnownCount, Namespace, NamespaceKind, ObjectKey, Outcome,
     ReplicaKey, RepositoryPath,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 const TOKEN: &str = "fake-SENTINEL-ada-token";
@@ -20,7 +21,7 @@ const TOKEN: &str = "fake-SENTINEL-ada-token";
 struct World {
     _dir: tempfile::TempDir,
     forge: Forge,
-    connector: FakeForge,
+    connector: Arc<dyn Connector>,
     clock: Arc<Mutex<Timestamp>>,
 }
 
@@ -31,12 +32,17 @@ impl World {
         let clock = Arc::new(Mutex::new("2026-12-01T10:00:00Z".parse().unwrap()));
         let time = clock.clone();
         let forge = Forge::new(dir.path(), move || *time.lock().unwrap());
-        let connector = FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: forge.url().clone(),
-            credential_kind: "token".into(),
-            transport: forge.transport(TOKEN),
-        });
+        let connector = start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: forge.transport(TOKEN),
+            },
+        );
         let world = World {
             _dir: dir,
             forge,

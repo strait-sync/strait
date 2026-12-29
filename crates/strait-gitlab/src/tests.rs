@@ -14,6 +14,7 @@ use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     NamespaceKind, ObjectPath, ReplicaKey, ReplicaRepository, ReplicaSettings, Unreadable,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::{Cost, HttpService, Meter, TransportError};
 use tower::service_fn;
 use tower::util::BoxCloneSyncService;
@@ -177,17 +178,29 @@ fn group() -> Response<Bytes> {
     )
 }
 
-fn gitlab(replay: &Replay) -> GitLab {
+fn gitlab(replay: &Replay) -> Arc<dyn Connector> {
     gitlab_at("https://gitlab.example/", replay)
 }
 
-fn gitlab_at(url: &str, replay: &Replay) -> GitLab {
-    GitLab::new(ConnectorContext {
+fn gitlab_at(url: &str, replay: &Replay) -> Arc<dyn Connector> {
+    start(GitLab::new, context(url, replay))
+}
+
+/// In process whatever serves the others: for a test that pauses the clock the connector waits
+/// by.
+fn gitlab_here(replay: &Replay) -> GitLab {
+    GitLab::new(context("https://gitlab.example/", replay))
+}
+
+fn context(url: &str, replay: &Replay) -> ConnectorContext {
+    ConnectorContext {
         instance: "lab".into(),
         url: Url::parse(url).unwrap(),
+        credential: "test".into(),
         credential_kind: "token".into(),
+        engine: Default::default(),
         transport: replay.service(),
-    })
+    }
 }
 
 fn widgets() -> ReplicaKey {

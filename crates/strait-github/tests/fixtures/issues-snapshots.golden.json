@@ -226,7 +226,7 @@
         "instance": "gh",
         "kind": "bot",
         "login": "dependabot[bot]",
-        "url": "https://github.com/dependabot[bot]"
+        "url": "https://github.com/dependabot%5Bbot%5D"
       },
       "body": {
         "dialect": "gfm",

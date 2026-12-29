@@ -38,7 +38,7 @@ use strait_sdk::protocol::{
     Carriers, CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, Find,
     GitRemote, KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
     ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques, ReadCopy, ReplicaObject,
-    RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    RepositoryPath, Role, Side, SurfaceVersions, Unreadable, WriteItem, Written,
 };
 use strait_sdk::techniques::{InUse, KitProofs, NEUTRALISATION};
 use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
@@ -64,6 +64,7 @@ pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        versions: SurfaceVersions::current(),
         name: Some("Forgejo".to_string()),
         roles: vec![Role::Destination],
         credential_kinds: vec![CredentialKind {
@@ -187,7 +188,7 @@ impl Connector for Forgejo {
         }
     }
 
-    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+    async fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
         let options = compose::Options {
             external_tracker: arguments.external_tracker.unwrap_or(false),
             techniques: &InUse::proven(&arguments.techniques),
@@ -200,13 +201,17 @@ impl Connector for Forgejo {
     }
 
     /// The page of a replica, or of what one holds (CLI-21, ENG-43).
-    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+    async fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         pages::url_of(&self.endpoints, object)
     }
 
     /// A replica's Git remote. Forgejo takes the token as the password of basic auth, under
     /// any username.
-    fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
+    async fn git_remote(
+        &self,
+        repository: &RepositoryPath,
+        side: Side,
+    ) -> Result<GitRemote, Outcome> {
         if side != Side::Destination {
             return Err(Outcome::refused("the source role"));
         }
@@ -220,7 +225,7 @@ impl Connector for Forgejo {
 
     /// The path a source repository takes on Forgejo: its name, or one derived by the
     /// pinned rule when Forgejo refuses it (FJ-16).
-    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+    async fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
         let name = repositories::derive_path(&arguments.name)?;
         Ok(DerivedPath { name })
     }
@@ -236,7 +241,7 @@ async fn exchange(
     transport: &HttpService,
     request: Request<Bytes>,
 ) -> Result<Response<Bytes>, Outcome> {
-    let pinned = request.extensions().get::<RefusedBody>().copied();
+    let pinned = request.extensions().get::<RefusedBody>().cloned();
     let response = send(transport, request).await?;
     if response.status().is_success() {
         Ok(response)

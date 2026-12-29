@@ -295,11 +295,12 @@ impl Run<'_> {
             let resolved = resolver.texts(attached.parsed).await?;
             let mut uses = resolver.uses;
             uses.actors = vec![(&comment.author).into()];
-            let render = |run: &Run<'_>, command_ran| {
+            let render = async |run: &Run<'_>, command_ran| {
                 let read = (&comment, number, &*resolved);
                 run.render_comment(source, destination, &path, read, command_ran)
+                    .await
             };
-            let rendered = render(self, false)?;
+            let rendered = render(self, false).await?;
             let wrote = self
                 .write_copy(
                     destination,
@@ -315,7 +316,7 @@ impl Run<'_> {
                         mask: &mask,
                         source_fingerprint: &source_fingerprint,
                         degraded: rendered.degraded,
-                        render_restore: Some(&|run| render(run, true)),
+                        render_restore: Some(&async |run: &Run<'_>| render(run, true).await),
                         uses,
                         stands_in: false,
                         file: None,
@@ -404,7 +405,7 @@ impl Run<'_> {
     /// the destination (ENG-42). `command_ran` renders its restore, once the
     /// destination ran a command in it (ENG-57). Its rendering degrades the body for a
     /// `compose` fallback, `minimized` for a collapse that holds the text fenced (ENG-46).
-    fn render_comment(
+    async fn render_comment(
         &self,
         source: &Connected,
         destination: &Destination,
@@ -412,11 +413,13 @@ impl Run<'_> {
         (comment, number, resolved): (&Comment, u64, &[Resolved]),
         command_ran: bool,
     ) -> Result<Rendered<ReplicaComment>, Error> {
-        let (forge, url) = source.page_of(&ObjectPath::Comment {
-            repository: path.clone(),
-            number,
-            key: comment.origin.key.clone(),
-        })?;
+        let (forge, url) = source
+            .page_of(&ObjectPath::Comment {
+                repository: path.clone(),
+                number,
+                key: comment.origin.key.clone(),
+            })
+            .await?;
         let (body, fenced) = render::comment(
             comment,
             &render::Source {
@@ -425,7 +428,7 @@ impl Run<'_> {
             },
             resolved,
         );
-        let [body] = self.compose(destination, [body], command_ran)?;
+        let [body] = self.compose(destination, [body], command_ran).await?;
         let mut degraded = degraded_body(&body);
         if fenced {
             degraded.push("minimized".to_string());

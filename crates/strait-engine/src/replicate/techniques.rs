@@ -81,7 +81,7 @@ impl Run<'_> {
     /// The texts of one object as `destination`'s connector writes them (ENG-42), with the
     /// techniques in use on its instance: any other syntax takes its fallback. `command_ran`
     /// composes their restore, once the destination ran a command in them (ENG-57).
-    pub(super) fn compose<const TEXTS: usize>(
+    pub(super) async fn compose<const TEXTS: usize>(
         &self,
         destination: &Destination,
         texts: [ComposeText; TEXTS],
@@ -89,7 +89,9 @@ impl Run<'_> {
     ) -> Result<[Composed; TEXTS], Error> {
         let techniques = self.store.techniques(&destination.connected.instance)?;
         let techniques = techniques.into_iter().map(|recorded| recorded.declared);
-        destination.compose(texts, techniques.collect(), command_ran)
+        destination
+            .compose(texts, techniques.collect(), command_ran)
+            .await
     }
 
     /// Probes the techniques of `destination` when that is due, and records what it found. An

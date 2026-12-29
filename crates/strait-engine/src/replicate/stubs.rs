@@ -52,14 +52,14 @@ impl Run<'_> {
                 let path = path_of(&swept.repository);
                 let of = (repository, &path);
                 let mut resolver = self.resolver(source, destination, &queued.origin, of);
-                let pointer = resolver.target(at.clone(), successor)?;
+                let pointer = resolver.target(at.clone(), successor).await?;
                 // It names nothing else of the source, its repository's own name included.
                 let uses = Uses {
                     source_name: None,
                     ..resolver.uses
                 };
                 let text = render::moved_issue_text(&queued.origin, pointer);
-                let [body] = self.compose(destination, [text], false)?;
+                let [body] = self.compose(destination, [text], false).await?;
                 (render::moved_issue_stub(body), uses)
             }
         };

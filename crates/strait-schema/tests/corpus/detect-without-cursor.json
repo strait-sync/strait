@@ -1,0 +1,13 @@
+{
+  "type": "Detect",
+  "about": "the first sweep",
+  "value": {
+    "namespace": {
+      "kind": "organization",
+      "login": "acme"
+    },
+    "known": {}
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

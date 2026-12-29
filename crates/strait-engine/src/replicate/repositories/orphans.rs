@@ -288,7 +288,10 @@ impl Run<'_> {
             name: name.to_string(),
         };
         // The signposting alone: the replica's other settings stay as they are (ENG-63).
-        let settings = signposting(destination.takes, &moved, |path| url_of(source, path))?;
+        let settings = signposting(destination.takes, &moved, async |path| {
+            url_of(source, path).await
+        })
+        .await?;
         if replica.archived
             && let Err(outcome) = self
                 .unarchive_first(destination, origin, replica, replica.visibility)
@@ -427,7 +430,7 @@ impl Run<'_> {
     }
 
     /// The page of a replica on its destination.
-    pub(crate) fn replica_url(
+    pub(crate) async fn replica_url(
         &self,
         destination: &Destination,
         replica: &Replica,
@@ -440,6 +443,7 @@ impl Run<'_> {
             .connected
             .connector
             .url_of(&path)
+            .await
             .map(|url| url.to_string())
             .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))
     }

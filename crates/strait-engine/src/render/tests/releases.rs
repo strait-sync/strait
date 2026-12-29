@@ -52,7 +52,11 @@ pub(super) fn published() -> Release {
     }
 }
 
-pub(super) fn body(destination: &dyn Connector, release: &Release, shown: ReleaseFields) -> String {
+pub(super) async fn body(
+    destination: &dyn Connector,
+    release: &Release,
+    shown: ReleaseFields,
+) -> String {
     let github = github();
     let (resolved, _) = State::empty()
         .resolve(
@@ -61,13 +65,13 @@ pub(super) fn body(destination: &dyn Connector, release: &Release, shown: Releas
             &widgets(),
             release_parse_texts(release),
         )
-        .now_or_never()
-        .expect("no commit to look for");
+        .await;
     let url = github
         .url_of(&ObjectPath::Release {
             repository: widgets(),
             tag: "v1.0".into(),
         })
+        .await
         .unwrap();
     let source = Source {
         forge: "GitHub",
@@ -80,6 +84,7 @@ pub(super) fn body(destination: &dyn Connector, release: &Release, shown: Releas
             command_ran: None,
             techniques: Vec::new(),
         })
+        .await
         .unwrap();
     composed.into_iter().next().unwrap().text
 }
@@ -91,7 +96,7 @@ async fn a_release_is_dated_by_its_publication_with_its_asset_labels_on_forgejo(
         labels: true,
     };
     assert_eq!(
-        body(&*forgejo(), &published(), shown),
+        body(&*forgejo(), &published(), shown).await,
         "<!-- strait:attribution -->\n\
          <!-- strait origin m5uxi2dvmi release g43q -->\n\
          octocat on GitHub · [source](https://github.com/acme/widgets/releases/tag/v1.0) \
@@ -109,7 +114,7 @@ async fn a_prerelease_is_said_on_gitlab() {
         labels: false,
     };
     assert_eq!(
-        body(&*gitlab(), &published(), shown),
+        body(&*gitlab(), &published(), shown).await,
         "<!-- strait:attribution -->\n\
          <!-- strait origin m5uxi2dvmi release g43q -->\n\
          octocat on GitHub · [source](https://github.com/acme/widgets/releases/tag/v1.0) \
@@ -134,7 +139,7 @@ async fn a_release_with_nothing_to_add_has_the_attribution_alone() {
         labels: true,
     };
     assert_eq!(
-        body(&*forgejo(), &release, shown),
+        body(&*forgejo(), &release, shown).await,
         "<!-- strait:attribution -->\n\
          <!-- strait origin m5uxi2dvmi release g43q -->\n\
          octocat on GitHub · [source](https://github.com/acme/widgets/releases/tag/v1.0) \

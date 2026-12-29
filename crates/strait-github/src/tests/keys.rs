@@ -321,7 +321,7 @@ async fn a_reconciling_page_that_times_out_is_asked_again_for_half() {
         .insert("x-replay-delay-ms", "10000".parse().unwrap());
     let page = reconciling_page(json!([issue(1)]), None);
     let replay = Replay::new([timed_out, ok(&page.to_string())]);
-    let found = connector(&replay, "https://github.com")
+    let found = connector_here(&replay, "https://github.com")
         .keys(reconciling())
         .await;
     assert_eq!(found.unwrap().keys, [key(1)]);

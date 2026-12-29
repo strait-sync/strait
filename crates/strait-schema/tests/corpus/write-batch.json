@@ -1,0 +1,25 @@
+{
+  "type": "WriteBatch",
+  "about": "a batch of one item",
+  "value": {
+    "items": [
+      {
+        "action": "create",
+        "object": {
+          "tag": "repository",
+          "data": {
+            "namespace": {
+              "kind": "organization",
+              "login": "acme-mirror"
+            },
+            "name": "widgets",
+            "visibility": "private",
+            "object_format": "sha1"
+          }
+        }
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

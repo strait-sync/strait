@@ -1,0 +1,12 @@
+{
+  "type": "Failure",
+  "about": "an outcome of the closed set",
+  "value": {
+    "kind": "outcome",
+    "outcome": {
+      "kind": "not_found"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

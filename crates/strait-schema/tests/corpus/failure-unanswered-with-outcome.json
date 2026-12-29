@@ -1,0 +1,12 @@
+{
+  "type": "Failure",
+  "about": "a request without an answer names no outcome",
+  "value": {
+    "kind": "unanswered",
+    "outcome": {
+      "kind": "unavailable"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

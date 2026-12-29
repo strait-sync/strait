@@ -5,6 +5,8 @@
 //! downloaded from the storage at a URL signed for the object that embeds them, and uploaded
 //! into the copy that holds them or into its repository.
 
+use std::sync::Arc;
+
 use bytes::Bytes;
 use http::Request;
 use jiff::Timestamp;
@@ -15,6 +17,7 @@ use strait_sdk::protocol::{
     NamespaceKind, Outcome, Parse, ReplicaAttachment, ReplicaKey, ReplicaObject, RepositoryPath,
     SourceText, Target, TextKind, WriteItem, Written,
 };
+use strait_sdk::testing::{start, start_here};
 use strait_sdk::transport::send;
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -40,7 +43,9 @@ impl World {
         ConnectorContext {
             instance: "fake".into(),
             url: self.forge.url().clone(),
+            credential: "test".into(),
             credential_kind: "token".into(),
+            engine: Default::default(),
             transport: self.forge.transport(ADA_TOKEN),
         }
     }
@@ -75,12 +80,14 @@ impl World {
                 number,
             }),
         };
-        FakeForge::new(self.context()).blob_source(source).await
+        start(FakeForge::new, self.context())
+            .blob_source(source)
+            .await
     }
 
     async fn upload(
         &self,
-        connector: &FakeForge,
+        connector: &Arc<dyn Connector>,
         (held_by, parent): (Option<ObjectKind>, Option<CopyKey>),
         content: &[u8],
     ) -> Result<Written, Outcome> {
@@ -141,7 +148,10 @@ async fn an_attachment_is_a_span_of_the_text_that_embeds_it() {
             text: text.clone(),
         }],
     };
-    let parsed = FakeForge::new(world.context()).parse(parse).unwrap();
+    let parsed = start(FakeForge::new, world.context())
+        .parse(parse)
+        .await
+        .unwrap();
     let [number, attachment] = &parsed[0].spans[..] else {
         panic!("two spans, not {:?}", parsed[0].spans);
     };
@@ -192,8 +202,8 @@ async fn an_attachment_goes_to_its_object_s_list_or_to_its_repository() {
     let world = World::new();
     let (number, issue) = world.issue("a body");
     let comment = world.forge.comment("acme", "widgets", number, "ada", "b");
-    let plain = FakeForge::new(world.context());
-    let numbering = FakeForge::numbering(world.context());
+    let plain = start(FakeForge::new, world.context());
+    let numbering = start_here(FakeForge::numbering, world.context());
     let (object, repository) = (AttachmentHolder::Object, AttachmentHolder::Repository);
     assert_eq!(plain.manifest().attachments, Some(object));
     assert_eq!(numbering.manifest().attachments, Some(repository));
@@ -232,8 +242,8 @@ async fn an_attachment_goes_to_its_object_s_list_or_to_its_repository() {
 async fn an_attachment_the_forge_refuses_says_for_what_and_its_probe_says_the_rest() {
     let world = World::new();
     let (number, issue) = world.issue("a body");
-    let numbering = FakeForge::numbering(world.context());
-    let connector = FakeForge::new(world.context());
+    let numbering = start_here(FakeForge::numbering, world.context());
+    let connector = start(FakeForge::new, world.context());
     let acme = Namespace {
         kind: NamespaceKind::Organization,
         login: "acme".into(),
@@ -258,7 +268,7 @@ async fn an_attachment_the_forge_refuses_says_for_what_and_its_probe_says_the_re
     assert!(!limits.enabled);
     assert_eq!(upload(b"byte").await, refused(None));
 
-    let lower = async |connector: &FakeForge| {
+    let lower = async |connector: &Arc<dyn Connector>| {
         let probe = connector.probe(&acme).await.unwrap();
         let lower = probe.lower.into_iter();
         lower.map(|lower| lower.capability).collect::<Vec<_>>()
@@ -274,11 +284,11 @@ async fn an_attachment_is_deleted_from_what_holds_it() {
     let world = World::new();
     let (number, issue) = world.issue("a body");
     let comment = world.forge.comment("acme", "widgets", number, "ada", "b");
-    let plain = FakeForge::new(world.context());
-    let numbering = FakeForge::numbering(world.context());
+    let plain = start(FakeForge::new, world.context());
+    let numbering = start_here(FakeForge::numbering, world.context());
     let on_issue = (Some(ObjectKind::Issue), copy(issue, Some(number)));
     let on_comment = (Some(ObjectKind::Comment), copy(comment, None));
-    let delete = async |connector: &FakeForge, holder, copy| {
+    let delete = async |connector: &Arc<dyn Connector>, holder, copy| {
         let (held_by, parent) = holder;
         let object = ReplicaObject::Attachment(ReplicaAttachment {
             name: String::new(),

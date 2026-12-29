@@ -42,7 +42,7 @@ async fn milestones_are_listed_read_edited_and_deleted() {
         }),
         no_content(),
     ]);
-    let client = gitlab(&replay).client;
+    let client = gitlab_here(&replay).client;
     let listed: Vec<Milestone> = client.get(&listing(17)).await.unwrap();
     let read: Milestone = client
         .get(&GetMilestone {
@@ -106,7 +106,7 @@ async fn a_release_is_edited_and_deleted_by_its_tag_encoded_in_one_segment() {
         "released_at": "2026-01-01T00:00:00.000Z",
     });
     let replay = Replay::new([respond(200, answer.clone()), respond(200, answer)]);
-    let client = gitlab(&replay).client;
+    let client = gitlab_here(&replay).client;
     let released_at: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
     let edit = EditRelease {
         project: 17,
@@ -162,7 +162,7 @@ async fn uploads_are_listed_and_deleted_on_the_apis_bucket() {
         ),
         no_content(),
     ]);
-    let client = gitlab(&replay).client;
+    let client = gitlab_here(&replay).client;
     let listed: Vec<ListedUpload> = client.get(&uploads::listing(17)).await.unwrap();
     assert_eq!((listed[0].id, listed[0].size), (5, 11));
     assert_eq!(listed[0].filename, "notes.txt");
@@ -207,7 +207,7 @@ async fn recorded_rate_limit_headers_fill_the_api_window() {
         respond(200, widgets_json(json!({}))),
         limited(Some("throttle_authenticated_api")),
     ]);
-    let client = gitlab(&replay).client;
+    let client = gitlab_here(&replay).client;
     for _ in 0..4 {
         crate::repositories::get(&client, 17).await.unwrap();
     }
@@ -255,7 +255,7 @@ async fn a_token_goes_in_private_token_and_a_push_on_git() {
     assert_eq!(manifest.roles, [Role::Destination]);
 
     let replay = Replay::new([project(json!({}))]);
-    let client = gitlab(&replay).client;
+    let client = gitlab_here(&replay).client;
     crate::repositories::get(&client, 17).await.unwrap();
     let request = replay.request(0);
     assert!(!request.headers().contains_key("private-token"));
@@ -263,6 +263,7 @@ async fn a_token_goes_in_private_token_and_a_push_on_git() {
 
     let remote = gitlab(&replay)
         .git_remote(&widgets().path, Side::Destination)
+        .await
         .unwrap();
     assert_eq!(
         remote.url,
@@ -274,7 +275,7 @@ async fn a_token_goes_in_private_token_and_a_push_on_git() {
 #[tokio::test]
 async fn an_instance_under_a_relative_root_keeps_it() {
     let replay = Replay::new([project(json!({}))]);
-    let connector = gitlab_at("https://example.org/gitlab/", &replay);
+    let connector = GitLab::new(context("https://example.org/gitlab/", &replay));
     crate::repositories::get(&connector.client, 17)
         .await
         .unwrap();
@@ -284,6 +285,7 @@ async fn an_instance_under_a_relative_root_keeps_it() {
     );
     let remote = connector
         .git_remote(&widgets().path, Side::Destination)
+        .await
         .unwrap();
     assert_eq!(
         remote.url,
@@ -295,7 +297,7 @@ async fn an_instance_under_a_relative_root_keeps_it() {
 #[tokio::test]
 async fn a_value_never_leaves_its_segment() {
     let replay = Replay::new([respond(200, json!({}))]);
-    let client = gitlab(&replay).client;
+    let client = gitlab_here(&replay).client;
     let delete = |tag_name| DeleteRelease {
         project: 17,
         tag_name,
@@ -317,7 +319,7 @@ async fn a_value_never_leaves_its_segment() {
 #[tokio::test]
 async fn an_unreadable_answer_quotes_nothing_of_it() {
     let replay = Replay::new([respond(200, json!({ "id": "SENTINEL" }))]);
-    let client = gitlab(&replay).client;
+    let client = gitlab_here(&replay).client;
     let outcome = crate::repositories::get(&client, 17).await.unwrap_err();
     assert!(
         matches!(

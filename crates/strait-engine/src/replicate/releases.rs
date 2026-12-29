@@ -555,14 +555,16 @@ impl Run<'_> {
         };
         let source_fingerprint = self.record_release(&release, read)?;
         let texts = render::release_parse_texts(&release);
-        let parsed = parse(&*source.connector, path, texts)?;
+        let parsed = parse(&*source.connector, path, texts).await?;
         let mut resolver = self.resolver(source, destination, &release.origin, (repository, path));
         let resolved = resolver.texts(parsed).await?;
         let mut uses = resolver.uses;
         uses.actors = vec![(&release.author).into()];
-        let render =
-            |run: &Run<'_>, command_ran| run.render_release(into, &release, &resolved, command_ran);
-        let rendered = render(self, false)?;
+        let render = async |run: &Run<'_>, command_ran| {
+            run.render_release(into, &release, &resolved, command_ran)
+                .await
+        };
+        let rendered = render(self, false).await?;
         let mut mask = mask(&RELEASE_FIELDS, &read.readable);
         mask.retain(|field| destination.holds(ObjectKind::Release, field));
         let wrote = self
@@ -580,7 +582,7 @@ impl Run<'_> {
                     mask: &mask,
                     source_fingerprint: &source_fingerprint,
                     degraded: rendered.degraded,
-                    render_restore: Some(&|run| render(run, true)),
+                    render_restore: Some(&async |run: &Run<'_>| render(run, true).await),
                     uses,
                     stands_in: false,
                     file: None,
@@ -622,7 +624,7 @@ impl Run<'_> {
     /// A release's copy as the destination gets it: published, named after its tag where the
     /// source gives it no name, with its body behind the header block (ENG-45). What the
     /// destination has no field for goes on the fields line (ENG-48).
-    fn render_release(
+    async fn render_release(
         &self,
         into: ReleaseDrain<'_>,
         release: &Release,
@@ -631,10 +633,12 @@ impl Run<'_> {
     ) -> Result<Rendered<ReplicaRelease>, Error> {
         let (source, destination) = (into.source, into.destination);
         let tag = tags::name_of(&release.tag);
-        let (forge, url) = source.page_of(&ObjectPath::Release {
-            repository: into.path.clone(),
-            tag: tag.to_string(),
-        })?;
+        let (forge, url) = source
+            .page_of(&ObjectPath::Release {
+                repository: into.path.clone(),
+                tag: tag.to_string(),
+            })
+            .await?;
         let shown = ReleaseFields {
             prerelease: destination.renders(ObjectKind::Release, "prerelease"),
             labels: destination.renders(ObjectKind::Asset, "label"),
@@ -648,7 +652,7 @@ impl Run<'_> {
             resolved,
             shown,
         );
-        let [body] = self.compose(destination, [body], command_ran)?;
+        let [body] = self.compose(destination, [body], command_ran).await?;
         let name = release.name.as_deref().filter(|name| !name.is_empty());
         let degraded = degraded_body(&body);
         Ok(Rendered {

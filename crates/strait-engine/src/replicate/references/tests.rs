@@ -97,7 +97,7 @@ async fn rendered(
         command_ran: None,
         techniques: Vec::new(),
     };
-    destination.compose(compose).unwrap().remove(0).text
+    destination.compose(compose).await.unwrap().remove(0).text
 }
 
 /// Checks each text, and what it is on Forgejo and on GitLab. Around it, the text stays.

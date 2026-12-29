@@ -1,0 +1,21 @@
+{
+  "type": "ProbeAnswer",
+  "about": "what a probe of a namespace found",
+  "value": {
+    "tag": "namespace",
+    "data": {
+      "account": {
+        "id": 583231,
+        "login": "ada"
+      },
+      "namespace": {
+        "kind": "user",
+        "login": "ada",
+        "id": 583231,
+        "node_id": "U_kgDOAAjmPw"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

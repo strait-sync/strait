@@ -6,11 +6,12 @@
 
 use http::Method;
 use strait_fake_forge::{FakeForge, Forge};
+use strait_sdk::ConnectorContext;
 use strait_sdk::protocol::{
     Account, Compose, ComposeText, DeclaredTechnique, ProbeTechniques, ProbedTechniques,
     RepositoryPath, ScratchFailure, ScratchNamespace, Syntax, Technique, TechniqueReason, TextKind,
 };
-use strait_sdk::{Connector, ConnectorContext};
+use strait_sdk::testing::{start, start_here};
 
 const BOT_TOKEN: &str = "fake-SENTINEL-bot-token";
 
@@ -35,14 +36,16 @@ impl World {
         ConnectorContext {
             instance: "fake".into(),
             url: self.forge.url().clone(),
+            credential: "test".into(),
             credential_kind: "token".into(),
+            engine: Default::default(),
             transport: self.forge.transport(BOT_TOKEN),
         }
     }
 
     /// What the connector of a forge with an external tracker picks at `version`.
     async fn picked(&self, version: &str, scratch: Option<ScratchNamespace>) -> ProbedTechniques {
-        FakeForge::numbering(self.context())
+        start_here(FakeForge::numbering, self.context())
             .probe_techniques(arguments(version, scratch))
             .await
             .unwrap()
@@ -175,7 +178,7 @@ async fn a_proof_that_fails_leaves_the_fallback_with_its_reason() {
 #[tokio::test]
 async fn a_connector_without_a_technique_declares_none_and_writes_nothing() {
     let world = World::new();
-    let probed = FakeForge::new(world.context())
+    let probed = start(FakeForge::new, world.context())
         .probe_techniques(arguments("5.0.0", scratch("scratch")))
         .await
         .unwrap();
@@ -187,7 +190,7 @@ async fn a_connector_without_a_technique_declares_none_and_writes_nothing() {
 #[tokio::test]
 async fn compose_writes_the_technique_that_is_proven() {
     let world = World::new();
-    let composed = |techniques: Vec<DeclaredTechnique>| {
+    let composed = async |techniques: Vec<DeclaredTechnique>| {
         let text = |kind| ComposeText {
             kind,
             text: "See ABC-1 now".into(),
@@ -200,7 +203,9 @@ async fn compose_writes_the_technique_that_is_proven() {
             command_ran: None,
             techniques,
         };
-        let composed = FakeForge::numbering(world.context()).compose(arguments);
+        let composed = start_here(FakeForge::numbering, world.context())
+            .compose(arguments)
+            .await;
         let composed = composed.unwrap().into_iter();
         composed
             .map(|composed| (composed.text, composed.degraded.len()))
@@ -209,11 +214,11 @@ async fn compose_writes_the_technique_that_is_proven() {
     let coded = "See `ABC-1` now";
     let text = |text: &str, degraded| (text.to_string(), degraded);
     let unproven = world.picked("5.0.0", None).await.techniques;
-    assert_eq!(composed(unproven), [text(coded, 1), text(coded, 1)]);
+    assert_eq!(composed(unproven).await, [text(coded, 1), text(coded, 1)]);
     let proven = world.picked("4.0.0", None).await.techniques;
     assert_eq!(proven[0].syntax, Syntax::ExternalReference);
     assert_eq!(
-        composed(proven),
+        composed(proven).await,
         [text("See ABC-<!-- -->1 now", 0), text(coded, 0)]
     );
 }

@@ -1,0 +1,26 @@
+{
+  "type": "Call",
+  "about": "the first call of a connection",
+  "value": {
+    "tag": "handshake",
+    "data": {
+      "versions": {
+        "model": [
+          {
+            "major": 0,
+            "minor": 8
+          }
+        ],
+        "protocol": [
+          {
+            "major": 0,
+            "minor": 32
+          }
+        ]
+      },
+      "capabilities": {}
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

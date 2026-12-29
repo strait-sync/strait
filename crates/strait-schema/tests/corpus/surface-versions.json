@@ -1,0 +1,24 @@
+{
+  "type": "SurfaceVersions",
+  "about": "two majors of the protocol, one of the model",
+  "value": {
+    "model": [
+      {
+        "major": 1,
+        "minor": 0
+      }
+    ],
+    "protocol": [
+      {
+        "major": 1,
+        "minor": 4
+      },
+      {
+        "major": 2,
+        "minor": 5
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

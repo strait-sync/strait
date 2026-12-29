@@ -38,7 +38,7 @@ pub use error::{
     Error, GitError, NamespaceError,
 };
 pub use pacing::{backoff, budget, clock};
-pub use registry::{Registry, Start};
+pub use registry::Registry;
 pub use replicate::Report;
 pub use schedule::{Costs, DeletionBound, PassCost};
 pub use stop::Stop;

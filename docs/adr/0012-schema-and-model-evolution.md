@@ -35,7 +35,8 @@ typify, the generator, handles a subset of JSON Schema well and drops or misread
 ## Validation
 
 - **The engine validates every message that crosses the wire** against the schema, formats included. Within the profile, serde accepted 7 of the spike's 54 fixtures that the schema rejects: `null` on a non-nullable optional field, an empty or duplicated list where the schema forbids it, a malformed URI, extra fields on a unit variant. Core connectors in process are validated in kit runs only.
-- **A message the schema accepts but serde rejects is a protocol error.** The spike found one: `7.0` is an integer to the schema and not to serde. The engine fails that call or that item with `protocol_error` (ADR 0011), naming the field. It is never read as empty: the object is not propagated, and a cursor doesn't move past it. It is reported as a disagreement between the schema and the generated types, which the corpus then records.
+- **A message the schema accepts but serde rejects is a protocol error.** The spike found one: `7.0` is an integer to the schema and not to serde. The engine fails that call or that item with `protocol_error` (ADR 0011), naming the field. It is never read as empty: the object is not propagated, and a cursor doesn't move past it. It is reported as a disagreement between the schema and the generated types, which the corpus then records. _Added after [the milestone spec](../spec/README.md): the engine names the field by its path and never shows what it held, which may be a forge's text ([ADR 0016](0016-observability.md))._
+- _Added after [the milestone spec](../spec/README.md)._ **A URL is an RFC 3986 URI,** which is what `format: uri` asserts. Rust's `url` crate, like a browser, keeps characters the RFC has none of, such as the brackets of `/pages/[slug].tsx`: the SDK percent-encodes them wherever a message holds a URL. What a text links is no such field: `Target` and `Rendering` carry it as its author wrote it, which is how a copy shows it ([ADR 0007](0007-rendering-text-on-replicas.md#urls)).
 - **A fixture corpus** runs through both the validator and serde in CI, with the known disagreements recorded as expected results. A new disagreement fails the build.
 
 ## Values
@@ -58,7 +59,7 @@ typify, the generator, handles a subset of JSON Schema well and drops or misread
 
 ## Version negotiation
 
-- **Per surface.** In the handshake, each side lists the majors it supports and the highest minor of each, and they settle on the highest version both share.
+- **Per surface.** In the handshake, each side lists the majors it supports and the highest minor of each, and they settle on the highest version both share. _Added after [the milestone spec](../spec/README.md): a connector on a newer minor sends its manifest before anything is settled, and envelopes are closed. The engine leaves out the fields it has none of, only when the connector lists a newer version of the protocol than the one they settle on._
 - **The engine supports the current major and the one before it,** with a deprecation warning on the older. A self-hoster can upgrade the engine and their plugins in either order.
 - **Nothing in common:** the connector is refused at start, with a clear error, before any sync runs.
 - **Control clients** negotiate the control surface the same way when they connect.

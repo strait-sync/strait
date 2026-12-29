@@ -1,0 +1,11 @@
+{
+  "type": "SurfaceVersion",
+  "about": "a major written as a float",
+  "value": {
+    "major": 2.0,
+    "minor": 5
+  },
+  "validator": "accept",
+  "serde": "reject",
+  "disagreement": "JSON Schema takes 2.0 for an integer, serde reads a float"
+}

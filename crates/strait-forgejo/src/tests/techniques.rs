@@ -9,6 +9,7 @@ use strait_sdk::protocol::{
     Technique, TechniqueReason, TextKind,
 };
 use strait_sdk::techniques::{KitProofs, ProvenTechnique};
+use strait_sdk::testing::start_here;
 
 use super::*;
 use crate::techniques::sheet;
@@ -54,9 +55,17 @@ fn arguments(scratch: Option<&str>) -> ProbeTechniques {
     }
 }
 
+/// The connector of a release whose kit proved `proven`, which is no release's yet.
+fn proving(replay: &Replay, proven: KitProofs) -> Arc<dyn Connector> {
+    let new = move |context| Forgejo {
+        proven,
+        ..Forgejo::new(context)
+    };
+    start_here(new, context(replay))
+}
+
 async fn probe(replay: &Replay, proven: KitProofs, arguments: ProbeTechniques) -> ProbedTechniques {
-    let mut forgejo = forgejo(replay);
-    forgejo.proven = proven;
+    let forgejo = proving(replay, proven);
     forgejo.probe_techniques(arguments).await.unwrap()
 }
 
@@ -165,8 +174,7 @@ async fn an_endpoint_that_isnt_there_is_said_and_one_that_failed_fails_the_probe
         TechniqueReason::UnprovenVersion
     );
 
-    let mut down = forgejo(&Replay::default());
-    down.proven = RENDERING;
+    let down = proving(&Replay::default(), RENDERING);
     let answer = down.probe_techniques(arguments(None)).await;
     assert_eq!(answer.unwrap_err(), Outcome::Unavailable);
 }
