@@ -27,12 +27,14 @@ use super::message::{self, Crash, Message, Messages, RpcError, code, value};
 use super::{HANDSHAKE, HTTP_COST, HTTP_REQUEST};
 use crate::blob::BlobBody;
 use crate::protocol::{
-    Call, CallAnswer, ComposedTexts, Connection, EngineCapabilities, Failure, HttpFailure,
-    HttpRequest, HttpResponse, ItemResult, KeysArguments, Manifest, Outcome, PageUrl, ParsedTexts,
-    ProbeAnswer, ProbeArguments, ReadAnswer, ReadArguments, WriteAnswer, Written,
+    Call, CallAnswer, ComposedTexts, Connection, EngineCapabilities, Failure, HttpCheck,
+    HttpFailure, HttpRequest, HttpResponse, ItemResult, KeysArguments, Manifest, Outcome, PageUrl,
+    ParsedTexts, ProbeAnswer, ProbeArguments, ReadAnswer, ReadArguments, WriteAnswer, Written,
 };
 use crate::request::uri;
-use crate::transport::{Bucket, Held, HttpService, Meter, Redirected, RefusedBody, TransportError};
+use crate::transport::{
+    Bucket, Check, Held, HttpService, Meter, Redirected, RefusedBody, TransportError,
+};
 use crate::{Connector, ConnectorContext};
 
 tokio::task_local! {
@@ -347,6 +349,9 @@ impl Engine {
         let refused = parts.extensions.get::<RefusedBody>();
         let refused = refused.map_or_else(Default::default, |pinned| pinned.0.clone());
         let held = parts.extensions.get::<Held>().cloned();
+        // The engine makes it, where the connector's own `send` does in process (PROTO-25).
+        let check = parts.extensions.get::<Check>().map(check_to_wire);
+        let check = check.transpose()?;
         let params = value(HttpRequest {
             call,
             method: parts.method.to_string(),
@@ -361,6 +366,7 @@ impl Engine {
                 .iter()
                 .map(|status| status.as_u16().into())
                 .collect(),
+            check,
         });
 
         let (answer, waiting) = oneshot::channel();
@@ -423,10 +429,22 @@ impl Drop for Forget<'_> {
     }
 }
 
+fn check_to_wire(Check(read): &Check) -> Result<HttpCheck, TransportError> {
+    let url = Url::parse(&read.uri().to_string());
+    let url = url.map_err(|_| TransportError::Invalid("its check's URL can't be one".into()))?;
+    let bucket = read.extensions().get::<Bucket>();
+    Ok(HttpCheck {
+        url: uri(&url),
+        headers: headers_to_wire(read.headers()),
+        bucket: bucket.ok_or(TransportError::NoBucket)?.0.to_string(),
+    })
+}
+
 fn not_sent(error: RpcError) -> TransportError {
     let failure = error.data.map(serde_json::from_value::<HttpFailure>);
     match failure {
         Some(Ok(HttpFailure::Unanswered)) => TransportError::Unavailable,
+        Some(Ok(HttpFailure::FailedAlone)) => TransportError::FailedAlone,
         Some(Ok(HttpFailure::Held { retry_after })) => TransportError::Held { retry_after },
         Some(Ok(HttpFailure::Refused { reason })) => TransportError::Invalid(reason),
         _ => TransportError::Invalid(error.message),

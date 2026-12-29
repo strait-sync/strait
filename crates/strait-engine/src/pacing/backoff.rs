@@ -8,10 +8,15 @@
 //! destination on one instance. The wait is the response's `Retry-After` when it has one,
 //! otherwise exponential from 30 seconds to a 30-minute cap with full jitter, and never
 //! less than 60 seconds for `rate_limited`, GitHub's guidance, so that a rate limit is
-//! never retried blindly (ENG-5). A success resets it. The start of the current run of failures outlives a restart, in the sync
-//! state; the current delay stays in memory.
+//! never retried blindly (ENG-5). A success resets it. The start of the current run of
+//! failures outlives a restart, in the sync state; the current delay stays in memory.
+//!
+//! A write an origin answers a `500`, and that a read tells failed alone, backs nothing off:
+//! its object is at fault. Several different ones in a row, with no write that went through
+//! between them, are the origin's failure all the same: its reads answer, and it takes no
+//! write, as with a full disk (ENG-13).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -51,6 +56,10 @@ impl Schedule {
 
 /// The least a `rate_limited` without `Retry-After` waits (ENG-13, ENG-5).
 pub const RATE_LIMITED_FLOOR: SignedDuration = SignedDuration::from_secs(60);
+
+/// How many different writes in a row may get a `500` from an origin and still be at fault
+/// alone: one more, and it is the origin that fails (ENG-13).
+pub(crate) const MAX_FAILED_WRITES: usize = 4;
 
 /// The transient outcome an origin answered (ENG-77).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +102,8 @@ pub(crate) struct Backoff {
     origins: Mutex<BTreeMap<String, Failing>>,
     /// The instance whose requests each failing origin answered.
     instances: Mutex<BTreeMap<String, String>>,
+    /// The different writes each origin answered a `500` since the last one it took.
+    failed_writes: Mutex<BTreeMap<String, BTreeSet<u64>>>,
     jitter: Jitter,
 }
 
@@ -101,6 +112,7 @@ impl Backoff {
         Backoff {
             origins: Mutex::default(),
             instances: Mutex::default(),
+            failed_writes: Mutex::default(),
             jitter,
         }
     }
@@ -173,6 +185,23 @@ impl Backoff {
     /// A success: the origin's run of failures ends, and its backoff resets.
     pub(crate) fn succeed(&self, origin: &str) {
         self.origins.lock().unwrap().remove(origin);
+    }
+
+    /// Records a `500` that `origin` answered to `write`, a digest of it, and says whether the
+    /// write alone may be at fault: not once more than [`MAX_FAILED_WRITES`] different ones got it
+    /// with none taken between them.
+    pub(crate) fn write_failed(&self, origin: &str, write: u64) -> bool {
+        let mut origins = self.failed_writes.lock().unwrap();
+        let failed = origins.entry(origin.to_string()).or_default();
+        if failed.len() <= MAX_FAILED_WRITES {
+            failed.insert(write);
+        }
+        failed.len() <= MAX_FAILED_WRITES
+    }
+
+    /// `origin` took a write: those that failed before it failed alone.
+    pub(crate) fn took_write(&self, origin: &str) {
+        self.failed_writes.lock().unwrap().remove(origin);
     }
 
     /// When each origin's current run of failures started.
@@ -327,6 +356,21 @@ mod tests {
             None,
         );
         assert_eq!(backoff.until("https://other.example"), None);
+    }
+
+    /// ENG-13: the same write may fail as often as it is retried, and a few others with it.
+    #[test]
+    fn different_writes_failing_in_a_row_are_the_origins_failure() {
+        let backoff = Backoff::new(no_jitter());
+        for _ in 0..10 {
+            assert!(backoff.write_failed(ORIGIN, 1));
+        }
+        assert!((2..=4).all(|write| backoff.write_failed(ORIGIN, write)));
+        assert!(backoff.write_failed("https://other.example", 5));
+        assert!(!backoff.write_failed(ORIGIN, 5));
+        assert!(!backoff.write_failed(ORIGIN, 1), "until it takes a write");
+        backoff.took_write(ORIGIN);
+        assert!(backoff.write_failed(ORIGIN, 5));
     }
 
     #[test]

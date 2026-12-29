@@ -10,9 +10,10 @@
 //! past a redirect to another one (PROTO-23). It never retries and keeps no cache, so a
 //! `429` or a `304` reaches the connector as sent: the engine waits instead, for the
 //! `Retry-After` of a `429` or of any other answer (ENG-5), and for the backoff of an
-//! origin that answered a `5xx`, a `429` or nothing. A request that would wait longer than
-//! its work has isn't sent (ENG-23). Every response carries a [`Meter`] for the connector's
-//! report of its cost.
+//! origin that answered a `5xx`, a `429` or nothing. A `500` on a write backs nothing off by
+//! itself: the connector's read right after it tells whose fault it is (PROTO-25). A request
+//! that would wait longer than its work has isn't sent (ENG-23). Every response carries a
+//! [`Meter`] for the connector's report of its cost.
 //!
 //! The bytes of a release's assets go through it too, and never through a connector
 //! (PROTO-24): [`Transport::download`] writes an answer to a file as it comes, and a request
@@ -22,6 +23,7 @@
 
 use std::borrow::Cow;
 use std::future::Future;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -36,7 +38,7 @@ use sha2::{Digest, Sha256};
 use strait_sdk::blob::BlobBody;
 use strait_sdk::protocol::{BlobRequest, Presentation};
 use strait_sdk::transport::{
-    Bucket, Held, HttpService, Meter, Redirected, RefusedBody, ServerErrors, TransportError,
+    Bucket, Check, Held, HttpService, Meter, Redirected, RefusedBody, ServerErrors, TransportError,
 };
 use tokio::io::AsyncWriteExt;
 use tower::util::BoxCloneSyncService;
@@ -387,6 +389,9 @@ impl Transport {
             .get::<RefusedBody>()
             .map_or_else(Cow::default, |pinned| pinned.0.clone());
         let every_answer = request.extensions().get::<ServerErrors>().is_some();
+        // A write whose `500` a read tells the cause of, and what it is known by.
+        let checked = request.extensions().get::<Check>().is_some();
+        let write = checked.then(|| digest(&request));
         let (mut parts, body) = request.into_parts();
         let upload = parts.extensions.remove::<BlobBody>();
         let anonymous = parts.extensions.remove::<Anonymous>().is_some();
@@ -473,6 +478,19 @@ impl Transport {
             let until = now.saturating_add(wait).expect("a wait stays in range");
             opened.charge.block_until(until);
         }
+        // The connector's read tells whether the write alone fails, before anything backs off
+        // (PROTO-25): unless the forge asks to wait, or fails on every write. The answer isn't
+        // handed over then, over the wire either: whoever got it would make the read.
+        if let Some(write) = write
+            && status == StatusCode::INTERNAL_SERVER_ERROR
+            && !refusals.contains(&status)
+        {
+            if retry_after.is_none() && self.paced.write_failed(origin, write) {
+                return Ok(opened);
+            }
+            self.paced.fail(origin, Failure::Unavailable, retry_after);
+            return Err(TransportError::Unavailable);
+        }
         // The engine assigns `unavailable` to a 5xx before a connector sees it (ADR 0015),
         // but for one the connector pins as a refusal of this body: the forge is up. The
         // adapter of one over the wire hands it the answer, and assigns it afterwards.
@@ -494,6 +512,9 @@ impl Transport {
             self.paced.fail(origin, Failure::RateLimited, retry_after);
         } else if !status.is_client_error() && !status.is_server_error() {
             self.paced.succeed(origin);
+            if checked {
+                self.paced.took_write(origin);
+            }
         }
         for header in ["deprecation", "sunset"] {
             if headers.contains_key(header) {
@@ -616,6 +637,21 @@ impl Transport {
     }
 }
 
+/// What a write is known by, for as long as this process runs: its method, its URL and its body.
+/// A file's bytes are known by their size, and by what is around them but for the id the engine
+/// held them under, drawn again each time.
+fn digest(request: &Request<Bytes>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    request.method().hash(&mut hasher);
+    request.uri().hash(&mut hasher);
+    request.body().hash(&mut hasher);
+    if let Some(upload) = request.extensions().get::<BlobBody>() {
+        let before = String::from_utf8_lossy(&upload.before).replace(&upload.blob.id, "");
+        (before, upload.blob.size).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// How long a response's `Retry-After` asks to wait: a number of seconds, or an HTTP date.
 pub(super) fn retry_after(headers: &HeaderMap, now: Timestamp) -> Option<SignedDuration> {
     let value = headers
@@ -640,6 +676,7 @@ mod tests {
     use axum::extract::Request as AxumRequest;
     use axum::response::IntoResponse;
     use axum::routing::any;
+    use strait_sdk::protocol::Blob;
     use strait_sdk::transport::{Cost, report, send};
 
     use super::*;
@@ -675,6 +712,10 @@ mod tests {
                     )
                         .into_response(),
                     "/down" => StatusCode::BAD_GATEWAY.into_response(),
+                    "/fails" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    "/fails-until" => {
+                        (StatusCode::INTERNAL_SERVER_ERROR, [("retry-after", "60")]).into_response()
+                    }
                     "/missing" => StatusCode::NOT_FOUND.into_response(),
                     "/redirect" => {
                         let to = request.uri().query().unwrap_or_default().to_string();
@@ -969,6 +1010,122 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error, TransportError::Unavailable);
+    }
+
+    /// A write to `path` with `body`, checked by a read of `check`.
+    fn checked(url: &Url, (path, body): (&str, &'static str), check: &str) -> Request<Bytes> {
+        let mut write = request(&url.join(path).unwrap(), Some(Bucket("api")));
+        *write.method_mut() = http::Method::POST;
+        *write.body_mut() = Bytes::from_static(body.as_bytes());
+        let read = request(&url.join(check).unwrap(), Some(Bucket("api")));
+        write.extensions_mut().insert(Check(read));
+        write
+    }
+
+    /// Sends one.
+    async fn write(
+        service: &HttpService,
+        url: &Url,
+        write: (&str, &'static str),
+        check: &str,
+    ) -> Result<Response<Bytes>, TransportError> {
+        send(service, checked(url, write, check)).await
+    }
+
+    /// PROTO-25, ENG-13: a `500` on a write is checked by a read before anything backs off.
+    /// Where it answers, the write alone fails; where it doesn't, the origin backs off once.
+    #[tokio::test]
+    async fn a_500_on_a_write_backs_off_only_where_the_read_after_it_fails() {
+        let (url, seen) = server().await;
+        let (pacing, clock) = pacing();
+        let service = transport(&url, Presentation::Bearer, &pacing);
+        let origin = url.origin().ascii_serialization();
+        let paths = || -> Vec<String> {
+            let seen = std::mem::take(&mut *seen.lock().unwrap());
+            seen.into_iter().map(|(path, _)| path).collect()
+        };
+
+        let failed = write(&service, &url, ("fails", "a"), "ok").await;
+        assert_eq!(failed.unwrap_err(), TransportError::FailedAlone);
+        assert_eq!(paths(), ["/fails", "/ok"]);
+        assert_eq!(pacing.requests_sent("home", "api"), 2);
+        assert!(!pacing.backoff().failing(&origin));
+
+        let failed = write(&service, &url, ("fails", "a"), "down").await;
+        assert_eq!(failed.unwrap_err(), TransportError::Unavailable);
+        assert_eq!(paths(), ["/fails", "/down"]);
+        let until = pacing.backoff().until(&origin);
+        assert_eq!(until, Some(T0 + SignedDuration::from_secs(30)));
+        clock.advance(SignedDuration::from_secs(30));
+
+        // Any other `5xx`, or one that asks to wait, is unavailable at once.
+        for path in ["down", "fails-until"] {
+            let failed = write(&service, &url, (path, "a"), "ok").await;
+            assert_eq!(failed.unwrap_err(), TransportError::Unavailable, "{path}");
+            assert_eq!(paths(), [format!("/{path}")]);
+        }
+    }
+
+    /// PROTO-25: over the wire too, where every other `5xx` is handed over.
+    #[tokio::test]
+    async fn a_500_that_asks_to_wait_is_checked_by_no_read_over_the_wire() {
+        let (url, seen) = server().await;
+        let (pacing, _) = pacing();
+        let service = transport(&url, Presentation::Bearer, &pacing);
+        let mut asked = checked(&url, ("fails-until", "a"), "ok");
+        asked.extensions_mut().insert(ServerErrors);
+        let failed = send(&service, asked).await;
+        assert_eq!(failed.unwrap_err(), TransportError::Unavailable);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let origin = url.origin().ascii_serialization();
+        let until = pacing.backoff().until(&origin);
+        assert_eq!(until, Some(T0 + SignedDuration::from_secs(60)));
+    }
+
+    /// ENG-13: a file held again to be uploaded again is the same write, not a different one.
+    #[test]
+    fn an_upload_is_known_by_what_it_sends_and_not_by_its_blobs_id() {
+        let upload = |id: &str, name: &str| {
+            let blob = Blob {
+                id: id.into(),
+                size: 31,
+            };
+            let (_, body) = BlobBody::multipart("attachment", name, "text/plain", blob);
+            let mut request = Request::post("https://forge.example/assets")
+                .body(Bytes::new())
+                .unwrap();
+            request.extensions_mut().insert(body);
+            digest(&request)
+        };
+        assert_eq!(upload("5f0c9a", "a.txt"), upload("77b1e2", "a.txt"));
+        assert_ne!(upload("5f0c9a", "a.txt"), upload("5f0c9a", "b.txt"));
+    }
+
+    /// ENG-13: an instance that answers its reads and takes no write is failing.
+    #[tokio::test]
+    async fn an_origin_that_fails_on_every_write_backs_off() {
+        let (url, seen) = server().await;
+        let (pacing, _) = pacing();
+        let service = transport(&url, Presentation::Bearer, &pacing);
+        let origin = url.origin().ascii_serialization();
+        for body in ["a", "b", "a", "c", "d"] {
+            let failed = write(&service, &url, ("fails", body), "ok").await;
+            assert_eq!(failed.unwrap_err(), TransportError::FailedAlone, "{body}");
+        }
+        assert!(!pacing.backoff().failing(&origin));
+        seen.lock().unwrap().clear();
+        let failed = write(&service, &url, ("fails", "e"), "ok").await;
+        assert_eq!(failed.unwrap_err(), TransportError::Unavailable);
+        assert_eq!(seen.lock().unwrap().len(), 1, "nothing left to check");
+        assert!(pacing.backoff().failing(&origin));
+
+        // A read that answers says nothing of its writes; one it takes does.
+        get(&service, &url, "ok", "api").await.unwrap();
+        let failed = write(&service, &url, ("fails", "a"), "ok").await;
+        assert_eq!(failed.unwrap_err(), TransportError::Unavailable);
+        write(&service, &url, ("ok", "a"), "ok").await.unwrap();
+        let failed = write(&service, &url, ("fails", "e"), "ok").await;
+        assert_eq!(failed.unwrap_err(), TransportError::FailedAlone);
     }
 
     #[tokio::test]

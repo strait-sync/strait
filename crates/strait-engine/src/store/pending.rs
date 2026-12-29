@@ -88,6 +88,9 @@ pub(crate) trait PendingStore {
     /// Whether a create of an object is pending on a destination.
     fn is_pending(&self, origin: &Origin, destination: &DestinationId) -> Result<bool>;
 
+    /// The key of the repository whose pending create on a destination was sent last, if any is.
+    fn last_pending_repository(&self, destination: &DestinationId) -> Result<Option<String>>;
+
     /// Forgets a pending create: the destination refused it, or holds nothing of it.
     fn forget_pending(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
 

@@ -216,6 +216,24 @@ impl Paced {
     pub(crate) fn succeed(&self, origin: &str) {
         self.pacing.backoff().succeed(origin);
     }
+
+    /// Records a `500` that `origin` answered to `write`, a digest of it, and says whether the
+    /// write alone may be at fault, or the origin fails on every one.
+    pub(crate) fn write_failed(&self, origin: &str, write: u64) -> bool {
+        let alone = self.pacing.backoff().write_failed(origin, write);
+        if !alone {
+            tracing::warn!(
+                instance = self.instance,
+                "the instance answers its reads and fails on every write: it is taken as down"
+            );
+        }
+        alone
+    }
+
+    /// `origin` took a write.
+    pub(crate) fn took_write(&self, origin: &str) {
+        self.pacing.backoff().took_write(origin);
+    }
 }
 
 #[cfg(test)]

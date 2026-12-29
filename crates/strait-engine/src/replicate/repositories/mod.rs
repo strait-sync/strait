@@ -48,8 +48,10 @@ pub(crate) use settings::Takes;
 pub(crate) use whereabouts::moved;
 
 /// Why a repository isn't provisioned on a full namespace: a person makes room, or has the
-/// limit raised, such as by asking Codeberg (FJ-42).
-const NAMESPACE_FULL: &str = "the destination namespace holds as many repositories as it may";
+/// limit raised, such as by asking Codeberg. A forge that says no more than that it failed on
+/// the create leaves it a guess (FJ-42).
+const NAMESPACE_FULL: &str = "the destination namespace is probably full: it holds as many \
+                              repositories as it may, or its forge fails on this create alone";
 pub(crate) use selection::{Selected, Standing};
 
 /// A replica created for a repository.

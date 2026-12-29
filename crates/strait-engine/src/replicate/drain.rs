@@ -14,7 +14,7 @@ use super::sweep::Sweep;
 use super::{Connected, Destination, Run};
 use crate::Error;
 use crate::render::RENDERING_VERSION;
-use crate::store::{Authority, DestinationId, ObjectStore, RepositoryStore, Work};
+use crate::store::{Authority, DestinationId, ObjectStore, PendingStore, RepositoryStore, Work};
 
 /// The repositories a destination selects, the only ones drained to it (ENG-58), starting
 /// with the repository `from`.
@@ -48,7 +48,10 @@ impl Run<'_> {
     ///
     /// The drain ends between two writes at the cycle's end, in the middle of a repository
     /// too: what is left is in the state, and the next one starts with the repository after
-    /// it, so that a large import never starves the others.
+    /// it, so that a large import never starves the others. The repository whose create was sent
+    /// last and told of nothing, or failed alone, goes after the others: one the destination
+    /// fails on each time, whose namespace is then taken as full for the cycle, never keeps
+    /// them out for good (FJ-42).
     pub(super) async fn drain(
         &mut self,
         source: &Connected,
@@ -56,7 +59,12 @@ impl Run<'_> {
         destination: &Destination,
         from: Option<&str>,
     ) -> Result<Option<String>, Error> {
-        for swept in selected(sweep, destination, from) {
+        let mut selected = selected(sweep, destination, from);
+        if let Some(last) = self.store.last_pending_repository(&destination.id)? {
+            // `false` comes first, and the sort is stable.
+            selected.sort_by_key(|swept| swept.repository.origin.key == last);
+        }
+        for swept in selected {
             if self.stopping() {
                 return Ok(Some(swept.repository.origin.key.clone()));
             }

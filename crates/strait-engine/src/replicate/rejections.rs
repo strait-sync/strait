@@ -7,7 +7,9 @@
 //! batch goes on. It is skipped, counted in neither lag nor backlog, until something the
 //! refusal depended on changes or a person asks (ENG-28, ENG-78); a success deletes the
 //! record, with a `cleared` entry. A copy that gets `unavailable` three times in a row from
-//! a forge that answers is rejected too, and tried again once a day (ENG-14).
+//! a forge that answers is rejected too, and tried again once a day (ENG-14). One whose write
+//! fails alone, a `500` with a read answered right after it, is so at the first: the
+//! destination probably can't take it.
 
 use std::collections::BTreeSet;
 
@@ -39,6 +41,10 @@ pub(super) enum Class<'a> {
     Transient,
     /// That copy, on that destination, waits for a retry trigger.
     Rejected,
+    /// The rejected class too, for a copy: the forge fails on that copy and answers other
+    /// requests, so it probably can't take it. Told apart for a write no copy can be set aside
+    /// for, which waits for the next cycle (ENG-14).
+    Alone,
     /// The capability the account lacks waits, for its scope (ENG-37): the token scopes the
     /// refusal named.
     Capability { token_scopes: &'a [String] },
@@ -57,6 +63,7 @@ pub(super) fn class(outcome: &Outcome) -> Class<'_> {
         Outcome::Unavailable | Outcome::UnreadableResponse { .. } | Outcome::RateLimited { .. } => {
             Class::Transient
         }
+        Outcome::FailedAlone => Class::Alone,
         Outcome::Refused { token_scopes, .. } if !token_scopes.is_empty() => {
             Class::Capability { token_scopes }
         }
@@ -304,13 +311,21 @@ impl Run<'_> {
         outcome: &Outcome,
         answered: bool,
     ) -> Result<Sorted, Error> {
-        if *outcome != Outcome::Unavailable {
+        // The stub in a rejected issue's place isn't given up at the first: the numbers after it
+        // would shift for good (ENG-81). It is counted as a copy its forge gave no answer for.
+        let stub_alone = write.stands_in && *outcome == Outcome::FailedAlone;
+        let unavailable = *outcome == Outcome::Unavailable || stub_alone;
+        if !unavailable {
             // Another answer: its `unavailable`s are no longer in a row (ENG-14).
             self.store
                 .forget_unavailable(write.origin, &destination.id)?;
         }
-        match class(outcome) {
-            Class::Rejected => {
+        let class = match class(outcome) {
+            Class::Alone if stub_alone => Class::Transient,
+            class => class,
+        };
+        match class {
+            Class::Rejected | Class::Alone => {
                 if matches!(outcome, Outcome::Refused { .. })
                     && self
                         .replica_refuses(destination, write.replica, write.capability)
@@ -325,7 +340,7 @@ impl Run<'_> {
                 return Ok(Sorted::Rejected);
             }
             Class::Transient => {
-                if *outcome != Outcome::Unavailable || !answered {
+                if !unavailable || !answered {
                     // The origin's failure, not the copy's: it doesn't count.
                 } else if self.poisonous(destination, write)? {
                     if self.answered_elsewhere(destination, write).await? {
@@ -430,18 +445,27 @@ impl Run<'_> {
                 origin: Some(write.origin.clone()),
                 copy: Some(copy_on(&destination.id, key)),
                 field,
-                after: Some(outcome.name().to_string()),
+                after: Some(recorded(outcome).to_string()),
                 ..Entry::new(Kind::Rejected, self.clock.now())
             };
             self.log.append(&entry).map_err(Error::Log)?;
             self.report.rejected += 1;
         }
+        let why = match class(outcome) {
+            Class::Alone | Class::Transient => {
+                "set aside: the copy is tried again in a day, or once something changes or with \
+                 `strait retry`"
+            }
+            _ => {
+                "rejected: the destination refused the copy, which waits for something to change \
+                 or for `strait retry`"
+            }
+        };
         tracing::warn!(
             object = logged(write.origin),
             kind = %write.origin.kind,
             destination = %destination.id.destination,
-            "rejected: the destination refused the copy, which waits for something to change \
-             or for `strait retry`: {outcome}"
+            "{why}: {outcome}"
         );
         Ok(())
     }
@@ -512,7 +536,7 @@ impl Run<'_> {
         };
         let again = earlier
             .as_ref()
-            .is_some_and(|earlier| earlier.outcome == outcome.name() && earlier.field == field);
+            .is_some_and(|earlier| earlier.outcome == recorded(outcome) && earlier.field == field);
         if lost_file {
             self.note_lost_file(destination, write, outcome, field.clone(), again)?;
         } else {
@@ -520,7 +544,7 @@ impl Run<'_> {
         }
         let rejection = Rejection {
             origin: write.origin.clone(),
-            outcome: outcome.name().to_string(),
+            outcome: recorded(outcome).to_string(),
             field,
             keys: self.keys(
                 destination,
@@ -634,6 +658,15 @@ impl Run<'_> {
     }
 }
 
+/// The outcome a record and a sync-log entry keep. One that failed alone is kept as the third
+/// `unavailable` in a row is, with which it shares its daily retry (ENG-14).
+fn recorded(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::FailedAlone => Outcome::Unavailable.name(),
+        outcome => outcome.name(),
+    }
+}
+
 /// Whether a copy is a rejection stub whose write was cut short, such as before its lock.
 fn unfinished_stub(copy: &RecordedCopy) -> bool {
     copy.rejection_stub && (copy.written_fingerprint.is_none() || copy.writing)
@@ -715,6 +748,7 @@ mod tests {
                 },
                 Class::Rejected,
             ),
+            (Outcome::FailedAlone, Class::Alone),
             (Outcome::NoAccess, Class::Repository),
             (Outcome::NotFound, Class::Repository),
         ] {

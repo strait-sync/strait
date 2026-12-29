@@ -38,11 +38,14 @@ use crate::store::{
 const CLOCK_SKEW: SignedDuration = SignedDuration::from_mins(5);
 
 /// Whether an outcome says that the destination did nothing of the one request it answers. Any
-/// other says nothing of it: the request may have landed, and its answer been lost. Neither says
+/// other says nothing of it: the request may have landed, and its answer been lost, or its `500`
+/// come after the object was made, which a full namespace is told by too (FJ-42). Neither says
 /// anything of an earlier attempt, nor of the calls before it in the same write.
 pub(super) fn changed_nothing(outcome: &Outcome) -> bool {
     match outcome {
         Outcome::Unavailable
+        | Outcome::FailedAlone
+        | Outcome::NamespaceFull
         | Outcome::UnreadableResponse { .. }
         | Outcome::ProtocolError { .. }
         | Outcome::Incomplete { .. } => false,
@@ -52,7 +55,6 @@ pub(super) fn changed_nothing(outcome: &Outcome) -> bool {
         | Outcome::NoAccess
         | Outcome::NotFound
         | Outcome::PathTaken
-        | Outcome::NamespaceFull
         | Outcome::Moved { .. }
         | Outcome::Deleted
         | Outcome::CursorUnusable => true,
@@ -195,6 +197,11 @@ impl Run<'_> {
             );
         }
         taken.insert(copy.key.clone());
+        if !create.rejection_stub {
+            // Set aside for a `500` that came after it was made: it is there, and is written as
+            // any other from now on.
+            self.clear_rejection(&destination.id, origin, Some(copy.key.clone()))?;
+        }
         let highest = self.store.highest_number(repository, &destination.id)?;
         // One deleted there and created again took its place: what lived in it is gone.
         let replaced = self.store.copy(origin, &destination.id)?.is_some();

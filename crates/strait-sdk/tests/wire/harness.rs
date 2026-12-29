@@ -17,7 +17,8 @@ use strait_sdk::protocol::{
     ObjectPath, Outcome, SurfaceVersions,
 };
 use strait_sdk::transport::{
-    Bucket, Cost, Held, HttpService, Meter, Redirected, RefusedBody, TransportError, report, send,
+    Bucket, Check, Cost, Held, HttpService, Meter, Redirected, RefusedBody, TransportError, report,
+    send,
 };
 use strait_sdk::wire::{Crash, Session, serve};
 use strait_sdk::{Connector, ConnectorContext};
@@ -79,6 +80,15 @@ impl Connector for Sample {
             "pinned" => {
                 let pinned = RefusedBody(vec![StatusCode::BAD_GATEWAY].into());
                 self.get(|request| drop(request.extensions_mut().insert(pinned)))
+                    .await?
+            }
+            "checked" => {
+                let mut read = Request::get("https://forge.example/user")
+                    .header("accept", "application/json")
+                    .body(Bytes::new())
+                    .unwrap();
+                read.extensions_mut().insert(Bucket("api"));
+                self.get(|request| drop(request.extensions_mut().insert(Check(read))))
                     .await?
             }
             "held" => {
@@ -246,6 +256,40 @@ async fn a_connectors_requests_and_their_answers_are_what_they_are_in_process() 
         Ok(Response::new(Bytes::new()))
     });
     assert_eq!(asked(slow, "held").await.unwrap(), "1.2s");
+}
+
+/// PROTO-25: the read after a `500` is what it is in process, and the engine makes it.
+#[tokio::test]
+async fn a_checked_500_comes_to_the_same_as_in_process() {
+    for (write, read, expected) in [
+        (500, 200, Err(Outcome::FailedAlone)),
+        (500, 404, Err(Outcome::FailedAlone)),
+        (500, 502, Err(Outcome::Unavailable)),
+        // Unavailable at once, with no read after it.
+        (503, 200, Err(Outcome::Unavailable)),
+        (201, 200, Ok("201 body from where it was asked".to_string())),
+    ] {
+        let seen: Arc<Mutex<Vec<Request<Bytes>>>> = Arc::default();
+        let recorder = seen.clone();
+        let answering = move |request: Request<Bytes>| {
+            let status = match request.uri().path() {
+                "/user" => read,
+                _ => write,
+            };
+            recorder.lock().unwrap().push(request);
+            let answer = Response::builder().status(status);
+            Ok(answer.body(Bytes::from_static(b"body")).unwrap())
+        };
+        let answered = asked(forge(answering), "checked").await;
+        assert_eq!(answered, expected, "{write} then {read}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), if write == 500 { 2 } else { 1 }, "{write}");
+        if let Some(read) = seen.get(1) {
+            assert_eq!(read.uri(), "https://forge.example/user");
+            assert_eq!(read.headers()["accept"], "application/json");
+            assert_eq!(read.extensions().get(), Some(&Bucket("api")));
+        }
+    }
 }
 
 /// PROTO-7: a URL is written as the schema's `uri` is, whatever Rust's own parsers let through.
