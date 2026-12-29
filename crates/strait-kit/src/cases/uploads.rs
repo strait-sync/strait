@@ -19,14 +19,14 @@ use crate::subject::Party;
 const CONTENT: &[u8] = b"Made by Strait's conformance kit.\n";
 
 impl World<'_> {
-    fn uploads(&self) -> Result<Uploads, Flaw> {
+    pub(super) fn uploads(&self) -> Result<Uploads, Flaw> {
         self.destination()?;
         let pinned = self.subject.pins.uploads;
         pinned.ok_or_else(|| Flaw::skipped("the connector pins nothing of uploads"))
     }
 
     /// Uploads a file for an issue of a replica to embed, by that credential.
-    async fn attach(
+    pub(super) async fn attach(
         &self,
         party: &Party,
         replica: &ReplicaKey,
@@ -252,7 +252,8 @@ impl World<'_> {
     }
 }
 
-fn attachment() -> ReplicaObject {
+/// What the kit says of a file it uploads for an issue.
+pub(super) fn attachment() -> ReplicaObject {
     ReplicaObject::Attachment(ReplicaAttachment {
         held_by: Some(ObjectKind::Issue),
         name: "kit.txt".into(),

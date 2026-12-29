@@ -13,6 +13,7 @@ use strait_sdk::protocol::{
     Written,
 };
 
+use super::uploads::attachment;
 use super::{SOURCE, World, change, fingerprint, item, mask, named, one, repository, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, ensure};
 
@@ -49,6 +50,10 @@ impl World<'_> {
             Some((_, copy)) => self.written(parts, &replica, comment(copy)).await,
             None => None,
         };
+        if let Some((_, issue)) = &issue {
+            let attached = self.attached_as_sent(&replica, issue).await;
+            parts.add("an attachment", attached);
+        }
         let batch: Vec<_> = [label, milestone, closed, of_closed, issue, comment]
             .into_iter()
             .flatten()
@@ -252,6 +257,15 @@ impl World<'_> {
         ensure(ends[0] == ends[1], "a replayed batch ends otherwise")
     }
 
+    /// No operation reads an attachment back: its upload's result is held to what was sent. The
+    /// bytes its link serves are KIT-C16's.
+    async fn attached_as_sent(&self, replica: &ReplicaKey, on: &CopyKey) -> Checked {
+        self.uploads()?;
+        let written = self.attach(self.main(), replica, on, None).await?;
+        named(&written)?;
+        is_of(written.fingerprint.as_deref(), &attachment(), &["name"])
+    }
+
     /// A release on a tag that was pushed, then an asset on it.
     async fn release_and_asset(&self, parts: &mut Parts) -> Checked {
         let replica = self.tagged_replica("released").await?;
@@ -275,6 +289,15 @@ impl World<'_> {
         let copy = named(&written)?;
         self.agrees(&replica, &draft, &written, &copy).await
     }
+}
+
+/// Whether a result's fingerprint is that of the fields sent.
+fn is_of(written: Option<&str>, sent: &ReplicaObject, fields: &[&'static str]) -> Checked {
+    let sent = fingerprint(sent, FieldMask::new(&mask(fields)));
+    ensure(
+        written == Some(&*sent),
+        "the written fingerprint isn't that of what was sent",
+    )
 }
 
 fn edit(replica: &ReplicaKey, draft: &Draft, copy: CopyKey) -> WriteItem {
@@ -437,5 +460,27 @@ fn asset(of: &CopyKey) -> Draft {
         fields: vec!["name"],
         edited: object("kit-again.txt"),
         edited_fields: vec!["name"],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use strait_sdk::protocol::ReplicaAttachment;
+
+    use super::*;
+
+    #[test]
+    fn an_attachments_result_is_of_the_file_sent_alone() {
+        let of = |name: &str| {
+            let attachment = ReplicaObject::Attachment(ReplicaAttachment {
+                held_by: Some(ObjectKind::Issue),
+                name: name.into(),
+            });
+            fingerprint(&attachment, FieldMask::new(&mask(&["name"])))
+        };
+        let checked = |written: Option<&str>| is_of(written, &attachment(), &["name"]);
+        assert_eq!(checked(Some(&of("kit.txt"))), Ok(()));
+        assert!(checked(Some(&of("kit-1.txt"))).is_err(), "another name");
+        assert!(checked(None).is_err(), "a result that says nothing of it");
     }
 }
