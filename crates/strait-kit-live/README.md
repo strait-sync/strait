@@ -13,7 +13,7 @@ The repository needs the label `kit-live` and an environment of that name, whose
 
 - the variable `KIT_INSTANCES`: a file like [`instances.example.toml`](instances.example.toml), which names no secret. Without it, a run warns that it ran on nothing;
 - the secret `KIT_GITHUB_APP_KEY`, the App's private key, which a run writes to `github-app.pem` beside that file;
-- one secret a token, each scoped to what the kit owns: `KIT_GITHUB_TOKEN`, `KIT_GITHUB_HANDS_TOKEN`, `KIT_GITHUB_USER_TOKEN`, `KIT_GITHUB_USER_HANDS_TOKEN`, `KIT_GITLAB_COM_TOKEN`, `KIT_GITLAB_OWNER_TOKEN`, `KIT_GITLAB_MAINTAINER_TOKEN`, `KIT_FORGEJO_TOKEN` and `KIT_FORGEJO_USER_TOKEN`. The four of GitHub's are Strait's own read-only tokens and, as `HANDS`, the ones that make the changes a person would.
+- one secret a token, each scoped to what the kit owns: `KIT_GITHUB_TOKEN`, `KIT_GITHUB_HANDS_TOKEN`, `KIT_GITHUB_USER_TOKEN`, `KIT_GITHUB_USER_HANDS_TOKEN`, `KIT_GITLAB_COM_TOKEN`, `KIT_GITLAB_OWNER_TOKEN`, `KIT_GITLAB_MAINTAINER_TOKEN`, `KIT_GITLAB_DEVELOPER_TOKEN`, `KIT_FORGEJO_TOKEN` and `KIT_FORGEJO_USER_TOKEN`. The four of GitHub's are Strait's own read-only tokens and, as `HANDS`, the ones that make the changes a person would.
 
 ## By hand
 

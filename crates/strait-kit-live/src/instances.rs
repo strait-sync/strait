@@ -90,6 +90,7 @@ pub struct Unreadable {
 pub enum Role {
     Owner,
     Maintainer,
+    Developer,
 }
 
 impl Role {
@@ -97,6 +98,7 @@ impl Role {
         match self {
             Role::Owner => "Owner",
             Role::Maintainer => "Maintainer",
+            Role::Developer => "Developer",
         }
     }
 }
@@ -172,6 +174,21 @@ mod tests {
             assert!(others.all(|other| of(&other.credential)), "{name}");
         }
         assert_eq!(instances.subjects.len(), 4);
+    }
+
+    /// KIT-C15: with none below it, that the listing is refused there is never seen.
+    #[test]
+    fn the_example_has_the_role_gitlab_lists_uploads_for_and_one_below() {
+        let instances = Instances::parse(EXAMPLE, &[]).unwrap();
+        let subject = &instances.subjects["gitlab-19"];
+        let others = subject.others.iter().map(|other| other.role);
+        let held = std::iter::once(subject.role).chain(others).flatten();
+        let listed = strait_gitlab::pins().uploads.unwrap().listed_for.unwrap();
+        let rank = |role: &str| listed.roles.iter().position(|one| *one == role).unwrap();
+        let ranks: Vec<_> = held.map(|role| rank(role.name())).collect();
+        let pinned = rank(listed.role);
+        assert!(ranks.contains(&pinned));
+        assert!(ranks.iter().any(|rank| *rank < pinned));
     }
 
     #[test]

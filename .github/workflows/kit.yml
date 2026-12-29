@@ -58,6 +58,7 @@ jobs:
           KIT_GITLAB_COM_TOKEN: ${{ secrets.KIT_GITLAB_COM_TOKEN }}
           KIT_GITLAB_OWNER_TOKEN: ${{ secrets.KIT_GITLAB_OWNER_TOKEN }}
           KIT_GITLAB_MAINTAINER_TOKEN: ${{ secrets.KIT_GITLAB_MAINTAINER_TOKEN }}
+          KIT_GITLAB_DEVELOPER_TOKEN: ${{ secrets.KIT_GITLAB_DEVELOPER_TOKEN }}
           KIT_FORGEJO_TOKEN: ${{ secrets.KIT_FORGEJO_TOKEN }}
           KIT_FORGEJO_USER_TOKEN: ${{ secrets.KIT_FORGEJO_USER_TOKEN }}
         run: |

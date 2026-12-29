@@ -75,6 +75,11 @@ instance = "gitlab-19"
 kind = "token"
 token_env = "KIT_GITLAB_MAINTAINER_TOKEN"
 
+[credentials.gitlab-developer]
+instance = "gitlab-19"
+kind = "token"
+token_env = "KIT_GITLAB_DEVELOPER_TOKEN"
+
 [credentials.forgejo]
 instance = "forgejo-17"
 kind = "token"
@@ -127,6 +132,12 @@ unreadable = { key = "1", path = "elsewhere/hidden" }
 [[subjects.gitlab-19.others]]
 credential = "gitlab-maintainer"
 role = "Maintainer"
+expires = true
+
+# Below what Strait takes: it shows what GitLab refuses that role (KIT-C15).
+[[subjects.gitlab-19.others]]
+credential = "gitlab-developer"
+role = "Developer"
 expires = true
 
 # Forgejo on the 17.0 line (KIT-9).
