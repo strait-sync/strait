@@ -6,6 +6,8 @@
 //! drops, a number and a date it takes from an owner alone, a command it runs, and a token
 //! scope the token lacks (PROTO-30, PROTO-31).
 
+use std::sync::Arc;
+
 use strait_fake_forge::{Answer, FakeForge, Forge};
 use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
 use strait_sdk::protocol::{
@@ -14,6 +16,7 @@ use strait_sdk::protocol::{
     ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath,
     Syntax, TextKind, WriteItem,
 };
+use strait_sdk::testing::{start, start_here};
 use strait_sdk::{Connector, ConnectorContext};
 
 const BOT_TOKEN: &str = "fake-SENTINEL-bot-token";
@@ -35,27 +38,33 @@ impl World {
         World { _dir: dir, forge }
     }
 
-    fn connector(&self) -> FakeForge {
-        FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential: "test".into(),
-            credential_kind: "token".into(),
-            engine: Default::default(),
-            transport: self.forge.transport(BOT_TOKEN),
-        })
+    fn connector(&self) -> Arc<dyn Connector> {
+        start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(BOT_TOKEN),
+            },
+        )
     }
 
     /// The connector of a forge that takes numbers and dates from an owner.
-    fn numbering(&self) -> FakeForge {
-        FakeForge::numbering(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential: "test".into(),
-            credential_kind: "token".into(),
-            engine: Default::default(),
-            transport: self.forge.transport(BOT_TOKEN),
-        })
+    fn numbering(&self) -> Arc<dyn Connector> {
+        start_here(
+            FakeForge::numbering,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(BOT_TOKEN),
+            },
+        )
     }
 
     fn replica(&self) -> ReplicaKey {

@@ -17,6 +17,7 @@ use strait_sdk::protocol::{
     NamespaceKind, Outcome, ReadCopy, ReplicaAsset, ReplicaKey, ReplicaObject, ReplicaRelease,
     RepositoryPath, WriteItem, Written,
 };
+use strait_sdk::testing::{start, start_here};
 use strait_sdk::transport::send;
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -80,8 +81,8 @@ impl World {
         }
     }
 
-    fn connector(&self) -> FakeForge {
-        FakeForge::new(self.context())
+    fn connector(&self) -> Arc<dyn Connector> {
+        start(FakeForge::new, self.context())
     }
 
     fn replica(&self) -> ReplicaKey {
@@ -118,7 +119,11 @@ impl World {
             .collect()
     }
 
-    async fn write(&self, connector: &FakeForge, item: WriteItem) -> Result<Written, Outcome> {
+    async fn write(
+        &self,
+        connector: &Arc<dyn Connector>,
+        item: WriteItem,
+    ) -> Result<Written, Outcome> {
         connector.write(vec![item]).await.remove(0)
     }
 
@@ -134,7 +139,7 @@ impl World {
     }
 
     /// Writes the release `v1.0`, and returns its copy.
-    async fn written_release(&self, connector: &FakeForge) -> CopyKey {
+    async fn written_release(&self, connector: &Arc<dyn Connector>) -> CopyKey {
         let object = ReplicaObject::Release(release());
         let item = self.item(Action::Create, object, &["name", "body", "prerelease"]);
         self.write(connector, item).await.unwrap().copy.unwrap()
@@ -446,7 +451,7 @@ async fn each_variant_says_what_it_renders_and_what_it_cant_date() {
     assert!(probe.degraded.contains(&dated));
     assert_eq!(probe.rendered, [kind_fields(ObjectKind::Asset, "label")]);
 
-    let numbering = FakeForge::numbering(world.context());
+    let numbering = start_here(FakeForge::numbering, world.context());
     let probe = numbering.probe(&acme()).await.unwrap();
     assert!(!probe.degraded.contains(&dated));
     let rendered = kind_fields(ObjectKind::Release, "prerelease");
@@ -456,7 +461,7 @@ async fn each_variant_says_what_it_renders_and_what_it_cant_date() {
 #[tokio::test]
 async fn a_forge_that_takes_links_alone_says_so_and_links_an_asset_to_its_source() {
     let world = World::new();
-    let connector = FakeForge::numbering(world.context());
+    let connector = start_here(FakeForge::numbering, world.context());
     world.forge.set_asset_links_only(true);
     let probe = connector.probe(&acme()).await.unwrap();
     let lowered = probe

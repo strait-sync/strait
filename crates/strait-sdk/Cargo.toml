@@ -14,6 +14,8 @@ repository.workspace = true
 # The engine's end of the wire: a connector in another process behind the trait. A connector
 # needs none of it.
 client = ["dep:jsonschema"]
+# What a connector's own suite runs it over the wire with.
+testing = ["client", "tokio/process", "tokio/rt-multi-thread"]
 
 [dependencies]
 async-trait.workspace = true

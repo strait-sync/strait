@@ -9,6 +9,7 @@ use strait_sdk::protocol::{
     Technique, TechniqueReason, TextKind,
 };
 use strait_sdk::techniques::{KitProofs, ProvenTechnique};
+use strait_sdk::testing::start_here;
 
 use super::*;
 use crate::techniques::{description, sheet};
@@ -39,9 +40,17 @@ fn arguments(scratch: Option<&str>) -> ProbeTechniques {
     }
 }
 
+/// The connector of a release whose kit proved `proven`, which is no release's yet.
+fn proving(replay: &Replay, proven: KitProofs) -> Arc<dyn Connector> {
+    let new = move |context| GitLab {
+        proven,
+        ..GitLab::new(context)
+    };
+    start_here(new, context("https://gitlab.example/", replay))
+}
+
 async fn probe(replay: &Replay, proven: KitProofs, arguments: ProbeTechniques) -> ProbedTechniques {
-    let mut gitlab = gitlab(replay);
-    gitlab.proven = proven;
+    let gitlab = proving(replay, proven);
     gitlab.probe_techniques(arguments).await.unwrap()
 }
 
@@ -169,8 +178,7 @@ async fn an_endpoint_that_isnt_there_is_said_and_one_that_failed_fails_the_probe
         assert_eq!(reason, TechniqueReason::UnprovenVersion);
     }
 
-    let mut down = gitlab(&Replay::default());
-    down.proven = RENDERING;
+    let down = proving(&Replay::default(), RENDERING);
     let answer = down.probe_techniques(arguments(None)).await;
     assert_eq!(answer.unwrap_err(), Outcome::Unavailable);
 }

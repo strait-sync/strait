@@ -6,11 +6,12 @@
 
 use http::Method;
 use strait_fake_forge::{FakeForge, Forge};
+use strait_sdk::ConnectorContext;
 use strait_sdk::protocol::{
     Account, Compose, ComposeText, DeclaredTechnique, ProbeTechniques, ProbedTechniques,
     RepositoryPath, ScratchFailure, ScratchNamespace, Syntax, Technique, TechniqueReason, TextKind,
 };
-use strait_sdk::{Connector, ConnectorContext};
+use strait_sdk::testing::{start, start_here};
 
 const BOT_TOKEN: &str = "fake-SENTINEL-bot-token";
 
@@ -44,7 +45,7 @@ impl World {
 
     /// What the connector of a forge with an external tracker picks at `version`.
     async fn picked(&self, version: &str, scratch: Option<ScratchNamespace>) -> ProbedTechniques {
-        FakeForge::numbering(self.context())
+        start_here(FakeForge::numbering, self.context())
             .probe_techniques(arguments(version, scratch))
             .await
             .unwrap()
@@ -177,7 +178,7 @@ async fn a_proof_that_fails_leaves_the_fallback_with_its_reason() {
 #[tokio::test]
 async fn a_connector_without_a_technique_declares_none_and_writes_nothing() {
     let world = World::new();
-    let probed = FakeForge::new(world.context())
+    let probed = start(FakeForge::new, world.context())
         .probe_techniques(arguments("5.0.0", scratch("scratch")))
         .await
         .unwrap();
@@ -202,7 +203,7 @@ async fn compose_writes_the_technique_that_is_proven() {
             command_ran: None,
             techniques,
         };
-        let composed = FakeForge::numbering(world.context())
+        let composed = start_here(FakeForge::numbering, world.context())
             .compose(arguments)
             .await;
         let composed = composed.unwrap().into_iter();

@@ -16,6 +16,7 @@ use strait_sdk::protocol::{
     ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings, RepositoryPath, RevisionKind,
     Side, Unreadable, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
@@ -89,15 +90,19 @@ fn located() -> Response<Bytes> {
     respond(StatusCode::OK, repository_json(17, "replicas", "widgets"))
 }
 
-fn forgejo(replay: &Replay) -> Forgejo {
-    Forgejo::new(ConnectorContext {
+fn forgejo(replay: &Replay) -> Arc<dyn Connector> {
+    start(Forgejo::new, context(replay))
+}
+
+fn context(replay: &Replay) -> ConnectorContext {
+    ConnectorContext {
         instance: "home".into(),
         url: Url::parse("https://forgejo.example/").unwrap(),
         credential: "test".into(),
         credential_kind: "token".into(),
         engine: Default::default(),
         transport: replay.service(),
-    })
+    }
 }
 
 fn create(organization: &str, name: &str) -> WriteItem {
@@ -843,7 +848,7 @@ async fn the_owners_own_token_is_its_personal_namespace_from_get_user_alone() {
 /// A Forgejo that answers as v17.0.3 does a token without `read:organization`: it checks
 /// the scope of every `/orgs/` route before looking the name up, so even a login that is no
 /// organization gets a `403`, never a `404` (`routers/api/v1/api.go`).
-fn forgejo_without_read_organization(account: serde_json::Value) -> (Forgejo, Replay) {
+fn forgejo_without_read_organization(account: serde_json::Value) -> (Arc<dyn Connector>, Replay) {
     let replay = Replay::default();
     let requests = replay.requests.clone();
     let service = BoxCloneSyncService::new(service_fn(move |request: Request<Bytes>| {
@@ -869,14 +874,17 @@ fn forgejo_without_read_organization(account: serde_json::Value) -> (Forgejo, Re
             Ok::<_, TransportError>(response)
         }
     }));
-    let forgejo = Forgejo::new(ConnectorContext {
-        instance: "home".into(),
-        url: Url::parse("https://forgejo.example/").unwrap(),
-        credential: "test".into(),
-        credential_kind: "token".into(),
-        engine: Default::default(),
-        transport: service,
-    });
+    let forgejo = start(
+        Forgejo::new,
+        ConnectorContext {
+            instance: "home".into(),
+            url: Url::parse("https://forgejo.example/").unwrap(),
+            credential: "test".into(),
+            credential_kind: "token".into(),
+            engine: Default::default(),
+            transport: service,
+        },
+    );
     (forgejo, replay)
 }
 

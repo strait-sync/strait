@@ -261,7 +261,7 @@ async fn a_call_that_times_out_is_asked_again_for_half_its_issues() {
         nodes((0..50).map(node).collect()),
         nodes((50..150).map(node).collect()),
     ]);
-    let listed = connector(&replay, "https://github.com")
+    let listed = connector_here(&replay, "https://github.com")
         .list(list(&references))
         .await
         .unwrap();
@@ -317,7 +317,7 @@ async fn sweep(
             .into_iter()
             .chain(probes),
     );
-    let detection = connector(&replay, "https://github.com")
+    let detection = connector_here(&replay, "https://github.com")
         .detect(&org("acme"), cursor, &known(due))
         .await
         .unwrap();

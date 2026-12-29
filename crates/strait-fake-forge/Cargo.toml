@@ -33,6 +33,7 @@ tower = { workspace = true, optional = true }
 [dev-dependencies]
 # The crate's own tests run the connector against the fake forge.
 strait-fake-forge = { path = ".", features = ["forge"] }
+strait-sdk = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio.workspace = true
 tower.workspace = true

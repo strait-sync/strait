@@ -16,6 +16,7 @@ use strait_sdk::protocol::{
     NamespaceKind, Outcome, ReadCopy, ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone,
     ReplicaObject, RepositoryPath, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 const ADA_TOKEN: &str = "fake-SENTINEL-ada-token";
@@ -47,15 +48,18 @@ impl World {
         *self.time.lock().unwrap() = to.parse().unwrap();
     }
 
-    fn connector(&self) -> FakeForge {
-        FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential: "test".into(),
-            credential_kind: "token".into(),
-            engine: Default::default(),
-            transport: self.forge.transport(ADA_TOKEN),
-        })
+    fn connector(&self) -> Arc<dyn Connector> {
+        start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(ADA_TOKEN),
+            },
+        )
     }
 
     fn widgets(&self) -> Origin {

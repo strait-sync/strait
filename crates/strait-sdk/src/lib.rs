@@ -23,6 +23,8 @@ pub mod model;
 pub mod protocol;
 pub mod request;
 pub mod techniques;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod transport;
 pub mod wire;
 

@@ -45,3 +45,4 @@ strait-forgejo.workspace = true
 strait-github.workspace = true
 strait-gitlab.workspace = true
 strait-fake-forge = { workspace = true, features = ["forge"] }
+strait-sdk = { workspace = true, features = ["testing"] }

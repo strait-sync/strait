@@ -14,6 +14,7 @@ use strait_sdk::protocol::{
     Parse, Presentation, Rendering, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
     RepositoryPath, ResolvedSpan, Role, Side, SourceText, Target, TextKind, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::HttpService;
 use strait_sdk::{Connector, ConnectorContext};
 
@@ -65,15 +66,18 @@ impl World {
     }
 
     /// The connector for the instance `fake`, with `token`'s credential.
-    fn connector(&self, token: &str) -> FakeForge {
-        FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential: "test".into(),
-            credential_kind: "token".into(),
-            engine: Default::default(),
-            transport: self.forge.transport(token),
-        })
+    fn connector(&self, token: &str) -> Arc<dyn Connector> {
+        start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(token),
+            },
+        )
     }
 }
 
@@ -629,20 +633,23 @@ async fn replica_settings_answered_for_another_repository_are_not_found() {
     let world = World::new();
     let replica = replica_of(&world, "acme", "widgets");
     let (forge, transport) = (world.forge.clone(), world.forge.transport(BOT_TOKEN));
-    let connector = FakeForge::new(ConnectorContext {
-        instance: "fake".into(),
-        url: world.forge.url().clone(),
-        credential: "test".into(),
-        credential_kind: "token".into(),
-        engine: Default::default(),
-        transport: HttpService::new(tower::service_fn(move |request: http::Request<_>| {
-            if request.method() == http::Method::PATCH {
-                forge.rename("acme", "widgets", "gears");
-                forge.repository("acme", "widgets");
-            }
-            tower::ServiceExt::oneshot(transport.clone(), request)
-        })),
-    });
+    let connector = start(
+        FakeForge::new,
+        ConnectorContext {
+            instance: "fake".into(),
+            url: world.forge.url().clone(),
+            credential: "test".into(),
+            credential_kind: "token".into(),
+            engine: Default::default(),
+            transport: HttpService::new(tower::service_fn(move |request: http::Request<_>| {
+                if request.method() == http::Method::PATCH {
+                    forge.rename("acme", "widgets", "gears");
+                    forge.repository("acme", "widgets");
+                }
+                tower::ServiceExt::oneshot(transport.clone(), request)
+            })),
+        },
+    );
     let results = connector
         .write(vec![settings(&replica, true, Some(SOURCE_PAGE))])
         .await;

@@ -68,6 +68,27 @@ jobs:
       - name: The strait binary runs
         run: cargo run --locked -p strait -- --version
 
+  # The same tests with every connector they start in a process of its own, which `strait
+  # connector serve` runs: the example connector in both roles (PROTO-35, PROTO-A11), and the
+  # core connectors' offline suites (PROTO-A8). With no network, as in process.
+  wire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --workspace --locked --features strait/fake-forge --no-run
+      # A copy: nothing the tests run may build over it.
+      - run: cp target/debug/strait "$RUNNER_TEMP/strait"
+      - name: Allow unprivileged user namespaces, which Ubuntu's AppArmor restricts
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: The tests pass over the wire, with no network
+        run: >-
+          STRAIT_TEST_SERVED_BY="$RUNNER_TEMP/strait" unshare --map-root-user --net sh -ec
+          'ip link set lo up; cargo test --workspace --locked --offline --features strait/fake-forge'
+
   # The workspace builds on its declared rust-version, the oldest toolchain it supports.
   # Keep the toolchain here equal to `rust-version` in Cargo.toml.
   msrv:

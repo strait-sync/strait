@@ -7,6 +7,8 @@
 //! but its unarchiving, and `derive_path` (ticket #15: GH-12, ENG-62, ENG-66, FJ-16,
 //! FJ-17, FJ-19, GIT-15).
 
+use std::sync::Arc;
+
 use jiff::Timestamp;
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::Visibility;
@@ -15,6 +17,7 @@ use strait_sdk::protocol::{
     ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, RepositoryEvent,
     RepositoryEventKind, RepositoryPath, WriteItem,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 const ADA_TOKEN: &str = "fake-SENTINEL-ada-token";
@@ -38,15 +41,18 @@ impl World {
         World { _dir: dir, forge }
     }
 
-    fn connector(&self, token: &str) -> FakeForge {
-        FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: self.forge.url().clone(),
-            credential: "test".into(),
-            credential_kind: "token".into(),
-            engine: Default::default(),
-            transport: self.forge.transport(token),
-        })
+    fn connector(&self, token: &str) -> Arc<dyn Connector> {
+        start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: self.forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: self.forge.transport(token),
+            },
+        )
     }
 
     fn id(&self, name: &str) -> String {

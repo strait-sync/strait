@@ -8,6 +8,7 @@
 //! renderings in order. Set `STRAIT_BLESS=1` to rewrite a golden file, then review its diff.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use http::Request;
@@ -16,25 +17,29 @@ use strait_sdk::protocol::{
     ByteRange, Compose, ComposeText, Composed, DeclaredTechnique, Fallback, Outcome, Rendering,
     RepositoryPath, ResolvedSpan, Syntax, Technique, TechniqueReason, TextKind,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
 use tower::util::BoxCloneSyncService;
 use url::Url;
 
-fn connector() -> Forgejo {
+fn connector() -> Arc<dyn Connector> {
     // `compose` sends nothing: a transport that answers nothing proves it.
     let transport = BoxCloneSyncService::new(service_fn(|_: Request<Bytes>| async {
         Err::<http::Response<Bytes>, _>(TransportError::Unavailable)
     }));
-    Forgejo::new(ConnectorContext {
-        instance: "codeberg".into(),
-        url: Url::parse("https://forgejo.example").unwrap(),
-        credential: "test".into(),
-        credential_kind: "token".into(),
-        engine: Default::default(),
-        transport,
-    })
+    start(
+        Forgejo::new,
+        ConnectorContext {
+            instance: "codeberg".into(),
+            url: Url::parse("https://forgejo.example").unwrap(),
+            credential: "test".into(),
+            credential_kind: "token".into(),
+            engine: Default::default(),
+            transport,
+        },
+    )
 }
 
 /// A text with its spans marked `⟦…⟧`: the text without the marks, and each span's range.

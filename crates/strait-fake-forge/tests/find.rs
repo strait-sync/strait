@@ -17,6 +17,7 @@ use strait_sdk::protocol::{
     ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaObject, ReplicaRepository, ReportReason,
     RepositoryPath, WriteItem, Written,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 const BOT_TOKEN: &str = "fake-SENTINEL-bot-token";
@@ -55,8 +56,8 @@ impl World {
         *self.clock.lock().unwrap()
     }
 
-    fn connector(&self, token: &str) -> FakeForge {
-        FakeForge::new(self.context(token))
+    fn connector(&self, token: &str) -> Arc<dyn Connector> {
+        start(FakeForge::new, self.context(token))
     }
 
     fn context(&self, token: &str) -> ConnectorContext {

@@ -25,4 +25,5 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+strait-sdk = { workspace = true, features = ["testing"] }
 tokio.workspace = true

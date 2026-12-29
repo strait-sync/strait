@@ -4,18 +4,21 @@
 //! `actors` through the example connector, in process: accounts renamed, deleted and suspended,
 //! what the objects they wrote credit then, and a forge asked for one account at a time.
 
+use std::sync::Arc;
+
 use jiff::Timestamp;
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{Actor, ActorKind, Issue, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
     Actors, ActorsFound, CheckedActor, Cursor, List, Outcome, Pass, RepositoryPath,
 };
+use strait_sdk::testing::start;
 use strait_sdk::{Connector, ConnectorContext};
 
 struct World {
     _dir: tempfile::TempDir,
     forge: Forge,
-    connector: FakeForge,
+    connector: Arc<dyn Connector>,
     ada: u64,
     bob: u64,
 }
@@ -26,14 +29,17 @@ impl World {
         let now: Timestamp = "2026-12-01T10:00:00Z".parse().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let forge = Forge::new(dir.path(), move || now);
-        let connector = FakeForge::new(ConnectorContext {
-            instance: "fake".into(),
-            url: forge.url().clone(),
-            credential: "test".into(),
-            credential_kind: "token".into(),
-            engine: Default::default(),
-            transport: forge.transport("fake-SENTINEL-ada-token"),
-        });
+        let connector = start(
+            FakeForge::new,
+            ConnectorContext {
+                instance: "fake".into(),
+                url: forge.url().clone(),
+                credential: "test".into(),
+                credential_kind: "token".into(),
+                engine: Default::default(),
+                transport: forge.transport("fake-SENTINEL-ada-token"),
+            },
+        );
         forge.organization("acme");
         let ada = forge.user("ada", "fake-SENTINEL-ada-token");
         let bob = forge.user("bob", "fake-SENTINEL-bob-token");

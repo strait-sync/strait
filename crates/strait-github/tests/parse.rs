@@ -12,25 +12,29 @@ use strait_github::GitHub;
 use strait_sdk::protocol::{
     ObjectPath, Parse, Parsed, RepositoryPath, SourceText, Span, Target, TextKind,
 };
+use strait_sdk::testing::start;
 use strait_sdk::transport::TransportError;
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
 use tower::util::BoxCloneSyncService;
 use url::Url;
 
-fn connector() -> GitHub {
+fn connector() -> Arc<dyn Connector> {
     // `parse` sends nothing: a transport that answers nothing proves it.
     let transport = BoxCloneSyncService::new(service_fn(|_: Request<Bytes>| async {
         Err::<http::Response<Bytes>, _>(TransportError::Unavailable)
     }));
-    GitHub::new(ConnectorContext {
-        instance: "github".into(),
-        url: Url::parse("https://github.com").unwrap(),
-        credential: "test".into(),
-        credential_kind: "github-pat".into(),
-        engine: Default::default(),
-        transport,
-    })
+    start(
+        GitHub::new,
+        ConnectorContext {
+            instance: "github".into(),
+            url: Url::parse("https://github.com").unwrap(),
+            credential: "test".into(),
+            credential_kind: "github-pat".into(),
+            engine: Default::default(),
+            transport,
+        },
+    )
 }
 
 fn repository(owner: &str, name: &str) -> RepositoryPath {
