@@ -13,6 +13,7 @@
 use bytes::Bytes;
 use http::{Method, Request, StatusCode};
 use strait_sdk::marker;
+use strait_sdk::pins::{Template, template_of};
 use strait_sdk::protocol::RepositoryPath;
 use strait_sdk::request::url_with_segments;
 use strait_sdk::transport::RefusedBody;
@@ -20,16 +21,9 @@ use url::Url;
 
 use crate::API;
 
-/// A route template: a method and a path under the API root, `{name}` standing for one
-/// segment. That of [`PAGES`] is under the instance's own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Template {
-    pub method: &'static str,
-    pub path: &'static str,
-}
-
+/// A route template, its path under the API root. That of [`PAGES`] is under the instance's own.
 const fn template(method: &'static str, path: &'static str) -> Template {
-    Template { method, path }
+    Template::new(method, path)
 }
 
 const CURRENT_USER: Template = template("GET", "/user");
@@ -190,19 +184,7 @@ pub const ROUTES: [Template; 61] = [
 
 /// The template on the list a request's method and path, under the API root, match.
 pub fn route_of(method: &str, path: &str) -> Option<Template> {
-    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    ROUTES.into_iter().find(|route| {
-        let pattern: Vec<&str> = route.path.trim_start_matches('/').split('/').collect();
-        route.method == method
-            && pattern.len() == segments.len()
-            && pattern.iter().zip(&segments).all(|(pattern, segment)| {
-                if pattern.starts_with('{') {
-                    !segment.is_empty()
-                } else {
-                    pattern == segment
-                }
-            })
-    })
+    template_of(&ROUTES, method, path)
 }
 
 /// One request the connector makes, by its route on the list.
