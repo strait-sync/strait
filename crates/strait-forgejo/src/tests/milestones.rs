@@ -244,59 +244,38 @@ async fn the_probe_declares_what_forgejo_cant_hold() {
     assert_eq!(probe.rendered, [of(ObjectKind::Asset, &["label"])]);
 }
 
-/// FJ-A1 (part): a `403` on a milestone's due date is `validation`, not lost access (FJ-5),
-/// on a create as on an edit.
+/// FJ-A1 (part): a refusal of a milestone is about the account, whatever the write carries: a
+/// `403` on one with a due date as on one without, on a create as on an edit (FJ-5), one that
+/// names a token scope, and a `423` from an archived replica.
 #[tokio::test]
-async fn a_403_on_a_due_date_is_validation() {
-    let dated = milestone(MilestoneState::Open, Some(Date::constant(2026, 12, 24)));
-    let mut create = update(dated.clone());
-    create.action = Action::Create;
-    create.copy = None;
-    for item in [create, update(dated)] {
-        let replay = Replay::new([respond(StatusCode::FORBIDDEN, serde_json::json!({}))]);
-        let results = forgejo(&replay).write(vec![item]).await;
-        assert_eq!(
-            results,
-            [Err(Outcome::Validation {
-                field: Some("due".into())
-            })]
-        );
-    }
-}
-
-/// A refusal that isn't about a date stays `refused`: a `403` naming a token scope, one on
-/// a write that carries no due date, and a `423` from an archived replica.
-#[tokio::test]
-async fn a_refusal_that_isnt_about_the_date_stays_refused() {
-    let dated = update(milestone(
+async fn a_refused_milestone_is_never_about_its_date() {
+    let edit = update(milestone(
         MilestoneState::Open,
         Some(Date::constant(2026, 12, 24)),
     ));
-    let mut undated = dated.clone();
-    undated.mask = vec!["title".into()];
+    let create = WriteItem {
+        action: Action::Create,
+        copy: None,
+        ..edit.clone()
+    };
+    let undated = WriteItem {
+        mask: vec!["title".into()],
+        ..edit.clone()
+    };
     let scope = "token does not have at least one of required scope(s): [write:issue]";
+    let lacking_scope = Outcome::Refused {
+        lacking: "a permission".into(),
+        token_scopes: vec!["write:issue".into()],
+    };
+    let forbidden = StatusCode::FORBIDDEN;
+    let lost = Outcome::refused("a permission");
+    let archived = Outcome::refused("an unarchived repository");
     let cases = [
-        (
-            dated.clone(),
-            StatusCode::FORBIDDEN,
-            scope,
-            Outcome::Refused {
-                lacking: "a permission".into(),
-                token_scopes: vec!["write:issue".into()],
-            },
-        ),
-        (
-            undated,
-            StatusCode::FORBIDDEN,
-            "",
-            Outcome::refused("a permission"),
-        ),
-        (
-            dated,
-            StatusCode::LOCKED,
-            "",
-            Outcome::refused("an unarchived repository"),
-        ),
+        (create, forbidden, "", lost.clone()),
+        (edit.clone(), forbidden, "", lost.clone()),
+        (undated, forbidden, "", lost),
+        (edit.clone(), forbidden, scope, lacking_scope),
+        (edit, StatusCode::LOCKED, "", archived),
     ];
     for (item, status, message, expected) in cases {
         let replay = Replay::new([respond(status, serde_json::json!({ "message": message }))]);

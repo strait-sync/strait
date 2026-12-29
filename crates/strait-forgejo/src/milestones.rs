@@ -27,7 +27,6 @@ use strait_sdk::transport::HttpService;
 use time::OffsetDateTime;
 
 use crate::endpoints::{Endpoints, Route};
-use crate::outcome::PERMISSION;
 use crate::write::{answer, index, json_request, named, unfinished};
 use crate::{call, decode, missing};
 
@@ -51,8 +50,7 @@ pub(crate) async fn create(
         });
     }
     let request = create_request(endpoints, &replica.path, &milestone, mask);
-    let sent = call(transport, request).await;
-    let created: Milestone = decode(sent.map_err(|outcome| dated(outcome, &milestone, mask))?)?;
+    let created: Milestone = decode(call(transport, request).await?)?;
     let id = index(created.id, "id")?;
     let copy = CopyKey {
         key: id.to_string(),
@@ -93,8 +91,7 @@ pub(crate) async fn update(
         });
     };
     let request = edit_request(endpoints, &replica.path, id, &milestone, mask);
-    let sent = call(transport, request).await;
-    let _: Milestone = decode(sent.map_err(|outcome| dated(outcome, &milestone, mask))?)?;
+    let _: Milestone = decode(call(transport, request).await?)?;
     reread(transport, endpoints, replica, id, &milestone, mask).await
 }
 
@@ -109,27 +106,6 @@ pub(crate) async fn delete(
     let request = endpoints.request(&Route::DeleteMilestone(&replica.path, id), None);
     call(transport, request).await?;
     Ok(answer(replica))
-}
-
-/// The outcome of a refused milestone write. Forgejo answers a `403` for a date out of its
-/// range, which is the date's `validation`, not lost access (FJ-5). A `403` naming a token
-/// scope is about the token, and one on a write with no due date about something else.
-fn dated(outcome: Outcome, milestone: &ReplicaMilestone, mask: FieldMask<'_>) -> Outcome {
-    match outcome {
-        Outcome::Refused {
-            ref lacking,
-            ref token_scopes,
-        } if lacking == PERMISSION
-            && token_scopes.is_empty()
-            && mask.has("due")
-            && milestone.due.is_some() =>
-        {
-            Outcome::Validation {
-                field: Some("due".into()),
-            }
-        }
-        outcome => outcome,
-    }
 }
 
 /// A milestone's create: its title, and its description, state and due date when the mask
