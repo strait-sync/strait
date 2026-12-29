@@ -88,7 +88,7 @@ async fn set_aside(world: &World) -> String {
     open_issue(world, &format!("![]({shot})"));
     world
         .destination
-        .refuse_writes(500, |_, path, _| path.ends_with("/attachments"));
+        .refuse_writes(502, |_, path, _| path.ends_with("/attachments"));
     for _ in 0..3 {
         next(world).await;
     }
@@ -388,7 +388,7 @@ async fn an_attachment_whose_upload_keeps_failing_is_tried_again_daily() {
     open_issue(&world, &format!("![]({shot})"));
     world
         .destination
-        .refuse_writes(500, |_, path, _| path.ends_with("/attachments"));
+        .refuse_writes(502, |_, path, _| path.ends_with("/attachments"));
     for _ in 0..2 {
         let report = next(&world).await;
         assert_eq!((report.failures, attachments(&report)), (1, (0, 0)));
@@ -404,6 +404,28 @@ async fn an_attachment_whose_upload_keeps_failing_is_tried_again_daily() {
     let report = world.run_once().await;
     assert_eq!((report.failures, attachments(&report)), (0, (1, 0)));
     assert!(!bodies(&world)[0].contains(&shot));
+}
+
+/// PROTO-25, ENG-14: one the destination answers a `500` for, and then a read, is set aside at
+/// once, and the instance goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attachment_the_destination_fails_on_alone_is_set_aside_at_once() {
+    let world = World::new().await;
+    let shot = world.source.attach("shot.png", SHOT);
+    open_issue(&world, &format!("![]({shot})"));
+    world
+        .destination
+        .refuse_writes(500, |_, path, _| path.ends_with("/attachments"));
+    let report = next(&world).await;
+    assert_eq!((report.failures, attachments(&report)), (0, (0, 1)));
+    assert_eq!(entries(&world, Kind::Degraded, "bytes"), 1);
+    world.destination.accept_writes();
+    let report = next(&world).await;
+    assert_eq!((report.failures, attachments(&report)), (0, (0, 0)));
+
+    world.clock.advance(SignedDuration::from_hours(25));
+    let report = world.run_once().await;
+    assert_eq!((report.failures, attachments(&report)), (0, (1, 0)));
 }
 
 /// GH-37, ENG-78: where the bytes are is asked through the body that embeds the attachment, so

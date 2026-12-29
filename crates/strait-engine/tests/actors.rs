@@ -543,7 +543,7 @@ async fn a_release_whose_header_was_not_written_is_not_rendered_whole_instead() 
     world.destination.on_api_request(move |method, path| {
         if method == "PATCH" && path.contains("/releases/") {
             count.fetch_add(1, Ordering::Relaxed);
-            destination.answer_api([Answer::Unavailable(500)]);
+            destination.answer_api([Answer::Unavailable(502)]);
         }
     });
     let source = world.source.requests().len();
