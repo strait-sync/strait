@@ -24,6 +24,8 @@ pub enum Disagreement {
     LesserRoleIs404,
     /// The relations of the issues a detection named are listed as none.
     RelationsUnlisted,
+    /// Those are listed with the number after its own for the issue at the other end.
+    RelationsMisnumbered,
     /// The old path of a repository transferred to another owner serves it, and says nothing.
     MovesAreSilent,
     /// An object that isn't there answers `410`, not `404`.

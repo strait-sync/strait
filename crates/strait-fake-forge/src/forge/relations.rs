@@ -178,9 +178,15 @@ pub(super) async fn list_relations(
         .filter_map(|issue| Some((issue, served(issue)?)))
         .map(|(issue, served)| api::IssueRelations {
             issue,
-            relations: served.then(|| match state.disagrees(Disagreement::RelationsUnlisted) {
-                true => Vec::new(),
-                false => state.relations_of(issue),
+            relations: served.then(|| {
+                let mut relations = state.relations_of(issue);
+                if state.disagrees(Disagreement::RelationsUnlisted) {
+                    relations.clear();
+                }
+                if state.disagrees(Disagreement::RelationsMisnumbered) {
+                    relations.iter_mut().for_each(|one| one.number += 1);
+                }
+                relations
             }),
         })
         .collect();

@@ -3,11 +3,11 @@
 
 //! What a source's changes show as: KIT-C2.
 
-use strait_sdk::model::{ObjectKind, Origin, RelationKind, Snapshot};
+use strait_sdk::model::{ObjectKind, Origin, Relation, RelationKind, Snapshot};
 use strait_sdk::protocol::{
     Cursor, CursorNow, Detection, IssueRelations, Keys, Known, KnownCount, List, Listed, Namespace,
-    Outcome, Parse, Read, ReadObject, RepositoryEventKind, RepositoryPath, SourceText, Target,
-    TextKind,
+    Outcome, Parse, Read, ReadObject, RelationEnd, RepositoryEventKind, RepositoryPath, SourceText,
+    Target, TextKind,
 };
 
 use super::{README, World};
@@ -371,6 +371,10 @@ impl World<'_> {
         let parent = self
             .flagged(watched, open, Flagged::Changed(ObjectKind::Issue))
             .await?;
+        let to = Origin {
+            key: parent.key.clone(),
+            ..issue.origin.clone()
+        };
         let parent = self.numbered(parent)?;
         let relate = Change::Relate {
             kind: RelationKind::Parent,
@@ -380,14 +384,22 @@ impl World<'_> {
         self.subject.stage.change(&watched.path, relate).await?;
         let relations = Flagged::Changed(ObjectKind::Relation);
         let named = self.sees(watched, relations).await?;
+        let from = issue.origin.clone();
+        let relation = Relation::between(RelationKind::Parent, from, to.clone());
+        let end = RelationEnd {
+            number: parent,
+            origin: to,
+            path: watched.path.clone(),
+            repository: watched.repository.clone(),
+        };
         let has_it = |read: &IssueRelations| {
-            let mut relations = read.relations.iter();
-            read.issue == issue.origin && relations.any(|one| one.kind == RelationKind::Parent)
+            let named = read.relations.contains(&relation) && read.ends.contains(&end);
+            read.issue == issue.origin && named
         };
         let read = self.read_issue(watched, issue).await?;
         ensure(
             read.relations.as_ref().is_some_and(has_it),
-            "a read of the issue doesn't return its relation",
+            "a read of the issue doesn't return its relation, or where it leads",
         )?;
         let list = List {
             issues: named,
@@ -396,7 +408,7 @@ impl World<'_> {
         let listed = self.main().connector.list(list).await?;
         ensure(
             listed.relations.iter().any(has_it),
-            "the relations of the issues the sweep names don't have it",
+            "the relations of the issues the sweep names don't have it, or where it leads",
         )
     }
 
