@@ -77,6 +77,8 @@ pub enum Disagreement {
     ReleasesDatedByTag,
     /// A create in a full namespace is refused with `422`, saying nothing.
     FullIs422,
+    /// A text too long for its database's column is cut.
+    ColumnsCut,
     /// A user's repositories list those they collaborate on.
     CollaborationsListed,
 }

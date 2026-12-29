@@ -16,12 +16,12 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use gitlab::api::{self, ApiError, AsyncClient, AsyncQuery, Endpoint, RestClient};
 use http::header::CONTENT_TYPE;
-use http::{Request, Response};
+use http::{Method, Request, Response};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{Value, json};
 use strait_sdk::protocol::{Outcome, Unreadable};
-use strait_sdk::transport::{Bucket, HttpService, report, send};
+use strait_sdk::transport::{Bucket, Check, HttpService, report, send};
 use url::Url;
 
 use crate::outcome::Refusal;
@@ -32,6 +32,9 @@ pub(crate) const REST: [&str; 2] = ["api", "v4"];
 
 /// GitLab's GraphQL API, under an instance's root.
 const GRAPHQL: [&str; 2] = ["api", "graphql"];
+
+/// The route that renders a text, a `POST` that writes nothing.
+const MARKDOWN: &str = "markdown";
 
 /// The header a page of a listing names the next in: empty on the last.
 const NEXT_PAGE: &str = "x-next-page";
@@ -159,6 +162,28 @@ impl Client {
         }
     }
 
+    /// Whether a request writes: any but a `GET`, and the two that only read by a `POST`.
+    fn writes(&self, request: &Request<Bytes>) -> bool {
+        let markdown = self.under(REST.into_iter().chain([MARKDOWN]));
+        let reads = [self.under(GRAPHQL), markdown];
+        request.method() != Method::GET
+            && reads.iter().all(|read| request.uri().path() != read.path())
+    }
+
+    /// The read that tells the cause of a `500` to a write: the account, which any token may
+    /// ask for and GitLab reads from its database (GL-42, PROTO-25).
+    fn check(&self) -> Result<Check, Refusal> {
+        let user = self.under(REST.into_iter().chain(["user"]));
+        let read = Request::get(user.as_str()).body(Bytes::new());
+        let mut read = read.map_err(|_| {
+            Refusal::from(Outcome::ProtocolError {
+                detail: "a GitLab request couldn't be built".into(),
+            })
+        })?;
+        read.extensions_mut().insert(API);
+        Ok(Check(read))
+    }
+
     /// Sends one request on `bucket`: it reports what the answer says of its cost, and reads
     /// a refusal.
     pub(crate) async fn send(
@@ -167,6 +192,10 @@ impl Client {
         mut request: Request<Bytes>,
     ) -> Result<Response<Bytes>, Refusal> {
         request.extensions_mut().insert(bucket);
+        if self.writes(&request) {
+            let check = self.check()?;
+            request.extensions_mut().insert(check);
+        }
         let response = send(&self.transport, request)
             .await
             .map_err(|error| Refusal::from(Outcome::from(error)))?;

@@ -103,7 +103,7 @@ pub(super) async fn create_label(
     State(forge): State<Forge>,
     Segments((owner, name)): Segments<(String, String)>,
     headers: HeaderMap,
-    Json(create): Json<api::CreateLabel>,
+    Json(mut create): Json<api::CreateLabel>,
 ) -> Response {
     let repository = match issues_of(&forge, &headers, &owner, &name) {
         Ok((_, repository)) => repository,
@@ -111,6 +111,14 @@ pub(super) async fn create_label(
     };
     let now = forge.now();
     let mut state = forge.state();
+    let description = create
+        .description
+        .map(|text| state.as_stored(text))
+        .transpose();
+    (create.name, create.description) = match (state.as_stored(create.name), description) {
+        (Ok(name), Ok(description)) => (name, description),
+        (Err(status), _) | (_, Err(status)) => return status.into_response(),
+    };
     let held = state.labels.entry(repository).or_default();
     if held.values().any(|label| label.name == create.name) && state.unique_names {
         return StatusCode::CONFLICT.into_response();
@@ -158,7 +166,7 @@ pub(super) async fn edit_label(
     State(forge): State<Forge>,
     Segments((owner, name, id)): Segments<(String, String, u64)>,
     headers: HeaderMap,
-    Json(edit): Json<api::EditLabel>,
+    Json(mut edit): Json<api::EditLabel>,
 ) -> Response {
     let repository = match issues_of(&forge, &headers, &owner, &name) {
         Ok((_, repository)) => repository,
@@ -166,6 +174,12 @@ pub(super) async fn edit_label(
     };
     let now = forge.now();
     let mut state = forge.state();
+    for text in [&mut edit.name, &mut edit.description] {
+        *text = match text.take().map(|text| state.as_stored(text)).transpose() {
+            Ok(held) => held,
+            Err(status) => return status.into_response(),
+        };
+    }
     let Some(label) = state
         .labels
         .get_mut(&repository)

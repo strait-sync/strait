@@ -55,6 +55,7 @@ fn asked(replay: &Replay) -> Vec<(String, Value)> {
         .filter(|request| request.method() == "POST")
         .map(|request| {
             assert_eq!(request.uri(), "https://gitlab.example/api/graphql");
+            assert!(request.extensions().get::<Check>().is_none());
             assert_eq!(request.headers()["content-type"], "application/json");
             let body: Value = serde_json::from_slice(request.body()).unwrap();
             (

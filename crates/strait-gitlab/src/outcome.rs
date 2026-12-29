@@ -89,9 +89,9 @@ struct Answer {
 }
 
 impl Refusal {
-    /// Reads a non-2xx answer. A `5xx` never reaches the connector: the engine assigns
-    /// `unavailable` to it, and no route of GitLab's is pinned as answering one for a
-    /// refused body (GL-42).
+    /// Reads a non-2xx answer. A `5xx` never reaches the connector: no route of GitLab's is
+    /// pinned as answering one for a refused body, the engine assigns `unavailable` to it, and
+    /// a `500` to a write is told by the read after it (GL-42).
     pub(crate) fn read(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> Self {
         let answer = serde_json::from_slice::<Answer>(body).ok();
         let outcome = match status {

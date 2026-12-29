@@ -457,7 +457,7 @@ pub(super) async fn create(
     if !api::valid_name(&create.name) && !(taken_anyway && create.name.ends_with(".git")) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
-    let (full, unsaid) = {
+    let (full, unsaid, fails) = {
         let state = forge.state();
         let held = state
             .repositories
@@ -471,8 +471,12 @@ pub(super) async fn create(
         (
             limits.into_iter().flatten().any(|limit| held >= limit),
             state.disagrees(Disagreement::FullIs422),
+            state.limits.fail_past_repositories,
         )
     };
+    if full && fails {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     if full && unsaid {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }

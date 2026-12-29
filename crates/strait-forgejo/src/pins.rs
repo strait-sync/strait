@@ -11,8 +11,8 @@ use crate::probe::TITLE_LIMIT;
 use crate::repositories::{RESERVED_SUFFIXES, TOPIC_LIMIT};
 use crate::techniques::line;
 
-/// What each error is answered, and what the connector makes of it (FJ-5, FJ-36, FJ-42). No
-/// `5xx` is among them: none is known that is about a body (FJ-37).
+/// What each error is answered, and what the connector makes of it (FJ-5, FJ-36, FJ-42). The
+/// one `5xx` among them says nothing by itself: the read after it does (FJ-37).
 const ANSWERS: [Answer; 6] = {
     use Provocation::*;
     [
@@ -21,10 +21,13 @@ const ANSWERS: [Answer; 6] = {
         Answer::new(TakenPath, StatusCode::CONFLICT, "path_taken"),
         Answer::new(RefusedName, StatusCode::UNPROCESSABLE_ENTITY, "validation"),
         Answer::new(ArchivedRepository, StatusCode::LOCKED, "refused"),
-        // What the connector reads as FJ-42. Forgejo 17.0.3 answers a user at their limit a `500`
-        // that says nothing (`CreateUserRepo`), which the connector can't tell from an outage:
-        // KIT-C24 fails on it until FJ-42 says otherwise.
-        Answer::new(FullNamespace, StatusCode::FORBIDDEN, "namespace_full"),
+        // Forgejo 17.0 answers a create past the limit a `500` that says nothing, for an
+        // organization as for a user (`CreateUserRepo`).
+        Answer::new(
+            FullNamespace,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "namespace_full",
+        ),
     ]
 };
 
@@ -45,6 +48,8 @@ pub fn pins() -> Pins {
         answers: &ANSWERS,
         title_limit: Some(TITLE_LIMIT),
         topic_limit: Some(TOPIC_LIMIT),
+        // A `varchar(255)`: PostgreSQL holds it to its length, SQLite doesn't.
+        column_limit: Some(255),
         lock_needs_reason: true,
         refused_names: &REFUSED_NAMES,
         uploads: Some(Uploads {

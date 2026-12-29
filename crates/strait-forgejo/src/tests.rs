@@ -17,7 +17,7 @@ use strait_sdk::protocol::{
     Side, Unreadable, WriteItem,
 };
 use strait_sdk::testing::start;
-use strait_sdk::transport::{Bucket, HttpService, TransportError};
+use strait_sdk::transport::{Bucket, Check, HttpService, TransportError, hands_over};
 use strait_sdk::{Connector, ConnectorContext};
 use tower::service_fn;
 use tower::util::BoxCloneSyncService;
@@ -25,7 +25,8 @@ use url::Url;
 
 use super::*;
 
-/// A fake engine transport: answers scripted responses in order and records each request.
+/// A fake engine transport: answers scripted responses in order and records each request. It
+/// keeps from the connector the `5xx` answers the engine's does (PROTO-25).
 #[derive(Clone, Default)]
 struct Replay {
     responses: Arc<Mutex<VecDeque<Response<Bytes>>>>,
@@ -45,12 +46,11 @@ impl Replay {
         BoxCloneSyncService::new(service_fn(move |request: Request<Bytes>| {
             let replay = replay.clone();
             async move {
+                let extensions = request.extensions().clone();
                 replay.requests.lock().unwrap().push(request);
-                replay
-                    .responses
-                    .lock()
-                    .unwrap()
-                    .pop_front()
+                let answered = replay.responses.lock().unwrap().pop_front();
+                answered
+                    .filter(|response| hands_over(&extensions, response.status()))
                     .ok_or(TransportError::Unavailable)
             }
         }))
@@ -264,6 +264,83 @@ async fn a_create_past_the_namespaces_repository_limit_is_namespace_full() {
     );
 }
 
+/// The method and the path of each request sent.
+fn asked(replay: &Replay) -> Vec<String> {
+    let requests = replay.requests.lock().unwrap();
+    let asked = requests.iter();
+    asked
+        .map(|request| format!("{} {}", request.method(), request.uri().path()))
+        .collect()
+}
+
+/// A `500` as Forgejo 17.0 answers it to an account that administers nothing: with no word of
+/// what failed.
+fn failed() -> Response<Bytes> {
+    let body = serde_json::json!({
+        "message": "",
+        "url": "https://forgejo.example/api/swagger",
+    });
+    respond(StatusCode::INTERNAL_SERVER_ERROR, body)
+}
+
+/// FJ-42, FJ-A11 (part): Forgejo 17.0 answers a create past the limit a bare `500`, for an
+/// organization as for a user. It is `namespace_full` where the instance answers the read after
+/// it, and `unavailable` where it doesn't.
+#[tokio::test]
+async fn a_create_that_fails_alone_is_namespace_full() {
+    let account = || respond(StatusCode::OK, user_json(3, "strait"));
+    for (kind, route) in [
+        (NamespaceKind::Organization, "/api/v1/orgs/replicas/repos"),
+        (NamespaceKind::User, "/api/v1/user/repos"),
+    ] {
+        for (read, expected) in [
+            (Some(account()), Outcome::NamespaceFull),
+            (Some(failed()), Outcome::Unavailable),
+            (None, Outcome::Unavailable),
+        ] {
+            let replay = Replay::new([failed()].into_iter().chain(read));
+            let results = forgejo(&replay)
+                .write(vec![create_in(kind, "replicas", "widgets")])
+                .await;
+            assert_eq!(results, [Err(expected)]);
+            let create = format!("POST {route}");
+            assert_eq!(asked(&replay), [&*create, "GET /api/v1/user"]);
+        }
+    }
+}
+
+/// FJ-37, FJ-A8 (part): a `500` to any other write is `failed_alone` where the instance answers
+/// the read after it. Another `5xx` never gets one, nor does a read.
+#[tokio::test]
+async fn a_500_on_a_write_is_told_by_one_read_of_the_account() {
+    let account = || respond(StatusCode::OK, user_json(3, "strait"));
+    let edit = "PATCH /api/v1/repos/replicas/widgets";
+    for (read, expected) in [
+        (Some(account()), Outcome::FailedAlone),
+        (
+            Some(respond(StatusCode::FORBIDDEN, serde_json::json!({}))),
+            Outcome::FailedAlone,
+        ),
+        (Some(failed()), Outcome::Unavailable),
+        (None, Outcome::Unavailable),
+    ] {
+        let replay = Replay::new([located(), failed()].into_iter().chain(read));
+        let results = forgejo(&replay)
+            .write(vec![settings("replicas", "widgets")])
+            .await;
+        assert_eq!(results, [Err(expected)]);
+        let asked = asked(&replay);
+        assert_eq!(asked[1..], [edit, "GET /api/v1/user"]);
+    }
+
+    let replay = Replay::new([failed(), account()]);
+    let results = forgejo(&replay)
+        .write(vec![settings("replicas", "widgets")])
+        .await;
+    assert_eq!(results, [Err(Outcome::Unavailable)]);
+    assert_eq!(asked(&replay), ["GET /api/v1/repositories/17"]);
+}
+
 #[tokio::test]
 async fn replica_settings_turn_every_feature_off_and_set_the_website() {
     let replay = Replay::new([
@@ -331,7 +408,7 @@ async fn statuses_map_to_outcomes() {
 }
 
 /// FJ-A8 (part): a `5xx` is `validation` only on a route whose request pins it (FJ-37). No
-/// route pins one yet, so every `5xx` stays the engine's `unavailable`.
+/// route pins one yet, so every `5xx` but a `500` to a write stays the engine's `unavailable`.
 #[tokio::test]
 async fn a_5xx_is_validation_only_where_it_is_pinned() {
     let widgets = RepositoryPath {
@@ -683,6 +760,17 @@ fn every_route_builds_a_request_on_its_own_template_and_the_list_is_closed() {
     assert_eq!(routes.len(), templates, "one variant per template");
     for route in routes {
         let request = endpoints.request(&route, None);
+        // Every write names the read that tells the cause of a `500` to it (PROTO-25), and
+        // nothing else does: a text is rendered by a `POST` that writes nothing.
+        let reads =
+            request.method() == "GET" || matches!(route, crate::endpoints::Route::Render(_));
+        let check = request.extensions().get::<Check>();
+        assert_eq!(check.is_none(), reads, "{route:?}");
+        if let Some(Check(read)) = check {
+            assert_eq!(read.method(), "GET");
+            assert_eq!(read.uri(), "https://forgejo.example/sub/api/v1/user");
+            assert_eq!(read.extensions().get::<Bucket>(), Some(&API));
+        }
         let path = request.uri().path().strip_prefix("/sub").unwrap();
         let Some(path) = path.strip_prefix("/api/v1") else {
             // The one page read outside the API.

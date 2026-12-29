@@ -86,6 +86,7 @@ disagreeing! {
     a_missing_object_answered_410: 4, Plain, |forge| forge.disagree(MissingIs410);
     moves_that_say_nothing: 4, Plain, |forge| forge.disagree(MovesAreSilent);
     a_nul_character_answered_422: 5, Plain, |forge| forge.disagree(NulIs422);
+    a_long_text_cut: 5, Plain, |forge| forge.disagree(ColumnsCut);
     comment_lines_dropped: 7, Plain, |forge| forge.disagree(CommentLinesAreDropped);
     scopes_across_a_zero_width_space: 8, Numbering, |forge| forge.disagree(ZeroWidthScopes);
     links_across_comments: 9, Numbering, |forge| forge.set_links_across_comments(true);

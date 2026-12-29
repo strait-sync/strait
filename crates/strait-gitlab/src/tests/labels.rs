@@ -107,6 +107,46 @@ async fn a_label_is_created_on_the_project_and_read_back() {
     assert!(written.degraded.is_empty() && written.dropped.is_empty());
 }
 
+/// GL-42, GL-A7 (part): a `500` to a write is told by one read of the account, whatever the
+/// method: `failed_alone` where the instance answers it, `unavailable` where it doesn't.
+/// A `500` to a read gets none.
+#[tokio::test]
+async fn a_500_on_a_write_is_told_by_one_read_of_the_account() {
+    let failed = || respond(500, json!({ "message": "500 Internal Server Error" }));
+    let account = || respond(200, json!({ "id": 3, "username": "strait" }));
+    let delete = WriteItem {
+        action: Action::Delete,
+        ..update(label("bug"), &[])
+    };
+    for (item, before, write) in [
+        (create(label("bug"), &EVERY), None, POST),
+        (update(label("bug"), &EVERY), Some(GET), PUT),
+        (delete, Some(GET), "DELETE /projects/17/labels/12"),
+    ] {
+        for (read, expected) in [
+            (Some(account()), Outcome::FailedAlone),
+            (
+                Some(respond(403, json!({ "error": "insufficient_scope" }))),
+                Outcome::FailedAlone,
+            ),
+            (Some(failed()), Outcome::Unavailable),
+            (None, Outcome::Unavailable),
+        ] {
+            // Each but a create reads the label first.
+            let found = before.map(|_| stored(200, json!({})));
+            let answers = found.into_iter().chain([failed()]).chain(read);
+            let replay = Replay::new(answers);
+            assert_eq!(write_one(&replay, item.clone()).await, Err(expected));
+            let asked: Vec<_> = before.into_iter().chain([write, "GET /user"]).collect();
+            assert_eq!(replay.sent(), asked);
+        }
+    }
+
+    let replay = Replay::new([failed(), account()]);
+    assert_eq!(self::read(&replay).await, Err(Outcome::Unavailable));
+    assert_eq!(replay.sent(), [GET]);
+}
+
 /// GL-36: written with the zero-width space, read back as the source has it, and degraded,
 /// since a filter on the source's name finds nothing.
 #[tokio::test]

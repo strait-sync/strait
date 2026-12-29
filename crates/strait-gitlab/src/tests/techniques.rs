@@ -94,6 +94,9 @@ async fn the_render_endpoint_of_a_replica_proves_the_body_techniques() {
     let replay = Replay::new([respond(201, json_of(RENDERED))]);
     let probed = probe(&replay, RENDERING, arguments(None)).await;
     assert_eq!(replay.sent(), ["POST /markdown"]);
+    // It writes nothing: a `500` to it is the instance's (PROTO-25).
+    let check = replay.request(0).extensions().get::<Check>().cloned();
+    assert!(check.is_none());
     assert_eq!(
         replay.body(0),
         json!({

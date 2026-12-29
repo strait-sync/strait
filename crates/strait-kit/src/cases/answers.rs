@@ -4,14 +4,14 @@
 //! What the forge answers, and what the connector makes of it: KIT-C3 to KIT-C6, then the two
 //! that look at every request of the run, KIT-C18 and KIT-C23.
 
-use strait_sdk::model::{ObjectKind, Origin, Visibility};
+use strait_sdk::model::{MilestoneState, ObjectKind, Origin, Visibility};
 use strait_sdk::pins::{Provocation, Routes};
 use strait_sdk::protocol::{
     CopyKey, Namespace, Outcome, Read, ReadCopy, ReplicaComment, ReplicaKey, ReplicaLabel,
-    ReplicaObject, WriteItem,
+    ReplicaMilestone, ReplicaObject, WriteItem,
 };
 
-use super::{World, change, issue, item, one, repository};
+use super::{World, change, issue, item, named, one, repository, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, ensure};
 use crate::stage::Change;
 use crate::subject::Party;
@@ -283,13 +283,76 @@ impl World<'_> {
         if let Err(flaw) = self.destination() {
             return parts.add("a 5xx for a refused body", Err(flaw));
         }
-        let pinned = self.subject.pins.answers.iter();
-        if !pinned.clone().any(|answer| answer.status >= 500) {
-            let none = Flaw::skipped("the connector takes no 5xx for a refused body");
-            return parts.add("a 5xx for a refused body", Err(none));
-        }
         let refused = self.nul_character().await;
         parts.add("a text with a NUL character", refused);
+        let Some(limit) = self.subject.pins.column_limit else {
+            let none = Flaw::skipped("the connector pins no length of a database's");
+            return parts.add("a text too long for a database", Err(none));
+        };
+        let replica = self.replica("too-long", Visibility::Public).await;
+        let Some(replica) = parts.needs("a replica", replica) else {
+            return;
+        };
+        let long = "\u{e9}".repeat(limit + 1);
+        let label = |name: &str, description: &str| {
+            ReplicaObject::Label(ReplicaLabel {
+                name: name.into(),
+                color: "#1d76db".into(),
+                description: description.into(),
+            })
+        };
+        let milestone = ReplicaObject::Milestone(ReplicaMilestone {
+            title: long.clone(),
+            description: String::new(),
+            state: MilestoneState::Open,
+            due: None,
+        });
+        let (titled, colored) = (["title", "state"], ["name", "color", "description"]);
+        for (name, object, fields) in [
+            ("a milestone's title too long", milestone, &titled[..]),
+            ("a label's name too long", label(&long, ""), &colored),
+            (
+                "a label's description too long",
+                label("described", &long),
+                &colored,
+            ),
+        ] {
+            let held = self.whole_or_failed_alone(&replica, object, fields).await;
+            parts.add(name, held);
+        }
+    }
+
+    /// Whether the forge holds an object whole, or fails on it alone: a `500`, and an answer to
+    /// the read after it.
+    async fn whole_or_failed_alone(
+        &self,
+        replica: &ReplicaKey,
+        object: ReplicaObject,
+        fields: &[&str],
+    ) -> Checked {
+        let create = strait_sdk::protocol::Action::Create;
+        let mark = self.main().traffic.mark();
+        let written = one(self.main(), item(create, replica, object.clone(), fields)).await;
+        match written {
+            Ok(written) => {
+                let copy = named(&whole(written)?)?;
+                let kind = match object {
+                    ReplicaObject::Label(_) => ObjectKind::Label,
+                    _ => ObjectKind::Milestone,
+                };
+                let stored = self.copy(replica, None, kind, &copy).await?;
+                ensure(stored == object, "a text too long for some is kept cut")
+            }
+            Err(Outcome::FailedAlone) => {
+                let asked = self.main().traffic.since(mark);
+                ensure(
+                    asked.iter().any(|one| one.status == 500),
+                    "the connector takes another answer for a 500",
+                )
+            }
+            Err(outcome) => Err(Flaw::failed("a text too long is refused otherwise")
+                .with(Fact::Outcome(outcome.name()))),
+        }
     }
 
     async fn nul_character(&self) -> Checked {
