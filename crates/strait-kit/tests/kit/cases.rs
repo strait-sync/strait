@@ -3,11 +3,15 @@
 
 //! The kit on the example connector, with no network (KIT-2, KIT-A1).
 
+use std::sync::Arc;
+
 use super::fake::{DEPRECATED, Driven, Fake, Flavour, TOKENS};
+use async_trait::async_trait;
 use strait_fake_forge::Disagreement::*;
 use strait_fake_forge::Forge;
-use strait_kit::{CaseId, CaseResult, Report, run};
+use strait_kit::{CaseId, CaseResult, Report, Stage, Staged, run};
 use strait_sdk::pins::Routes;
+use strait_sdk::protocol::RepositoryPath;
 
 const FLAVOURS: [Flavour; 2] = [Flavour::Plain, Flavour::Numbering];
 
@@ -122,6 +126,39 @@ async fn a_schedule_that_never_comes_round_fails_its_case_alone() {
     let report = run(&subject, "a1").await;
     fails_alone(19, &report);
     assert!(report.to_string().contains("on a schedule"), "{report}");
+}
+
+/// A stage that only deletes what a run made, as a plugin's first one may.
+struct CleansAlone(Fake);
+
+#[async_trait]
+impl Stage for CleansAlone {
+    async fn repositories(&self, namespace: &str) -> Staged<Vec<String>> {
+        self.0.repositories(namespace).await
+    }
+
+    async fn delete_repository(&self, repository: &RepositoryPath) -> Staged<()> {
+        self.0.delete_repository(repository).await
+    }
+
+    async fn delete_issues(&self, repository: &RepositoryPath) -> Staged<()> {
+        self.0.delete_issues(repository).await
+    }
+}
+
+/// KIT-4, KIT-C9: what a connector says of its own techniques is no proof until the kit has read
+/// an issue's page too.
+#[tokio::test]
+async fn techniques_the_kit_saw_on_no_page_stay_out_of_the_table() {
+    let fake = Fake::new();
+    let mut subject = fake.subject(Flavour::Numbering, Driven::InProcess);
+    let recorded = run(&subject, "a1").await.recorded;
+    let proven = recorded.map(|recorded| recorded.techniques.len());
+    assert_eq!(proven, Some(2), "with every page at hand");
+
+    subject.stage = Arc::new(CleansAlone(fake));
+    let report = run(&subject, "a2").await;
+    assert_eq!(report.recorded, None, "{report}");
 }
 
 /// KIT-C23, KIT-5: what every credential asks for counts, a user's second one's included.

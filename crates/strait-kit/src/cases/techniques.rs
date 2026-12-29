@@ -54,14 +54,14 @@ impl World<'_> {
                         parts.add("a sample as a reader sees it", held(proof, *shown));
                     }
                 }
-                withdraw(&mut proofs, |proof| {
-                    shown.get(&(proof.syntax, proof.place)) == Some(&false)
-                });
+                for proof in &mut proofs {
+                    proof.holds &= shown.get(&(proof.syntax, proof.place)) != Some(&false);
+                }
             }
             Err(flaw) => {
-                if matches!(flaw, Flaw::Failed(_)) {
-                    withdraw(&mut proofs, |_| true);
-                }
+                // No page shows a quick action: that one is KIT-C11's to check.
+                let sampled = |proof: &Proof| proof.syntax != Syntax::QuickAction;
+                withdraw(&mut proofs, &flaw, sampled);
                 parts.add("a sample as a reader sees it", Err(flaw));
             }
         }
@@ -194,20 +194,21 @@ impl World<'_> {
     /// KIT-C11.
     pub(super) async fn quick_actions(&self, parts: &mut Parts) {
         let commands = self.subject.pins.quick_actions;
+        let unproven = |flaw: &Flaw| {
+            let command = |proof: &Proof| proof.syntax == Syntax::QuickAction;
+            withdraw(&mut self.notes().proofs, flaw, command);
+        };
         if commands.is_empty() {
             let none = Flaw::skipped("the forge runs no line of a text");
+            unproven(&none);
             return parts.add("a quick action", Err(none));
         }
-        let replica = self.scratch("commands").await;
+        let replica = self.scratch("commands").await.inspect_err(unproven);
         let Some(replica) = parts.needs("a replica", replica) else {
             return;
         };
         let escaped = self.runs_nothing(&replica, commands).await;
-        if let Err(Flaw::Failed(_)) = escaped {
-            withdraw(&mut self.notes().proofs, |proof| {
-                proof.syntax == Syntax::QuickAction
-            });
-        }
+        let escaped = escaped.inspect_err(unproven);
         parts.add("each line as the connector writes it", escaped);
         let plain = self.issue(&replica, "Kit issue", "Holds comments.").await;
         let Some((_, plain)) = parts.needs("an issue to comment on", plain) else {
@@ -292,11 +293,17 @@ fn held(proof: &Proof, holds: bool) -> Checked {
     checked.map_err(|flaw| flaw.with(Fact::Technique(proof.syntax, proof.place)))
 }
 
-/// Takes back what a case disproved: the table takes a technique that every one of its cases
-/// passed with (KIT-4).
-fn withdraw(proofs: &mut [Proof], disproved: impl Fn(&Proof) -> bool) {
-    for proof in proofs.iter_mut().filter(|proof| disproved(proof)) {
-        proof.holds = false;
+/// Takes back what a case of theirs didn't prove: the table takes a technique that every one of
+/// its cases passed with (KIT-4). One that failed counts against the instance's line. One that
+/// was skipped says nothing of it, so that another run may still prove the technique there.
+fn withdraw(proofs: &mut Vec<Proof>, flaw: &Flaw, of: impl Fn(&Proof) -> bool) {
+    match flaw {
+        Flaw::Failed(_) => {
+            for proof in proofs.iter_mut().filter(|proof| of(proof)) {
+                proof.holds = false;
+            }
+        }
+        Flaw::Skipped(_) => proofs.retain(|proof| !proof.holds || !of(proof)),
     }
 }
 
@@ -376,25 +383,37 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_technique_a_case_disproved_leaves_the_table() {
-        let proof = |syntax, holds| Proof {
+    fn proof(syntax: Syntax, holds: bool) -> Proof {
+        Proof {
             syntax,
             place: TextKind::Body,
             technique: Technique::Backslash,
             holds,
-        };
-        let mut proofs = [
-            proof(Syntax::QuickAction, true),
+        }
+    }
+
+    /// What is left of three proofs, the last already disproved, by a flaw of all but `Number`.
+    fn left_by(flaw: Flaw) -> Vec<Proof> {
+        let held = [Syntax::QuickAction, Syntax::Number].map(|syntax| proof(syntax, true));
+        let mut proofs = Vec::from(held);
+        proofs.push(proof(Syntax::Mention, false));
+        withdraw(&mut proofs, &flaw, |proof| proof.syntax != Syntax::Number);
+        proofs
+    }
+
+    #[test]
+    fn a_technique_a_case_disproved_counts_against_the_line() {
+        let left = [
+            proof(Syntax::QuickAction, false),
             proof(Syntax::Number, true),
+            proof(Syntax::Mention, false),
         ];
-        withdraw(&mut proofs, |proof| proof.syntax == Syntax::QuickAction);
-        assert_eq!(
-            proofs,
-            [
-                proof(Syntax::QuickAction, false),
-                proof(Syntax::Number, true)
-            ]
-        );
+        assert_eq!(left_by(Flaw::failed("it ran")), left);
+    }
+
+    #[test]
+    fn a_technique_no_case_checked_is_no_proof_for_the_line_nor_against_it() {
+        let left = [proof(Syntax::Number, true), proof(Syntax::Mention, false)];
+        assert_eq!(left_by(Flaw::skipped("no page")), left);
     }
 }
