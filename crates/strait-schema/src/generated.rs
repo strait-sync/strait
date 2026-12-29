@@ -583,7 +583,7 @@ pub mod types {
             Self::UrlOf(value)
         }
     }
-    ///What answers a [`Call`] that succeeds: `tag` is the call's method and `data` the JSON-RPC `result`. One that fails is answered with a JSON-RPC error whose `data` is a `Failure`.
+    ///What answers a `Call` that succeeds: `tag` is the call's method and `data` the JSON-RPC `result`. One that fails is answered with a JSON-RPC error whose `data` is a `Failure`.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "tag", content = "data")]
     pub enum CallAnswer {
@@ -3244,7 +3244,10 @@ pub mod types {
         Text { text: ::std::string::String },
         ///A URL, written as it is.
         #[serde(rename = "url")]
-        Url { url: ::std::string::String },
+        Url {
+            ///The replica's page, or the URL as the source's text has it, whether or not RFC 3986 takes it (ADR 0007).
+            url: ::std::string::String,
+        },
     }
     ///A release's asset as the engine writes it to one destination, in its release's copy. Its bytes go through `blob_upload`, and an update changes the rest; a `create` item makes one with no bytes, which has a `url` (SCOPE-11).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -4196,6 +4199,7 @@ pub mod types {
             ///The object of the source the URL is the page of, when it is an issue, a comment, a commit, a file or a directory. None for any other URL, a pull request's included, which is written as it is.
             #[serde(skip_serializing_if = "::std::option::Option::is_none")]
             object: ::std::option::Option<ObjectPath>,
+            ///As the source's text has it, whether or not RFC 3986 takes it (ADR 0007).
             url: ::std::string::String,
         },
         ///A mention of an account: `@login`.

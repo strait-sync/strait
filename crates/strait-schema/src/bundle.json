@@ -770,7 +770,7 @@
       ]
     },
     "CallAnswer": {
-      "description": "What answers a [`Call`] that succeeds: `tag` is the call's method and `data` the JSON-RPC `result`. One that fails is answered with a JSON-RPC error whose `data` is a `Failure`.",
+      "description": "What answers a `Call` that succeeds: `tag` is the call's method and `data` the JSON-RPC `result`. One that fails is answered with a JSON-RPC error whose `data` is a `Failure`.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -4945,7 +4945,7 @@
               "const": "url"
             },
             "url": {
-              "format": "uri",
+              "description": "The replica's page, or the URL as the source's text has it, whether or not RFC 3986 takes it (ADR 0007).",
               "type": "string"
             }
           },
@@ -6035,7 +6035,7 @@
               "description": "The object of the source the URL is the page of, when it is an issue, a comment, a commit, a file or a directory. None for any other URL, a pull request's included, which is written as it is."
             },
             "url": {
-              "format": "uri",
+              "description": "As the source's text has it, whether or not RFC 3986 takes it (ADR 0007).",
               "type": "string"
             }
           },

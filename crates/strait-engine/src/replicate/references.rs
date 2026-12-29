@@ -188,13 +188,9 @@ impl Resolver<'_> {
                     url: page.map_or_else(|| url.clone(), |page| uri(&page)),
                 }
             }
-            Target::Attachment { key, url } => {
-                let url = self.attachment(key)?.unwrap_or_else(|| url.clone());
-                match Url::parse(&url) {
-                    Ok(url) => Rendering::Url { url: uri(&url) },
-                    Err(_) => Rendering::Text { text: url },
-                }
-            }
+            Target::Attachment { key, url } => Rendering::Url {
+                url: self.attachment(key)?.unwrap_or_else(|| url.clone()),
+            },
             Target::Mention { login } => {
                 self.link(
                     format!("@{login}"),

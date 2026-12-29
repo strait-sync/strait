@@ -19,7 +19,6 @@ use std::ops::Range;
 
 use strait_sdk::dialect::{self, Run, Scan};
 use strait_sdk::protocol::{Parsed, RepositoryPath, SourceText, Span, Target, TextKind};
-use strait_sdk::request::uri;
 use url::Url;
 
 use crate::endpoints::Endpoints;
@@ -95,7 +94,7 @@ fn attached(spans: &mut Vec<Span>, scan: &Scan, text: &str, endpoints: &Endpoint
 fn page(url: Url, web: &Url) -> Target {
     Target::Url {
         object: pages::object(&url, web),
-        url: uri(&url),
+        url: url.into(),
     }
 }
 
