@@ -183,7 +183,7 @@ pub fn pins() -> Pins {
         routes: Routes::Words(&WORDS),
         line: Some(release_line),
         answers: &ANSWERS,
-        title_limit: Some(TITLE_LIMIT.get() as usize),
+        title_limit: Some(TITLE_LIMIT),
         topic_limit: Some(TOPIC_LIMIT),
         quick_actions: &QUICK_ACTIONS,
         refused_names: &REFUSED_NAMES,

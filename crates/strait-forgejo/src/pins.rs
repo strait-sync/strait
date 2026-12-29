@@ -43,7 +43,7 @@ pub fn pins() -> Pins {
         routes: Routes::Closed(&LISTED),
         line: Some(line),
         answers: &ANSWERS,
-        title_limit: Some(TITLE_LIMIT.get() as usize),
+        title_limit: Some(TITLE_LIMIT),
         topic_limit: Some(TOPIC_LIMIT),
         lock_needs_reason: true,
         refused_names: &REFUSED_NAMES,

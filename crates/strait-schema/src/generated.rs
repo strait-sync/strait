@@ -2859,9 +2859,9 @@ pub mod types {
         ///On a destination, the plan or licence the namespace runs under, by the forge's own name for it, from the connector's list (GL-6, GL-13). Absent when the forge has none, or doesn't tell it to this account: that is an answer, and a probe whose request for it got none fails instead (ENG-38).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub tier: ::std::option::Option<::std::string::String>,
-        ///On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).
+        ///On a destination, the longest issue title it keeps whole; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-        pub title_limit: ::std::option::Option<::std::num::NonZeroU64>,
+        pub title_limit: ::std::option::Option<TextLimit>,
         ///On a destination, the instance's version as it reports it (FJ-6, SCOPE-10). Another version than the last probe's probes every replica again (ENG-36).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub version: ::std::option::Option<::std::string::String>,
@@ -4402,6 +4402,68 @@ pub mod types {
             value.parse()
         }
     }
+    ///The longest text a forge keeps whole in one of its fields, with the unit it counts in: a text one forge keeps, another that counts otherwise cuts or refuses (FJ-21, GL-23).
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct TextLimit {
+        pub max: ::std::num::NonZeroU64,
+        pub unit: TextUnit,
+    }
+    ///What a forge counts a text's length in: its `bytes` in UTF-8, or its Unicode `code_points`.
+    #[derive(
+        ::serde::Deserialize,
+        ::serde::Serialize,
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        Hash,
+        Ord,
+        PartialEq,
+        PartialOrd
+    )]
+    pub enum TextUnit {
+        #[serde(rename = "bytes")]
+        Bytes,
+        #[serde(rename = "code_points")]
+        CodePoints,
+    }
+    impl ::std::fmt::Display for TextUnit {
+        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+            match *self {
+                Self::Bytes => f.write_str("bytes"),
+                Self::CodePoints => f.write_str("code_points"),
+            }
+        }
+    }
+    impl ::std::str::FromStr for TextUnit {
+        type Err = self::error::ConversionError;
+        fn from_str(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            match value {
+                "bytes" => Ok(Self::Bytes),
+                "code_points" => Ok(Self::CodePoints),
+                _ => Err("invalid value".into()),
+            }
+        }
+    }
+    impl ::std::convert::TryFrom<&str> for TextUnit {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: &str,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
+    impl ::std::convert::TryFrom<::std::string::String> for TextUnit {
+        type Error = self::error::ConversionError;
+        fn try_from(
+            value: ::std::string::String,
+        ) -> ::std::result::Result<Self, self::error::ConversionError> {
+            value.parse()
+        }
+    }
     ///What a connector couldn't read in a forge's response, typed so that it can't carry the forge's text (PROTO-36, ADR 0016).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(tag = "kind", deny_unknown_fields)]
@@ -4609,7 +4671,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 32,
+        minor: 33,
         patch: 0,
     };
     pub use super::types::{
@@ -4635,8 +4697,8 @@ pub mod protocol {
         ReportedReplica, RepositoryEvent, RepositoryEventKind, RepositoryPath,
         ResolvedSpan, RevisionKind, Role, ScratchFailure, ScratchNamespace, ScratchProof,
         Side, SourceText, Span, Successor, SurfaceVersion, SurfaceVersions, Swept,
-        Syntax, SyntaxPlace, Target, Technique, TechniqueReason, TextKind, Unreadable,
-        WriteAnswer, WriteBatch, WriteItem, Written,
+        Syntax, SyntaxPlace, Target, Technique, TechniqueReason, TextKind, TextLimit,
+        TextUnit, Unreadable, WriteAnswer, WriteBatch, WriteItem, Written,
     };
 }
 /// Strait's control messages
@@ -4832,6 +4894,8 @@ pub fn round_trip(
             "Technique" => through::<types::Technique>(value),
             "TechniqueReason" => through::<types::TechniqueReason>(value),
             "TextKind" => through::<types::TextKind>(value),
+            "TextLimit" => through::<types::TextLimit>(value),
+            "TextUnit" => through::<types::TextUnit>(value),
             "Timestamp" => through::<::jiff::Timestamp>(value),
             "Unreadable" => through::<types::Unreadable>(value),
             "Visibility" => through::<types::Visibility>(value),

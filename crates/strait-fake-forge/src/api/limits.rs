@@ -4,16 +4,16 @@
 //! What the forge limits, and why it refuses a request where its status alone doesn't say.
 
 use serde::{Deserialize, Serialize};
+use strait_sdk::protocol::TextLimit;
 
 /// The limits the forge enforces, or would.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// The largest repository it takes, in bytes, if it has a limit.
     pub repository_size: Option<u64>,
-    /// The longest issue title it takes, in characters, if it has a limit. A longer one is
-    /// refused with `422`.
+    /// The longest issue title it takes, if it has a limit. A longer one is refused with `422`.
     #[serde(default)]
-    pub title: Option<u64>,
+    pub title: Option<TextLimit>,
     /// The largest push it takes, in bytes, if it has a limit: a bigger one is refused with
     /// Git's `pack exceeds maximum allowed size`, as GitLab refuses it.
     #[serde(default)]

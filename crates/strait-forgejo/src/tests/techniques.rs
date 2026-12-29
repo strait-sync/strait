@@ -394,10 +394,10 @@ async fn a_new_version_is_proven_again() {
     assert_eq!(sent(&replay).len(), 2);
 }
 
-/// Forgejo refuses a title over 255 characters, and takes a login of 40.
+/// Forgejo cuts a title over its limit, whose end would be read as unproven, and takes a login
+/// of 40.
 #[test]
 fn the_titles_sheet_fits_a_title_whatever_the_login() {
     let sheet = sheet(TextKind::Title, &"l".repeat(40)).unwrap();
-    let limit = crate::probe::TITLE_LIMIT.get() as usize;
-    assert!(sheet.text().chars().count() <= limit);
+    assert!(crate::probe::TITLE_LIMIT.holds(&sheet.text()));
 }

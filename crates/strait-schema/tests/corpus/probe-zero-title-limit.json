@@ -6,7 +6,10 @@
       "id": 1,
       "login": "strait-bot"
     },
-    "title_limit": 0
+    "title_limit": {
+      "max": 0,
+      "unit": "bytes"
+    }
   },
   "validator": "reject",
   "serde": "reject"

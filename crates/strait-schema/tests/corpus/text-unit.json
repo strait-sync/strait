@@ -1,0 +1,7 @@
+{
+  "type": "TextUnit",
+  "about": "what Forgejo counts a title in",
+  "value": "bytes",
+  "validator": "accept",
+  "serde": "accept"
+}

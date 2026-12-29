@@ -62,4 +62,6 @@ toml = "1"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# What a reader sees as one character, so that a cut title never keeps part of one (FJ-21).
+unicode-segmentation = "1"
 url = { version = "2", features = ["serde"] }

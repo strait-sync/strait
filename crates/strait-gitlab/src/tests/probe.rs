@@ -7,7 +7,7 @@
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{
     AccountRole, AttachmentLimits, BucketLimit, CapabilityLevel, CapabilityReason, FeatureAccess,
-    FeatureAccessLevel, KindFields, ProbedNamespace,
+    FeatureAccessLevel, KindFields, ProbedNamespace, TextUnit,
 };
 
 use super::*;
@@ -501,7 +501,8 @@ async fn every_kind_is_written_and_what_gitlab_holds_nothing_of_is_named() {
         probe.rendered,
         [named(ObjectKind::Release, &["prerelease"])]
     );
-    assert_eq!(probe.title_limit.map(u64::from), Some(255));
+    let limit = probe.title_limit.unwrap();
+    assert_eq!((limit.max.get(), limit.unit), (255, TextUnit::CodePoints));
     let declared: Vec<String> = manifest()
         .capabilities
         .into_iter()

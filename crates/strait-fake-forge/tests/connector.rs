@@ -12,7 +12,8 @@ use strait_sdk::model::{LockReason, ObjectFormat, ObjectKind, Origin, Visibility
 use strait_sdk::protocol::{
     Action, Compose, ComposeText, Cursor, Known, Namespace, NamespaceKind, ObjectPath, Outcome,
     Parse, Presentation, Rendering, ReplicaKey, ReplicaObject, ReplicaRepository, ReplicaSettings,
-    RepositoryPath, ResolvedSpan, Role, Side, SourceText, Target, TextKind, WriteItem,
+    RepositoryPath, ResolvedSpan, Role, Side, SourceText, Target, TextKind, TextLimit, TextUnit,
+    WriteItem,
 };
 use strait_sdk::testing::start;
 use strait_sdk::transport::HttpService;
@@ -1150,13 +1151,17 @@ async fn the_probe_declares_the_fields_the_forge_serves_of_each_kind() {
 #[tokio::test]
 async fn the_probe_reports_the_forges_title_limit() {
     let world = World::new();
-    world.forge.set_title_limit(Some(40));
+    let limit = TextLimit {
+        max: 40.try_into().unwrap(),
+        unit: TextUnit::Bytes,
+    };
+    world.forge.set_title_limit(Some(limit));
     let probe = world
         .connector(ADA_TOKEN)
         .probe(&organization("acme"))
         .await
         .unwrap();
-    assert_eq!(probe.title_limit.map(|limit| limit.get()), Some(40));
+    assert_eq!(probe.title_limit, Some(limit));
 }
 
 fn list_widgets(world: &World, cursor: Option<Cursor>) -> strait_sdk::protocol::List {

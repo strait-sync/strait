@@ -7,7 +7,7 @@ use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::pins::ScopedLabels;
 use strait_sdk::protocol::{
     CopyKey, LOCK_SIGNPOST, Outcome, ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaObject,
-    WriteItem,
+    TextLimit, WriteItem,
 };
 
 use super::{World, change, issue, item, named, one, repository, whole};
@@ -121,7 +121,7 @@ impl World<'_> {
     async fn gap_stays(&self, replica: &ReplicaKey) -> Checked {
         let limit = self.subject.pins.title_limit;
         let limit = limit.ok_or_else(|| Flaw::skipped("no pinned limit rejects a create"))?;
-        let rejected = self.titled(replica, &"n".repeat(limit + 1), Some(6)).await;
+        let rejected = self.titled(replica, &past(limit, "n"), Some(6)).await;
         ensure(rejected.is_err(), "a create past a limit is taken")?;
         let open = Change::OpenIssue {
             title: "Native issue",
@@ -140,7 +140,7 @@ impl World<'_> {
     /// KIT-C20.
     pub(super) async fn limits(&self, parts: &mut Parts) {
         let pins = &self.subject.pins;
-        if pins.title_limit.or(pins.topic_limit).is_none() {
+        if pins.title_limit.is_none() && pins.topic_limit.is_none() {
             let none = Flaw::skipped("the connector pins no limit");
             return parts.add("a limit", Err(none));
         }
@@ -149,11 +149,16 @@ impl World<'_> {
             return;
         };
         if let Some(limit) = pins.title_limit {
-            let held = self.title_limit(&replica, limit).await;
-            parts.add("an issue's title", held);
-            // The limit is in characters: a forge that counts bytes keeps fewer of these.
-            let held = self.titled_whole(&replica, &"\u{e9}".repeat(limit)).await;
-            parts.add("an issue's title outside ASCII", held);
+            // One byte a character, then two, then four: in ASCII alone, a limit in bytes and
+            // one in code points are the same.
+            for (name, character) in [
+                ("an issue's title", "k"),
+                ("an issue's title in accents", "\u{e9}"),
+                ("an issue's title in emoji", "\u{1f600}"),
+            ] {
+                let held = self.title_limit(&replica, limit, character).await;
+                parts.add(name, held);
+            }
         }
         if let Some(limit) = pins.topic_limit {
             let held = self.topic_limit(&replica, limit).await;
@@ -161,9 +166,16 @@ impl World<'_> {
         }
     }
 
-    async fn title_limit(&self, replica: &ReplicaKey, limit: usize) -> Checked {
-        self.titled_whole(replica, &"k".repeat(limit)).await?;
-        let past = "k".repeat(limit + 1);
+    /// Whether a title of `character` is kept whole at the limit, and isn't one past it.
+    async fn title_limit(
+        &self,
+        replica: &ReplicaKey,
+        limit: TextLimit,
+        character: &str,
+    ) -> Checked {
+        self.titled_whole(replica, &longest(limit, character))
+            .await?;
+        let past = past(limit, character);
         match self.titled(replica, &past, None).await {
             Err(Outcome::Validation { .. }) => Ok(()),
             Err(outcome) => Err(Flaw::failed("a title past the limit is refused otherwise")
@@ -259,5 +271,37 @@ impl World<'_> {
             shown.as_deref() == Some(LOCK_SIGNPOST),
             "the reason isn't shown on the issue",
         )
+    }
+}
+
+/// The longest text of `character` within a limit, exactly as long as it: what `character`
+/// doesn't fill is ASCII, which is one of either unit.
+fn longest(limit: TextLimit, character: &str) -> String {
+    let (max, one) = (limit.max.get(), limit.unit.length(character));
+    let filled = character.repeat((max / one) as usize);
+    "k".repeat((max % one) as usize) + &filled
+}
+
+/// The same, one longer than the limit.
+fn past(limit: TextLimit, character: &str) -> String {
+    format!("k{}", longest(limit, character))
+}
+
+#[cfg(test)]
+mod tests {
+    use strait_sdk::protocol::TextUnit;
+
+    use super::*;
+
+    #[test]
+    fn a_title_is_at_the_limit_and_one_past_it_in_either_unit() {
+        for unit in [TextUnit::Bytes, TextUnit::CodePoints] {
+            let max = 255.try_into().unwrap();
+            let limit = TextLimit { max, unit };
+            for character in ["k", "\u{e9}", "\u{1f600}"] {
+                assert_eq!(unit.length(&longest(limit, character)), 255);
+                assert_eq!(unit.length(&past(limit, character)), 256);
+            }
+        }
     }
 }

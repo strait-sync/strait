@@ -428,7 +428,7 @@ impl Connector for FakeForge {
                 .and_then(std::num::NonZeroU64::new),
             // A replica is private or public, as on Forgejo (FJ-9).
             visibilities: vec![Visibility::Private, Visibility::Public],
-            title_limit: limits.title.and_then(std::num::NonZeroU64::new),
+            title_limit: limits.title,
             readable: [
                 (ObjectKind::Issue, fields.issue),
                 (ObjectKind::Comment, fields.comment),

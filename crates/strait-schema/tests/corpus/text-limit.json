@@ -1,0 +1,10 @@
+{
+  "type": "TextLimit",
+  "about": "GitLab's limit of a title, in code points",
+  "value": {
+    "max": 255,
+    "unit": "code_points"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

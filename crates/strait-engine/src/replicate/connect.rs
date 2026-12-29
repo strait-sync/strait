@@ -12,7 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
     Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Handshake,
-    Namespace, ObjectPath, Outcome, Presentation, RepositoryPath, Side,
+    Namespace, ObjectPath, Outcome, Presentation, RepositoryPath, Side, TextLimit,
 };
 use strait_sdk::transport::{HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
@@ -220,8 +220,8 @@ pub(crate) struct Destination {
     /// The object formats it creates repositories in, as its probe read them: SHA-1 only
     /// when it names none (GIT-25).
     pub(crate) object_formats: Vec<ObjectFormat>,
-    /// The longest title it takes, in characters, as its probe read it (FJ-21).
-    pub(crate) title_limit: Option<u64>,
+    /// The longest title it keeps whole, as its probe read it (FJ-21).
+    pub(crate) title_limit: Option<TextLimit>,
     /// The fields of each kind it holds degraded whatever their value, as its probe
     /// declared them, each recorded once per capability scope (ADR 0014).
     pub(crate) degraded: BTreeSet<(ObjectKind, String)>,

@@ -9,14 +9,14 @@ use strait_sdk::model::{
     Actor, ActorKind, CloseReason, Comment, Dialect, Issue, IssueState, LockReason, Markdown,
     MilestoneReference, ObjectKind, Origin, Reaction,
 };
-use strait_sdk::protocol::{Compose, ObjectPath, RepositoryPath};
+use strait_sdk::protocol::{Compose, ObjectPath, RepositoryPath, TextUnit};
 
 use super::header::date;
 use super::*;
 use crate::replicate::references::fixture::{State, forgejo, github, gitlab};
 
+mod cut;
 mod header;
-
 mod origin_marker;
 mod relations;
 mod releases;
@@ -73,15 +73,30 @@ fn plain(title: &str, body: Option<&str>) -> Issue {
     }
 }
 
+fn limit(max: u64, unit: TextUnit) -> TextLimit {
+    TextLimit {
+        max: max.try_into().unwrap(),
+        unit,
+    }
+}
+
+fn points(max: u64) -> TextLimit {
+    limit(max, TextUnit::CodePoints)
+}
+
+fn bytes(max: u64) -> TextLimit {
+    limit(max, TextUnit::Bytes)
+}
+
 /// The title and body the Forgejo replica gets, as `run` makes them.
-async fn render(issue: &Issue, limit: Option<u64>) -> (String, String) {
+async fn render(issue: &Issue, limit: Option<TextLimit>) -> (String, String) {
     render_for(&*forgejo(), issue, limit).await
 }
 
 async fn render_for(
     destination: &dyn Connector,
     issue: &Issue,
-    limit: Option<u64>,
+    limit: Option<TextLimit>,
 ) -> (String, String) {
     render_from(&State::empty(), destination, issue, limit).await
 }
@@ -91,7 +106,7 @@ async fn render_from(
     state: &State,
     destination: &dyn Connector,
     issue: &Issue,
-    limit: Option<u64>,
+    limit: Option<TextLimit>,
 ) -> (String, String) {
     let github = github();
     let texts = parse_texts(issue);
@@ -160,7 +175,7 @@ async fn the_header_block_holds_its_markers_and_lines_in_order() {
         title: "v1.0".into(),
     });
 
-    let (title, body) = render(&issue, Some(20)).await;
+    let (title, body) = render(&issue, Some(points(20))).await;
     assert_eq!(title, "Widgets break on ev…");
     assert_eq!(title.chars().count(), 20);
     assert_eq!(
@@ -181,7 +196,7 @@ async fn the_header_block_holds_its_markers_and_lines_in_order() {
 
 #[tokio::test]
 async fn an_open_issue_has_the_attribution_line_alone_and_no_body_no_source_text() {
-    let (title, body) = render(&plain("Short", None), Some(255)).await;
+    let (title, body) = render(&plain("Short", None), Some(points(255))).await;
     assert_eq!(title, "Short");
     assert_eq!(
         body,
@@ -222,7 +237,7 @@ async fn bytes_outside_spans_are_unchanged_and_spans_never_ping_or_reference() {
 
 #[tokio::test]
 async fn a_title_within_the_limit_is_whole_and_not_on_the_fields_line() {
-    let (title, body) = render(&plain("Exactly twenty chars", None), Some(20)).await;
+    let (title, body) = render(&plain("Exactly twenty chars", None), Some(points(20))).await;
     assert_eq!(title, "Exactly twenty chars");
     assert!(!body.contains("Title:"), "{body}");
 }
@@ -247,7 +262,7 @@ async fn a_forged_header_in_the_source_text_is_never_the_origin() {
 #[tokio::test]
 async fn a_title_that_fits_as_written_and_not_as_composed_is_cut_with_its_full_text_kept() {
     // `#5` takes the link form, whose text a title holds neutralised: `acme/widgets＃5`.
-    let (title, body) = render(&plain("See #5 now", None), Some(14)).await;
+    let (title, body) = render(&plain("See #5 now", None), Some(points(14))).await;
     assert_eq!(title, "See acme/widg…");
     // Whole on the fields line, as text: its `#5` neutralised, never a reference.
     assert!(body.contains("\nTitle: `See #5 now`\n"), "{body}");
@@ -267,7 +282,7 @@ async fn a_cut_title_never_lays_bare_what_was_neutralised() {
         (1, "…"),
     ];
     for (limit, expected) in cases {
-        let (title, body) = render_for(&*gitlab(), &issue, Some(limit)).await;
+        let (title, body) = render_for(&*gitlab(), &issue, Some(points(limit))).await;
         assert_eq!(title, expected, "{limit}");
         assert!(title.chars().count() as u64 <= limit);
         assert!(body.contains("\nTitle: `Ask @octocat now`\n"), "{body}");
@@ -288,19 +303,11 @@ async fn a_mention_reads_as_github_shows_it_however_it_is_written() {
     }
 }
 
-#[test]
-fn a_title_is_cut_by_characters_with_an_ellipsis() {
-    assert_eq!(cut_title("ééééé".into(), Some(3)), "éé…");
-    assert_eq!(cut_title("ééé".into(), Some(3)), "ééé");
-    assert_eq!(cut_title("ééé".into(), None), "ééé");
-    assert!(too_long("abcd", Some(3)) && !too_long("abc", Some(3)));
-}
-
 #[tokio::test]
 async fn a_header_value_never_breaks_its_line() {
     let mut issue = plain("Line one\nline two", None);
     issue.issue_type = Some("Bug\n<!-- /strait -->".into());
-    let (_, body) = render(&issue, Some(5)).await;
+    let (_, body) = render(&issue, Some(points(5))).await;
     let lines: Vec<&str> = body.lines().collect();
     assert_eq!(lines.len(), 5, "{body}");
     assert!(

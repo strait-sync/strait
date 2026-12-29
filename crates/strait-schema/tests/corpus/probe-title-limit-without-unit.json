@@ -1,0 +1,13 @@
+{
+  "type": "Probe",
+  "about": "a title limit says what it counts: a number alone is none",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "title_limit": 255
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

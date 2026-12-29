@@ -26,7 +26,7 @@ use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, CapabilityLevel, CapabilityReason, FeatureAccess, FeatureAccessLevel,
     KindFields, LowerCapability, Namespace, NamespaceKind, Outcome, Probe, ProbeContainer,
-    ProbedContainer, ProbedNamespace,
+    ProbedContainer, ProbedNamespace, TextLimit, TextUnit,
 };
 
 use crate::client::{Client, decode};
@@ -63,8 +63,11 @@ pub(crate) const TAKING_OWNER: [(&str, CapabilityLevel); 6] = [
 /// states no closing date (GL-37).
 const MILESTONE_LOSSES: [&str; 3] = ["number", "created_at", "closed_at"];
 
-/// The longest title GitLab takes, in characters (GL-23).
-pub(crate) const TITLE_LIMIT: NonZeroU64 = NonZeroU64::new(255).unwrap();
+/// The longest title GitLab takes: it refuses a longer one (GL-23).
+pub(crate) const TITLE_LIMIT: TextLimit = TextLimit {
+    max: NonZeroU64::new(255).unwrap(),
+    unit: TextUnit::CodePoints,
+};
 
 /// GitLab's access levels for the roles that matter here.
 const MAINTAINER: u64 = 40;
