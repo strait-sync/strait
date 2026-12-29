@@ -109,6 +109,7 @@ impl FakeForge {
             .body(Bytes::new())
             .expect("a request built from a parsed URL is valid");
         request.extensions_mut().insert(API);
+        request.extensions_mut().insert(self.check());
         request.extensions_mut().insert(BlobBody {
             before: Bytes::new(),
             blob,

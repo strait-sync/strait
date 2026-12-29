@@ -231,6 +231,20 @@ impl ForgeState {
         }
     }
 
+    /// A milestone's title, or a label's name or description, as its database holds it; the
+    /// `500` to one too long for its column.
+    pub(super) fn as_stored(&self, text: String) -> Result<String, StatusCode> {
+        match self.limits.column {
+            Some(limit) if text.chars().count() > limit => {
+                match self.disagrees(Disagreement::ColumnsCut) {
+                    true => Ok(text.chars().take(limit).collect()),
+                    false => Err(StatusCode::INTERNAL_SERVER_ERROR),
+                }
+            }
+            _ => Ok(text),
+        }
+    }
+
     /// Whether the organizations' tier has labels that exclude each other.
     pub(super) fn scopes_labels(&self) -> bool {
         self.capabilities.tier.as_deref() == Some(api::SCOPING_TIER)

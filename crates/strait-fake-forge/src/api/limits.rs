@@ -14,6 +14,11 @@ pub struct Limits {
     /// The longest issue title it takes, if it has a limit. A longer one is refused with `422`.
     #[serde(default)]
     pub title: Option<TextLimit>,
+    /// The longest milestone title, label name and label description its database takes, in
+    /// characters, if it has a limit, as Forgejo's on PostgreSQL: a longer one is answered a bare
+    /// `500`.
+    #[serde(default)]
+    pub column: Option<usize>,
     /// The largest push it takes, in bytes, if it has a limit: a bigger one is refused with
     /// Git's `pack exceeds maximum allowed size`, as GitLab refuses it.
     #[serde(default)]
@@ -30,6 +35,10 @@ pub struct Limits {
     /// create past it is refused with `403` and a [`Refusal`] naming [`NAMESPACE_FULL`].
     #[serde(default)]
     pub repositories: Option<u64>,
+    /// Whether it says nothing of that limit, as Forgejo: a create past one is answered a bare
+    /// `500`.
+    #[serde(default)]
+    pub fail_past_repositories: bool,
     /// Whether it runs no Git LFS server, as Forgejo with `LFS_START_SERVER` off: every LFS
     /// request is then `404`, and its probe says so (GIT-24, FJ-10).
     #[serde(default)]

@@ -184,6 +184,15 @@ impl Run<'_> {
                         self.failure();
                     }
                 }
+                // The forge fails on the rename alone: the rest of the replica goes on.
+                Class::Alone => {
+                    tracing::warn!(
+                        repository = %origin.key,
+                        destination = %destination.id.destination,
+                        "the replica wasn't renamed, which is tried again next cycle: {outcome}"
+                    );
+                    self.failure();
+                }
                 Class::Transient | Class::Repository => {
                     return Err(outcome_error(ConnectorOperation::Write, outcome));
                 }

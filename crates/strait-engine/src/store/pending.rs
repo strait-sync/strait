@@ -88,6 +88,10 @@ pub(crate) trait PendingStore {
     /// Whether a create of an object is pending on a destination.
     fn is_pending(&self, origin: &Origin, destination: &DestinationId) -> Result<bool>;
 
+    /// The keys of the repositories whose create is pending on a destination, the one last sent
+    /// longest ago first.
+    fn pending_repositories(&self, destination: &DestinationId) -> Result<Vec<String>>;
+
     /// Forgets a pending create: the destination refused it, or holds nothing of it.
     fn forget_pending(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()>;
 

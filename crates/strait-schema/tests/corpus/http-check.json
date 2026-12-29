@@ -1,0 +1,10 @@
+{
+  "type": "HttpCheck",
+  "about": "a read that names its bucket",
+  "value": {
+    "url": "https://forgejo.example/api/v1/user",
+    "bucket": "api"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

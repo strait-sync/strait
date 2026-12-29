@@ -128,6 +128,7 @@ impl Pacing {
             credential: credential.to_string(),
             schedule,
             patience: Arc::default(),
+            failed_writes: Arc::default(),
         }
     }
 }
@@ -141,6 +142,9 @@ pub(crate) struct Paced {
     pub(crate) schedule: Schedule,
     /// How long the requests may wait: as long as they need while there is none.
     patience: Arc<Mutex<Option<Patience>>>,
+    /// Its own writes that got a `500`, by the origin that answered and a digest of each, in
+    /// order: other connections write to the same instance beside it.
+    failed_writes: Arc<Mutex<Vec<(String, u64)>>>,
 }
 
 impl Paced {
@@ -215,6 +219,39 @@ impl Paced {
     /// A success on `origin`: its backoff resets.
     pub(crate) fn succeed(&self, origin: &str) {
         self.pacing.backoff().succeed(origin);
+    }
+
+    /// Records a `500` that `origin` answered to `write`, a digest of it, and says whether the
+    /// write alone may be at fault, or the origin fails on every one.
+    pub(crate) fn write_failed(&self, origin: &str, write: u64) -> bool {
+        let failed = (origin.to_string(), write);
+        self.failed_writes.lock().unwrap().push(failed);
+        let alone = self.pacing.backoff().write_failed(origin, write);
+        if !alone {
+            tracing::warn!(
+                instance = self.instance,
+                "the instance answers its reads and fails on every write: it is taken as down"
+            );
+        }
+        alone
+    }
+
+    /// How many of its own writes got a `500` so far.
+    pub(crate) fn failed_writes(&self) -> usize {
+        self.failed_writes.lock().unwrap().len()
+    }
+
+    /// Counts its own writes that got a `500` since there were `before` of them for nothing: what
+    /// they failed for is known, and isn't their origin's failure (ENG-13).
+    pub(crate) fn excuse_writes_since(&self, before: usize) {
+        for (origin, write) in self.failed_writes.lock().unwrap().iter().skip(before) {
+            self.pacing.backoff().excuse(origin, *write);
+        }
+    }
+
+    /// `origin` took a write.
+    pub(crate) fn took_write(&self, origin: &str) {
+        self.pacing.backoff().took_write(origin);
     }
 }
 

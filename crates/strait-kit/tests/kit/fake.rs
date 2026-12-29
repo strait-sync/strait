@@ -108,6 +108,10 @@ impl Fake {
 
     /// What the kit runs on.
     pub fn subject(&self, flavour: Flavour, driven: Driven) -> Subject {
+        // One on each kind of database, as Forgejo: one that holds a column to its length, and
+        // one that doesn't.
+        let column = (flavour == Flavour::Plain).then_some(pins::COLUMN_LIMIT);
+        self.forge.set_column_limit(column);
         let pins = match flavour {
             Flavour::Plain => pins::pins(),
             Flavour::Numbering => pins::numbering_pins(),

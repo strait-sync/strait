@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use strait_sdk::blob::BlobBody;
 use strait_sdk::pins::{Routes, Template, template_of};
 use strait_sdk::protocol::Blob;
-use strait_sdk::transport::{HttpService, Redirected, RefusedBody, ServerErrors, TransportError};
+use strait_sdk::transport::{HttpService, Redirected, ServerErrors, TransportError, hands_over};
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 use url::Url;
@@ -100,10 +100,8 @@ impl Traffic {
         self.fill(&mut request);
         // The transport keeps a server error's status from a connector in process (PROTO-25).
         // The kit asks for it, to report it, and keeps it from the connector all the same.
-        let extensions = request.extensions_mut();
-        let handed_over = extensions.insert(ServerErrors).is_some();
-        let refusals = extensions.get::<RefusedBody>().cloned();
-        let refusals = refusals.map(|pinned| pinned.0).unwrap_or_default();
+        let as_asked = request.extensions().clone();
+        request.extensions_mut().insert(ServerErrors);
         let method = request.method().as_str().to_string();
         let asked = self.asked(&method, &request.uri().to_string());
         let answered = transport.oneshot(request).await;
@@ -130,7 +128,7 @@ impl Traffic {
         });
         let mut response = answered?;
         let status = response.status();
-        if status.is_server_error() && !handed_over && !refusals.contains(&status) {
+        if !hands_over(&as_asked, status) {
             return Err(TransportError::Unavailable);
         }
         if state.shifted {
@@ -261,6 +259,7 @@ fn date(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use strait_sdk::pins::Routes;
+    use strait_sdk::transport::RefusedBody;
 
     use super::*;
 

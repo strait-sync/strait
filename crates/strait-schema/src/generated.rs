@@ -1498,7 +1498,7 @@ pub mod types {
         ///One of the closed set. `unavailable` is the engine's alone to assign: a connector that answers it gets `protocol_error` (PROTO-25).
         #[serde(rename = "outcome")]
         Outcome(Outcome),
-        ///A request it depends on met no answer from the forge: a timeout, a network error, or a `5xx` the request didn't name in `refused_body`. The engine, which sent that request, assigns `unavailable` (PROTO-25).
+        ///A request it depends on met no answer from the forge: a timeout, a network error, or a `5xx` the request didn't name in `refused_body`, but for a `500` that `failed_alone`. The engine, which sent that request, assigns `unavailable` (PROTO-25).
         #[serde(rename = "unanswered")]
         Unanswered,
     }
@@ -1674,6 +1674,20 @@ pub mod types {
             blob: Blob,
         },
     }
+    ///A cheap `GET` on the instance a write goes to, by one of the connector's routes, which any credential of the instance may make.
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    pub struct HttpCheck {
+        ///The bucket of the manifest it draws on.
+        pub bucket: ::std::string::String,
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub headers: ::std::vec::Vec<HttpHeader>,
+        pub url: ::std::string::String,
+    }
     ///The `params` of `http.cost`, a notification: what one answer says about its cost, each figure for the bucket its request named (PROTO-22, ENG-4). The engine's own count of requests stays a floor a report can't lower.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
@@ -1705,6 +1719,9 @@ pub mod types {
         ///A timeout or a network error.
         #[serde(rename = "unanswered")]
         Unanswered,
+        ///The forge answered it a `500`, and its `check` right after: what depends on it is `failed_alone`, or `namespace_full` for a repository's create.
+        #[serde(rename = "failed_alone")]
+        FailedAlone,
         ///Not sent: its budget or its origin's backoff would have held it for `retry_after` seconds, past the time its work has (ENG-23).
         #[serde(rename = "held")]
         Held { retry_after: u64 },
@@ -1730,6 +1747,9 @@ pub mod types {
         pub bucket: ::std::string::String,
         ///The id of the call the request serves, which must still be in flight.
         pub call: u64,
+        ///For a write alone: the read the engine makes right after a `500` to it, which tells an object the forge can't take from a forge that is down (PROTO-25).
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub check: ::std::option::Option<HttpCheck>,
         #[serde(
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty",
@@ -2609,9 +2629,12 @@ pub mod types {
         CursorUnusable,
         #[serde(rename = "path_taken")]
         PathTaken,
-        ///A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100 (FJ-42): the repository isn't provisioned there until the namespace has room (ENG-65).
+        ///A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100, or probably did, where the forge answers a `500` that says no more (FJ-42). The repository isn't provisioned there until the namespace has room (ENG-65).
         #[serde(rename = "namespace_full")]
         NamespaceFull,
+        ///A write the forge answered a `500` to, while the request's `check` was answered right after: the object is probably what the forge can't take, and the instance is up (PROTO-25). The engine sorts it.
+        #[serde(rename = "failed_alone")]
+        FailedAlone,
         ///The role the account lacks, or an operation outside the connector's roles.
         #[serde(rename = "refused")]
         Refused {
@@ -2630,7 +2653,7 @@ pub mod types {
         ///Only the engine assigns it: a protocol message the types can't read. Never a forge response (PROTO-36).
         #[serde(rename = "protocol_error")]
         ProtocolError { detail: ::std::string::String },
-        ///Only the engine assigns it: a `5xx`, a timeout or a network error.
+        ///Only the engine assigns it: a timeout, a network error, or a `5xx`, but for one pinned as the forge refusing a request's body and one that is `failed_alone` (PROTO-25).
         #[serde(rename = "unavailable")]
         Unavailable,
     }
@@ -4671,7 +4694,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 33,
+        minor: 34,
         patch: 0,
     };
     pub use super::types::{
@@ -4684,12 +4707,12 @@ pub mod protocol {
         Cursor, CursorNow, DeclaredTechnique, DerivePath, DerivedPath, Detect, Detection,
         EmbeddedIn, EngineCapabilities, Estimate, Failure, Fallback, FeatureAccess,
         FeatureAccessLevel, Find, FindFilter, GitRemote, GitRemoteArguments, Handshake,
-        HttpBody, HttpCost, HttpFailure, HttpHeader, HttpRequest, HttpResponse,
-        IncompleteObject, IssueRelations, ItemResult, Keys, KeysArguments, KeysFound,
-        KeysIn, KindFields, Known, KnownCount, List, Listed, LowerCapability, Manifest,
-        Namespace, NamespaceKind, ObjectKey, ObjectPath, Outcome, PageUrl, Parse, Parsed,
-        ParsedTexts, Pass, PendingUpload, Presentation, Probe, ProbeAnswer,
-        ProbeArguments, ProbeContainer, ProbeTechniques, ProbedContainer,
+        HttpBody, HttpCheck, HttpCost, HttpFailure, HttpHeader, HttpRequest,
+        HttpResponse, IncompleteObject, IssueRelations, ItemResult, Keys, KeysArguments,
+        KeysFound, KeysIn, KindFields, Known, KnownCount, List, Listed, LowerCapability,
+        Manifest, Namespace, NamespaceKind, ObjectKey, ObjectPath, Outcome, PageUrl,
+        Parse, Parsed, ParsedTexts, Pass, PendingUpload, Presentation, Probe,
+        ProbeAnswer, ProbeArguments, ProbeContainer, ProbeTechniques, ProbedContainer,
         ProbedNamespace, ProbedTechniques, Read, ReadAnswer, ReadArguments, ReadCopy,
         ReadObject, Readable, RelationEnd, Rendering, ReplicaAsset, ReplicaAttachment,
         ReplicaComment, ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone,
@@ -4795,6 +4818,7 @@ pub fn round_trip(
             "GitRemoteArguments" => through::<types::GitRemoteArguments>(value),
             "Handshake" => through::<types::Handshake>(value),
             "HttpBody" => through::<types::HttpBody>(value),
+            "HttpCheck" => through::<types::HttpCheck>(value),
             "HttpCost" => through::<types::HttpCost>(value),
             "HttpFailure" => through::<types::HttpFailure>(value),
             "HttpHeader" => through::<types::HttpHeader>(value),

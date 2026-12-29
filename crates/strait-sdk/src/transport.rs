@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Request, Response, StatusCode};
+use http::{Extensions, Request, Response, StatusCode};
 use jiff::Timestamp;
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
@@ -35,10 +35,20 @@ pub struct Bucket(pub &'static str);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedBody(pub Cow<'static, [StatusCode]>);
 
+/// A cheap read on the instance a write goes to: a `GET` with no body, by one of the
+/// connector's routes, that names its bucket and that any credential of the instance may
+/// make. A connector sets it as an extension of each request that writes, and of no other:
+/// after a `500`, [`send`] makes it before anything backs off, which tells an object the
+/// forge can't take from a forge that is down (PROTO-25).
+#[derive(Debug, Clone)]
+pub struct Check(pub Request<Bytes>);
+
 /// Set by the engine's client adapter on the request of a connector over the wire: the
 /// transport hands over every `5xx` as the answer it is, once it has counted the failure,
 /// where it would answer [`TransportError::Unavailable`] to a connector in process. The SDK's
-/// harness does that at the other end (PROTO-25).
+/// harness does that at the other end. A `500` to a request that carries a [`Check`] is the
+/// exception: it is handed over to be checked, or is [`TransportError::Unavailable`]
+/// (PROTO-25).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerErrors;
 
@@ -52,6 +62,10 @@ pub enum TransportError {
     /// A timeout or a network error: the engine assigns `unavailable` (PROTO-25).
     #[error("no response from the forge")]
     Unavailable,
+    /// The forge answered a `500`, and the request's [`Check`] right after: its object is
+    /// probably what the forge can't take, and the instance is up (PROTO-25).
+    #[error("the forge failed on the request, and answers others")]
+    FailedAlone,
     /// The engine didn't send the request: its budget or its origin's backoff would have
     /// held it for `retry_after` seconds, past the time its work has (ENG-23).
     #[error("not sent: its budget holds it for {retry_after} s")]
@@ -62,6 +76,7 @@ impl From<TransportError> for Outcome {
     fn from(error: TransportError) -> Self {
         match error {
             TransportError::Unavailable => Outcome::Unavailable,
+            TransportError::FailedAlone => Outcome::FailedAlone,
             TransportError::Held { retry_after } => Outcome::RateLimited {
                 retry_after: Some(retry_after),
             },
@@ -72,12 +87,66 @@ impl From<TransportError> for Outcome {
     }
 }
 
-/// Sends one request through the engine's transport.
+/// Whether the engine's transport hands the answer `status` over, where any other `5xx` is
+/// [`TransportError::Unavailable`]: one the request pins as refusing its body, a `500` its
+/// [`Check`] is to tell the cause of, or any for a connector over the wire (PROTO-25).
+pub fn hands_over(request: &Extensions, status: StatusCode) -> bool {
+    !status.is_server_error()
+        || pins(request, status)
+        || request.get::<ServerErrors>().is_some()
+        || is_checked(request, status)
+}
+
+/// Whether `status` is a `500` to be told the cause of by the request's [`Check`].
+pub fn is_checked(request: &Extensions, status: StatusCode) -> bool {
+    status == StatusCode::INTERNAL_SERVER_ERROR
+        && request.get::<Check>().is_some()
+        && !pins(request, status)
+}
+
+/// Whether the request pins `status` as the forge refusing its body.
+fn pins(request: &Extensions, status: StatusCode) -> bool {
+    let pinned = request.get::<RefusedBody>();
+    pinned.is_some_and(|pinned| pinned.0.contains(&status))
+}
+
+/// Sends one request through the engine's transport. After a `500` to one that carries a
+/// [`Check`], it makes that read: answered, the request is
+/// [`TransportError::FailedAlone`], and [`TransportError::Unavailable`] otherwise.
 pub async fn send(
     service: &HttpService,
     request: Request<Bytes>,
 ) -> Result<Response<Bytes>, TransportError> {
-    service.clone().oneshot(request).await
+    let asked = request.extensions().clone();
+    let response = service.clone().oneshot(request).await?;
+    let Some(Check(read)) = asked.get::<Check>().cloned() else {
+        return Ok(response);
+    };
+    if !is_checked(&asked, response.status()) {
+        return Ok(response);
+    }
+    match service.clone().oneshot(read).await {
+        // A forge that asks to wait says nothing of whether it works.
+        Ok(answer)
+            if !answer.status().is_server_error()
+                && answer.status() != StatusCode::TOO_MANY_REQUESTS =>
+        {
+            Err(TransportError::FailedAlone)
+        }
+        // A read that is held back too: the write went out, and may have landed.
+        Ok(_) | Err(_) => Err(TransportError::Unavailable),
+    }
+}
+
+/// What a write comes to that failed alone, was sent once more, and got `again`. A connector
+/// sends one so only where its forge fails on it in passing and can't make the object twice.
+/// The first may have made it, so that no refusal of the second is the object's own; a forge
+/// that is down or asks to wait is no reason to set the object aside.
+pub fn sent_twice(again: Outcome) -> Outcome {
+    match again {
+        Outcome::Unavailable | Outcome::RateLimited { .. } => again,
+        _ => Outcome::FailedAlone,
+    }
 }
 
 /// What a response says about its cost, as the connector reads it: that knowledge is the
@@ -182,7 +251,118 @@ pub fn report<B>(response: &Response<B>, cost: Cost) {
 mod tests {
     use std::sync::Mutex;
 
+    use tower::service_fn;
+
     use super::*;
+
+    type Answered = Result<u16, TransportError>;
+
+    fn write() -> Request<Bytes> {
+        Request::post("https://forge.example/issues")
+            .body(Bytes::from_static(b"{}"))
+            .unwrap()
+    }
+
+    fn check() -> Check {
+        let read = Request::get("https://forge.example/user");
+        Check(read.body(Bytes::new()).unwrap())
+    }
+
+    /// What `request` comes to from a forge that answers `answers` in turn, and what it was
+    /// asked.
+    async fn sent(
+        request: Request<Bytes>,
+        answers: impl IntoIterator<Item = Answered>,
+    ) -> (Answered, Vec<String>) {
+        let answers: Vec<Answered> = answers.into_iter().collect();
+        let left = Arc::new(Mutex::new(answers.into_iter()));
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = asked.clone();
+        let forge = BoxCloneSyncService::new(service_fn(move |request: Request<Bytes>| {
+            let line = format!("{} {}", request.method(), request.uri().path());
+            seen.lock().unwrap().push(line);
+            let answer = left.lock().unwrap().next().expect("one request too many");
+            async move {
+                let mut response = Response::new(Bytes::new());
+                *response.status_mut() = StatusCode::from_u16(answer?).unwrap();
+                Ok(response)
+            }
+        }));
+        let answered = send(&forge, request).await;
+        let asked = asked.lock().unwrap().clone();
+        (answered.map(|response| response.status().as_u16()), asked)
+    }
+
+    /// PROTO-25: a `500` on a write is told by the read right after it.
+    #[tokio::test]
+    async fn a_500_on_a_write_is_checked_by_one_read() {
+        let both = ["POST /issues", "GET /user"];
+        for (read, expected) in [
+            (Ok(200), TransportError::FailedAlone),
+            // An answer all the same: the instance is up.
+            (Ok(404), TransportError::FailedAlone),
+            (Ok(500), TransportError::Unavailable),
+            (Ok(503), TransportError::Unavailable),
+            (Ok(429), TransportError::Unavailable),
+            (
+                Err(TransportError::Unavailable),
+                TransportError::Unavailable,
+            ),
+            (
+                // The write was sent, and what became of it isn't known: it isn't said held.
+                Err(TransportError::Held { retry_after: 9 }),
+                TransportError::Unavailable,
+            ),
+        ] {
+            let mut request = write();
+            request.extensions_mut().insert(check());
+            let (answered, asked) = sent(request, [Ok(500), read.clone()]).await;
+            assert_eq!(answered, Err(expected), "{read:?}");
+            assert_eq!(asked, both, "{read:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_but_a_500_to_a_checked_write_makes_the_read() {
+        for answer in [
+            Ok(201),
+            Ok(422),
+            Err(TransportError::Unavailable),
+            Err(TransportError::Held { retry_after: 9 }),
+        ] {
+            let mut request = write();
+            request.extensions_mut().insert(check());
+            let (answered, asked) = sent(request, [answer.clone()]).await;
+            assert_eq!((answered, asked.len()), (answer, 1));
+        }
+        // One the kit pins is the connector's to read.
+        let mut pinned = write();
+        let status = StatusCode::INTERNAL_SERVER_ERROR;
+        pinned.extensions_mut().insert(check());
+        pinned
+            .extensions_mut()
+            .insert(RefusedBody(vec![status].into()));
+        assert_eq!(sent(pinned, [Ok(500)]).await.0, Ok(500));
+    }
+
+    /// PROTO-25: every other `5xx` is the engine's to call `unavailable`.
+    #[test]
+    fn only_a_pinned_or_a_checked_5xx_is_handed_over() {
+        let mut plain = write();
+        let handed = |request: &Request<Bytes>| {
+            [200, 404, 500, 502, 503]
+                .map(|status| StatusCode::from_u16(status).unwrap())
+                .map(|status| hands_over(request.extensions(), status))
+        };
+        assert_eq!(handed(&plain), [true, true, false, false, false]);
+        plain.extensions_mut().insert(check());
+        assert_eq!(handed(&plain), [true, true, true, false, false]);
+        let refused = RefusedBody(vec![StatusCode::BAD_GATEWAY].into());
+        plain.extensions_mut().insert(refused);
+        assert_eq!(handed(&plain), [true, true, true, true, false]);
+        plain.extensions_mut().insert(ServerErrors);
+        assert_eq!(handed(&plain), [true; 5]);
+    }
 
     #[test]
     fn a_report_reaches_the_meter_on_the_response_and_an_empty_one_nothing() {

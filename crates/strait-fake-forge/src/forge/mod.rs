@@ -28,7 +28,7 @@ use jiff::Timestamp;
 use strait_sdk::blob::BlobBody;
 use strait_sdk::model::RelationKind;
 use strait_sdk::protocol::{NamespaceKind, TextLimit};
-use strait_sdk::transport::{Bucket, HttpService, RefusedBody, ServerErrors, TransportError};
+use strait_sdk::transport::{Bucket, HttpService, TransportError, hands_over};
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 use url::Url;
@@ -337,7 +337,7 @@ impl Forge {
     /// a request naming no bucket of the example connector's manifest, presents `token` as
     /// a bearer to the forge and never to its storage, sends the bytes [`Forge::hold_blob`]
     /// holds where a request's body names them, and answers a `5xx` as `unavailable`, but for
-    /// one the request pins as refusing its body, as the engine does.
+    /// one the request pins as refusing its body or a `500` it is to check, as the engine does.
     pub fn transport(&self, token: &str) -> HttpService {
         let forge = self.clone();
         let authorization = format!("Bearer {token}");
@@ -387,7 +387,7 @@ impl Forge {
                     .oneshot(http::Request::from_parts(parts, Body::from(body)))
                     .await
                     .unwrap_or_else(|never| match never {});
-                if response.status().is_server_error() && !hands_over(&extensions, &response) {
+                if !hands_over(&extensions, response.status()) {
                     return Err(TransportError::Unavailable);
                 }
                 let (parts, body) = response.into_parts();
@@ -492,6 +492,12 @@ impl Forge {
         self.state().limits.push_size = bytes;
     }
 
+    /// Has the forge answer a create past a repository limit a bare `500`, as Forgejo does, or
+    /// say again that the namespace is full.
+    pub fn fail_past_repository_limits(&self, fail: bool) {
+        self.state().limits.fail_past_repositories = fail;
+    }
+
     /// Sets the most repositories a namespace holds; a create past it is refused (FJ-42).
     pub fn set_namespace_repository_limit(&self, repositories: Option<u64>) {
         self.state().limits.repositories = repositories;
@@ -520,6 +526,12 @@ impl Forge {
     /// Sets the longest issue title the forge takes; a longer one is refused.
     pub fn set_title_limit(&self, limit: Option<TextLimit>) {
         self.state().limits.title = limit;
+    }
+
+    /// Sets the longest milestone title, label name and label description the forge's database
+    /// takes; a longer one is answered a bare `500`, as Forgejo's on PostgreSQL.
+    pub fn set_column_limit(&self, limit: Option<usize>) {
+        self.state().limits.column = limit;
     }
 
     /// Stops serving the issue field `field`, by its name in the canonical model: the
@@ -593,14 +605,6 @@ impl Forge {
             expires_at: state.token_expiries.get(token).copied(),
         })
     }
-}
-
-/// Whether the engine hands a `5xx` to the connector that made the request: one its request
-/// pins as refusing its body, or any for a connector over the wire (PROTO-25).
-fn hands_over(request: &http::Extensions, response: &http::Response<Body>) -> bool {
-    let pinned = request.get::<RefusedBody>();
-    pinned.is_some_and(|pinned| pinned.0.contains(&response.status()))
-        || request.get::<ServerErrors>().is_some()
 }
 
 /// A free port of the loopback interface, and its base URL.

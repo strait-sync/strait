@@ -9,9 +9,9 @@ use strait_sdk::protocol::{Outcome, Unreadable};
 
 /// Whether a refused repository create says its namespace holds as many repositories as
 /// it may (FJ-42): Forgejo's `ErrReachLimitOfRepo`, "user has reached maximum limit of
-/// repositories [limit: N]", for an organization as for a user. The kit pins its status
-/// (KIT-C24); until then a `403` and a `422` with that message are both read so. The message
-/// is only matched, never kept.
+/// repositories [limit: N]", for an organization as for a user. A `403` and a `422` with that
+/// message are both read so. Forgejo 17.0 answers a bare `500` instead, which the create tells
+/// by the read after it (KIT-C24). The message is only matched, never kept.
 pub(crate) fn namespace_full(status: StatusCode, body: &[u8]) -> bool {
     #[derive(serde::Deserialize)]
     struct Answer {

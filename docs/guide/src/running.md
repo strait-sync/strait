@@ -166,6 +166,12 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now strait.timer
 ```
 
+## When a forge is down
+
+A forge that doesn't answer, or answers with an error of its own (`5xx`), makes Strait wait before it asks it anything again: up to 30 seconds at first, then up to twice as long after each failure, and never over half an hour ([`backoff`](configuration.md#instances)). Every replica on it waits, and everything elsewhere goes on. Nothing is lost: once the forge answers, each replica gets what it missed.
+
+One error is looked at more closely, a `500` in answer to something Strait was writing: a forge also gives it for one object it can't take. Strait asks it one more thing at once. If it answers, only that object is [set aside](replicas.md#what-forgejo-refuses) or, for a new repository, [not provisioned](replicas.md#repositories-forgejo-cant-host), and Strait doesn't wait. If the destination fails so on five different writes in a row, Strait takes it for down and waits: the first four stay set aside.
+
 ## When Strait is interrupted
 
 A killed process, a power cut, or a request the destination never answers or answers with an error of its own (`5xx`) can leave a write that landed without Strait knowing. Strait notes each write before it sends it, and the next run or cycle asks the destination what became of it before going on:

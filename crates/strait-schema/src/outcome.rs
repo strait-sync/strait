@@ -23,6 +23,7 @@ impl Outcome {
             Outcome::CursorUnusable => "cursor_unusable",
             Outcome::PathTaken => "path_taken",
             Outcome::NamespaceFull => "namespace_full",
+            Outcome::FailedAlone => "failed_alone",
             Outcome::Refused { .. } => "refused",
             Outcome::UnreadableResponse { .. } => "unreadable_response",
             Outcome::ProtocolError { .. } => "protocol_error",
@@ -52,6 +53,10 @@ impl fmt::Display for Outcome {
             Outcome::CursorUnusable => f.write_str("cursor unusable"),
             Outcome::PathTaken => f.write_str("path taken"),
             Outcome::NamespaceFull => f.write_str("namespace full"),
+            Outcome::FailedAlone => f.write_str(
+                "the destination probably can't take it: it failed on this request, and answers \
+                 others",
+            ),
             // The scopes come from the forge's closed list, never its message (CLI-31).
             Outcome::Refused { token_scopes, .. } if token_scopes.len() == 1 => {
                 write!(f, "refused: the token scope {} lacking", token_scopes[0])
@@ -121,6 +126,7 @@ mod tests {
             Outcome::CursorUnusable,
             Outcome::PathTaken,
             Outcome::NamespaceFull,
+            Outcome::FailedAlone,
             Outcome::refused("a permission"),
             Outcome::from(Unreadable::Truncated),
             Outcome::ProtocolError {

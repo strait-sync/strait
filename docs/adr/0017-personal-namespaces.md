@@ -92,7 +92,7 @@ The most common lifecycle event of a personal account is moving a project into o
 ## A destination namespace that is full
 
 - **Codeberg caps a user or an organization at 100 repositories,** raised on request. A Forgejo instance can set a per-user creation limit. No endpoint exposes either.
-- **A new not-provisioned reason, `namespace_full`,** for any namespace kind, found from the create's outcome, a new one of the same name. Action needed, and rechecked every sweep, so a raised limit or a freed slot clears it (ADR 0009, ADR 0016).
+- **A new not-provisioned reason, `namespace_full`,** for any namespace kind, found from the create's outcome, a new one of the same name. Action needed, and rechecked every sweep, so a raised limit or a freed slot clears it (ADR 0009, ADR 0016). _Amended after the conformance kit's first live runs: Forgejo 17.0 refuses such a create with a `500` that says nothing, for an organization as for a user. A create that gets a `500` from an instance that answers a read right after is `namespace_full` too, worded as probable ([ADR 0015](0015-rejected-objects.md#a-500-on-a-write-amendment)). The repository may exist all the same: its pending row is resolved before the next create. The next cycle creates that repository after the others, and those waiting so each have their turn, the one tried longest ago first: however many Forgejo fails on for another cause, they never keep the others out for good._
 - **`plan` warns** when a Codeberg destination's selection exceeds 100 repositories.
 
 ## Budgets and the LFS allowance (amends ADR 0010)
@@ -125,7 +125,7 @@ Nothing changes from ADR 0009, for a personal namespace or an organization. A Co
 - **ADR 0010, configuration.** `org` or `user` on a source and a destination. A login edit under a known key is allowed when it resolves to the recorded id.
 - **ADR 0010, credentials.** A personal source is read only with its own account's credential. A personal Forgejo destination is written only with its owner's token. The docs lead with a fine-grained PAT for a personal source. `plan` shows each budget's estimated share. The LFS allowance is per source namespace.
 - **ADR 0011, credentials.** The Forgejo connector calls a closed list of routes. Under `/user`, only `GET /user` and `POST /user/repos`.
-- **ADR 0011, outcomes.** A new outcome, `namespace_full`, for a create the namespace's repository limit refuses.
+- **ADR 0011, outcomes.** A new outcome, `namespace_full`, for a create the namespace's repository limit refuses. _Amended by [ADR 0015](0015-rejected-objects.md#a-500-on-a-write-amendment): or probably does, for one that fails alone._
 - **ADR 0015, outcome classes.** `namespace_full` on provisioning is in the repository class: the repository isn't provisioned.
 - **ADR 0016, conditions.** Action needed: a path clash between two syncs, a path another sync's replica holds, a full namespace, a namespace renamed or unresolved, and a configured login that resolves to another namespace's id.
 

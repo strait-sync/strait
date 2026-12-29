@@ -48,8 +48,10 @@ pub(crate) use settings::Takes;
 pub(crate) use whereabouts::moved;
 
 /// Why a repository isn't provisioned on a full namespace: a person makes room, or has the
-/// limit raised, such as by asking Codeberg (FJ-42).
-const NAMESPACE_FULL: &str = "the destination namespace holds as many repositories as it may";
+/// limit raised, such as by asking Codeberg. A forge that says no more than that it failed on
+/// the create leaves it a guess (FJ-42).
+const NAMESPACE_FULL: &str = "the destination namespace is probably full: it holds as many \
+                              repositories as it may, or its forge fails on this create alone";
 pub(crate) use selection::{Selected, Standing};
 
 /// A replica created for a repository.
@@ -408,12 +410,14 @@ impl Run<'_> {
         };
         let now = self.clock.now();
         let earlier = self.store.pend(&creating, &destination.id, now)?;
+        let paced = &destination.connected.paced;
+        let failed = paced.failed_writes();
         let written = write_one(&destination.connected, item).await;
         let written = self.settle(&destination.connected, written)?;
         // What an earlier create made may not be told of yet, whatever this one is refused for:
         // it is asked about again next cycle.
         let untold = earlier.filter(|earlier| may_be_untold(earlier.sent, now));
-        if written.as_ref().is_err_and(changed_nothing) {
+        if written.as_ref().is_err_and(changed_nothing) && paced.failed_writes() == failed {
             match &untold {
                 Some(earlier) => self.store.unsend(origin, &destination.id, earlier)?,
                 None => self.store.forget_pending(origin, &destination.id)?,
@@ -439,6 +443,8 @@ impl Run<'_> {
             }
             Err(Outcome::NamespaceFull) => {
                 destination.full.store(true, Ordering::Relaxed);
+                // The namespace is why, not the instance, however many repositories wait for it.
+                paced.excuse_writes_since(failed);
                 let reason = NotProvisionedReason::NamespaceFull;
                 self.report_not_provisioned(destination, origin, reason, NAMESPACE_FULL)?;
                 return Ok(None);

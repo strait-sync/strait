@@ -110,9 +110,13 @@ fn gave_up(replica: &Replica) -> bool {
     replica.authority == Authority::Halted && replica.narrowing_refused
 }
 
-/// Whether a failure may pass by itself: the forge failing or limiting, never refusing.
+/// Whether a failure may pass by itself: the forge failing or limiting, never refusing. One
+/// that fails on this change alone doesn't refuse it either, and nothing is halted for a guess.
 fn transient(outcome: &Outcome) -> bool {
-    matches!(outcome, Outcome::Unavailable | Outcome::RateLimited { .. })
+    matches!(
+        outcome,
+        Outcome::Unavailable | Outcome::FailedAlone | Outcome::RateLimited { .. }
+    )
 }
 
 impl Run<'_> {

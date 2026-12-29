@@ -263,7 +263,9 @@ pub fn unreached(outcome: Outcome) -> Result<Option<Shown>, Outcome> {
 }
 
 /// What a refused request of [`Prover::scratch`] says, up to the one that stores the proof. One
-/// the forge failed to answer says nothing: it fails the probe, which runs again.
+/// the forge failed to answer says nothing: it fails the probe, which runs again. One it fails on
+/// alone is refused, as an object set aside for that is: the destination takes the rest with the
+/// fallbacks, until the proof is tried again.
 pub fn scratch_failure<T>(outcome: Outcome) -> Result<Result<T, ScratchFailure>, Outcome> {
     match outcome {
         Outcome::Unavailable | Outcome::RateLimited { .. } => Err(outcome),

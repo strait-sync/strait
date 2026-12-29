@@ -225,6 +225,63 @@ async fn a_5xx_is_a_refusal_only_where_it_is_pinned() {
     }
 }
 
+/// PROTO-25: the engine makes the read itself after a `500` whose request names one, and tells
+/// the connector what came of the two. One of them never counts as unanswered.
+#[tokio::test]
+async fn a_checked_500_is_failed_alone_or_unanswered() {
+    let check = json!({ "check": { "url": "https://forge.example/user", "bucket": "api" } });
+    let transport = |read: u16| {
+        forge(move |request| match request.uri().path() {
+            "/user" => status(read),
+            "/fine" => status(200),
+            _ => status(500),
+        })
+    };
+    let (connector, _session, mut peer) = plugin(transport(200)).await;
+    let keys = ["repository", "label", "fine"];
+    let answer = |key: &str, got: &Value| match key {
+        "fine" => written(key),
+        _ => {
+            assert_eq!(got["error"]["data"], json!({ "kind": "failed_alone" }));
+            match key {
+                "repository" => failed(json!({ "kind": "namespace_full" })),
+                _ => failed(json!({ "kind": "failed_alone" })),
+            }
+        }
+    };
+    let results = write(&connector, &mut peer, &keys, check.clone(), answer).await;
+    assert_eq!(results[0], Err(Outcome::NamespaceFull));
+    assert_eq!(results[1], Err(Outcome::FailedAlone));
+    assert!(results[2].is_ok(), "{results:?}");
+
+    let (connector, _session, mut peer) = plugin(transport(503)).await;
+    let results = write(&connector, &mut peer, &["label"], check, |_, got| {
+        assert_eq!(got["error"]["data"], json!({ "kind": "unanswered" }));
+        unanswered()
+    })
+    .await;
+    assert_eq!(results, [Err(Outcome::Unavailable)]);
+}
+
+/// Whether the forge failed on a request alone is the engine's to have seen.
+#[tokio::test]
+async fn a_connector_that_makes_up_failed_alone_gets_a_protocol_error() {
+    let (connector, _session, mut peer) = plugin(forge(|_| status(200))).await;
+    let results = write(&connector, &mut peer, &["1"], json!({}), |_, _| {
+        failed(json!({ "kind": "failed_alone" }))
+    })
+    .await;
+    assert!(is_protocol_error(&results[0]), "{results:?}");
+
+    // With no check to tell its cause, a `500` is the outage it always was.
+    let (connector, _session, mut peer) = plugin(forge(|_| status(500))).await;
+    let results = write(&connector, &mut peer, &["1"], json!({}), |_, _| {
+        failed(json!({ "kind": "failed_alone" }))
+    })
+    .await;
+    assert_eq!(results, [Err(Outcome::Unavailable)]);
+}
+
 /// The engine sees requests, not which item each is for: an outcome stands next to an item
 /// that owns up to the outage, and not when more requests went unanswered than items say.
 #[tokio::test]

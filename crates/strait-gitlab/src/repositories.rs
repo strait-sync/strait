@@ -68,7 +68,12 @@ pub(crate) async fn create(
             features_off: repository.features_off == Some(true),
         })
         .await
-        .map_err(refused_path)?;
+        .map_err(|refusal| match refusal.outcome {
+            // It says no more: with an instance that answers, it is probably a full namespace
+            // (GL-42, ADR 0017).
+            Outcome::FailedAlone => Outcome::NamespaceFull,
+            _ => refused_path(refusal),
+        })?;
     if created
         .object_format()?
         .is_some_and(|created| created != object_format)

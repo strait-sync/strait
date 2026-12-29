@@ -360,6 +360,7 @@ impl Run<'_> {
             None
         };
         let answered = self.answers(&destination.connected);
+        let failed = destination.connected.paced.failed_writes();
         let written = match &bytes {
             Some(held) => upload(&destination.connected, item, held, resume).await,
             None => write_one(&destination.connected, item).await,
@@ -369,8 +370,13 @@ impl Run<'_> {
             Err(outcome) => {
                 // A create's error is its first call's, since it is answered unfinished once
                 // its object exists. An update may have landed in part before the call that
-                // failed, and an upload whole: what each did is still to be found out.
-                if created && kind != ObjectKind::Asset && changed_nothing(&outcome) {
+                // failed, and an upload whole: what each did is still to be found out. So is
+                // what a create did that got a `500` before the answer it ends in.
+                if created
+                    && kind != ObjectKind::Asset
+                    && changed_nothing(&outcome)
+                    && destination.connected.paced.failed_writes() == failed
+                {
                     self.store.forget_pending(write.origin, &destination.id)?;
                 }
                 let sorted = self.sort(destination, &subject, &outcome, answered).await?;

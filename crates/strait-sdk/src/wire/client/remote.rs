@@ -25,15 +25,15 @@ use crate::protocol::{
     Actors, ActorsFound, BlobRequest, BlobSource, BlobUpload, CandidatesFound, Carriers,
     CarriersFound, Compose, Composed, ComposedTexts, Connection, Cursor, CursorNow, DerivePath,
     DerivedPath, Detect, Detection, Estimate, Failure, Find, GitRemote, GitRemoteArguments,
-    HttpCost, HttpFailure, HttpRequest, HttpResponse, ItemResult, Keys, KeysArguments, KeysFound,
-    KeysIn, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, PageUrl, Parse, Parsed,
-    ParsedTexts, Pass, Probe, ProbeAnswer, ProbeArguments, ProbeContainer, ProbeTechniques,
-    ProbedContainer, ProbedTechniques, Read, ReadAnswer, ReadArguments, ReadCopy, ReadObject,
-    ReplicaObject, RepositoryPath, Side, WriteBatch, WriteItem, Written,
+    HttpCheck, HttpCost, HttpFailure, HttpRequest, HttpResponse, ItemResult, Keys, KeysArguments,
+    KeysFound, KeysIn, Known, List, Listed, Manifest, Namespace, ObjectPath, Outcome, PageUrl,
+    Parse, Parsed, ParsedTexts, Pass, Probe, ProbeAnswer, ProbeArguments, ProbeContainer,
+    ProbeTechniques, ProbedContainer, ProbedTechniques, Read, ReadAnswer, ReadArguments, ReadCopy,
+    ReadObject, ReplicaObject, RepositoryPath, Side, WriteBatch, WriteItem, Written,
 };
 use crate::request::uri;
 use crate::transport::{
-    Bucket, Held, Meter, Redirected, RefusedBody, ServerErrors, TransportError, send,
+    Bucket, Check, Held, Meter, Redirected, RefusedBody, ServerErrors, TransportError, send,
 };
 use crate::{Connector, ConnectorContext};
 
@@ -154,7 +154,7 @@ impl Remote {
             .start(method, params(&self.connection, arguments))
             .map_err(|_| Outcome::Unavailable)?;
 
-        let mut unanswered = 0;
+        let (mut unanswered, mut alone) = (0, 0);
         let mut requests = FuturesUnordered::new();
         let mut meters: HashMap<u64, Meter> = HashMap::new();
         let mut exchanges = 0;
@@ -168,6 +168,7 @@ impl Remote {
                         meters.insert(exchange, meter);
                     }
                     unanswered += usize::from(sent.unanswered);
+                    alone += usize::from(sent.alone);
                     call.answer(&id, sent.answer);
                     continue;
                 }
@@ -177,6 +178,7 @@ impl Remote {
                     let ended = Ended {
                         unanswered,
                         accounted: 0,
+                        alone,
                     };
                     return Ok((answer, ended));
                 }
@@ -232,6 +234,10 @@ impl Remote {
         let Some(headers) = headers_from_wire(asked.headers) else {
             return refused("one of its headers can't be one");
         };
+        let check = match asked.check {
+            Some(check) => Some(self.check(check).map_err(Unsendable::Refused)?),
+            None => None,
+        };
         let request = Request::builder()
             .method(asked.method.as_str())
             .uri(asked.url);
@@ -247,13 +253,32 @@ impl Remote {
         extensions.insert(Bucket(interned(&asked.bucket)));
         extensions.insert(RefusedBody(pinned.into()));
         extensions.insert(ServerErrors);
+        if let Some(check) = check {
+            extensions.insert(check);
+        }
         if let Some(upload) = upload {
             extensions.insert(upload);
         }
         Ok(request)
     }
 
-    /// Sends a request through the engine's transport.
+    /// The read that tells the cause of a `500`, as the engine's transport takes it.
+    fn check(&self, asked: HttpCheck) -> Result<Check, &'static str> {
+        if !self.session.0.manifest.buckets.contains(&asked.bucket) {
+            return Err("its check's bucket isn't one of the manifest");
+        }
+        let headers = headers_from_wire(asked.headers);
+        let headers = headers.ok_or("one of its check's headers can't be one")?;
+        let read = Request::get(asked.url).body(Bytes::new());
+        let mut read = read.map_err(|_| "its check's URL can't be one")?;
+        *read.headers_mut() = headers;
+        let bucket = Bucket(interned(&asked.bucket));
+        read.extensions_mut().insert(bucket);
+        Ok(Check(read))
+    }
+
+    /// Sends a request through the engine's transport, and the check of one that got a `500`:
+    /// the engine sees for itself that the instance answers (PROTO-25).
     async fn send(&self, exchange: u64, mut request: Request<Bytes>) -> Sent {
         let held = Held::new();
         request.extensions_mut().insert(held.clone());
@@ -262,17 +287,18 @@ impl Remote {
             Ok(response) => response,
             Err(TransportError::Unavailable) => {
                 return Sent {
-                    answer: Err(RpcError::failed(HttpFailure::Unanswered)),
                     unanswered: true,
-                    meter: None,
+                    ..Sent::failed(HttpFailure::Unanswered)
+                };
+            }
+            Err(TransportError::FailedAlone) => {
+                return Sent {
+                    alone: true,
+                    ..Sent::failed(HttpFailure::FailedAlone)
                 };
             }
             Err(TransportError::Held { retry_after }) => {
-                return Sent {
-                    answer: Err(RpcError::failed(HttpFailure::Held { retry_after })),
-                    unanswered: false,
-                    meter: None,
-                };
+                return Sent::failed(HttpFailure::Held { retry_after });
             }
             Err(error) => return Sent::refused(error.to_string()),
         };
@@ -292,6 +318,7 @@ impl Remote {
         Sent {
             answer: Ok(value(answer)),
             unanswered: status.is_server_error() && !pinned,
+            alone: false,
             meter: response.extensions().get::<Meter>().cloned(),
         }
     }
@@ -311,16 +338,23 @@ struct Sent {
     /// Whether the outcome of what depends on it is the engine's to assign: no answer, or a
     /// `5xx` the request didn't pin (PROTO-25).
     unanswered: bool,
+    /// Whether the forge failed on it alone: it answered the request's check.
+    alone: bool,
     meter: Option<Meter>,
 }
 
 impl Sent {
-    fn refused(reason: String) -> Sent {
+    fn failed(failure: HttpFailure) -> Sent {
         Sent {
-            answer: Err(RpcError::failed(HttpFailure::Refused { reason })),
+            answer: Err(RpcError::failed(failure)),
             unanswered: false,
+            alone: false,
             meter: None,
         }
+    }
+
+    fn refused(reason: String) -> Sent {
+        Sent::failed(HttpFailure::Refused { reason })
     }
 }
 
@@ -330,6 +364,8 @@ struct Ended {
     unanswered: usize,
     /// How many items of its answer own up to one.
     accounted: usize,
+    /// How many of its requests the forge failed on alone.
+    alone: usize,
 }
 
 impl Ended {
@@ -338,6 +374,9 @@ impl Ended {
         let Some(data) = error.data else {
             if self.outage() {
                 return Outcome::Unavailable;
+            }
+            if self.alone > 0 {
+                return Outcome::FailedAlone;
             }
             // Its message is the connector's to write, so it isn't repeated.
             let code = error.code;
@@ -360,6 +399,10 @@ impl Ended {
             )),
             // What it makes of a request that failed: an outage must not read as a deletion.
             Failure::Outcome(_) if self.outage() => Outcome::Unavailable,
+            Failure::Outcome(Outcome::FailedAlone) if self.alone == 0 => protocol_error(format!(
+                "the connector says the forge failed on a request of `{method}` alone, and it did \
+                 on none"
+            )),
             Failure::Outcome(outcome) => outcome,
             Failure::Unanswered if self.unanswered > 0 => Outcome::Unavailable,
             Failure::Unanswered => protocol_error(format!(

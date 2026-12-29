@@ -58,7 +58,7 @@ use strait_sdk::protocol::{
     Unreadable, WriteItem, Written,
 };
 use strait_sdk::request::url_with_segments;
-use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
+use strait_sdk::transport::{Bucket, Check, HttpService, RefusedBody, send};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
@@ -172,10 +172,24 @@ impl FakeForge {
             .body(Bytes::from(body))
             .expect("a request built from a parsed URL is valid");
         request.extensions_mut().insert(API);
+        if request.method() != Method::GET {
+            request.extensions_mut().insert(self.check());
+        }
         if !refused.is_empty() {
             request.extensions_mut().insert(RefusedBody(refused.into()));
         }
         Ok(send(&self.transport, request).await?)
+    }
+
+    /// The read that tells the cause of a `500` to a write, which every write carries: the
+    /// token's account (PROTO-25).
+    fn check(&self) -> Check {
+        let account = self.api(["account"]);
+        let mut read = Request::get(account.as_str())
+            .body(Bytes::new())
+            .expect("a request built from a parsed URL is valid");
+        read.extensions_mut().insert(API);
+        Check(read)
     }
 
     async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T, Outcome> {

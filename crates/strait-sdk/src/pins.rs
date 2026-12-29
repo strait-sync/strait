@@ -29,6 +29,10 @@ pub struct Pins {
     pub title_limit: Option<TextLimit>,
     /// The longest topic the forge keeps, in characters.
     pub topic_limit: Option<usize>,
+    /// The longest milestone title, label name and label description, in characters, that the
+    /// forge holds on every database it runs on. A longer one is held whole on some, and fails
+    /// alone on the others: a `500`, from a forge that answers the read after it (PROTO-25).
+    pub column_limit: Option<usize>,
     /// Whether the forge refuses to lock an issue without a reason.
     pub lock_needs_reason: bool,
     /// The lines the forge runs as commands in a body, each as one starts: `/close`.
@@ -111,8 +115,9 @@ pub fn template_of(routes: &[Template], method: &str, path: &str) -> Option<Temp
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Answer {
     pub to: Provocation,
-    /// A `5xx` here is one the forge answers for a body it refuses, which the connector takes
-    /// for `validation` and nothing else for (PROTO-25).
+    /// A `5xx` whose outcome is `validation` is one the forge answers for a body it refuses,
+    /// which the connector takes nothing else for. A `500` with another is one the connector
+    /// tells by the read after it (PROTO-25).
     pub status: u16,
     /// The outcome's name, as [`Outcome::name`](crate::protocol::Outcome::name) gives it.
     pub outcome: &'static str,

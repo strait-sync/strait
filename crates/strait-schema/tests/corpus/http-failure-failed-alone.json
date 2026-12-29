@@ -1,0 +1,9 @@
+{
+  "type": "HttpFailure",
+  "about": "a request the forge failed on, which answered its check",
+  "value": {
+    "kind": "failed_alone"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

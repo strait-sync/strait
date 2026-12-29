@@ -39,7 +39,12 @@ impl FakeForge {
             object_format,
             default_branch: repository.default_branch,
         };
-        let response = self.exchange(Method::POST, url, Some(&create)).await?;
+        let response = match self.exchange(Method::POST, url, Some(&create)).await {
+            // A forge that says nothing of the limit, as Forgejo: with one that answers, it is
+            // what fails a create.
+            Err(Outcome::FailedAlone) => return Err(Outcome::NamespaceFull),
+            answered => answered?,
+        };
         let status = response.status();
         if status == StatusCode::FORBIDDEN
             && serde_json::from_slice::<api::Refusal>(response.body())

@@ -15,7 +15,7 @@ use strait_sdk::protocol::{
     NamespaceKind, ObjectPath, ReplicaKey, ReplicaRepository, ReplicaSettings, Unreadable,
 };
 use strait_sdk::testing::start;
-use strait_sdk::transport::{Cost, HttpService, Meter, TransportError};
+use strait_sdk::transport::{Check, Cost, HttpService, Meter, TransportError, hands_over};
 use tower::service_fn;
 use tower::util::BoxCloneSyncService;
 use url::Url;
@@ -41,7 +41,8 @@ mod spec;
 mod techniques;
 
 /// A fake engine transport: answers scripted responses in order, and records each request
-/// and each cost reported.
+/// and each cost reported. It keeps from the connector the `5xx` answers the engine's does
+/// (PROTO-25).
 #[derive(Clone, Default)]
 struct Replay {
     responses: Arc<Mutex<VecDeque<Response<Bytes>>>>,
@@ -62,12 +63,11 @@ impl Replay {
         BoxCloneSyncService::new(service_fn(move |request: Request<Bytes>| {
             let replay = replay.clone();
             async move {
+                let extensions = request.extensions().clone();
                 replay.requests.lock().unwrap().push(request);
-                let mut response = replay
-                    .responses
-                    .lock()
-                    .unwrap()
-                    .pop_front()
+                let answered = replay.responses.lock().unwrap().pop_front();
+                let mut response = answered
+                    .filter(|response| hands_over(&extensions, response.status()))
                     .ok_or(TransportError::Unavailable)?;
                 let costs = replay.costs.clone();
                 let meter = Meter::new(move |cost| costs.lock().unwrap().push(cost));

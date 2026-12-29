@@ -16,7 +16,7 @@ use strait_sdk::marker;
 use strait_sdk::pins::{Template, template_of};
 use strait_sdk::protocol::RepositoryPath;
 use strait_sdk::request::url_with_segments;
-use strait_sdk::transport::RefusedBody;
+use strait_sdk::transport::{Check, RefusedBody};
 use url::Url;
 
 use crate::API;
@@ -357,9 +357,15 @@ pub(crate) enum Route<'a> {
 impl Route<'_> {
     /// The `5xx` answers the conformance kit pins as Forgejo refusing the body sent to this
     /// route, which are `validation` and not `unavailable` (FJ-37). KIT-C5 has pinned none
-    /// so far: a status is added here, on its route alone, with the case that produces it.
+    /// so far: a status is added here, on its route alone, with the case that produces it. A
+    /// `500` Forgejo gives without a word is told by the read after it instead.
     pub(crate) fn refused_body(&self) -> &'static [StatusCode] {
         &[]
+    }
+
+    /// Whether a request to this route writes: any but a `GET`, and the rendering of a text.
+    fn writes(&self) -> bool {
+        self.template().method != "GET" && !matches!(self, Route::Render(_))
     }
 
     pub(crate) fn template(&self) -> Template {
@@ -628,7 +634,9 @@ impl Endpoints {
         url_with_segments(root, route.segments().iter().map(String::as_str))
     }
 
-    /// The request for a route, in the API bucket, with a JSON body if it has one.
+    /// The request for a route, in the API bucket, with a JSON body if it has one. One that
+    /// writes carries the read that tells the cause of a `500` to it: the account, which any
+    /// token may ask for and Forgejo reads from its database (FJ-37, PROTO-25).
     pub(crate) fn request(&self, route: &Route<'_>, body: Option<Vec<u8>>) -> Request<Bytes> {
         let method = Method::from_bytes(route.template().method.as_bytes())
             .expect("the route list holds valid methods");
@@ -650,6 +658,10 @@ impl Endpoints {
         request
             .extensions_mut()
             .insert(RefusedBody(route.refused_body().into()));
+        if route.writes() {
+            let check = Check(self.request(&Route::CurrentUser, None));
+            request.extensions_mut().insert(check);
+        }
         request
     }
 

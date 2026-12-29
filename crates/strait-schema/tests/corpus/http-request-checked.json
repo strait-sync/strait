@@ -1,0 +1,26 @@
+{
+  "type": "HttpRequest",
+  "about": "a write whose 500 is checked by a read",
+  "value": {
+    "call": 4,
+    "method": "POST",
+    "url": "https://forgejo.example/api/v1/orgs/replicas/repos",
+    "body": {
+      "kind": "text",
+      "text": "{\"name\":\"widgets\"}"
+    },
+    "bucket": "api",
+    "check": {
+      "url": "https://forgejo.example/api/v1/user",
+      "headers": [
+        {
+          "name": "accept",
+          "value": "application/json"
+        }
+      ],
+      "bucket": "api"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

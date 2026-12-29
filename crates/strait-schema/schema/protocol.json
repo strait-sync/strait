@@ -2104,11 +2104,18 @@
           "properties": { "kind": { "const": "path_taken" } }
         },
         {
-          "description": "A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100 (FJ-42): the repository isn't provisioned there until the namespace has room (ENG-65).",
+          "description": "A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100, or probably did, where the forge answers a `500` that says no more (FJ-42). The repository isn't provisioned there until the namespace has room (ENG-65).",
           "type": "object",
           "additionalProperties": false,
           "required": ["kind"],
           "properties": { "kind": { "const": "namespace_full" } }
+        },
+        {
+          "description": "A write the forge answered a `500` to, while the request's `check` was answered right after: the object is probably what the forge can't take, and the instance is up (PROTO-25). The engine sorts it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "failed_alone" } }
         },
         {
           "description": "The role the account lacks, or an operation outside the connector's roles.",
@@ -2148,7 +2155,7 @@
           }
         },
         {
-          "description": "Only the engine assigns it: a `5xx`, a timeout or a network error.",
+          "description": "Only the engine assigns it: a timeout, a network error, or a `5xx`, but for one pinned as the forge refusing a request's body and one that is `failed_alone` (PROTO-25).",
           "type": "object",
           "additionalProperties": false,
           "required": ["kind"],
@@ -2929,7 +2936,7 @@
           }
         },
         {
-          "description": "A request it depends on met no answer from the forge: a timeout, a network error, or a `5xx` the request didn't name in `refused_body`. The engine, which sent that request, assigns `unavailable` (PROTO-25).",
+          "description": "A request it depends on met no answer from the forge: a timeout, a network error, or a `5xx` the request didn't name in `refused_body`, but for a `500` that `failed_alone`. The engine, which sent that request, assigns `unavailable` (PROTO-25).",
           "type": "object",
           "additionalProperties": false,
           "required": ["kind"],
@@ -3379,6 +3386,29 @@
             { "type": "array", "items": { "type": "integer", "minimum": 500, "maximum": 599 } },
             { "type": "null" }
           ]
+        },
+        "check": {
+          "description": "For a write alone: the read the engine makes right after a `500` to it, which tells an object the forge can't take from a forge that is down (PROTO-25).",
+          "$ref": "protocol.json#/$defs/HttpCheck"
+        }
+      }
+    },
+    "HttpCheck": {
+      "description": "A cheap `GET` on the instance a write goes to, by one of the connector's routes, which any credential of the instance may make.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "bucket"],
+      "properties": {
+        "url": { "type": "string", "format": "uri" },
+        "headers": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/HttpHeader" } },
+            { "type": "null" }
+          ]
+        },
+        "bucket": {
+          "description": "The bucket of the manifest it draws on.",
+          "type": "string"
         }
       }
     },
@@ -3472,6 +3502,15 @@
           "required": ["kind"],
           "properties": {
             "kind": { "const": "unanswered" }
+          }
+        },
+        {
+          "description": "The forge answered it a `500`, and its `check` right after: what depends on it is `failed_alone`, or `namespace_full` for a repository's create.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "failed_alone" }
           }
         },
         {

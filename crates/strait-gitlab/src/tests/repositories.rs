@@ -108,6 +108,25 @@ async fn features_stay_on_unless_asked_and_the_groups_id_is_asked_for_once() {
     assert_eq!(replay.body(1).get("builds_access_level"), None);
 }
 
+/// GL-42, ADR 0017: GitLab names no limit in what it answers a create past one. One that fails
+/// with a `500` is `namespace_full` where the instance answers the read after it, and
+/// `unavailable` where it doesn't.
+#[tokio::test]
+async fn a_create_that_fails_alone_is_namespace_full() {
+    let failed = || respond(500, json!({ "message": "500 Internal Server Error" }));
+    let account = respond(200, json!({ "id": 3, "username": "strait" }));
+    for (read, expected) in [
+        (Some(account), Outcome::NamespaceFull),
+        (Some(failed()), Outcome::Unavailable),
+        (None, Outcome::Unavailable),
+    ] {
+        let replay = Replay::new([group(), failed()].into_iter().chain(read));
+        let item = create("widgets", Visibility::Private, None);
+        assert_eq!(write_one(&replay, item).await, Err(expected));
+        assert_eq!(replay.sent()[1..], ["POST /projects", "GET /user"]);
+    }
+}
+
 #[tokio::test]
 async fn a_group_that_is_gone_or_a_user_takes_no_replica() {
     let replay = Replay::new([not_found()]);

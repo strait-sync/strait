@@ -15,6 +15,7 @@ use strait_sdk::protocol::{
     CopyKey, Cursor, IncompleteObject, List, Listed, Outcome, ReplicaKey, ReplicaRelease,
     RepositoryPath, Written,
 };
+use strait_sdk::transport::sent_twice;
 use url::Url;
 
 use crate::issues::id;
@@ -75,7 +76,8 @@ impl FakeForge {
         })
     }
 
-    /// Creates a release, published, then re-reads it for the result.
+    /// Creates a release, published, then re-reads it for the result. One that fails alone is
+    /// sent once more, as to Forgejo (FJ-26).
     pub(crate) async fn create_release(
         &self,
         replica: ReplicaKey,
@@ -91,12 +93,17 @@ impl FakeForge {
             published_at: release.published_at.filter(|_| mask.has("published_at")),
         };
         let url = self.releases_url(&replica.path, &[]);
-        let created = self.exchange(Method::POST, url, Some(&create)).await?;
-        let created: api::Release = match created.status() {
-            StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => {
-                return Err(refused("tag"));
+        let send = async || {
+            let url = url.clone();
+            let created = self.exchange(Method::POST, url, Some(&create)).await?;
+            match created.status() {
+                StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => Err(refused("tag")),
+                _ => answered::<api::Release>(&created),
             }
-            _ => answered(&created)?,
+        };
+        let created = match send().await {
+            Err(Outcome::FailedAlone) => send().await.map_err(sent_twice)?,
+            created => created?,
         };
         self.reread_release(replica, created.id, &release, mask)
             .await

@@ -14,7 +14,7 @@ use strait_sdk::model::{ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     NamespaceKind, Outcome, ReplicaKey, ReplicaRepository, ReplicaSettings, RepositoryPath, Written,
 };
-use strait_sdk::transport::{HttpService, send};
+use strait_sdk::transport::{HttpService, TransportError, send};
 
 use crate::endpoints::{Endpoints, Route};
 use crate::write::json_request;
@@ -97,7 +97,12 @@ pub(crate) async fn create(
     repository: ReplicaRepository,
 ) -> Result<Written, Outcome> {
     let request = create_repository_request(endpoints, &repository)?;
-    let response = send(transport, request).await?;
+    let response = match send(transport, request).await {
+        // Forgejo 17 checks the limit before anything else of a create, and says no more than a
+        // `500` of it: with an instance that answers, it is probably that (FJ-42).
+        Err(TransportError::FailedAlone) => return Err(Outcome::NamespaceFull),
+        answered => answered?,
+    };
     let status = response.status();
     if outcome::namespace_full(status, response.body()) {
         return Err(Outcome::NamespaceFull);

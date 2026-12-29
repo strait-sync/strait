@@ -1,0 +1,9 @@
+{
+  "type": "Outcome",
+  "about": "the failed_alone outcome",
+  "value": {
+    "kind": "failed_alone"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

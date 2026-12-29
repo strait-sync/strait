@@ -141,7 +141,7 @@ pub(super) async fn create_milestone(
     State(forge): State<Forge>,
     Segments((owner, name)): Segments<(String, String)>,
     headers: HeaderMap,
-    Json(create): Json<api::CreateMilestone>,
+    Json(mut create): Json<api::CreateMilestone>,
 ) -> Response {
     let repository = match issues_of(&forge, &headers, &owner, &name) {
         Ok((_, repository)) => repository,
@@ -149,6 +149,10 @@ pub(super) async fn create_milestone(
     };
     let now = forge.now();
     let mut state = forge.state();
+    create.title = match state.as_stored(create.title) {
+        Ok(title) => title,
+        Err(status) => return status.into_response(),
+    };
     let held = state.milestones.entry(repository).or_default();
     if held.values().any(|held| held.title == create.title) && state.unique_names {
         return StatusCode::CONFLICT.into_response();
@@ -181,7 +185,7 @@ pub(super) async fn edit_milestone(
     State(forge): State<Forge>,
     Segments((owner, name, id)): Segments<(String, String, u64)>,
     headers: HeaderMap,
-    Json(edit): Json<api::EditMilestone>,
+    Json(mut edit): Json<api::EditMilestone>,
 ) -> Response {
     let repository = match issues_of(&forge, &headers, &owner, &name) {
         Ok((_, repository)) => repository,
@@ -189,6 +193,10 @@ pub(super) async fn edit_milestone(
     };
     let now = forge.now();
     let mut state = forge.state();
+    edit.title = match edit.title.map(|title| state.as_stored(title)).transpose() {
+        Ok(title) => title,
+        Err(status) => return status.into_response(),
+    };
     let Some(milestone) = state
         .milestones
         .get_mut(&repository)

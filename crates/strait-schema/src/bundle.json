@@ -1924,7 +1924,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A request it depends on met no answer from the forge: a timeout, a network error, or a `5xx` the request didn't name in `refused_body`. The engine, which sent that request, assigns `unavailable` (PROTO-25).",
+          "description": "A request it depends on met no answer from the forge: a timeout, a network error, or a `5xx` the request didn't name in `refused_body`, but for a `500` that `failed_alone`. The engine, which sent that request, assigns `unavailable` (PROTO-25).",
           "properties": {
             "kind": {
               "const": "unanswered"
@@ -2239,6 +2239,38 @@
         }
       ]
     },
+    "HttpCheck": {
+      "additionalProperties": false,
+      "description": "A cheap `GET` on the instance a write goes to, by one of the connector's routes, which any credential of the instance may make.",
+      "properties": {
+        "bucket": {
+          "description": "The bucket of the manifest it draws on.",
+          "type": "string"
+        },
+        "headers": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/HttpHeader"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "bucket"
+      ],
+      "type": "object"
+    },
     "HttpCost": {
       "additionalProperties": false,
       "description": "The `params` of `http.cost`, a notification: what one answer says about its cost, each figure for the bucket its request named (PROTO-22, ENG-4). The engine's own count of requests stays a floor a report can't lower.",
@@ -2292,6 +2324,19 @@
           "properties": {
             "kind": {
               "const": "unanswered"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The forge answered it a `500`, and its `check` right after: what depends on it is `failed_alone`, or `namespace_full` for a repository's create.",
+          "properties": {
+            "kind": {
+              "const": "failed_alone"
             }
           },
           "required": [
@@ -2369,6 +2414,10 @@
           "description": "The id of the call the request serves, which must still be in flight.",
           "minimum": 0,
           "type": "integer"
+        },
+        "check": {
+          "$ref": "#/$defs/HttpCheck",
+          "description": "For a write alone: the read the engine makes right after a `500` to it, which tells an object the forge can't take from a forge that is down (PROTO-25)."
         },
         "headers": {
           "anyOf": [
@@ -3697,10 +3746,23 @@
         },
         {
           "additionalProperties": false,
-          "description": "A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100 (FJ-42): the repository isn't provisioned there until the namespace has room (ENG-65).",
+          "description": "A repository create the destination refused because the namespace holds as many repositories as it may, such as Codeberg's 100, or probably did, where the forge answers a `500` that says no more (FJ-42). The repository isn't provisioned there until the namespace has room (ENG-65).",
           "properties": {
             "kind": {
               "const": "namespace_full"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A write the forge answered a `500` to, while the request's `check` was answered right after: the object is probably what the forge can't take, and the instance is up (PROTO-25). The engine sorts it.",
+          "properties": {
+            "kind": {
+              "const": "failed_alone"
             }
           },
           "required": [
@@ -3775,7 +3837,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Only the engine assigns it: a `5xx`, a timeout or a network error.",
+          "description": "Only the engine assigns it: a timeout, a network error, or a `5xx`, but for one pinned as the forge refusing a request's body and one that is `failed_alone` (PROTO-25).",
           "properties": {
             "kind": {
               "const": "unavailable"

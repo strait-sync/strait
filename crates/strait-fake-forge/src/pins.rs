@@ -19,6 +19,10 @@ pub const TITLE_LIMIT: TextLimit = TextLimit {
     unit: TextUnit::CodePoints,
 };
 
+/// The longest milestone title, label name and label description its database takes, where a test
+/// sets it so.
+pub const COLUMN_LIMIT: usize = 255;
+
 /// The answer to a text it can't store, one with a NUL character: a `5xx` that is about the
 /// text, as Forgejo's (PROTO-25).
 pub(crate) const TEXT_REFUSED: [StatusCode; 1] = [StatusCode::INTERNAL_SERVER_ERROR];
@@ -58,6 +62,7 @@ pub fn pins() -> Pins {
         answers: &ANSWERS,
         title_limit: Some(TITLE_LIMIT),
         topic_limit: Some(api::TOPIC_LIMIT),
+        column_limit: Some(COLUMN_LIMIT),
         lock_needs_reason: true,
         quick_actions: &["/close", "/label"],
         refused_names: &[RefusedName::Ending(".git")],
