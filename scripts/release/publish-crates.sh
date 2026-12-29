@@ -41,7 +41,8 @@ published() {
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# Each publishable crate of the workspace, with its version: xtask has `publish = false`.
+# Each publishable crate of the workspace, with its version: the repository's own tooling has
+# `publish = false`.
 crates=$(cargo metadata --format-version 1 --no-deps --locked \
     | jq -r '.packages[] | select(.publish != []) | "\(.name) \(.version)"')
 

@@ -3013,6 +3013,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "strait-kit-live"
+version = "0.0.3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "clap",
+ "futures-util",
+ "http",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "strait-engine",
+ "strait-forgejo",
+ "strait-github",
+ "strait-gitlab",
+ "strait-kit",
+ "strait-sdk",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
 name = "strait-schema"
 version = "0.0.3"
 dependencies = [
