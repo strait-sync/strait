@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use strait_sdk::marker::HEADER_OPENING;
 use strait_sdk::model::{Actor, ActorKind, Issue, IssueState, Origin};
 use strait_sdk::protocol::{ComposeText, Composed, Rendering};
+use strait_sdk::request::uri;
 
 use super::layout::{BLOCK_CLOSING, Layout, Part, fixed, text_span};
 use super::{Source, marker};
@@ -58,7 +59,7 @@ fn attributed(header: &mut Layout, author: Name<'_>, at: Option<&str>, source: &
         author,
         vec![Part::Span(Rendering::Link {
             text: "source".into(),
-            url: source.url.to_string(),
+            url: uri(source.url),
         })],
     ];
     items.extend(at.map(|at| vec![fixed(at)]));

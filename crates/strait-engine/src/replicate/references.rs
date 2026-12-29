@@ -17,6 +17,7 @@ use strait_sdk::protocol::{
     ObjectPath, Parse, Parsed, Rendering, RepositoryPath, ResolvedSpan, RevisionKind, SourceText,
     Target,
 };
+use strait_sdk::request::uri;
 use url::Url;
 
 use super::releases::tags;
@@ -184,12 +185,16 @@ impl Resolver<'_> {
                     None => None,
                 };
                 Rendering::Url {
-                    url: page.map_or_else(|| url.clone(), String::from),
+                    url: page.map_or_else(|| url.clone(), |page| uri(&page)),
                 }
             }
-            Target::Attachment { key, url } => Rendering::Url {
-                url: self.attachment(key)?.unwrap_or_else(|| url.clone()),
-            },
+            Target::Attachment { key, url } => {
+                let url = self.attachment(key)?.unwrap_or_else(|| url.clone());
+                match Url::parse(&url) {
+                    Ok(url) => Rendering::Url { url: uri(&url) },
+                    Err(_) => Rendering::Text { text: url },
+                }
+            }
             Target::Mention { login } => {
                 self.link(
                     format!("@{login}"),
@@ -250,7 +255,7 @@ impl Resolver<'_> {
         match self.source.url_of(object).await {
             Ok(url) => Rendering::Link {
                 text,
-                url: url.into(),
+                url: uri(&url),
             },
             Err(_) => Rendering::Text { text },
         }

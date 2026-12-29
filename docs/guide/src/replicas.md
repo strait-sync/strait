@@ -271,7 +271,7 @@ Numbers differ between GitHub and a replica, so Strait writes what a text refers
 | the URL of a commit, a file or a folder on a branch or tag such a replica holds | its URL there |
 | the URL of a release copied to one of these replicas | the copy's URL |
 | the URL of an [attachment](#attachments), wherever Markdown takes one | its copy's URL |
-| any other URL, such as a pull request's, a release asset's or that of a commit only a pull request holds | unchanged |
+| any other URL, such as a pull request's, a release asset's or that of a commit only a pull request holds | unchanged, except that a character no URL may hold is percent-encoded: `[slug]` becomes `%5Bslug%5D` |
 | `@octocat`, `@acme/team` | a link to the profile or the team on GitHub, which notifies nobody |
 
 A link with a text of its own, `[text](https://…)`, keeps its address, whatever it leads to but an attachment: any other URL is rewritten only where it is written as such. A title takes no link: what would be one is written there as text that links nowhere.

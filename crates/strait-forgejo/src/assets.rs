@@ -12,6 +12,7 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
     BlobUpload, CopyKey, Outcome, ReplicaAsset, ReplicaKey, ReplicaObject, Written,
 };
+use strait_sdk::request::uri;
 use strait_sdk::transport::HttpService;
 
 use crate::endpoints::{Endpoints, Route};
@@ -178,7 +179,7 @@ fn stored(stored: Attachment) -> Result<(CopyKey, ReplicaAsset), Outcome> {
         url: stored
             .browser_download_url
             .filter(|_| linked)
-            .map(String::from),
+            .map(|url| uri(&url)),
     };
     Ok((key(index(stored.id, "id")?), asset))
 }

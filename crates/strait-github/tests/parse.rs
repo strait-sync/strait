@@ -356,6 +356,25 @@ async fn a_url_names_the_object_it_is_the_page_of() {
     }
 }
 
+/// The schema's `uri` is RFC 3986's, which has no brackets in a path; a page can have them.
+#[tokio::test]
+async fn a_url_is_answered_as_a_uri() {
+    let text = "https://github.com/octo/widgets/blob/main/pages/[slug].tsx#L1";
+    let parsed = &parse(&[(TextKind::Body, text)]).await[0];
+    let [span] = &parsed.spans[..] else {
+        panic!("one span: {parsed:?}");
+    };
+    assert_eq!((span.start, span.end), (0, text.len() as u64));
+    let Target::Url { url, object } = &span.target else {
+        panic!("a URL: {span:?}");
+    };
+    assert_eq!(
+        url,
+        "https://github.com/octo/widgets/blob/main/pages/%5Bslug%5D.tsx#L1"
+    );
+    assert!(object.is_some());
+}
+
 #[tokio::test]
 async fn any_other_url_names_no_object() {
     let urls = [

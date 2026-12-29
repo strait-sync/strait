@@ -18,7 +18,7 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{
     BlobUpload, CopyKey, Outcome, PendingUpload, ReplicaAsset, ReplicaKey, ReplicaObject, Written,
 };
-use strait_sdk::request::path_segments;
+use strait_sdk::request::{path_segments, uri};
 use url::Url;
 
 use crate::client::Client;
@@ -378,9 +378,10 @@ impl Link {
         let direct = self.direct_asset_url.filter(|direct| *direct != self.url);
         let name = file_name(direct.as_deref().unwrap_or(&self.url));
         let is_file = self.name == name || (direct.is_none() && as_uploaded(&self.name, &name));
+        let linked = !self.url.starts_with(uploads);
         ReplicaAsset {
             label: (!is_file).then_some(self.name),
-            url: (!self.url.starts_with(uploads)).then_some(self.url),
+            url: linked.then(|| Url::parse(&self.url).map_or(self.url, |url| uri(&url))),
             name,
         }
     }

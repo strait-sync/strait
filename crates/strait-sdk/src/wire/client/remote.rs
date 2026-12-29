@@ -30,6 +30,7 @@ use crate::protocol::{
     ProbedContainer, ProbedTechniques, Read, ReadAnswer, ReadArguments, ReadCopy, ReadObject,
     ReplicaObject, RepositoryPath, Side, WriteBatch, WriteItem, Written,
 };
+use crate::request::uri;
 use crate::transport::{
     Bucket, Cost, Held, Meter, Redirected, RefusedBody, ServerErrors, TransportError, send,
 };
@@ -46,7 +47,7 @@ impl Remote {
     pub(super) fn new(session: Session, context: ConnectorContext) -> Self {
         let connection = value(Connection {
             instance: context.instance.clone(),
-            url: context.url.to_string(),
+            url: uri(&context.url),
             credential: context.credential.clone(),
             credential_kind: context.credential_kind.clone(),
         });
@@ -279,7 +280,7 @@ impl Remote {
             status: status.as_u16().into(),
             headers: headers_to_wire(response.headers()),
             body: body_to_wire(response.body()),
-            redirected: from.map(|from| from.0.to_string()),
+            redirected: from.map(|from| uri(&from.0)),
             held_ms: u64::try_from(held.get().as_millis())
                 .ok()
                 .filter(|held| *held > 0),

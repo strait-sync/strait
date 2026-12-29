@@ -9,6 +9,8 @@ use strait_sdk::protocol::{
     Action, Manifest, ObjectPath, ReplicaObject, ReplicaSettings, RepositoryPath, Swept, WriteItem,
 };
 
+use strait_sdk::request::uri;
+
 use super::copy_of;
 use crate::config::Protections;
 use crate::replicate::capabilities::SETTINGS;
@@ -175,7 +177,7 @@ pub(super) async fn signposting(
     })
     .await?;
     Ok(ReplicaSettings {
-        signpost: Some(source.to_string()),
+        signpost: Some(uri(&source)),
         issue_tracker: if takes.issue_tracker {
             issues_page(path, url_of).await?
         } else {
@@ -196,7 +198,7 @@ async fn issues_page(
         number: 1,
     })
     .await?;
-    Ok(first.as_str().strip_suffix("/1").map(str::to_string))
+    Ok(uri(&first).strip_suffix("/1").map(str::to_string))
 }
 
 /// The fields a write of `settings` sets, as a refusal of one names it.

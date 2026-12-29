@@ -6,8 +6,8 @@
 //! position, never concatenated; in a header each value is validated.
 
 use http::HeaderValue;
-use percent_encoding::percent_decode_str;
-use url::Url;
+use percent_encoding::{percent_decode_str, percent_encode_byte};
+use url::{Position, Url};
 
 /// `base` with `segments` appended to its path, each encoded as one path segment: a `/`,
 /// `#`, `?`, space or non-ASCII character in a value stays inside its segment.
@@ -45,6 +45,42 @@ pub fn with_query(mut url: Url, name: &str, value: &str) -> Url {
     url
 }
 
+/// `url` as RFC 3986 writes it, which is what the schema's `uri` is and any language reads. The
+/// `url` crate keeps characters that a browser takes and the RFC has none of, such as the
+/// brackets of `/pages/[slug].tsx`: each is percent-encoded, and the URL's meaning is the same.
+pub fn uri(url: &Url) -> String {
+    let text = url.as_str();
+    // Up to here, brackets are an IPv6 address's.
+    let path = url[..Position::BeforePath].len();
+    let fragment = url
+        .fragment()
+        .map_or(text.len(), |fragment| text.len() - fragment.len());
+    let bytes = text.as_bytes();
+    let escaped = |at: usize| {
+        let two = bytes.get(at + 1..at + 3);
+        two.is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit))
+    };
+    let mut uri = String::with_capacity(text.len());
+    for (at, character) in text.char_indices() {
+        let kept = match character {
+            '%' => escaped(at),
+            '[' | ']' => at < path,
+            '#' => at < fragment,
+            character if character.is_ascii_alphanumeric() => true,
+            character => "-._~:/?@!$&'()*+,;=".contains(character),
+        };
+        if kept {
+            uri.push(character);
+        } else {
+            let mut encoded = [0; 4];
+            for byte in character.encode_utf8(&mut encoded).bytes() {
+                uri.push_str(percent_encode_byte(byte));
+            }
+        }
+    }
+    uri
+}
+
 /// A `Content-Type` header for an untrusted content type: the value itself when it is a
 /// valid media type, `application/octet-stream` otherwise.
 pub fn content_type(value: &str) -> HeaderValue {
@@ -72,6 +108,37 @@ mod tests {
         let segments: Vec<_> = url.path_segments().unwrap().collect();
         assert_eq!(segments.len(), 5);
         assert!(url.fragment().is_none() && url.query().is_none());
+    }
+
+    #[test]
+    fn a_uri_has_only_what_rfc_3986_allows() {
+        for (written, uri) in [
+            // What the `url` crate leaves as it is, in each part.
+            (
+                "https://forge.example/pages/[slug]^a|b.tsx?labels[]=a|{b}`^#L1[2]#3",
+                "https://forge.example/pages/%5Bslug%5D%5Ea%7Cb.tsx?labels%5B%5D=a%7C%7Bb%7D%60%5E#L1%5B2%5D%233",
+            ),
+            (
+                "https://forge.example/100%/%zz/%5b",
+                "https://forge.example/100%25/%25zz/%5b",
+            ),
+            (
+                "mailto:a b[c]@forge.example",
+                "mailto:a%20b%5Bc%5D@forge.example",
+            ),
+            // A host's brackets are an IPv6 address's.
+            ("http://[::1]:3000/[a]", "http://[::1]:3000/%5Ba%5D"),
+            // And nothing else changes.
+            (
+                "https://ada@forge.example:8443/a;b=c/~d'(e)!?q=1&r=%20+$,*:@/?#f/?",
+                "https://ada@forge.example:8443/a;b=c/~d'(e)!?q=1&r=%20+$,*:@/?#f/?",
+            ),
+        ] {
+            let url = Url::parse(written).unwrap();
+            assert_eq!(super::uri(&url), uri);
+            // The same page, for anything that reads it back.
+            assert_eq!(super::uri(&Url::parse(uri).unwrap()), uri);
+        }
     }
 
     #[test]

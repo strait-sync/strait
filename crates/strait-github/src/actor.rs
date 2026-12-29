@@ -10,6 +10,7 @@ use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde::Deserialize;
 use strait_sdk::model::{Actor, ActorKind};
+use strait_sdk::request::uri;
 use url::Url;
 
 use crate::client::Client;
@@ -45,7 +46,7 @@ impl RestUser {
             instance: instance.to_string(),
             id: self.id,
             login: self.login.clone(),
-            url: url.to_string(),
+            url: uri(&url),
             kind,
         })
     }

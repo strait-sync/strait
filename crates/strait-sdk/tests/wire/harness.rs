@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use strait_sdk::blob::BlobBody;
 use strait_sdk::protocol::{
     Blob, Cursor, CursorNow, DerivePath, DerivedPath, EngineCapabilities, Handshake, Manifest,
-    Outcome, SurfaceVersions,
+    ObjectPath, Outcome, SurfaceVersions,
 };
 use strait_sdk::transport::{
     Bucket, Cost, Held, HttpService, Meter, Redirected, RefusedBody, TransportError, report, send,
@@ -23,6 +23,7 @@ use strait_sdk::wire::{Crash, Session, serve};
 use strait_sdk::{Connector, ConnectorContext};
 use tokio::io::{duplex, split};
 use tokio::task::JoinHandle;
+use url::Url;
 
 use crate::support::{self, Peer, context, forge, offline};
 
@@ -87,6 +88,12 @@ impl Connector for Sample {
                     .await?;
                 format!("{:?}", held.get())
             }
+            "query" => {
+                self.get(|request| {
+                    *request.uri_mut() = "https://forge.example/a?labels[]=b".parse().unwrap();
+                })
+                .await?
+            }
             "upload" => {
                 let upload = BlobBody {
                     before: Bytes::from_static(b"\r\n--b"),
@@ -115,6 +122,10 @@ impl Connector for Sample {
             other => other.to_string(),
         };
         Ok(DerivedPath { name })
+    }
+
+    async fn url_of(&self, _: &ObjectPath) -> Result<Url, Outcome> {
+        Ok("https://forge.example/pages/[slug].tsx".parse().unwrap())
     }
 
     async fn cursor_now(&self, _: CursorNow) -> Result<Cursor, Outcome> {
@@ -235,6 +246,31 @@ async fn a_connectors_requests_and_their_answers_are_what_they_are_in_process() 
         Ok(Response::new(Bytes::new()))
     });
     assert_eq!(asked(slow, "held").await.unwrap(), "1.2s");
+}
+
+/// PROTO-7: a URL is written as the schema's `uri` is, whatever Rust's own parsers let through.
+#[tokio::test]
+async fn a_url_crosses_as_a_uri() {
+    let forge = forge(|request| {
+        assert_eq!(request.uri(), "https://forge.example/a?labels%5B%5D=b");
+        let from = Redirected("https://forge.example/[moved]".parse().unwrap());
+        Ok(Response::builder()
+            .extension(from)
+            .body(Bytes::new())
+            .unwrap())
+    });
+    let (session, _served, _) = session().await;
+    let connector = session.connector(ConnectorContext {
+        url: "https://forge.example/[a]/".parse().unwrap(),
+        ..context(forge)
+    });
+    let asked = ask(&connector, "query").await;
+    assert_eq!(asked.unwrap(), "200  from /%5Bmoved%5D");
+    let page = ObjectPath::Account {
+        login: "ada".into(),
+    };
+    let page = connector.url_of(&page).await.unwrap();
+    assert_eq!(page.as_str(), "https://forge.example/pages/%5Bslug%5D.tsx");
 }
 
 /// PROTO-24: the handle crosses, and the engine reads the bytes where it holds them.

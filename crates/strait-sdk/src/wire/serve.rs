@@ -29,6 +29,7 @@ use crate::protocol::{
     HttpFailure, HttpRequest, HttpResponse, ItemResult, KeysArguments, Manifest, Outcome, PageUrl,
     ParsedTexts, ProbeAnswer, ProbeArguments, ReadAnswer, ReadArguments, WriteAnswer, Written,
 };
+use crate::request::uri;
 use crate::transport::{
     Bucket, Cost, Held, HttpService, Meter, Redirected, RefusedBody, TransportError,
 };
@@ -281,7 +282,7 @@ async fn dispatch(connector: &dyn Connector, call: Call) -> Result<CallAnswer, O
             texts: connector.compose(arguments).await?,
         }),
         Call::UrlOf(object) => CallAnswer::UrlOf(PageUrl {
-            url: connector.url_of(&object).await?.into(),
+            url: uri(&connector.url_of(&object).await?),
         }),
     })
 }
@@ -342,6 +343,8 @@ impl Engine {
             .try_with(|call| *call)
             .map_err(|_| invalid("it serves no call in flight"))?;
         let (mut parts, body) = request.into_parts();
+        let url = parts.uri.to_string();
+        let url = Url::parse(&url).map_err(|_| invalid("its URL can't be one"))?;
         let bucket = parts.extensions.get::<Bucket>().copied();
         let bucket = bucket.ok_or(TransportError::NoBucket)?;
         let refused = parts.extensions.get::<RefusedBody>();
@@ -350,7 +353,7 @@ impl Engine {
         let params = value(HttpRequest {
             call,
             method: parts.method.to_string(),
-            url: parts.uri.to_string(),
+            url: uri(&url),
             headers: headers_to_wire(&parts.headers),
             body: match parts.extensions.remove::<BlobBody>() {
                 Some(upload) => Some(super::http::upload_to_wire(upload)),
