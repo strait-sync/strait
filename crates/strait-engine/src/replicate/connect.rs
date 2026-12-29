@@ -438,7 +438,7 @@ impl Connecting<'_> {
                 ConfigRule::NoConnector(instance.kind.clone()),
             ))
         })?;
-        let manifest = (entry.manifest)();
+        let manifest = &entry.manifest;
         let kind = manifest.credential_kind(&credential.kind).ok_or_else(|| {
             Error::Config(ConfigError::key(
                 format!("credentials.{credential_key}"),
