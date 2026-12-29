@@ -47,7 +47,7 @@ use url::Url;
 
 use crate::USER_AGENT;
 use crate::pacing::Paced;
-use crate::pacing::backoff::{FailedWrites, Failure};
+use crate::pacing::backoff::Failure;
 use crate::pacing::blobs::{Blobs, HeldBlob};
 use crate::pacing::budget::{Charge, Ticket};
 use crate::pacing::exchange::{Exchange, NoToken, bearer};
@@ -193,33 +193,6 @@ impl Transport {
     /// The origins the credential may be presented to.
     pub(crate) fn origins(&self) -> &[url::Origin] {
         &self.credential.origins
-    }
-
-    /// The writes each of those origins answered a `500`, as they stand now.
-    pub(crate) fn failed_writes(&self) -> Vec<FailedWrites> {
-        let backoff = self.paced.pacing.backoff();
-        let origins = self.origins().iter().map(url::Origin::ascii_serialization);
-        origins
-            .map(|origin| backoff.failed_writes(&origin))
-            .collect()
-    }
-
-    /// Whether one of them answered a write a `500` since `before`: what it asked for may have
-    /// been done, whatever its call then ended in (ENG-83).
-    pub(crate) fn failed_a_write_since(&self, before: &[FailedWrites]) -> bool {
-        let now = self.failed_writes();
-        now.iter()
-            .zip(before)
-            .any(|(now, before)| now.more_than(before))
-    }
-
-    /// Counts the writes that failed since `before` for nothing: what they failed for is known,
-    /// and isn't their origin's failure (ENG-13).
-    pub(crate) fn excuse_writes_since(&self, before: Vec<FailedWrites>) {
-        for (origin, before) in self.origins().iter().zip(before) {
-            let backoff = self.paced.pacing.backoff();
-            backoff.excuse(&origin.ascii_serialization(), before);
-        }
     }
 
     /// The header that presents the credential to `url` under `presentation`, or `None` when
@@ -775,6 +748,16 @@ mod tests {
         pacing: &Pacing,
         schedule: Schedule,
     ) -> HttpService {
+        connection(origin, presentation, pacing, schedule).service()
+    }
+
+    /// The transport of a connection of its own, as each queue has.
+    fn connection(
+        origin: &Url,
+        presentation: Presentation,
+        pacing: &Pacing,
+        schedule: Schedule,
+    ) -> Transport {
         let paced = pacing.paced("home", "c", InstanceBudgets::default(), schedule);
         Transport::new(
             http(),
@@ -786,7 +769,6 @@ mod tests {
             &["api".to_string(), "git".to_string()],
             paced,
         )
-        .service()
     }
 
     async fn get(
@@ -1126,6 +1108,44 @@ mod tests {
         };
         assert_eq!(upload("5f0c9a", "a.txt"), upload("77b1e2", "a.txt"));
         assert_ne!(upload("5f0c9a", "a.txt"), upload("5f0c9a", "b.txt"));
+    }
+
+    /// ENG-13, ENG-83, FJ-42: queues write to one instance side by side. What one excuses is
+    /// its own write alone, whatever another's met meanwhile, and what another's met isn't its.
+    #[tokio::test]
+    async fn a_queue_excuses_its_own_writes_alone() {
+        let (url, _) = server().await;
+        let (pacing, _) = pacing();
+        let connect = || {
+            let (bearer, schedule) = (Presentation::Bearer, Schedule::default());
+            let transport = connection(&url, bearer, &pacing, schedule);
+            (transport.clone().service(), transport.paced)
+        };
+        let ((one, creates), (other, _)) = (connect(), connect());
+        let fails = async |service: &HttpService, body: &'static str| {
+            let failed = write(service, &url, ("fails", body), "ok").await;
+            failed.unwrap_err()
+        };
+        for body in ["a", "b", "c"] {
+            assert_eq!(fails(&other, body).await, TransportError::FailedAlone);
+        }
+
+        // A write the other takes meanwhile ends the count, and the excuse doesn't bring it back.
+        let before = creates.failed_writes();
+        assert_eq!(fails(&one, "create").await, TransportError::FailedAlone);
+        write(&other, &url, ("ok", "a"), "ok").await.unwrap();
+        assert_eq!(creates.failed_writes(), before + 1);
+        creates.excuse_writes_since(before);
+        for body in ["p", "q", "r"] {
+            assert_eq!(fails(&other, body).await, TransportError::FailedAlone);
+        }
+
+        // One that fails for the other meanwhile stays counted.
+        let before = creates.failed_writes();
+        assert_eq!(fails(&other, "d").await, TransportError::FailedAlone);
+        assert_eq!(creates.failed_writes(), before);
+        creates.excuse_writes_since(before);
+        assert_eq!(fails(&other, "e").await, TransportError::Unavailable);
     }
 
     /// ENG-13: an instance that answers its reads and takes no write is failing.

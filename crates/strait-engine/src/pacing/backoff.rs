@@ -97,28 +97,13 @@ struct Failing {
     until: Option<Timestamp>,
 }
 
-/// The writes an origin answered a `500`.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct FailedWrites {
-    /// How many times, for as long as this process runs.
-    times: u64,
-    /// The different ones since the last write it took.
-    in_a_row: BTreeSet<u64>,
-}
-
-impl FailedWrites {
-    /// Whether there was one more since `before`.
-    pub(crate) fn more_than(&self, before: &FailedWrites) -> bool {
-        self.times > before.times
-    }
-}
-
 /// Every instance origin's backoff. Origins are keyed by their ASCII serialization.
 pub(crate) struct Backoff {
     origins: Mutex<BTreeMap<String, Failing>>,
     /// The instance whose requests each failing origin answered.
     instances: Mutex<BTreeMap<String, String>>,
-    failed_writes: Mutex<BTreeMap<String, FailedWrites>>,
+    /// The different writes each origin answered a `500` since the last one it took.
+    failed_writes: Mutex<BTreeMap<String, BTreeSet<u64>>>,
     jitter: Jitter,
 }
 
@@ -208,31 +193,22 @@ impl Backoff {
     pub(crate) fn write_failed(&self, origin: &str, write: u64) -> bool {
         let mut origins = self.failed_writes.lock().unwrap();
         let failed = origins.entry(origin.to_string()).or_default();
-        failed.times += 1;
-        if failed.in_a_row.len() <= MAX_FAILED_WRITES {
-            failed.in_a_row.insert(write);
+        if failed.len() <= MAX_FAILED_WRITES {
+            failed.insert(write);
         }
-        failed.in_a_row.len() <= MAX_FAILED_WRITES
+        failed.len() <= MAX_FAILED_WRITES
     }
 
     /// `origin` took a write: those that failed before it failed alone.
     pub(crate) fn took_write(&self, origin: &str) {
-        if let Some(failed) = self.failed_writes.lock().unwrap().get_mut(origin) {
-            failed.in_a_row.clear();
-        }
+        self.failed_writes.lock().unwrap().remove(origin);
     }
 
-    /// The writes `origin` answered a `500`, as they stand now.
-    pub(crate) fn failed_writes(&self, origin: &str) -> FailedWrites {
-        let origins = self.failed_writes.lock().unwrap();
-        origins.get(origin).cloned().unwrap_or_default()
-    }
-
-    /// Counts the writes that failed on `origin` since `before` for nothing: what they failed for
-    /// is known, and isn't the origin's failure.
-    pub(crate) fn excuse(&self, origin: &str, before: FailedWrites) {
+    /// Counts `write`, which `origin` answered a `500`, for nothing: what it failed for is known,
+    /// and isn't the origin's failure.
+    pub(crate) fn excuse(&self, origin: &str, write: u64) {
         if let Some(failed) = self.failed_writes.lock().unwrap().get_mut(origin) {
-            failed.in_a_row = before.in_a_row;
+            failed.remove(&write);
         }
     }
 
@@ -405,23 +381,16 @@ mod tests {
         assert!(backoff.write_failed(ORIGIN, 5));
     }
 
-    /// ENG-13, FJ-42: a write whose failure is explained isn't one of those in a row, and still
-    /// got its `500` (ENG-83).
+    /// ENG-13, FJ-42: a write whose failure is explained isn't one of those in a row.
     #[test]
-    fn an_excused_write_counts_for_nothing_and_failed_all_the_same() {
+    fn an_excused_write_counts_for_nothing() {
         let backoff = Backoff::new(no_jitter());
-        assert!(backoff.write_failed(ORIGIN, 0));
         for write in 1..10 {
-            let before = backoff.failed_writes(ORIGIN);
             assert!(backoff.write_failed(ORIGIN, write), "{write}");
-            assert!(backoff.failed_writes(ORIGIN).more_than(&before));
-            backoff.excuse(ORIGIN, before);
+            backoff.excuse(ORIGIN, write);
         }
-        assert!((1..4).all(|write| backoff.write_failed(ORIGIN, write)));
-        assert!(!backoff.write_failed(ORIGIN, 4));
-        let before = backoff.failed_writes(ORIGIN);
-        backoff.took_write(ORIGIN);
-        assert!(!backoff.failed_writes(ORIGIN).more_than(&before));
+        assert!((1..5).all(|write| backoff.write_failed(ORIGIN, write)));
+        assert!(!backoff.write_failed(ORIGIN, 5));
     }
 
     #[test]

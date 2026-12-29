@@ -41,7 +41,7 @@ const CLOCK_SKEW: SignedDuration = SignedDuration::from_mins(5);
 /// other says nothing of it: the request may have landed, and its answer been lost, or its `500`
 /// come after the object was made. Neither says anything of an earlier attempt, nor of the calls
 /// before it in the same write: one of those that got a `500` is asked about apart, with
-/// `Transport::failed_a_write_since`.
+/// `Paced::failed_writes`.
 pub(super) fn changed_nothing(outcome: &Outcome) -> bool {
     match outcome {
         Outcome::Unavailable

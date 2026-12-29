@@ -360,7 +360,7 @@ impl Run<'_> {
             None
         };
         let answered = self.answers(&destination.connected);
-        let failed = destination.connected.transport.failed_writes();
+        let failed = destination.connected.paced.failed_writes();
         let written = match &bytes {
             Some(held) => upload(&destination.connected, item, held, resume).await,
             None => write_one(&destination.connected, item).await,
@@ -375,10 +375,7 @@ impl Run<'_> {
                 if created
                     && kind != ObjectKind::Asset
                     && changed_nothing(&outcome)
-                    && !destination
-                        .connected
-                        .transport
-                        .failed_a_write_since(&failed)
+                    && destination.connected.paced.failed_writes() == failed
                 {
                     self.store.forget_pending(write.origin, &destination.id)?;
                 }
