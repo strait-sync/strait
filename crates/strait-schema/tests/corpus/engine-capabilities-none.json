@@ -1,0 +1,7 @@
+{
+  "type": "EngineCapabilities",
+  "about": "an engine with every flag off",
+  "value": {},
+  "validator": "accept",
+  "serde": "accept"
+}

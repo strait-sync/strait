@@ -43,7 +43,7 @@ use strait_sdk::protocol::{
     Actors, ActorsFound, BlobRequest, BlobSource, CredentialKind, Cursor, CursorNow, Detection,
     Estimate, GitRemote, Keys, KeysFound, Known, List, Listed, Manifest, Namespace, ObjectPath,
     Outcome, Parse, Parsed, Pass, Presentation, Probe, Read, ReadObject, RepositoryPath, Role,
-    Side,
+    Side, SurfaceVersions,
 };
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
@@ -70,6 +70,7 @@ pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        versions: SurfaceVersions::current(),
         name: Some("GitHub".to_string()),
         roles: vec![Role::Source],
         credential_kinds: vec![

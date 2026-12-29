@@ -1,0 +1,9 @@
+{
+  "type": "Failure",
+  "about": "the forge answered nothing: it names no outcome",
+  "value": {
+    "kind": "unanswered"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

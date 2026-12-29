@@ -1,0 +1,12 @@
+{
+  "type": "HttpRequest",
+  "about": "a request with no body",
+  "value": {
+    "call": 4,
+    "method": "GET",
+    "url": "https://forgejo.example/api/v1/version",
+    "bucket": "api"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

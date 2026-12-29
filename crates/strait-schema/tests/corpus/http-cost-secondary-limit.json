@@ -1,0 +1,11 @@
+{
+  "type": "HttpCost",
+  "about": "a secondary limit",
+  "value": {
+    "call": 4,
+    "exchange": 9,
+    "secondary_limit": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

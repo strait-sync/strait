@@ -1,0 +1,11 @@
+{
+  "type": "ControlVersion",
+  "about": "a line of the control surface",
+  "value": {
+    "major": 0,
+    "minor": 1,
+    "patch": 1
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

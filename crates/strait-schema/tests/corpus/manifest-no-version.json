@@ -3,6 +3,20 @@
   "about": "a manifest that doesn't state its connector's version",
   "value": {
     "id": "github",
+    "versions": {
+      "model": [
+        {
+          "major": 0,
+          "minor": 8
+        }
+      ],
+      "protocol": [
+        {
+          "major": 0,
+          "minor": 32
+        }
+      ]
+    },
     "roles": [
       "source"
     ]

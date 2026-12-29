@@ -1,0 +1,12 @@
+{
+  "type": "Detect",
+  "about": "a sweep told nothing of what the engine knows",
+  "value": {
+    "namespace": {
+      "kind": "organization",
+      "login": "acme"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

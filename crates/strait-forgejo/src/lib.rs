@@ -38,7 +38,7 @@ use strait_sdk::protocol::{
     Carriers, CarriersFound, Compose, Composed, CredentialKind, DerivePath, DerivedPath, Find,
     GitRemote, KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome, Presentation, Probe,
     ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques, ReadCopy, ReplicaObject,
-    RepositoryPath, Role, Side, Unreadable, WriteItem, Written,
+    RepositoryPath, Role, Side, SurfaceVersions, Unreadable, WriteItem, Written,
 };
 use strait_sdk::techniques::{InUse, KitProofs, NEUTRALISATION};
 use strait_sdk::transport::{Bucket, HttpService, RefusedBody, send};
@@ -64,6 +64,7 @@ pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        versions: SurfaceVersions::current(),
         name: Some("Forgejo".to_string()),
         roles: vec![Role::Destination],
         credential_kinds: vec![CredentialKind {

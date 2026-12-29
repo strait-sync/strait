@@ -1,0 +1,10 @@
+{
+  "type": "HttpResponse",
+  "about": "a 5xx reaches the connector as an answer",
+  "value": {
+    "exchange": 9,
+    "status": 503
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

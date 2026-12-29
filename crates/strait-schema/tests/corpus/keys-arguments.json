@@ -1,0 +1,21 @@
+{
+  "type": "KeysArguments",
+  "about": "a source repository's objects",
+  "value": {
+    "tag": "source",
+    "data": {
+      "kind": "issue",
+      "repository": {
+        "instance": "github",
+        "kind": "repository",
+        "key": "4242"
+      },
+      "path": {
+        "owner": "acme",
+        "name": "widgets"
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

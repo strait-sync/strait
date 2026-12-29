@@ -1,0 +1,23 @@
+{
+  "type": "ReadArguments",
+  "about": "a copy's arguments under a source's tag",
+  "value": {
+    "tag": "source",
+    "data": {
+      "kind": "issue",
+      "replica": {
+        "key": "17",
+        "path": {
+          "owner": "replicas",
+          "name": "widgets"
+        }
+      },
+      "copy": {
+        "key": "901",
+        "number": 3
+      }
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

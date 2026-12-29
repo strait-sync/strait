@@ -1,0 +1,27 @@
+{
+  "type": "ProbeAnswer",
+  "about": "what a probe of a replica found",
+  "value": {
+    "tag": "container",
+    "data": {
+      "push": true,
+      "admin": false,
+      "issues": true,
+      "issue_dependencies": true,
+      "lower": [
+        {
+          "capability": "replica_settings",
+          "level": "not_held",
+          "reason": "role"
+        },
+        {
+          "capability": "repository.archived",
+          "level": "not_held",
+          "reason": "role"
+        }
+      ]
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

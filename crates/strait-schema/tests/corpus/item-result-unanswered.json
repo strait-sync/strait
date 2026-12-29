@@ -1,0 +1,19 @@
+{
+  "type": "ItemResult",
+  "about": "an item created, whose next request met no answer",
+  "value": {
+    "kind": "written",
+    "written": {
+      "key": {
+        "key": "17",
+        "path": {
+          "owner": "acme",
+          "name": "widgets"
+        }
+      }
+    },
+    "unanswered": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

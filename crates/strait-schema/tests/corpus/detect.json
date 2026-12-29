@@ -1,0 +1,22 @@
+{
+  "type": "Detect",
+  "about": "a sweep after another",
+  "value": {
+    "namespace": {
+      "kind": "organization",
+      "login": "acme"
+    },
+    "cursor": "{\"version\":1,\"repositories\":{}}",
+    "known": {
+      "counts": [
+        {
+          "repository": "123456",
+          "kind": "repository",
+          "count": 1
+        }
+      ]
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

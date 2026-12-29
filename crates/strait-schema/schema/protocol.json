@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Strait's connector protocol",
-  "description": "The arguments and results of the operations connectors serve (ADR 0011). Only those the connectors use so far.",
+  "description": "The arguments and results of the operations connectors serve (ADR 0011). The messages that carry them are JSON-RPC 2.0, one to a line (ADR 0012).",
   "$defs": {
     "Role": {
       "description": "A connector's role.",
@@ -80,7 +80,7 @@
       "description": "What a connector declares it can ever do (PROTO-30). Static.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "version", "roles"],
+      "required": ["id", "version", "versions", "roles"],
       "properties": {
         "id": {
           "description": "The `kind` of the instances it serves.",
@@ -89,6 +89,10 @@
         "version": {
           "description": "The connector's own version: another one retries what a destination refused under this one (ST-8, ADR 0015).",
           "type": "string"
+        },
+        "versions": {
+          "description": "The versions of each surface it speaks (PROTO-30).",
+          "$ref": "protocol.json#/$defs/SurfaceVersions"
         },
         "name": {
           "description": "The forge's name as people know it, which an attribution line names (ENG-47). Absent, the id stands for it.",
@@ -2635,6 +2639,881 @@
         "scratch": {
           "description": "The proof in the scratch namespace that stands: the last one given, or a new one. Absent, none was needed.",
           "$ref": "protocol.json#/$defs/ScratchProof"
+        }
+      }
+    },
+    "SurfaceVersion": {
+      "description": "A line of a surface's versions one side speaks: a major and its highest minor. Before 1.0 a minor may break, so each 0.x minor is a line of its own, given with its highest patch (ADR 0012).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["major", "minor"],
+      "properties": {
+        "major": { "type": "integer", "minimum": 0 },
+        "minor": { "type": "integer", "minimum": 0 },
+        "patch": {
+          "description": "The highest patch of a 0.x minor. Nothing depends on one from 1.0. Absent is 0.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "SurfaceVersions": {
+      "description": "The versions one side speaks of each surface that crosses the wire. In the handshake each surface settles on its own, on the highest version both sides share; with none in common the connector is refused at start (PROTO-4, PROTO-11).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "protocol"],
+      "properties": {
+        "model": {
+          "type": "array",
+          "items": { "$ref": "protocol.json#/$defs/SurfaceVersion" },
+          "minItems": 1
+        },
+        "protocol": {
+          "type": "array",
+          "items": { "$ref": "protocol.json#/$defs/SurfaceVersion" },
+          "minItems": 1
+        }
+      }
+    },
+    "EngineCapabilities": {
+      "description": "What the engine itself can do, for a connector to use only what it finds here (ADR 0011). Every flag is optional: one that is absent is off, and a later version adds more.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "costs": {
+          "description": "Whether the engine takes `http.cost`, what a response says about its cost (PROTO-22).",
+          "type": "boolean"
+        }
+      }
+    },
+    "Handshake": {
+      "description": "The arguments of `handshake`, the first call of a connection, which the connector answers with its manifest: each side computes from the two lists the version of each surface they settle on (PROTO-11, PROTO-26).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["versions", "capabilities"],
+      "properties": {
+        "versions": { "$ref": "protocol.json#/$defs/SurfaceVersions" },
+        "capabilities": { "$ref": "protocol.json#/$defs/EngineCapabilities" }
+      }
+    },
+    "Connection": {
+      "description": "What a call is for: one forge instance through one credential. One process serves them all, so every call but `handshake` names it, and a connector keeps what it remembers of an instance apart for each (ADR 0011).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instance", "url", "credential", "credential_kind"],
+      "properties": {
+        "instance": {
+          "description": "The Strait-assigned instance id, which every origin the connector builds carries.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The instance's base URL, from the configuration.",
+          "type": "string",
+          "format": "uri"
+        },
+        "credential": {
+          "description": "The credential's key in the configuration, never the secret, which no connector gets (PROTO-23).",
+          "type": "string"
+        },
+        "credential_kind": {
+          "description": "The kind of the credential, one of those the manifest names.",
+          "type": "string"
+        }
+      }
+    },
+    "ProbeArguments": {
+      "description": "The arguments of `probe`: what the credential reaches in a namespace, or what one existing replica allows it (ADR 0011, ADR 0014).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "namespace" },
+            "data": { "$ref": "protocol.json#/$defs/Namespace" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "container" },
+            "data": { "$ref": "protocol.json#/$defs/ProbeContainer" }
+          }
+        }
+      ]
+    },
+    "ProbeAnswer": {
+      "description": "What `probe` answers, tagged as its arguments are.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "namespace" },
+            "data": { "$ref": "protocol.json#/$defs/Probe" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "container" },
+            "data": { "$ref": "protocol.json#/$defs/ProbedContainer" }
+          }
+        }
+      ]
+    },
+    "Detect": {
+      "description": "The arguments of `detect`: a source namespace, the cursor its last sweep left, and what the engine knows of it (ENG-16, ENG-58).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "known"],
+      "properties": {
+        "namespace": { "$ref": "protocol.json#/$defs/Namespace" },
+        "cursor": {
+          "description": "Absent on the first sweep.",
+          "$ref": "protocol.json#/$defs/Cursor"
+        },
+        "known": { "$ref": "protocol.json#/$defs/Known" }
+      }
+    },
+    "ReadArguments": {
+      "description": "The arguments of `read`: an object of a source, or a copy or a replica on a destination (ADR 0011).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "source" },
+            "data": { "$ref": "protocol.json#/$defs/Read" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "destination" },
+            "data": { "$ref": "protocol.json#/$defs/ReadCopy" }
+          }
+        }
+      ]
+    },
+    "ReadAnswer": {
+      "description": "What `read` answers, tagged as its arguments are.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "source" },
+            "data": { "$ref": "protocol.json#/$defs/ReadObject" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "destination" },
+            "data": { "$ref": "protocol.json#/$defs/ReplicaObject" }
+          }
+        }
+      ]
+    },
+    "KeysArguments": {
+      "description": "The arguments of `keys`: a source repository's objects of one kind, or a replica's.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "source" },
+            "data": { "$ref": "protocol.json#/$defs/Keys" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "destination" },
+            "data": { "$ref": "protocol.json#/$defs/KeysIn" }
+          }
+        }
+      ]
+    },
+    "WriteBatch": {
+      "description": "The arguments of `write`: one repository's batch, in order. A replayed batch converges on the same end state (PROTO-28).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "protocol.json#/$defs/WriteItem" } }
+      }
+    },
+    "WriteAnswer": {
+      "description": "What `write` answers: one result per item, in the batch's order.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "protocol.json#/$defs/ItemResult" } }
+      }
+    },
+    "ItemResult": {
+      "description": "What became of one write item, or of an upload.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "written"],
+          "properties": {
+            "kind": { "const": "written" },
+            "written": { "$ref": "protocol.json#/$defs/Written" },
+            "unanswered": {
+              "description": "The item is unfinished because a later request of it met no answer from the forge: it stands in for `unfinished`, whose outcome is then the engine's to assign (PROTO-25). Absent is false.",
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "failure"],
+          "properties": {
+            "kind": { "const": "failed" },
+            "failure": { "$ref": "protocol.json#/$defs/Failure" }
+          }
+        }
+      ]
+    },
+    "Failure": {
+      "description": "Why a call or a write item has no result: the `data` of the JSON-RPC error that answers a call (PROTO-27).",
+      "oneOf": [
+        {
+          "description": "One of the closed set. `unavailable` is the engine's alone to assign: a connector that answers it gets `protocol_error` (PROTO-25).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "outcome"],
+          "properties": {
+            "kind": { "const": "outcome" },
+            "outcome": { "$ref": "protocol.json#/$defs/Outcome" }
+          }
+        },
+        {
+          "description": "A request it depends on met no answer from the forge: a timeout, a network error, or a `5xx` the request didn't name in `refused_body`. The engine, which sent that request, assigns `unavailable` (PROTO-25).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "unanswered" }
+          }
+        }
+      ]
+    },
+    "GitRemoteArguments": {
+      "description": "The arguments of `git_remote`: a repository, and the side of the sync it is on (GIT-3).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "side"],
+      "properties": {
+        "repository": { "$ref": "protocol.json#/$defs/RepositoryPath" },
+        "side": { "$ref": "protocol.json#/$defs/Side" }
+      }
+    },
+    "ParsedTexts": {
+      "description": "What `parse` answers: one result per text, in order (NEU-1).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["texts"],
+      "properties": {
+        "texts": { "type": "array", "items": { "$ref": "protocol.json#/$defs/Parsed" } }
+      }
+    },
+    "ComposedTexts": {
+      "description": "What `compose` answers: one result per text, in order (NEU-2).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["texts"],
+      "properties": {
+        "texts": { "type": "array", "items": { "$ref": "protocol.json#/$defs/Composed" } }
+      }
+    },
+    "PageUrl": {
+      "description": "What `url_of` answers: the object's page (GH-39).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "properties": {
+        "url": { "type": "string", "format": "uri" }
+      }
+    },
+    "Call": {
+      "description": "A call of the engine to a connector, for each operation of the closed set: `tag` is the JSON-RPC method and `data` its arguments. On the wire the `params` are `{\"connection\": Connection, \"arguments\": data}`, and those of `handshake`, which no instance is for yet, its data alone. There is no other method: a new need is a new operation in a new version (PROTO-26).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "handshake" },
+            "data": { "$ref": "protocol.json#/$defs/Handshake" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "probe" },
+            "data": { "$ref": "protocol.json#/$defs/ProbeArguments" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "probe_techniques" },
+            "data": { "$ref": "protocol.json#/$defs/ProbeTechniques" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "detect" },
+            "data": { "$ref": "protocol.json#/$defs/Detect" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "estimate" },
+            "data": { "$ref": "protocol.json#/$defs/Pass" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "list" },
+            "data": { "$ref": "protocol.json#/$defs/List" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "keys" },
+            "data": { "$ref": "protocol.json#/$defs/KeysArguments" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "actors" },
+            "data": { "$ref": "protocol.json#/$defs/Actors" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "cursor_now" },
+            "data": { "$ref": "protocol.json#/$defs/CursorNow" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "read" },
+            "data": { "$ref": "protocol.json#/$defs/ReadArguments" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "carriers" },
+            "data": { "$ref": "protocol.json#/$defs/Carriers" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "find" },
+            "data": { "$ref": "protocol.json#/$defs/Find" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "write" },
+            "data": { "$ref": "protocol.json#/$defs/WriteBatch" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "blob_source" },
+            "data": { "$ref": "protocol.json#/$defs/BlobSource" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "blob_upload" },
+            "data": { "$ref": "protocol.json#/$defs/BlobUpload" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "derive_path" },
+            "data": { "$ref": "protocol.json#/$defs/DerivePath" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "git_remote" },
+            "data": { "$ref": "protocol.json#/$defs/GitRemoteArguments" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "parse" },
+            "data": { "$ref": "protocol.json#/$defs/Parse" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "compose" },
+            "data": { "$ref": "protocol.json#/$defs/Compose" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "url_of" },
+            "data": { "$ref": "protocol.json#/$defs/ObjectPath" }
+          }
+        }
+      ]
+    },
+    "CallAnswer": {
+      "description": "What answers a [`Call`] that succeeds: `tag` is the call's method and `data` the JSON-RPC `result`. One that fails is answered with a JSON-RPC error whose `data` is a `Failure`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "handshake" },
+            "data": { "$ref": "protocol.json#/$defs/Manifest" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "probe" },
+            "data": { "$ref": "protocol.json#/$defs/ProbeAnswer" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "probe_techniques" },
+            "data": { "$ref": "protocol.json#/$defs/ProbedTechniques" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "detect" },
+            "data": { "$ref": "protocol.json#/$defs/Detection" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "estimate" },
+            "data": { "$ref": "protocol.json#/$defs/Estimate" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "list" },
+            "data": { "$ref": "protocol.json#/$defs/Listed" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "keys" },
+            "data": { "$ref": "protocol.json#/$defs/KeysFound" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "actors" },
+            "data": { "$ref": "protocol.json#/$defs/ActorsFound" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "cursor_now" },
+            "data": { "$ref": "protocol.json#/$defs/Cursor" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "read" },
+            "data": { "$ref": "protocol.json#/$defs/ReadAnswer" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "carriers" },
+            "data": { "$ref": "protocol.json#/$defs/CarriersFound" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "find" },
+            "data": { "$ref": "protocol.json#/$defs/CandidatesFound" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "write" },
+            "data": { "$ref": "protocol.json#/$defs/WriteAnswer" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "blob_source" },
+            "data": { "$ref": "protocol.json#/$defs/BlobRequest" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "blob_upload" },
+            "data": { "$ref": "protocol.json#/$defs/ItemResult" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "derive_path" },
+            "data": { "$ref": "protocol.json#/$defs/DerivedPath" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "git_remote" },
+            "data": { "$ref": "protocol.json#/$defs/GitRemote" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "parse" },
+            "data": { "$ref": "protocol.json#/$defs/ParsedTexts" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "compose" },
+            "data": { "$ref": "protocol.json#/$defs/ComposedTexts" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "data"],
+          "properties": {
+            "tag": { "const": "url_of" },
+            "data": { "$ref": "protocol.json#/$defs/PageUrl" }
+          }
+        }
+      ]
+    },
+    "HttpRequest": {
+      "description": "The `params` of `http.request`, the connector's call back to the engine, which sends the request with the credential, within its budget (PROTO-22).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["call", "method", "url", "bucket"],
+      "properties": {
+        "call": {
+          "description": "The id of the call the request serves, which must still be in flight.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "method": { "type": "string" },
+        "url": { "type": "string", "format": "uri" },
+        "headers": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/HttpHeader" } },
+            { "type": "null" }
+          ]
+        },
+        "body": {
+          "description": "Absent, the request has none.",
+          "$ref": "protocol.json#/$defs/HttpBody"
+        },
+        "bucket": {
+          "description": "The bucket of the manifest it draws on.",
+          "type": "string"
+        },
+        "refused_body": {
+          "description": "The `5xx` statuses the conformance kit pins as the forge refusing this request's body, which the connector may answer `validation` for (PROTO-25, KIT-C5).",
+          "anyOf": [
+            { "type": "array", "items": { "type": "integer", "minimum": 500, "maximum": 599 } },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "HttpBody": {
+      "description": "The body of a request or of a response.",
+      "oneOf": [
+        {
+          "description": "UTF-8 text.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "text" },
+            "text": { "type": "string" }
+          }
+        },
+        {
+          "description": "Any other bytes.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "base64"],
+          "properties": {
+            "kind": { "const": "base64" },
+            "base64": {
+              "description": "The bytes, in base64 with its padding.",
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "An upload around a blob whose bytes the engine holds: they never cross the protocol (PROTO-24).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "before", "blob", "after"],
+          "properties": {
+            "kind": { "const": "blob" },
+            "before": {
+              "description": "What the forge's upload endpoint wants before the bytes, in base64.",
+              "type": "string"
+            },
+            "blob": { "$ref": "protocol.json#/$defs/Blob" },
+            "after": {
+              "description": "What it wants after them, in base64.",
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "HttpResponse": {
+      "description": "The `result` of `http.request`: what the forge answered, whatever its status (PROTO-25).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exchange", "status"],
+      "properties": {
+        "exchange": {
+          "description": "The engine's number for this answer among those of the call, which `http.cost` names.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": { "type": "integer", "minimum": 100, "maximum": 999 },
+        "headers": {
+          "anyOf": [
+            { "type": "array", "items": { "$ref": "protocol.json#/$defs/HttpHeader" } },
+            { "type": "null" }
+          ]
+        },
+        "body": {
+          "description": "Absent, it is empty.",
+          "$ref": "protocol.json#/$defs/HttpBody"
+        },
+        "redirected": {
+          "description": "Where the answer comes from, when the engine followed a redirect to it (GH-22).",
+          "type": "string",
+          "format": "uri"
+        },
+        "held_ms": {
+          "description": "How long the engine held the request back before sending it, in milliseconds: no part of the forge's time (GH-11). Absent is 0.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "HttpFailure": {
+      "description": "Why `http.request` has no answer: the `data` of the JSON-RPC error that answers it. It carries no outcome (PROTO-25).",
+      "oneOf": [
+        {
+          "description": "A timeout or a network error.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "unanswered" }
+          }
+        },
+        {
+          "description": "Not sent: its budget or its origin's backoff would have held it for `retry_after` seconds, past the time its work has (ENG-23).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "retry_after"],
+          "properties": {
+            "kind": { "const": "held" },
+            "retry_after": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "description": "The engine doesn't send such a request.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "reason"],
+          "properties": {
+            "kind": { "const": "refused" },
+            "reason": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "HttpCost": {
+      "description": "The `params` of `http.cost`, a notification: what one answer says about its cost, each figure for the bucket its request named (PROTO-22, ENG-4). The engine's own count of requests stays a floor a report can't lower.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["call", "exchange"],
+      "properties": {
+        "call": {
+          "description": "The id of the call the request served, still in flight.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "exchange": {
+          "description": "The answer's number.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "spent": {
+          "description": "What the request cost in the bucket's units, when the answer says.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "description": "The bucket's limit in its current window.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "remaining": {
+          "description": "What is left of it after this request.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "reset": {
+          "description": "When the current window resets.",
+          "$ref": "model.json#/$defs/Timestamp"
+        },
+        "secondary_limit": {
+          "description": "The forge refused the request under a secondary limit. Absent is false.",
+          "type": "boolean"
         }
       }
     }

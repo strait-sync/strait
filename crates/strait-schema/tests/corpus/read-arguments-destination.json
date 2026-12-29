@@ -1,0 +1,23 @@
+{
+  "type": "ReadArguments",
+  "about": "a copy",
+  "value": {
+    "tag": "destination",
+    "data": {
+      "kind": "issue",
+      "replica": {
+        "key": "17",
+        "path": {
+          "owner": "replicas",
+          "name": "widgets"
+        }
+      },
+      "copy": {
+        "key": "901",
+        "number": 3
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

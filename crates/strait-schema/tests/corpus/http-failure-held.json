@@ -1,0 +1,10 @@
+{
+  "type": "HttpFailure",
+  "about": "a request the budget holds back",
+  "value": {
+    "kind": "held",
+    "retry_after": 3600
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

@@ -1,0 +1,13 @@
+{
+  "type": "Connection",
+  "about": "a credential itself never crosses the protocol",
+  "value": {
+    "instance": "github",
+    "url": "https://github.com",
+    "credential": "gh",
+    "credential_kind": "github-pat",
+    "token": "secret"
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

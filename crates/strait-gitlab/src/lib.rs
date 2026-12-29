@@ -46,7 +46,8 @@ use strait_sdk::protocol::{
     CapabilityScopeKind, Carriers, CarriersFound, Compose, Composed, CredentialKind, DerivePath,
     DerivedPath, Find, GitRemote, KeysFound, KeysIn, Manifest, Namespace, ObjectPath, Outcome,
     Presentation, Probe, ProbeContainer, ProbeTechniques, ProbedContainer, ProbedTechniques,
-    ReadCopy, ReplicaKey, ReplicaObject, RepositoryPath, Role, Side, WriteItem, Written,
+    ReadCopy, ReplicaKey, ReplicaObject, RepositoryPath, Role, Side, SurfaceVersions, WriteItem,
+    Written,
 };
 use strait_sdk::techniques::{InUse, KitProofs, NEUTRALISATION};
 use strait_sdk::transport::Bucket;
@@ -77,6 +78,7 @@ pub fn manifest() -> Manifest {
     Manifest {
         id: KIND.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        versions: SurfaceVersions::current(),
         name: Some("GitLab".to_string()),
         roles: vec![Role::Destination],
         credential_kinds: vec![CredentialKind {

@@ -1,0 +1,10 @@
+{
+  "type": "HttpFailure",
+  "about": "a request the engine won't send",
+  "value": {
+    "kind": "refused",
+    "reason": "the request names no budget bucket"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

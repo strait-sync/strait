@@ -1,0 +1,11 @@
+{
+  "type": "SurfaceVersion",
+  "about": "a 0.x line, with its highest patch",
+  "value": {
+    "major": 0,
+    "minor": 8,
+    "patch": 1
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

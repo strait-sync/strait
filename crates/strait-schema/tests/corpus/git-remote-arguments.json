@@ -1,0 +1,13 @@
+{
+  "type": "GitRemoteArguments",
+  "about": "a source repository's remote",
+  "value": {
+    "repository": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "side": "source"
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

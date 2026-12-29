@@ -4,6 +4,20 @@
   "value": {
     "id": "github",
     "version": "0.1.0",
+    "versions": {
+      "model": [
+        {
+          "major": 0,
+          "minor": 8
+        }
+      ],
+      "protocol": [
+        {
+          "major": 0,
+          "minor": 32
+        }
+      ]
+    },
     "roles": [
       "source"
     ],

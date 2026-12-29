@@ -1,0 +1,19 @@
+{
+  "type": "KeysArguments",
+  "about": "a replica's objects",
+  "value": {
+    "tag": "destination",
+    "data": {
+      "kind": "issue",
+      "replica": {
+        "key": "17",
+        "path": {
+          "owner": "replicas",
+          "name": "widgets"
+        }
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

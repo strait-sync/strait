@@ -1,0 +1,9 @@
+{
+  "type": "EngineCapabilities",
+  "about": "an engine that takes what answers cost",
+  "value": {
+    "costs": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

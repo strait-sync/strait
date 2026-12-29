@@ -1,0 +1,10 @@
+{
+  "type": "Call",
+  "about": "a method outside the operations: there is no escape hatch",
+  "value": {
+    "tag": "raw_request",
+    "data": {}
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

@@ -1,0 +1,12 @@
+{
+  "type": "CallAnswer",
+  "about": "an operation's result",
+  "value": {
+    "tag": "derive_path",
+    "data": {
+      "name": "docs-wiki"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

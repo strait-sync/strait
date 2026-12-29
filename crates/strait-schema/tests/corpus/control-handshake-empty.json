@@ -1,0 +1,10 @@
+{
+  "type": "ControlHandshake",
+  "about": "a client that speaks no version",
+  "value": {
+    "versions": []
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "the types hold a list, which can be empty"
+}

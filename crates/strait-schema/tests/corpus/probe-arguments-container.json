@@ -1,0 +1,22 @@
+{
+  "type": "ProbeArguments",
+  "about": "what a replica allows",
+  "value": {
+    "tag": "container",
+    "data": {
+      "namespace": {
+        "kind": "organization",
+        "login": "replicas"
+      },
+      "replica": {
+        "key": "17",
+        "path": {
+          "owner": "replicas",
+          "name": "widgets"
+        }
+      }
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

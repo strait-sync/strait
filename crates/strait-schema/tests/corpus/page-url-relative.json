@@ -1,0 +1,10 @@
+{
+  "type": "PageUrl",
+  "about": "a page with no origin",
+  "value": {
+    "url": "/acme/widgets"
+  },
+  "validator": "reject",
+  "serde": "accept",
+  "disagreement": "the types hold a URL as a string"
+}

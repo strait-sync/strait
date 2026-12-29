@@ -1,0 +1,28 @@
+{
+  "type": "WriteAnswer",
+  "about": "one item written, one that met no answer",
+  "value": {
+    "items": [
+      {
+        "kind": "written",
+        "written": {
+          "key": {
+            "key": "17",
+            "path": {
+              "owner": "acme",
+              "name": "widgets"
+            }
+          }
+        }
+      },
+      {
+        "kind": "failed",
+        "failure": {
+          "kind": "unanswered"
+        }
+      }
+    ]
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

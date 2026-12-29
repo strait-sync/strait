@@ -1,0 +1,25 @@
+{
+  "type": "Handshake",
+  "about": "the engine opens a connection",
+  "value": {
+    "versions": {
+      "model": [
+        {
+          "major": 0,
+          "minor": 8
+        }
+      ],
+      "protocol": [
+        {
+          "major": 0,
+          "minor": 32
+        }
+      ]
+    },
+    "capabilities": {
+      "costs": true
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}
