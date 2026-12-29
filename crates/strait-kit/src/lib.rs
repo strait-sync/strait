@@ -16,8 +16,9 @@
 //! 3. Describe the instance as a [`Subject`], and [`run`] the kit on it.
 //!
 //! The run makes repositories in the namespaces the subject names, under names that start with
-//! [`PREFIX`], and deletes every repository so named there, whoever left it, and no other. Give
-//! it namespaces of its own all the same (KIT-16).
+//! [`PREFIX`], and deletes every repository so named there, whoever left it, and no other. In the
+//! scratch namespace, it deletes every issue of `strait-scratch` too, where connectors prove their
+//! techniques. Give it namespaces of its own all the same (KIT-16).
 //!
 //! The [`Report`] is made for a public log (KIT-5), and what it records of the techniques
 //! becomes the [`Table`](table::Table) a connector ships (KIT-4).

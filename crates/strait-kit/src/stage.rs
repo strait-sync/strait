@@ -155,6 +155,12 @@ pub trait Stage: Send + Sync {
 
     async fn delete_repository(&self, repository: &RepositoryPath) -> Staged<()>;
 
+    /// Deletes every issue of a repository, which stays: the one of the scratch namespace that a
+    /// connector writes its proofs in (KIT-16).
+    async fn delete_issues(&self, _repository: &RepositoryPath) -> Staged<()> {
+        Err(StageError::Unsupported("the deletion of issues"))
+    }
+
     /// Lets enough time pass that what happened before is out of the window of any cursor read
     /// next.
     async fn settle(&self) {}

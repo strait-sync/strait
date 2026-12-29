@@ -268,6 +268,14 @@ impl Stage for Fake {
         Ok(())
     }
 
+    async fn delete_issues(&self, repository: &RepositoryPath) -> Staged<()> {
+        let (owner, name) = (&repository.owner, &repository.name);
+        for issue in self.forge.issues(owner, name) {
+            self.forge.delete_issue(owner, name, issue.number);
+        }
+        Ok(())
+    }
+
     /// The forge's dates have a second's resolution.
     async fn settle(&self) {
         *self.ahead.lock().unwrap() += SignedDuration::from_secs(2);

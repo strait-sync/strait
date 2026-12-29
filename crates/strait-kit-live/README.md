@@ -23,6 +23,6 @@ cargo run -p strait-kit-live -- run --instances instances.toml
 
 `--subject` picks one subject of the file, `--served-by target/debug/strait` drives the connectors over the wire, and `--reports` keeps each report as JSON. It exits `0` when no case failed, `1` when one did, and `2` when it couldn't run.
 
-**A run deletes every repository whose name starts with `strait-kit-` in the namespaces of its subjects**, the scratch one included, whoever made it: a run that was stopped leaves its own there. It deletes no other but what KIT-C12 has just created under a name no prefix can be on, such as `github`. Give it namespaces of its own, and never two runs at once.
+**A run deletes every repository whose name starts with `strait-kit-` in the namespaces of its subjects**, the scratch one included, whoever made it: a run that was stopped leaves its own there. It also deletes every issue of `strait-scratch` in the scratch namespace, where a connector writes its proofs. It deletes no other repository but what KIT-C12 has just created under a name no prefix can be on, such as `github`. Give it namespaces of its own, and never two runs at once.
 
 `strait-kit-live table report.json…` prints the proven-versions table those reports make (KIT-4), as each connector's `techniques.rs` holds it. Shipping it is a change like any other, reviewed.

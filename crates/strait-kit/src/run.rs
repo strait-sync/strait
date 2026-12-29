@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use strait_sdk::protocol::RepositoryPath;
+use strait_sdk::techniques::SCRATCH;
 
 use crate::cases::{self, CaseId};
 use crate::report::{Fact, Reason, Recorded, Report, shown_version};
@@ -70,7 +71,9 @@ pub async fn run(subject: &Subject, run: &str) -> Report {
 
 /// Deletes every repository of the kit's namespaces whose name starts with `prefix`, and no
 /// other: how many there were, and what kept one from going. The one name a case takes without
-/// the prefix, it deletes itself (KIT-C12).
+/// the prefix, it deletes itself (KIT-C12). The repository connectors prove their techniques in
+/// is under a name of theirs, and a forge may keep a deleted one's path for days: it stays, and
+/// the issues in it go.
 async fn clean(subject: &Subject, prefix: &str) -> (usize, Option<Reason>) {
     let personal = subject.personal.as_ref();
     let namespaces = [Some(&subject.namespace), subject.second.as_ref()]
@@ -88,11 +91,17 @@ async fn clean(subject: &Subject, prefix: &str) -> (usize, Option<Reason>) {
                 continue;
             }
         };
+        let at = |name| RepositoryPath {
+            owner: login.to_string(),
+            name,
+        };
+        let proofs = subject.scratch.as_deref() == Some(login);
+        if proofs && held.iter().any(|name| name == SCRATCH) {
+            let emptied = subject.stage.delete_issues(&at(SCRATCH.into())).await;
+            kept = emptied.err().map(uncleaned).or(kept);
+        }
         for name in held.into_iter().filter(|name| name.starts_with(prefix)) {
-            let repository = RepositoryPath {
-                owner: login.to_string(),
-                name,
-            };
+            let repository = at(name);
             match subject.stage.delete_repository(&repository).await {
                 Ok(()) => deleted += 1,
                 Err(error) => kept = Some(uncleaned(error)),

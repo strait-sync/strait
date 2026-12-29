@@ -27,7 +27,7 @@ Each case has a `KIT-C` id and cites the requirement ids it proves. A component 
 - **KIT-13.** Pull requests, forks included, run the example connector over the wire and each connector's offline tests, with no secrets (PROTO-35) [ADR 0011](../adr/0011-connector-protocol.md#conformance-kit).
 - **KIT-14.** The live kit runs nightly on `main`, core connectors in process and over the wire on alternate nights, and on a pull request only after a maintainer adds a label, which is dropped on each new push. It runs in a protected environment holding the tokens, which are scoped to the test organization and groups only [ADR 0011](../adr/0011-connector-protocol.md#conformance-kit).
 - **KIT-15.** Third-party plugins run the kit themselves against their own instances. Strait's CI never runs a plugin [ADR 0011](../adr/0011-connector-protocol.md#conformance-kit).
-- **KIT-16.** Each live run creates its repositories under a name prefix unique to the run and deletes them when it ends; before its cases, a run deletes whatever an earlier run left under the kit's prefix. GitLab.com delays a project's deletion and keeps its path for days, so a run can't reuse an earlier run's names. This is the spec's own choice.
+- **KIT-16.** Each live run creates its repositories under a name prefix unique to the run and deletes them when it ends; before its cases, a run deletes whatever an earlier run left under the kit's prefix. GitLab.com delays a project's deletion and keeps its path for days, so a run can't reuse an earlier run's names. The scratch namespace's repository a connector writes its proofs in (NEU-19) has a name of its own and stays: a run deletes every issue in it, before its cases and when it ends. This is the spec's own choice.
 
 ## Cases
 

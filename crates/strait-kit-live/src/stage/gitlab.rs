@@ -145,6 +145,19 @@ impl Stage for GitLab {
         gone.succeeded(WHAT).map(drop)
     }
 
+    async fn delete_issues(&self, repository: &RepositoryPath) -> Staged<()> {
+        const WHAT: &str = "the deletion of issues";
+        let held: Vec<Issue> = self
+            .listed(WHAT, self.under(repository, &["issues"]))
+            .await?;
+        for issue in held {
+            let url = self.under(repository, &["issues", &issue.iid.to_string()]);
+            let gone = self.ask(WHAT, Method::DELETE, url, None).await?;
+            gone.succeeded(WHAT)?;
+        }
+        Ok(())
+    }
+
     async fn push(&self, repository: &RepositoryPath, push: Push<'_>) -> Staged<()> {
         let hand = self.hands.of(&repository.owner);
         hand.push(repository, Side::Destination, &push).await

@@ -117,6 +117,28 @@ impl Stage for Forgejo {
         gone.succeeded(WHAT).map(drop)
     }
 
+    async fn delete_issues(&self, repository: &RepositoryPath) -> Staged<()> {
+        const WHAT: &str = "the deletion of issues";
+        let hand = self.rest.hands.of(&repository.owner);
+        let mut url = under(hand, repository, &["issues"]);
+        url.set_query(Some(&format!("state=all&type=issues&limit={PAGE}")));
+        loop {
+            // The first page each time: what it had is gone by then.
+            let held = hand.ask(API, Method::GET, &url, None).await;
+            let held: Vec<Issue> = held.map_err(unanswered(WHAT))?.read(WHAT)?;
+            if held.is_empty() {
+                return Ok(());
+            }
+            for issue in held {
+                let issue = ["issues", &*issue.number.to_string()];
+                let gone = self
+                    .rest
+                    .ask(WHAT, Method::DELETE, repository, &issue, None);
+                gone.await?.succeeded(WHAT)?;
+            }
+        }
+    }
+
     /// What a push does to a release, Forgejo does after it answered the push.
     async fn settle(&self) {
         tokio::time::sleep(Duration::from_secs(5)).await;

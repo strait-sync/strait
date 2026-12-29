@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use super::fake::{Driven, Fake, Flavour, ORGANIZATION, USER};
 use strait_kit::{CaseId, CaseResult, PREFIX, run};
 use strait_sdk::pins::RefusedName;
+use strait_sdk::techniques::SCRATCH;
 use tokio::sync::Notify;
 
 const NAMESPACES: [&str; 4] = [ORGANIZATION, "kit-second", "kit-scratch", USER];
@@ -63,6 +64,30 @@ async fn a_run_deletes_what_one_killed_midway_left_before_its_own_cases() {
     assert!(report.to_string().contains(&line), "{report}");
     assert_eq!(held(&fake, PREFIX), Vec::<String>::new(), "nor its own");
     assert_eq!(fake.forge.repositories_of(ORGANIZATION), ["strait-website"]);
+}
+
+/// The repository a connector proves its techniques in is the connector's to name (NEU-19): it
+/// stays, and the issues in it go.
+#[tokio::test]
+async fn a_run_leaves_no_issue_in_the_scratch_repository() {
+    let fake = Fake::new();
+    let (owner, name) = ("kit-scratch", SCRATCH);
+    fake.forge.repository(owner, name);
+    fake.forge
+        .open_issue(owner, name, "kit-bot", "A killed run's proof", None);
+    let written = Arc::new(AtomicUsize::new(0));
+    let (seen, forge) = (written.clone(), fake.forge.clone());
+    fake.forge.on_api_request(move |_, _| {
+        let held = forge.issues("kit-scratch", SCRATCH).len();
+        seen.fetch_max(held, Ordering::Relaxed);
+    });
+    let subject = fake.subject(Flavour::Numbering, Driven::InProcess);
+    let report = run(&subject, "a8").await;
+    assert_eq!(report.cleaning, None, "{report}");
+    let at_most = written.load(Ordering::Relaxed);
+    assert_eq!(at_most, 1, "the earlier one goes before the run's own");
+    assert_eq!(fake.forge.repositories_of(owner), [SCRATCH], "it stays");
+    assert_eq!(fake.forge.issues(owner, name).len(), 0);
 }
 
 /// KIT-C12 takes a name that no prefix can be on: its path is the run's only where it made it.
