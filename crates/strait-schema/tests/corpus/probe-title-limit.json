@@ -1,12 +1,15 @@
 {
   "type": "Probe",
-  "about": "a destination that reports its title limit",
+  "about": "a destination that reports its title limit, in the unit it counts",
   "value": {
     "account": {
       "id": 1,
       "login": "strait-bot"
     },
-    "title_limit": 255
+    "title_limit": {
+      "max": 255,
+      "unit": "bytes"
+    }
   },
   "validator": "accept",
   "serde": "accept"

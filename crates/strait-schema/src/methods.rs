@@ -5,7 +5,8 @@
 
 use crate::model::{ObjectFormat, ObjectKind, Origin, Relation, RelationKind, Snapshot};
 use crate::protocol::{
-    Call, CredentialKind, Manifest, NamespaceKind, Outcome, ReadObject, Unreadable,
+    Call, CredentialKind, Manifest, NamespaceKind, Outcome, ReadObject, TextLimit, TextUnit,
+    Unreadable,
 };
 
 impl ObjectKind {
@@ -114,6 +115,27 @@ impl NamespaceKind {
             NamespaceKind::Organization => "org",
             NamespaceKind::User => "user",
         }
+    }
+}
+
+impl TextUnit {
+    /// How long a text is, counted in it.
+    pub fn length(self, text: &str) -> u64 {
+        let length = match self {
+            TextUnit::Bytes => text.len(),
+            TextUnit::CodePoints => text.chars().count(),
+        };
+        length as u64
+    }
+}
+
+/// A number and its unit: a connector pins one as a constant.
+impl Copy for TextLimit {}
+
+impl TextLimit {
+    /// Whether a forge with this limit keeps `text` whole.
+    pub fn holds(&self, text: &str) -> bool {
+        self.unit.length(text) <= self.max.get()
     }
 }
 
@@ -229,6 +251,28 @@ mod tests {
     fn a_namespace_kind_s_name_is_its_schema_value() {
         for kind in [NamespaceKind::Organization, NamespaceKind::User] {
             assert_eq!(kind.as_str(), kind.to_string());
+        }
+    }
+
+    /// What Forgejo and GitLab kept of each, at the 255 both have (#132).
+    #[test]
+    fn a_limit_counts_in_its_own_unit() {
+        let max = std::num::NonZeroU64::new(255).unwrap();
+        let limit = |unit| TextLimit { max, unit };
+        let (bytes, points) = (limit(TextUnit::Bytes), limit(TextUnit::CodePoints));
+        for (text, in_bytes, in_points) in [
+            ("a".repeat(255), true, true),
+            ("a".repeat(256), false, false),
+            ("\u{e9}".repeat(127), true, true),
+            ("\u{e9}".repeat(128), false, true),
+            ("\u{1f600}".repeat(63), true, true),
+            ("\u{1f600}".repeat(255), false, true),
+            ("\u{1f600}".repeat(256), false, false),
+            // One character to a reader, two code points.
+            ("e\u{301}".repeat(128), false, false),
+        ] {
+            assert_eq!(bytes.holds(&text), in_bytes, "{text}");
+            assert_eq!(points.holds(&text), in_points, "{text}");
         }
     }
 

@@ -52,7 +52,7 @@ Each case runs on every instance of the role it names, unless it names one.
 - **KIT-C17** (GL-30). On a private GitLab replica, a request for an upload URL with the Owner token is refused, the README's known limit.
 - **KIT-C18** (FJ-6). The Forgejo token with exactly the listed scopes completes every operation the other cases make; the probe reads `is_owner` and `can_create_repository`.
 - **KIT-C19** (FJ-15). A workflow pushed to a Forgejo replica with `has_actions: false` produces no run, on a push, a tag push or a schedule.
-- **KIT-C20** (FJ-19, FJ-21). Forgejo accepts a title and a topic at the pinned limits and refuses them one past.
+- **KIT-C20** (FJ-19, FJ-21, GL-23). Each destination keeps a title at the pinned limit whole, in the unit the connector pins with it, and doesn't keep whole one past it, whether it refuses it, as GitLab does, or stores it cut, as Forgejo does. Titles in ASCII, in accents and in emoji are each tried, since a limit in bytes and one in code points differ outside ASCII alone. Forgejo accepts a topic at the pinned limit and refuses one past it.
 - **KIT-C21** (FJ-22). Forgejo refuses a lock call without a reason, and accepts one with "Replica: comment on the source", which shows on the issue.
 - **KIT-C22** (FJ-28). The cases of [Test: Forgejo release date when the release is created right after its tag push](https://github.com/strait-sync/strait/issues/2) run every night, and the date stays degraded as FJ-28 states.
 - **KIT-C23** (FJ-41). Over every live run, every request the Forgejo connector built, by route template, is on its closed list, and none is under `/user/` but `GET /user` and `POST /user/repos`.

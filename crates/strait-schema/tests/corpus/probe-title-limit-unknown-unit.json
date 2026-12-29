@@ -1,0 +1,16 @@
+{
+  "type": "Probe",
+  "about": "a unit the protocol has none of is refused: its enums are closed",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "title_limit": {
+      "max": 255,
+      "unit": "graphemes"
+    }
+  },
+  "validator": "reject",
+  "serde": "reject"
+}

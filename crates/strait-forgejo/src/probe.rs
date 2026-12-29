@@ -32,7 +32,7 @@ use strait_sdk::model::{ObjectFormat, ObjectKind, Visibility};
 use strait_sdk::protocol::{
     Account, AccountRole, AttachmentLimits, CapabilityLevel, CapabilityReason, KindFields,
     LowerCapability, Namespace, NamespaceKind, Outcome, Probe, ProbeContainer, ProbedContainer,
-    ProbedNamespace,
+    ProbedNamespace, TextLimit, TextUnit,
 };
 use strait_sdk::transport::HttpService;
 
@@ -371,10 +371,13 @@ fn attachment_limits(settings: GeneralAttachmentSettings) -> Option<AttachmentLi
     })
 }
 
-/// The longest issue title Forgejo stores, in characters (`binding:"Required;MaxSize(255)"`).
-/// Forgejo publishes no limit, so the kit pins it on each release (FJ-21). Forgejo 17.0.3 cuts
-/// a title at 255 bytes, so one outside ASCII is cut sooner: KIT-C20 fails on it.
-pub(crate) const TITLE_LIMIT: std::num::NonZeroU64 = std::num::NonZeroU64::new(255).unwrap();
+/// The longest issue title Forgejo stores whole: it cuts a longer one there, at a create and at
+/// an edit, and answers as if it hadn't (`util.SplitStringAtByteN(issue.Title, 255)`). Forgejo
+/// publishes no limit, so the kit pins it on each release (FJ-21).
+pub(crate) const TITLE_LIMIT: TextLimit = TextLimit {
+    max: std::num::NonZeroU64::new(255).unwrap(),
+    unit: TextUnit::Bytes,
+};
 
 /// A Forgejo id, which is never negative.
 fn id(id: Option<i64>, field: &'static str) -> Result<u64, Outcome> {

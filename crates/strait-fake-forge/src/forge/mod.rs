@@ -27,7 +27,7 @@ use bytes::Bytes;
 use jiff::Timestamp;
 use strait_sdk::blob::BlobBody;
 use strait_sdk::model::RelationKind;
-use strait_sdk::protocol::NamespaceKind;
+use strait_sdk::protocol::{NamespaceKind, TextLimit};
 use strait_sdk::transport::{Bucket, HttpService, RefusedBody, ServerErrors, TransportError};
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
@@ -517,9 +517,9 @@ impl Forge {
             .size = bytes;
     }
 
-    /// Sets the longest issue title the forge takes, in characters; a longer one is refused.
-    pub fn set_title_limit(&self, characters: Option<u64>) {
-        self.state().limits.title = characters;
+    /// Sets the longest issue title the forge takes; a longer one is refused.
+    pub fn set_title_limit(&self, limit: Option<TextLimit>) {
+        self.state().limits.title = limit;
     }
 
     /// Stops serving the issue field `field`, by its name in the canonical model: the

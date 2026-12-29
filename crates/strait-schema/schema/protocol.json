@@ -276,9 +276,8 @@
           "minimum": 1
         },
         "title_limit": {
-          "description": "On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).",
-          "type": "integer",
-          "minimum": 1
+          "description": "On a destination, the longest issue title it keeps whole; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).",
+          "$ref": "protocol.json#/$defs/TextLimit"
         },
         "readable": {
           "description": "On a source, the fields of each object kind it reads on this instance with this credential, by their names in the model. The engine never puts a field outside these in a write's mask, so a field the source can't read is never cleared on a destination (ENG-26, ADR 0004).",
@@ -332,6 +331,21 @@
           ]
         }
       }
+    },
+    "TextLimit": {
+      "description": "The longest text a forge keeps whole in one of its fields, with the unit it counts in: a text one forge keeps, another that counts otherwise cuts or refuses (FJ-21, GL-23).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max", "unit"],
+      "properties": {
+        "max": { "type": "integer", "minimum": 1 },
+        "unit": { "$ref": "protocol.json#/$defs/TextUnit" }
+      }
+    },
+    "TextUnit": {
+      "description": "What a forge counts a text's length in: its `bytes` in UTF-8, or its Unicode `code_points`.",
+      "type": "string",
+      "enum": ["bytes", "code_points"]
     },
     "ProbeContainer": {
       "description": "The arguments of `probe_container`: one existing replica of a destination namespace, whose capabilities at the repository scope it reads (ADR 0014, ENG-36). The replica is the one its key names: a repository answering at its path under another key is not it, and the connector reads the replica by its key instead (ENG-32).",

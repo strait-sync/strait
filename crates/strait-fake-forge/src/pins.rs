@@ -9,11 +9,15 @@ use strait_sdk::pins::{
     Answer, ListedFor, Pins, Provocation, RefusedName, ReleaseDates, Routes, ScopedLabels,
     Template, Uploads,
 };
+use strait_sdk::protocol::{TextLimit, TextUnit};
 
 use crate::api;
 
-/// The longest title the forge takes, in characters, where a test sets it so.
-pub const TITLE_LIMIT: usize = 255;
+/// The longest title the forge takes, where a test sets it so.
+pub const TITLE_LIMIT: TextLimit = TextLimit {
+    max: std::num::NonZeroU64::new(255).unwrap(),
+    unit: TextUnit::CodePoints,
+};
 
 /// The answer to a text it can't store, one with a NUL character: a `5xx` that is about the
 /// text, as Forgejo's (PROTO-25).

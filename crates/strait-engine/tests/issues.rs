@@ -12,6 +12,7 @@ use jiff::SignedDuration;
 use rusqlite::{Connection, params};
 use strait_fake_forge::Recorded;
 use strait_sdk::model::IssueState;
+use strait_sdk::protocol::{TextLimit, TextUnit};
 use support::World;
 
 /// Every request to `/api/repositories/acme/<name>/issues` the source received since `seen`.
@@ -27,6 +28,13 @@ fn issue_reads(world: &World, name: &str, seen: &mut usize) -> Vec<Recorded> {
     new
 }
 
+fn limit(max: u64, unit: TextUnit) -> TextLimit {
+    TextLimit {
+        max: max.try_into().unwrap(),
+        unit,
+    }
+}
+
 fn state(world: &World) -> Connection {
     Connection::open(world.dir.join("data/state.sqlite")).unwrap()
 }
@@ -34,7 +42,9 @@ fn state(world: &World) -> Connection {
 #[tokio::test(flavor = "multi_thread")]
 async fn issues_are_created_in_source_number_order_and_their_numbers_recorded() {
     let world = World::new().await;
-    world.destination.set_title_limit(Some(16));
+    world
+        .destination
+        .set_title_limit(Some(limit(16, TextUnit::CodePoints)));
     for title in ["First", "Second issue, whose title is long", "Third"] {
         world
             .source
@@ -89,6 +99,63 @@ async fn issues_are_created_in_source_number_order_and_their_numbers_recorded() 
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(numbers, [(1, 1), (2, 2), (3, 3)]);
+}
+
+/// #132: a forge that counts bytes, as Forgejo does, would refuse or cut a title that is short
+/// enough in characters.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_is_cut_in_the_unit_the_destination_counts() {
+    let world = World::new().await;
+    world
+        .destination
+        .set_title_limit(Some(limit(16, TextUnit::Bytes)));
+    let title = "Ça a été cassé";
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", title, None);
+
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.issues_created, report.failures),
+        (1, 0),
+        "{report:?}"
+    );
+
+    let copies = world.destination.issues("replicas", "widgets");
+    assert_eq!(copies[0].title, "Ça a été c…");
+    let body = copies[0].body.as_deref().unwrap();
+    assert!(body.contains("\nTitle: Ça a été cassé\n"), "{body}");
+}
+
+/// #132: what a release before this one had Forgejo cut itself, its end lost, is written again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_whose_title_an_earlier_release_let_the_forge_cut_is_written_again() {
+    let world = World::new().await;
+    let title = "Ça a été cassé";
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", title, None);
+    assert_eq!(world.run_once().await.issues_created, 1);
+    // As version 9 left it: the whole title written, the fields line without it, and what the
+    // forge kept.
+    world
+        .destination
+        .edit_issue("replicas", "widgets", 1, |issue| {
+            issue.title = "Ça a été c…".into()
+        });
+    state(&world)
+        .execute("UPDATE copies SET rendering_version = 9", [])
+        .unwrap();
+    world
+        .destination
+        .set_title_limit(Some(limit(16, TextUnit::Bytes)));
+
+    let report = world.run_once().await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    let copies = world.destination.issues("replicas", "widgets");
+    assert_eq!(copies[0].title, "Ça a été c…");
+    let body = copies[0].body.as_deref().unwrap();
+    assert!(body.contains("\nTitle: Ça a été cassé\n"), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

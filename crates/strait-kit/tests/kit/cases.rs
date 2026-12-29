@@ -11,7 +11,7 @@ use strait_fake_forge::Disagreement::*;
 use strait_fake_forge::Forge;
 use strait_kit::{CaseId, CaseResult, Report, Stage, Staged, run};
 use strait_sdk::pins::Routes;
-use strait_sdk::protocol::RepositoryPath;
+use strait_sdk::protocol::{RepositoryPath, TextLimit, TextUnit};
 
 const FLAVOURS: [Flavour; 2] = [Flavour::Plain, Flavour::Numbering];
 
@@ -103,11 +103,27 @@ disagreeing! {
     workflows_run_anyway: 19, Plain, |forge| forge.disagree(WorkflowsRunAnyway);
     schedules_run_anyway: 19, Plain, |forge| forge.disagree(SchedulesRunAnyway);
     shorter_titles: 20, Plain, |forge| forge.disagree(ShorterTitles);
+    titles_counted_in_bytes: 20, Plain, |forge| forge.disagree(TitlesInBytes);
     shorter_topics: 20, Plain, |forge| forge.disagree(ShorterTopics);
     locks_without_a_reason: 21, Plain, |forge| forge.disagree(LocksWithoutReason);
     releases_dated_by_their_tag: 22, Plain, |forge| forge.disagree(ReleasesDatedByTag);
     a_full_namespace_answered_422: 24, Plain, |forge| forge.disagree(FullIs422);
     collaborations_listed: 25, Plain, |forge| forge.disagree(CollaborationsListed);
+}
+
+/// KIT-C20: a connector that pins bytes, of a forge that counts code points, would cut titles the
+/// forge keeps.
+#[tokio::test]
+async fn a_limit_pinned_in_another_unit_than_the_forges_fails_its_case_alone() {
+    let fake = Fake::new();
+    announcing(&fake);
+    let mut pins = strait_fake_forge::pins::pins();
+    pins.title_limit = pins.title_limit.map(|limit| TextLimit {
+        unit: TextUnit::Bytes,
+        ..limit
+    });
+    let subject = fake.pinned(pins, Flavour::Plain, Driven::InProcess);
+    fails_alone(20, &run(&subject, "a1").await);
 }
 
 /// KIT-C6: the forge stops announcing what it was to announce.

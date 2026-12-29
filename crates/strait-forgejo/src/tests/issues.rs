@@ -6,7 +6,7 @@
 
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{IssueState, LockReason};
-use strait_sdk::protocol::{CopyKey, ReplicaIssue};
+use strait_sdk::protocol::{CopyKey, ReplicaIssue, TextUnit};
 
 use super::*;
 
@@ -268,7 +268,8 @@ async fn the_probe_reports_forgejos_title_limit() {
         .probe(&namespace(NamespaceKind::Organization, "replicas"))
         .await
         .unwrap();
-    assert_eq!(probe.title_limit.map(|limit| limit.get()), Some(255));
+    let limit = probe.title_limit.unwrap();
+    assert_eq!((limit.max.get(), limit.unit), (255, TextUnit::Bytes));
 }
 
 #[tokio::test]

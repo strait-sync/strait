@@ -23,8 +23,9 @@ mod releases;
 use strait_sdk::marker;
 use strait_sdk::model::{CloseReason, Comment, Issue, IssueState, LockReason, ObjectKind, Origin};
 use strait_sdk::protocol::{
-    ComposeText, Composed, Rendering, ReplicaIssue, ResolvedSpan, SourceText, TextKind,
+    ComposeText, Composed, Rendering, ReplicaIssue, ResolvedSpan, SourceText, TextKind, TextLimit,
 };
+use unicode_segmentation::UnicodeSegmentation;
 use url::Url;
 
 pub(crate) use header::{Header, header_again};
@@ -43,6 +44,7 @@ pub(crate) use releases::{ReleaseFields, release, release_parse_texts};
 /// and links mentions to the source (ENG-43, ENG-44), and records what each rendering used
 /// (ST-10). Version 8 links the attachments a body embeds to their copies (ENG-43).
 /// Version 9 neutralises what a wiki link holds in a title on Forgejo (NEU-13).
+/// Version 10 cuts a title in the unit its destination counts, between two characters (FJ-21).
 ///
 /// A technique proven on an instance needs none: it renders the copies there again by itself
 /// (NEU-20).
@@ -50,7 +52,7 @@ pub(crate) use releases::{ReleaseFields, release, release_parse_texts};
 /// The relations line (ENG-49) needs none: no state holds a relation before the release that
 /// renders it, and a copy that shows other relations than its issue has is behind by that
 /// alone.
-pub(crate) const RENDERING_VERSION: u64 = 9;
+pub(crate) const RENDERING_VERSION: u64 = 10;
 
 /// What the attribution line names of the source.
 pub(crate) struct Source<'a> {
@@ -244,7 +246,7 @@ pub(crate) async fn compose_issue<E>(
     issue: &Issue,
     source: &Source<'_>,
     refers: (&[Resolved], &[ShownRelation]),
-    limit: Option<u64>,
+    limit: Option<TextLimit>,
     compose: impl AsyncFn(Texts) -> Result<[Composed; 2], E>,
 ) -> Result<[Composed; 2], E> {
     let cut = too_long(&issue.title, limit);
@@ -252,11 +254,15 @@ pub(crate) async fn compose_issue<E>(
     if !cut && too_long(&title.text, limit) {
         [title, body] = compose(self::issue(issue, source, refers, true)).await?;
     }
+    let Some(mut shorter) = limit else {
+        return Ok([title, body]);
+    };
     let whole = title.text.clone();
-    for keep in (1..=limit.unwrap_or(0)).rev() {
-        if !too_long(&title.text, limit) {
-            break;
-        }
+    while too_long(&title.text, limit) {
+        let kept = cut_title(&whole, shorter);
+        // The next cut, if this one is too long once composed, is shorter than it. None is
+        // shorter than an empty title.
+        let next = shorter.unit.length(&kept).saturating_sub(1);
         let text = |kind, text| ComposeText {
             kind,
             text,
@@ -264,11 +270,15 @@ pub(crate) async fn compose_issue<E>(
             blocks: Vec::new(),
         };
         let [cut, _] = compose(Texts {
-            title: text(TextKind::Title, cut_title(whole.clone(), Some(keep))),
+            title: text(TextKind::Title, kept),
             body: text(TextKind::Body, String::new()),
         })
         .await?;
         title.text = cut.text;
+        let Ok(max) = next.try_into() else {
+            break;
+        };
+        shorter.max = max;
     }
     Ok([title, body])
 }
@@ -289,21 +299,33 @@ pub(crate) fn parse_texts(issue: &Issue) -> Vec<SourceText> {
 }
 
 /// Whether a title is longer than the destination holds (ENG-48, FJ-21).
-pub(crate) fn too_long(title: &str, limit: Option<u64>) -> bool {
-    limit.is_some_and(|limit| title.chars().count() as u64 > limit)
+pub(crate) fn too_long(title: &str, limit: Option<TextLimit>) -> bool {
+    limit.is_some_and(|limit| !limit.holds(title))
 }
 
-/// A composed title cut to the destination's limit, with an ellipsis (FJ-21).
-fn cut_title(title: String, limit: Option<u64>) -> String {
-    match limit {
-        Some(limit) if too_long(&title, Some(limit)) => {
-            let keep = usize::try_from(limit.saturating_sub(1)).unwrap_or(usize::MAX);
-            let mut cut: String = title.chars().take(keep).collect();
-            cut.push('…');
-            cut
-        }
-        _ => title,
+/// A composed title cut to the destination's limit, its ellipsis included, in the unit the limit
+/// counts (FJ-21). It keeps or leaves out whole what a reader sees as one character, a grapheme
+/// cluster: an emoji of several joined ones, or a letter and its combining accents. A limit too
+/// short for the ellipsis has none.
+fn cut_title(title: &str, limit: TextLimit) -> String {
+    const ELLIPSIS: &str = "…";
+    if limit.holds(title) {
+        return title.to_string();
     }
+    let max = limit.max.get();
+    let Some(room) = max.checked_sub(limit.unit.length(ELLIPSIS)) else {
+        return String::new();
+    };
+    let mut kept = 0;
+    let mut length = 0;
+    for (start, character) in title.grapheme_indices(true) {
+        length += limit.unit.length(character);
+        if length > room {
+            break;
+        }
+        kept = start + character.len();
+    }
+    format!("{}{ELLIPSIS}", &title[..kept])
 }
 
 /// The fields line, in ADR 0014's order: the full title when cut, type, close reason, lock,

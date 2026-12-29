@@ -86,7 +86,7 @@ impl Fake {
         );
         forge.set_version(Some("5.2.0"));
         forge.set_tier_for_owners(Some(api::SCOPING_TIER));
-        forge.set_title_limit(Some(pins::TITLE_LIMIT as u64));
+        forge.set_title_limit(Some(pins::TITLE_LIMIT));
         forge.set_commands(true);
         forge.set_repository_limit(USER, Some(3));
         forge.organization("elsewhere");

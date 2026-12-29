@@ -13,6 +13,8 @@
 
 use http::StatusCode;
 
+use crate::protocol::TextLimit;
+
 /// Every fact a connector pins.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Pins {
@@ -23,8 +25,8 @@ pub struct Pins {
     pub line: Option<fn(&str) -> Option<String>>,
     /// The statuses it classifies, each by what provokes it.
     pub answers: &'static [Answer],
-    /// The longest issue title the forge takes, in characters.
-    pub title_limit: Option<usize>,
+    /// The longest issue title the forge keeps whole, in the unit it counts.
+    pub title_limit: Option<TextLimit>,
     /// The longest topic the forge keeps, in characters.
     pub topic_limit: Option<usize>,
     /// Whether the forge refuses to lock an issue without a reason.

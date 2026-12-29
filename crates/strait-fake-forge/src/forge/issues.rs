@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use strait_sdk::model::{IssueState, ObjectKind};
+use strait_sdk::protocol::TextUnit;
 
 use super::{Disagreement, Forge, ForgeState, authenticated};
 use crate::api;
@@ -466,9 +467,13 @@ impl ForgeState {
     /// Whether a title is within the forge's limit.
     fn fits(&self, title: &str) -> bool {
         let less = u64::from(self.disagrees(Disagreement::ShorterTitles));
-        self.limits
-            .title
-            .is_none_or(|limit| title.chars().count() as u64 <= limit - less)
+        self.limits.title.is_none_or(|limit| {
+            let unit = match self.disagrees(Disagreement::TitlesInBytes) {
+                true => TextUnit::Bytes,
+                false => limit.unit,
+            };
+            unit.length(title) <= limit.max.get() - less
+        })
     }
 
     /// The labels an issue keeps of those given: of two that exclude each other, sharing what is

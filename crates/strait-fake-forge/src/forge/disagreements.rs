@@ -67,6 +67,8 @@ pub enum Disagreement {
     WorkflowsRunAnyway,
     /// The longest title is a character shorter.
     ShorterTitles,
+    /// The longest title is counted in bytes, whatever the forge says it counts.
+    TitlesInBytes,
     /// The longest topic is a character shorter.
     ShorterTopics,
     /// An issue is locked without a reason.

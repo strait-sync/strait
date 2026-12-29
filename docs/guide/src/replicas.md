@@ -231,7 +231,7 @@ Neither Forgejo nor GitLab can post as someone else, so every issue, comment and
 
 - the author's GitHub login, as text, never a link to a profile there, "on GitHub", a link to the original, and its date;
 - when set, who it is assigned to and who closed it;
-- a line of fields the destination has no place for: the full title when its limit of 255 characters cut it, the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy; for a [release](#releases), its assets' labels on Forgejo and that it is a pre-release on GitLab;
+- a line of fields the destination has no place for: the full title when the destination's limit cut it (255 bytes on Forgejo, where an accented letter takes two or three and an emoji three or more; 255 characters on GitLab, where an emoji joined from several counts as several), the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy; for a [release](#releases), its assets' labels on Forgejo and that it is a pre-release on GitLab;
 - its [relations to other issues](#relations-between-issues).
 
 These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. What it refers to is [resolved for the replica](#references-mentions-and-links). What the replica's forge alone would link, or run, is [written so that it doesn't](#what-only-the-replica-would-link). Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.

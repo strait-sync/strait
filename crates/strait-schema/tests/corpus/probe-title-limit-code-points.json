@@ -1,0 +1,16 @@
+{
+  "type": "Probe",
+  "about": "a destination that counts a title's code points",
+  "value": {
+    "account": {
+      "id": 1,
+      "login": "strait-bot"
+    },
+    "title_limit": {
+      "max": 255,
+      "unit": "code_points"
+    }
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

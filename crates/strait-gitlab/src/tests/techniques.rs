@@ -353,9 +353,9 @@ async fn a_failed_proof_leaves_the_fallbacks_and_says_why() {
     assert_eq!(answer.unwrap_err(), Outcome::Unavailable);
 }
 
-/// GitLab cuts a title over 255 characters, and what follows would be read as unproven.
+/// GitLab refuses a title over its limit, and nothing would be proven.
 #[test]
 fn the_titles_sheet_fits_a_title() {
     let sheet = sheet(TextKind::Title).unwrap();
-    assert!(sheet.text().chars().count() <= 255);
+    assert!(crate::probe::TITLE_LIMIT.holds(&sheet.text()));
 }

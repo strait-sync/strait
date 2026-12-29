@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::protocol::{
     AttachmentLimits, CapabilityLevel, CapabilityReason, NamespaceKind, Probe, ProbedNamespace,
-    Side,
+    Side, TextLimit,
 };
 
 use super::capabilities::WIDENING;
@@ -36,7 +36,7 @@ impl Run<'_> {
             size: probe.repository_size_limit,
             push: probe.push_size_limit.map(|limit| limit.get()),
             object_formats: probe.object_formats.clone(),
-            title: probe.title_limit.map(|limit| limit.get()),
+            title: probe.title_limit,
             asset: probe.asset_size_limit.map(|limit| limit.get()),
             attachments: probe.attachments.clone(),
             readable: kind_fields(
@@ -146,7 +146,7 @@ pub(crate) struct Declared {
     pub(super) size: Option<u64>,
     pub(super) push: Option<u64>,
     pub(super) object_formats: Vec<strait_sdk::model::ObjectFormat>,
-    pub(super) title: Option<u64>,
+    pub(super) title: Option<TextLimit>,
     pub(super) asset: Option<u64>,
     pub(super) attachments: Option<AttachmentLimits>,
     readable: BTreeSet<(ObjectKind, String)>,

@@ -4287,9 +4287,8 @@
           "type": "string"
         },
         "title_limit": {
-          "description": "On a destination, the longest issue title it takes, in characters; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).",
-          "minimum": 1,
-          "type": "integer"
+          "$ref": "#/$defs/TextLimit",
+          "description": "On a destination, the longest issue title it keeps whole; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21)."
         },
         "version": {
           "description": "On a destination, the instance's version as it reports it (FJ-6, SCOPE-10). Another version than the last probe's probes every replica again (ENG-36).",
@@ -6134,6 +6133,32 @@
       "enum": [
         "body",
         "title"
+      ],
+      "type": "string"
+    },
+    "TextLimit": {
+      "additionalProperties": false,
+      "description": "The longest text a forge keeps whole in one of its fields, with the unit it counts in: a text one forge keeps, another that counts otherwise cuts or refuses (FJ-21, GL-23).",
+      "properties": {
+        "max": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "unit": {
+          "$ref": "#/$defs/TextUnit"
+        }
+      },
+      "required": [
+        "max",
+        "unit"
+      ],
+      "type": "object"
+    },
+    "TextUnit": {
+      "description": "What a forge counts a text's length in: its `bytes` in UTF-8, or its Unicode `code_points`.",
+      "enum": [
+        "bytes",
+        "code_points"
       ],
       "type": "string"
     },
