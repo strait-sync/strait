@@ -174,6 +174,38 @@ async fn an_edit_sends_the_mask_alone_and_never_a_draft() {
     }
 }
 
+/// FJ-26: Forgejo records a pushed tag as a release a moment after the push, and on PostgreSQL
+/// fails on a create that crosses it. The create is sent once more; whatever the second is
+/// refused for, the first may have made the release.
+#[tokio::test]
+async fn a_create_that_fails_alone_is_sent_once_more() {
+    let failed = || respond(StatusCode::INTERNAL_SERVER_ERROR, serde_json::json!({}));
+    let account = || respond(StatusCode::OK, serde_json::json!({}));
+    let conflict = respond(StatusCode::CONFLICT, serde_json::json!({}));
+    let down = respond(StatusCode::BAD_GATEWAY, serde_json::json!({}));
+    for (again, expected) in [
+        (vec![failed(), account()], Outcome::FailedAlone),
+        (vec![conflict], Outcome::FailedAlone),
+        (vec![down], Outcome::Unavailable),
+    ] {
+        let replay = Replay::new([failed(), account()].into_iter().chain(again));
+        let object = ReplicaObject::Release(release());
+        let written = write(&replay, item(Action::Create, object, &["name"])).await;
+        assert_eq!(written, Err(expected));
+    }
+
+    let replay = Replay::new([
+        failed(),
+        account(),
+        respond(StatusCode::CREATED, release_json(51)),
+        respond(StatusCode::OK, release_json(51)),
+    ]);
+    let object = ReplicaObject::Release(release());
+    let written = write(&replay, item(Action::Create, object, &["name"])).await;
+    assert_eq!(written.unwrap().copy, Some(copy("51")));
+    assert_eq!(sent(&replay, 0), sent(&replay, 2));
+}
+
 /// A release already on the tag is the tag's refusal, and no taken path of a repository.
 #[tokio::test]
 async fn a_tag_that_has_a_release_is_validation() {

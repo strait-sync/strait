@@ -25,6 +25,10 @@ use crate::{call, decode, missing};
 /// Creates a release, published, on a tag the replica holds (GIT-14), then re-reads it. From
 /// the create on, a call that fails leaves the item unfinished, never failed, so that it is
 /// never created again (ENG-83).
+///
+/// Forgejo records a pushed tag as a release of its own a moment after the push, and on
+/// PostgreSQL answers a `500` to a create that crosses it. So one that fails alone is sent once
+/// more: a tag has one release, so it can't make two.
 pub(crate) async fn create(
     transport: &HttpService,
     endpoints: &Endpoints,
@@ -33,15 +37,25 @@ pub(crate) async fn create(
     mask: FieldMask<'_>,
 ) -> Result<Written, Outcome> {
     let request = create_request(endpoints, &replica.path, &release, mask);
-    let created = call(transport, request)
-        .await
-        .map_err(|outcome| match outcome {
-            // The replica has a release on that tag already.
-            Outcome::PathTaken => Outcome::Validation {
-                field: Some("tag".into()),
-            },
-            outcome => outcome,
-        })?;
+    let created = match call(transport, request.clone()).await {
+        Err(Outcome::FailedAlone) => {
+            call(transport, request)
+                .await
+                .map_err(|outcome| match outcome {
+                    Outcome::Unavailable => Outcome::Unavailable,
+                    // Whatever this one is refused for, the first may have made the release.
+                    _ => Outcome::FailedAlone,
+                })
+        }
+        answered => answered,
+    };
+    let created = created.map_err(|outcome| match outcome {
+        // The replica has a release on that tag already.
+        Outcome::PathTaken => Outcome::Validation {
+            field: Some("tag".into()),
+        },
+        outcome => outcome,
+    })?;
     let created: Release = decode(created)?;
     let id = index(created.id, "id")?;
     let copy = key(id);
