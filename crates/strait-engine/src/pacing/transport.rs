@@ -47,7 +47,7 @@ use url::Url;
 
 use crate::USER_AGENT;
 use crate::pacing::Paced;
-use crate::pacing::backoff::Failure;
+use crate::pacing::backoff::{FailedWrites, Failure};
 use crate::pacing::blobs::{Blobs, HeldBlob};
 use crate::pacing::budget::{Charge, Ticket};
 use crate::pacing::exchange::{Exchange, NoToken, bearer};
@@ -193,6 +193,33 @@ impl Transport {
     /// The origins the credential may be presented to.
     pub(crate) fn origins(&self) -> &[url::Origin] {
         &self.credential.origins
+    }
+
+    /// The writes each of those origins answered a `500`, as they stand now.
+    pub(crate) fn failed_writes(&self) -> Vec<FailedWrites> {
+        let backoff = self.paced.pacing.backoff();
+        let origins = self.origins().iter().map(url::Origin::ascii_serialization);
+        origins
+            .map(|origin| backoff.failed_writes(&origin))
+            .collect()
+    }
+
+    /// Whether one of them answered a write a `500` since `before`: what it asked for may have
+    /// been done, whatever its call then ended in (ENG-83).
+    pub(crate) fn failed_a_write_since(&self, before: &[FailedWrites]) -> bool {
+        let now = self.failed_writes();
+        now.iter()
+            .zip(before)
+            .any(|(now, before)| now.more_than(before))
+    }
+
+    /// Counts the writes that failed since `before` for nothing: what they failed for is known,
+    /// and isn't their origin's failure (ENG-13).
+    pub(crate) fn excuse_writes_since(&self, before: Vec<FailedWrites>) {
+        for (origin, before) in self.origins().iter().zip(before) {
+            let backoff = self.paced.pacing.backoff();
+            backoff.excuse(&origin.ascii_serialization(), before);
+        }
     }
 
     /// The header that presents the credential to `url` under `presentation`, or `None` when

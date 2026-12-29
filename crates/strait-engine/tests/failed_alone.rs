@@ -260,34 +260,71 @@ async fn a_create_that_fails_alone_is_a_full_namespace() {
     }
 }
 
-/// FJ-42: a repository whose create the destination always fails on, for a cause of its own,
-/// holds the others back for the cycle, never for good.
+/// FJ-42: repositories whose creates the destination always fails on, for a cause of their own,
+/// hold the others back for a few cycles, never for good: each has its turn.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_repository_the_destination_always_fails_on_keeps_no_other_out() {
-    for bad in ["gadgets", "gizmos", "sprockets"] {
+async fn repositories_the_destination_always_fails_on_keep_no_other_out() {
+    const NAMES: [&str; 4] = ["gadgets", "gizmos", "gears", "sprockets"];
+    for bad in [
+        &NAMES[..1],
+        &NAMES[3..],
+        &NAMES[..2],
+        &NAMES[1..3],
+        &NAMES[..3],
+    ] {
         let world = World::new().await;
         world.run_once().await;
-        for name in ["gadgets", "gizmos", "sprockets"] {
+        for name in NAMES {
             world.source.repository("acme", name);
         }
-        fail_on(&world, "/repositories", format!("\"{bad}\""));
+        world.destination.refuse_writes(500, move |_, path, body| {
+            let named = |name: &&str| body.contains(&format!("\"{name}\""));
+            path.ends_with("/repositories") && bad.iter().any(named)
+        });
         let mut provisioned = 0;
-        for _ in 0..2 {
+        for _ in 0..=bad.len() {
             let report = next(&world).await;
-            assert!(report.not_provisioned > 0, "{bad}: {report:?}");
-            assert_eq!(report.failures, 0, "{bad}: {report:?}");
+            assert!(report.not_provisioned >= bad.len(), "{bad:?}: {report:?}");
+            assert_eq!(report.failures, 0, "{bad:?}: {report:?}");
             provisioned += report.provisioned;
         }
-        assert_eq!(provisioned, 2, "{bad}");
-        assert_eq!(failing(&world), 0, "{bad}");
+        assert_eq!(provisioned, NAMES.len() - bad.len(), "{bad:?}");
+        assert_eq!(failing(&world), 0, "{bad:?}");
 
         world.destination.accept_writes();
         let report = next(&world).await;
         assert_eq!(
             (report.provisioned, report.not_provisioned),
-            (1, 0),
-            "{bad}: {report:?}"
+            (bad.len(), 0),
+            "{bad:?}: {report:?}"
         );
+    }
+}
+
+/// ENG-13, FJ-42: a full namespace is why its creates fail, however many repositories wait for
+/// it on an instance that is written nothing else: the instance isn't taken for down.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_creates_a_full_namespace_fails_dont_back_its_instance_off() {
+    let world = World::new().await;
+    world.run_once().await;
+    let waiting = 6;
+    for name in 0..waiting {
+        world.source.repository("acme", &format!("gadgets-{name}"));
+    }
+    world.destination.set_namespace_repository_limit(Some(1));
+    world.destination.fail_past_repository_limits(true);
+    let mut seen = world.destination.requests().len();
+    for cycle in 0..waiting + 2 {
+        let report = next(&world).await;
+        assert_eq!(
+            (report.not_provisioned, report.failures),
+            (waiting, 0),
+            "{cycle}: {report:?}"
+        );
+        let create = "POST /api/namespaces/replicas/repositories";
+        let after = after(&asked(&world, &mut seen), create);
+        assert_eq!(after, ["GET /api/account"], "{cycle}: one create a cycle");
+        assert_eq!(failing(&world), 0, "{cycle}");
     }
 }
 
@@ -416,6 +453,42 @@ async fn a_repository_made_before_its_500_is_found_and_never_made_twice() {
         world.destination.get("replicas", "widgets").unwrap().id,
         made
     );
+}
+
+/// ENG-83, FJ-26: a release made before its `500`, whose second create the forge then refuses
+/// for coming too fast, waits for the next cycle and is found there. That the last answer says
+/// nothing was done isn't said of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_made_before_its_500_outlives_a_rate_limit() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.source.create_release("acme", "widgets", "ada", "v1");
+    let forge = world.destination.clone();
+    let once = std::sync::Once::new();
+    world.destination.on_api_request(move |method, path| {
+        if *method == Method::POST && path.ends_with("/releases") {
+            once.call_once(|| {
+                forge.answer_api([
+                    Answer::UnavailableAfter(500),
+                    Answer::Serve,
+                    Answer::RateLimited { retry_after: 60 },
+                ]);
+            });
+        }
+    });
+    let report = next(&world).await;
+    assert_eq!(report.rejected, 0, "{report:?}");
+    assert_eq!(world.destination.releases("replicas", "widgets").len(), 1);
+    assert_eq!(pending(&world), 1);
+
+    let mut seen = world.destination.requests().len();
+    let report = next(&world).await;
+    assert_eq!((report.rejected, report.failures), (0, 0), "{report:?}");
+    let create = "POST /api/repositories/replicas/widgets/releases";
+    assert!(!asked(&world, &mut seen).contains(&create.to_string()));
+    assert_eq!(world.destination.releases("replicas", "widgets").len(), 1);
+    assert_eq!(pending(&world), 0);
+    assert_eq!(set_aside(&world).0, 0);
 }
 
 /// ENG-81: an issue that fails alone gets its stub in the same cycle. The stub isn't given up

@@ -186,17 +186,17 @@ impl PendingStore for Sqlite {
             )
     }
 
-    fn last_pending_repository(&self, destination: &DestinationId) -> Result<Option<String>> {
+    fn pending_repositories(&self, destination: &DestinationId) -> Result<Vec<String>> {
         self.connection
             .prepare_cached(
                 "SELECT key FROM pending_creates
                  WHERE kind = 'repository' AND sync = ?1 AND destination = ?2
-                 ORDER BY sent DESC, rowid DESC LIMIT 1",
+                 ORDER BY sent, rowid",
             )?
-            .query_row(params![destination.sync, destination.destination], |row| {
+            .query_map(params![destination.sync, destination.destination], |row| {
                 row.get(0)
-            })
-            .optional()
+            })?
+            .collect()
     }
 
     fn forget_pending(&mut self, origin: &Origin, destination: &DestinationId) -> Result<()> {
