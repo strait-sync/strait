@@ -21,6 +21,7 @@ mod listing;
 mod milestones;
 mod outcome;
 mod pages;
+mod pins;
 mod probe;
 mod read;
 mod releases;
@@ -46,6 +47,7 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 pub use endpoints::{PAGES, ROUTES, route_of};
+pub use pins::pins;
 
 use endpoints::Endpoints;
 

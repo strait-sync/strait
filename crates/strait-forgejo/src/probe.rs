@@ -372,7 +372,8 @@ fn attachment_limits(settings: GeneralAttachmentSettings) -> Option<AttachmentLi
 }
 
 /// The longest issue title Forgejo stores, in characters (`binding:"Required;MaxSize(255)"`).
-/// Forgejo publishes no limit, so the kit pins it on each release (FJ-21).
+/// Forgejo publishes no limit, so the kit pins it on each release (FJ-21). Forgejo 17.0.3 cuts
+/// a title at 255 bytes, so one outside ASCII is cut sooner: KIT-C20 fails on it.
 pub(crate) const TITLE_LIMIT: std::num::NonZeroU64 = std::num::NonZeroU64::new(255).unwrap();
 
 /// A Forgejo id, which is never negative.

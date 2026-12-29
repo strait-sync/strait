@@ -64,7 +64,7 @@ pub(crate) const TAKING_OWNER: [(&str, CapabilityLevel); 6] = [
 const MILESTONE_LOSSES: [&str; 3] = ["number", "created_at", "closed_at"];
 
 /// The longest title GitLab takes, in characters (GL-23).
-const TITLE_LIMIT: NonZeroU64 = NonZeroU64::new(255).unwrap();
+pub(crate) const TITLE_LIMIT: NonZeroU64 = NonZeroU64::new(255).unwrap();
 
 /// GitLab's access levels for the roles that matter here.
 const MAINTAINER: u64 = 40;
@@ -72,7 +72,7 @@ const OWNER: u64 = 50;
 
 /// GitLab's roles, by their access levels, the highest first. A custom role has the level of
 /// the one it is based on, and is named as that one: its own name was given by a person.
-const ROLES: [(u64, &str); 8] = [
+pub(crate) const ROLES: [(u64, &str); 8] = [
     (OWNER, "Owner"),
     (MAINTAINER, "Maintainer"),
     (30, "Developer"),

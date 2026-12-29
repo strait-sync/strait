@@ -29,6 +29,9 @@ use crate::written::{unfinished, written};
 /// What keeps two colons from scoping a label.
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 
+/// Two colons as [`unscoped`] writes them, which the kit checks scope nothing (KIT-3).
+pub(crate) const UNSCOPED: &str = ":\u{200B}:";
+
 /// A label, as GitLab answers one.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Label {
@@ -64,7 +67,7 @@ impl Label {
 
 /// `name` with no two colons side by side, which GitLab would take for a scope wherever they
 /// are in it.
-fn unscoped(name: &str) -> String {
+pub(crate) fn unscoped(name: &str) -> String {
     let mut written = String::with_capacity(name.len());
     for c in name.chars() {
         if c == ':' && written.ends_with(':') {

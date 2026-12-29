@@ -29,6 +29,7 @@ mod outcome;
 mod page;
 mod pages;
 mod parse;
+mod pins;
 mod probe;
 mod reactions;
 mod relations;
@@ -49,6 +50,7 @@ use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
 pub use client::{GIT, GRAPHQL, REST, SEARCH};
+pub use pins::pins;
 
 use endpoints::Endpoints;
 

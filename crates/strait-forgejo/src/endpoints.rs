@@ -182,6 +182,17 @@ pub const ROUTES: [Template; 61] = [
     DELETE_ASSET,
 ];
 
+/// Both lists, the API's first.
+pub(crate) const LISTED: [Template; ROUTES.len() + PAGES.len()] = {
+    let mut listed = [ISSUE_PAGE; ROUTES.len() + PAGES.len()];
+    let mut at = 0;
+    while at < ROUTES.len() {
+        listed[at] = ROUTES[at];
+        at += 1;
+    }
+    listed
+};
+
 /// The template on the list a request's method and path, under the API root, match.
 pub fn route_of(method: &str, path: &str) -> Option<Template> {
     template_of(&ROUTES, method, path)
