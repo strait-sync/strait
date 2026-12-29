@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use strait_sdk::model::RelationKind;
 
 use super::issues::issues_of;
-use super::{Forge, ForgeState};
+use super::{Disagreement, Forge, ForgeState};
 use crate::api;
 
 /// An issue as a test names it: its repository's owner and name, and its number.
@@ -178,7 +178,10 @@ pub(super) async fn list_relations(
         .filter_map(|issue| Some((issue, served(issue)?)))
         .map(|(issue, served)| api::IssueRelations {
             issue,
-            relations: served.then(|| state.relations_of(issue)),
+            relations: served.then(|| match state.disagrees(Disagreement::RelationsUnlisted) {
+                true => Vec::new(),
+                false => state.relations_of(issue),
+            }),
         })
         .collect();
     Json(read).into_response()

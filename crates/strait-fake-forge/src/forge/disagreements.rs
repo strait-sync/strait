@@ -22,6 +22,8 @@ pub enum Disagreement {
     CommentsMoveNoDate,
     /// A deletion by anyone but an owner answers `404`, not `403`.
     LesserRoleIs404,
+    /// The relations of the issues a detection named are listed as none.
+    RelationsUnlisted,
     /// The old path of a repository transferred to another owner serves it, and says nothing.
     MovesAreSilent,
     /// An object that isn't there answers `410`, not `404`.

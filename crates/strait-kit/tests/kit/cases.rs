@@ -80,6 +80,7 @@ disagreeing! {
     colors_that_change: 1, Plain, |forge| forge.disagree(ColorsChange);
     edits_that_change_nothing: 1, Plain, |forge| forge.disagree(EditsAreIgnored);
     comments_that_move_no_date: 2, Plain, |forge| forge.disagree(CommentsMoveNoDate);
+    relations_left_out_of_their_listing: 2, Plain, |forge| forge.disagree(RelationsUnlisted);
     a_lesser_role_answered_404: 3, Plain, |forge| forge.disagree(LesserRoleIs404);
     a_missing_object_answered_410: 4, Plain, |forge| forge.disagree(MissingIs410);
     moves_that_say_nothing: 4, Plain, |forge| forge.disagree(MovesAreSilent);

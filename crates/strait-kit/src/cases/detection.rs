@@ -5,8 +5,9 @@
 
 use strait_sdk::model::{ObjectKind, Origin, RelationKind, Snapshot};
 use strait_sdk::protocol::{
-    Cursor, CursorNow, Detection, Keys, Known, KnownCount, List, Listed, Namespace, Outcome, Parse,
-    Read, ReadObject, RepositoryEventKind, RepositoryPath, SourceText, Target, TextKind,
+    Cursor, CursorNow, Detection, IssueRelations, Keys, Known, KnownCount, List, Listed, Namespace,
+    Outcome, Parse, Read, ReadObject, RepositoryEventKind, RepositoryPath, SourceText, Target,
+    TextKind,
 };
 
 use super::{README, World};
@@ -149,15 +150,22 @@ impl World<'_> {
         Ok(made)
     }
 
-    async fn sees(&self, watched: &mut Watched, flags: Flagged) -> Checked {
+    /// Has the next sweep flag what was done: the issues it names, where it names some.
+    async fn sees(&self, watched: &mut Watched, flags: Flagged) -> Result<Vec<String>, Flaw> {
         let namespace = &self.subject.namespace;
         let next = self.sweep(namespace, Some(&watched.detection)).await?;
         let of = &watched.repository.key;
+        let mut named = Vec::new();
         let flagged = match flags {
-            Flagged::Changed(kind) => next
-                .changed
-                .iter()
-                .any(|changed| changed.repository == *of && changed.kind == kind),
+            Flagged::Changed(kind) => {
+                let of_kind = next
+                    .changed
+                    .iter()
+                    .filter(|changed| changed.repository == *of && changed.kind == kind);
+                let changed: Vec<_> = of_kind.collect();
+                named.extend(changed.iter().flat_map(|changed| changed.issues.clone()));
+                !changed.is_empty()
+            }
             Flagged::Event(kind) => next
                 .events
                 .iter()
@@ -167,7 +175,18 @@ impl World<'_> {
         self.subject.stage.settle().await;
         // What the window of that sweep still held is passed over here, not by the next change.
         watched.detection = self.sweep(namespace, Some(&watched.detection)).await?;
-        ensure(flagged, "the sweep doesn't flag it")
+        ensure(flagged, "the sweep doesn't flag it")?;
+        Ok(named)
+    }
+
+    fn list_of(&self, watched: &Watched, kind: ObjectKind, cursor: Option<Cursor>) -> List {
+        List {
+            cursor,
+            issues: Vec::new(),
+            kind,
+            path: watched.path.clone(),
+            repository: watched.repository.clone(),
+        }
     }
 
     pub(super) async fn listed(
@@ -176,13 +195,7 @@ impl World<'_> {
         kind: ObjectKind,
         cursor: Option<Cursor>,
     ) -> Result<Listed, Outcome> {
-        let list = List {
-            cursor,
-            issues: Vec::new(),
-            kind,
-            path: watched.path.clone(),
-            repository: watched.repository.clone(),
-        };
+        let list = self.list_of(watched, kind, cursor);
         self.main().connector.list(list).await
     }
 
@@ -364,16 +377,26 @@ impl World<'_> {
             from: issue.number,
             to: parent,
         };
-        self.flagged(watched, relate, Flagged::Changed(ObjectKind::Relation))
-            .await?;
+        self.subject.stage.change(&watched.path, relate).await?;
+        let relations = Flagged::Changed(ObjectKind::Relation);
+        let named = self.sees(watched, relations).await?;
+        let has_it = |read: &IssueRelations| {
+            let mut relations = read.relations.iter();
+            read.issue == issue.origin && relations.any(|one| one.kind == RelationKind::Parent)
+        };
         let read = self.read_issue(watched, issue).await?;
-        let relations = read
-            .relations
-            .map(|read| read.relations)
-            .unwrap_or_default();
         ensure(
-            relations.iter().any(|one| one.kind == RelationKind::Parent),
+            read.relations.as_ref().is_some_and(has_it),
             "a read of the issue doesn't return its relation",
+        )?;
+        let list = List {
+            issues: named,
+            ..self.list_of(watched, ObjectKind::Relation, None)
+        };
+        let listed = self.main().connector.list(list).await?;
+        ensure(
+            listed.relations.iter().any(has_it),
+            "the relations of the issues the sweep names don't have it",
         )
     }
 
