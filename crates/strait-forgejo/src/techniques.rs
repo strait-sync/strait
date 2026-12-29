@@ -82,7 +82,7 @@ pub(crate) fn candidates() -> Vec<Candidate> {
 }
 
 /// The release line of a version Forgejo reports, such as `17.0.3+gitea-1.22.0`: its major.
-fn line(version: &str) -> Option<String> {
+pub(crate) fn line(version: &str) -> Option<String> {
     let major = version
         .trim_start_matches('v')
         .split(['.', '+', '-'])

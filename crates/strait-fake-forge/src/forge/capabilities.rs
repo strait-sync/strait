@@ -12,8 +12,9 @@ use axum::Json;
 use axum::extract::{Path as Segments, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use strait_sdk::model::ObjectKind;
 
-use super::{Forge, ForgeState, authenticated, under_repository};
+use super::{Disagreement, Forge, ForgeState, authenticated, under_repository};
 use crate::api;
 
 /// The capabilities a test set, all full by default.
@@ -172,14 +173,15 @@ impl Forge {
 
 impl Capabilities {
     /// A body as the forge stores it, and whether it ran a line of it as a command.
-    pub(super) fn after_commands(&self, body: Option<String>) -> (Option<String>, bool) {
+    fn after_commands(&self, body: Option<String>, in_code: bool) -> (Option<String>, bool) {
+        let command = |line: &str| line.starts_with('/') || (in_code && line.starts_with("`/"));
         let Some(text) = body
             .as_deref()
-            .filter(|text| self.commands && text.lines().any(|line| line.starts_with('/')))
+            .filter(|text| self.commands && text.lines().any(command))
         else {
             return (body, false);
         };
-        let kept: Vec<&str> = text.lines().filter(|line| !line.starts_with('/')).collect();
+        let kept: Vec<&str> = text.lines().filter(|line| !command(line)).collect();
         (Some(kept.join("\n")), true)
     }
 
@@ -199,6 +201,41 @@ impl Capabilities {
 }
 
 impl ForgeState {
+    /// A body as the forge stores it, once it ran the commands it holds, and whether it ran one.
+    pub(super) fn stored_text(
+        &self,
+        body: Option<String>,
+        kind: ObjectKind,
+    ) -> (Option<String>, bool) {
+        let in_code = self.disagrees(Disagreement::CommandsRunInCode);
+        let (body, ran) = self.capabilities.after_commands(body, in_code);
+        let drops =
+            kind == ObjectKind::Comment && self.disagrees(Disagreement::CommentLinesAreDropped);
+        let body = body.map(|body| match drops {
+            true => {
+                let hidden = |line: &&str| line.starts_with("<!--") && line.ends_with("-->");
+                let kept: Vec<&str> = body.split('\n').filter(|line| !hidden(line)).collect();
+                kept.join("\n")
+            }
+            false => body,
+        });
+        (body, ran)
+    }
+
+    /// The answer to a text that holds a NUL character, which its database takes in none: a
+    /// `500`, as Forgejo's.
+    pub(super) fn nul_refused(&self) -> StatusCode {
+        match self.disagrees(Disagreement::NulIs422) {
+            true => StatusCode::UNPROCESSABLE_ENTITY,
+            false => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    /// Whether the organizations' tier has labels that exclude each other.
+    pub(super) fn scopes_labels(&self) -> bool {
+        self.capabilities.tier.as_deref() == Some(api::SCOPING_TIER)
+    }
+
     /// The account's role in the namespace `login`: an owner of its own personal namespace
     /// and of the organizations it owns, a creator unless the organization says otherwise.
     pub(super) fn role(&self, namespace: &api::Namespace, login: &str) -> api::Role {

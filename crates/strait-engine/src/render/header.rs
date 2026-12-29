@@ -6,12 +6,12 @@
 //! at the source, takes no read of the source (ENG-55).
 
 use jiff::Timestamp;
-use strait_sdk::marker::HEADER_OPENING;
+use strait_sdk::marker::{BLOCK_CLOSING, HEADER_OPENING};
 use strait_sdk::model::{Actor, ActorKind, Issue, IssueState, Origin};
 use strait_sdk::protocol::{ComposeText, Composed, Rendering};
 use strait_sdk::request::uri;
 
-use super::layout::{BLOCK_CLOSING, Layout, Part, fixed, text_span};
+use super::layout::{Layout, Part, fixed, text_span};
 use super::{Source, marker};
 use crate::store::{Named, People};
 

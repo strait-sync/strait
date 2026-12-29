@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "strait-kit-live"
+description = "Strait's own live runs of the conformance kit, on its core connectors"
+license = "AGPL-3.0-or-later"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+http.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strait-engine.workspace = true
+strait-forgejo.workspace = true
+strait-github.workspace = true
+strait-gitlab.workspace = true
+strait-kit.workspace = true
+strait-sdk = { workspace = true, features = ["client"] }
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tower.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+saphyr = "0.5"

@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "strait-kit"
+description = "The conformance kit for Strait connectors"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+http.workspace = true
+jiff.workspace = true
+serde.workspace = true
+strait-sdk.workspace = true
+tower.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+strait-fake-forge = { workspace = true, features = ["forge"] }
+strait-sdk = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tokio.workspace = true

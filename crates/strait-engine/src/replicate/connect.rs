@@ -14,7 +14,7 @@ use strait_sdk::protocol::{
     Account, AttachmentLimits, Compose, ComposeText, Composed, DeclaredTechnique, Handshake,
     Namespace, ObjectPath, Outcome, Presentation, RepositoryPath, Side,
 };
-use strait_sdk::transport::TransportError;
+use strait_sdk::transport::{HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
 use url::Url;
 
@@ -64,6 +64,14 @@ pub(crate) struct GitRemote {
 }
 
 impl Connected {
+    pub(crate) fn connector(&self) -> Arc<dyn Connector> {
+        self.connector.clone()
+    }
+
+    pub(crate) fn transport(&self) -> &Transport {
+        &self.transport
+    }
+
     /// Where the forge shows an object, and the forge's name, as its copies' headers give them
     /// (ENG-47).
     pub(crate) async fn page_of(&self, object: &ObjectPath) -> Result<(String, Url), Error> {
@@ -431,6 +439,17 @@ impl Connecting<'_> {
         credential_key: &str,
         probed: Option<Token>,
     ) -> Result<Connected, Error> {
+        self.connect_through(credential_key, probed, |transport| transport)
+    }
+
+    /// The same, of a connector whose requests all go through what `around` makes of its
+    /// transport.
+    pub(crate) fn connect_through(
+        &self,
+        credential_key: &str,
+        probed: Option<Token>,
+        around: impl FnOnce(HttpService) -> HttpService,
+    ) -> Result<Connected, Error> {
         let (instance_id, instance, credential) = self.config.instance_of(credential_key);
         let entry = self.registry.get(&instance.kind).ok_or_else(|| {
             Error::Config(ConfigError::key(
@@ -490,7 +509,7 @@ impl Connecting<'_> {
             credential: credential_key.to_string(),
             credential_kind: kind.name.clone(),
             engine: Handshake::current().capabilities,
-            transport: transport.clone().service(),
+            transport: around(transport.clone().service()),
         });
         Ok(Connected {
             instance: instance_id.to_string(),

@@ -90,7 +90,7 @@ Each `read`, `write` item and `find` returns a result or one outcome from a clos
 
 - `not_found`, `no_access`: kept apart. Where a forge answers `404` for both (GitLab), the connector checks access to the parent repository before saying `not_found` (ADR 0002).
 - `moved` (successor origin or new location), `deleted`, `incomplete` (fields and reason, ADR 0004).
-- `validation` (field when known): includes Forgejo's `403` on an out-of-range date, which is not lost access.
+- `validation` (field when known): includes Forgejo's `403` on an out-of-range date, which is not lost access. _Amended after the conformance kit's first live runs: no longer. Forgejo answers that `403` only for an `updated_at` out of range, which Strait doesn't write ([ADR 0014](0014-destination-rules.md#milestone)), and takes any due date, so a `403` always means lost access._
 - `rate_limited` (retry after), `cursor_unusable` (a resync per ADR 0008, which waits for confirmation where repeated listings are forbidden).
 - `path_taken` (what holds the path), `refused` (the role it lacks, such as Owner to delete a replica).
 - _Added by [ADR 0017](0017-personal-namespaces.md#a-destination-namespace-that-is-full):_ `namespace_full`, a repository create refused because the namespace holds as many repositories as it may.
@@ -154,7 +154,7 @@ Detection on the write response (ADR 0007) stays, as the last line of defence, n
 - **Connector-agnostic and live.** It runs against real forge instances, because specs aren't trustworthy: Forgejo's swagger marks the lock reason optional and the server requires it, and GitHub enforced its issue-search change on a day nobody announced.
 - **What it checks**, per connector:
   - round trips, and that a replayed write or batch converges;
-  - any 2xx is success; the status each forge uses for each error is pinned (Forgejo's validation `403`);
+  - any 2xx is success; the status each forge uses for each error is pinned (Forgejo's validation `403`; _amended above, Outcomes: Forgejo has none_);
   - dates and fingerprints come from the re-read after a create;
   - `Deprecation` and `Sunset` headers reach the log;
   - an attribution header survives a write and a read back unchanged, `<!-- strait:attribution -->` and `<!-- /strait -->` markers included (ADR 0005); _amended by [ADR 0014](0014-destination-rules.md): every Strait block does, the footer and collapse hold after a source text that isn't closed, a source body with forged markers moves no block, and GitLab accepts and doesn't scope a converted `::` label;_

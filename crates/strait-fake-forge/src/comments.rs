@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::issues::{failed_escapes, unfinished, updated};
 use crate::releases::deleted;
-use crate::{FakeForge, api};
+use crate::{FakeForge, answered, api, pins};
 
 impl FakeForge {
     /// Every comment on one issue, oldest first, each a snapshot or what keeps it from being
@@ -82,7 +82,13 @@ impl FakeForge {
             created_at: comment.created_at.filter(|_| mask.has("created_at")),
         };
         let url = self.issue_comments_url(&replica.path, number);
-        let created: api::Comment = self.call(Method::POST, url, Some(&create)).await?;
+        let refused = &pins::TEXT_REFUSED;
+        let answer = self.exchange_pinned(Method::POST, url, Some(&create), refused);
+        let answer = answer.await?;
+        if refused.contains(&answer.status()) {
+            return Err(crate::releases::refused("body"));
+        }
+        let created: api::Comment = answered(&answer)?;
         let id = created.id.to_string();
         Ok(self
             .reread_comment(replica.clone(), &id, &comment, mask)

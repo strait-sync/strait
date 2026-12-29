@@ -29,7 +29,7 @@ use crate::written::written;
 pub(crate) const DESCRIPTION_LIMIT: usize = 2000;
 
 /// The longest topic GitLab takes, in characters.
-const TOPIC_LIMIT: usize = 255;
+pub(crate) const TOPIC_LIMIT: usize = 255;
 
 /// The pauses before a default branch GitLab doesn't list yet is asked for again: 7 seconds
 /// in all, where an idle instance takes under one.
@@ -361,7 +361,7 @@ const PATH_LIMIT: usize = 255;
 
 /// The words GitLab keeps for its own pages under a project (`lib/gitlab/path_regex.rb`,
 /// v19.6.4), those a path of one segment can be, compared without case.
-const RESERVED: [&str; 18] = [
+pub(crate) const RESERVED: [&str; 18] = [
     "badges",
     "blame",
     "blob",
@@ -386,7 +386,7 @@ const RESERVED: [&str; 18] = [
 const SUFFIX: &str = "-repo";
 
 /// The endings GitLab takes for a repository's Git path and a feed, compared without case.
-const RESERVED_ENDINGS: [&str; 2] = [".git", ".atom"];
+pub(crate) const RESERVED_ENDINGS: [&str; 2] = [".git", ".atom"];
 
 /// The path a source repository named `name` takes on GitLab, by the rule the kit pins
 /// (GL-18). GitLab's path is runs of ASCII letters and digits, one `.`, `_` or `-` between

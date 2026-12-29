@@ -27,6 +27,7 @@ mod replicate;
 pub mod retry;
 mod schedule;
 mod secret;
+pub mod standalone;
 mod stop;
 mod store;
 pub mod sync_log;

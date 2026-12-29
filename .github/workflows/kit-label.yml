@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Drops the label `kit-live` on each push to a pull request: the live kit runs on a commit a
+# maintainer saw (KIT-14). A pull request's own token can't write where it comes from a fork,
+# so this one is triggered by `pull_request_target`. It checks out and runs nothing of the pull
+# request, and holds no secret but the token that takes the label off.
+name: Kit label
+
+on:
+  pull_request_target:
+    types: [synchronize]
+
+permissions: {}
+
+jobs:
+  drop:
+    if: contains(github.event.pull_request.labels.*.name, 'kit-live')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Drop the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABELS: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels
+        run: gh api --method DELETE "$LABELS/kit-live"

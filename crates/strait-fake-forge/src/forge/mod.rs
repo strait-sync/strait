@@ -13,7 +13,9 @@
 //! [`repositories`], [`issues`], [`comments`], [`relations`], [`labels`], [`milestones`],
 //! [`releases`] and [`assets`], with the storage they are downloaded from; [`git`] serves Git's
 //! smart HTTP, and [`lfs`] Git LFS objects and the LFS server; [`refusals`] holds the writes a
-//! test has it refuse, and [`rendering`] what it makes of a text it shows.
+//! test has it refuse, [`rendering`] what it makes of a text it shows, [`downloads`] the files
+//! it serves by their links, [`workflows`] what a push runs, and [`disagreements`] the facts a
+//! test has it answer otherwise.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -26,7 +28,7 @@ use jiff::Timestamp;
 use strait_sdk::blob::BlobBody;
 use strait_sdk::model::RelationKind;
 use strait_sdk::protocol::NamespaceKind;
-use strait_sdk::transport::{Bucket, HttpService, TransportError};
+use strait_sdk::transport::{Bucket, HttpService, RefusedBody, ServerErrors, TransportError};
 use tower::ServiceExt;
 use tower::util::BoxCloneSyncService;
 use url::Url;
@@ -39,6 +41,8 @@ mod attachments;
 mod capabilities;
 mod carriers;
 mod comments;
+mod disagreements;
+mod downloads;
 mod git;
 mod issues;
 mod keys;
@@ -52,6 +56,10 @@ mod rendering;
 mod repositories;
 mod routes;
 mod search;
+mod workflows;
+
+pub use disagreements::Disagreement;
+pub use workflows::{Runs, WORKFLOWS};
 
 use routes::{authenticated, token, under_repository};
 
@@ -132,8 +140,9 @@ struct Shared {
 struct ForgeState {
     next_id: u64,
     namespaces: BTreeMap<String, api::Namespace>,
-    /// Each token, and the login of the user it is.
+    /// Each token, and the login of the user it is; and when those that expire do.
     tokens: BTreeMap<String, String>,
+    token_expiries: BTreeMap<String, Timestamp>,
     repositories: BTreeMap<(String, String), api::Repository>,
     /// Repositories deleted, by id, with where each was: a restore brings one back with
     /// its id, its issues and its bare repository, as GitHub restores one within 90 days.
@@ -212,6 +221,16 @@ struct ForgeState {
     accounts: accounts::Accounts,
     capabilities: capabilities::Capabilities,
     rendering: rendering::Rendering,
+    /// The facts a test has the forge disagree with, and the headers it announces a route's end
+    /// with.
+    disagreements: BTreeSet<Disagreement>,
+    deprecations: Vec<disagreements::Deprecated>,
+    /// The runs of each repository's workflows, by its id.
+    ran: BTreeMap<u64, workflows::Ran>,
+    /// The repositories a user collaborates on and doesn't own, by its login.
+    collaborations: BTreeSet<(String, (String, String))>,
+    /// How many repositories a namespace may hold where a test set it, by its login.
+    repository_limits: BTreeMap<String, u64>,
     requests: Vec<Recorded>,
 }
 
@@ -257,6 +276,7 @@ impl Forge {
                     next_id: 1,
                     namespaces: BTreeMap::new(),
                     tokens: BTreeMap::new(),
+                    token_expiries: BTreeMap::new(),
                     repositories: BTreeMap::new(),
                     deleted: BTreeMap::new(),
                     redirects: BTreeMap::new(),
@@ -297,6 +317,11 @@ impl Forge {
                     accounts: Default::default(),
                     capabilities: Default::default(),
                     rendering: Default::default(),
+                    disagreements: BTreeSet::new(),
+                    deprecations: Vec::new(),
+                    ran: BTreeMap::new(),
+                    collaborations: BTreeSet::new(),
+                    repository_limits: BTreeMap::new(),
                     requests: Vec::new(),
                 }),
             }),
@@ -311,8 +336,8 @@ impl Forge {
     /// A stand-in for the engine's transport that reaches this forge in process: it refuses
     /// a request naming no bucket of the example connector's manifest, presents `token` as
     /// a bearer to the forge and never to its storage, sends the bytes [`Forge::hold_blob`]
-    /// holds where a request's body names them, and answers a `5xx` as `unavailable`, as the
-    /// engine does.
+    /// holds where a request's body names them, and answers a `5xx` as `unavailable`, but for
+    /// one the request pins as refusing its body, as the engine does.
     pub fn transport(&self, token: &str) -> HttpService {
         let forge = self.clone();
         let authorization = format!("Bearer {token}");
@@ -357,11 +382,12 @@ impl Forge {
                         .concat()
                         .into();
                 }
+                let extensions = parts.extensions.clone();
                 let response = router
                     .oneshot(http::Request::from_parts(parts, Body::from(body)))
                     .await
                     .unwrap_or_else(|never| match never {});
-                if response.status().is_server_error() {
+                if response.status().is_server_error() && !hands_over(&extensions, &response) {
                     return Err(TransportError::Unavailable);
                 }
                 let (parts, body) = response.into_parts();
@@ -408,6 +434,15 @@ impl Forge {
             "no user {login:?}"
         );
         state.tokens.insert(token.to_string(), login.to_string());
+    }
+
+    /// Has the forge say when a token expires, or that it doesn't.
+    pub fn set_token_expiry(&self, token: &str, expires_at: Option<Timestamp>) {
+        let mut state = self.state();
+        match expires_at {
+            Some(at) => state.token_expiries.insert(token.to_string(), at),
+            None => state.token_expiries.remove(token),
+        };
     }
 
     /// Scripts what the next API requests meet, one answer per request in order; requests
@@ -550,13 +585,22 @@ impl Forge {
 
     /// The account a token is.
     fn account(&self, token: Option<&str>) -> Option<api::Account> {
-        let state = self.state();
-        let login = state.tokens.get(token?)?;
+        let (state, token) = (self.state(), token?);
+        let login = state.tokens.get(token)?;
         Some(api::Account {
             id: state.namespaces[login].id,
             login: login.clone(),
+            expires_at: state.token_expiries.get(token).copied(),
         })
     }
+}
+
+/// Whether the engine hands a `5xx` to the connector that made the request: one its request
+/// pins as refusing its body, or any for a connector over the wire (PROTO-25).
+fn hands_over(request: &http::Extensions, response: &http::Response<Body>) -> bool {
+    let pinned = request.get::<RefusedBody>();
+    pinned.is_some_and(|pinned| pinned.0.contains(&response.status()))
+        || request.get::<ServerErrors>().is_some()
 }
 
 /// A free port of the loopback interface, and its base URL.

@@ -61,7 +61,7 @@ impl Prover for FakeForge {
     }
 
     fn line(&self, version: &str) -> Option<String> {
-        version.split('.').next().map(str::to_string)
+        crate::pins::line(version)
     }
 
     async fn render(&self, replica: &RepositoryPath) -> Result<Option<Shown>, Outcome> {

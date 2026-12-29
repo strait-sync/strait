@@ -115,6 +115,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1962,6 +1968,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "ordered-float"
+version = "5.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c860fd3227ca4ac3cc032e2cd20cba3f02ccdf4b610538f8ee6584d56bb62e96"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2094,8 +2109,15 @@ checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
 dependencies = [
  "bitflags",
  "memchr",
+ "pulldown-cmark-escape",
  "unicase",
 ]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "quinn"
@@ -2515,6 +2537,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphyr"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35b405fdd7a612cc06aa2bf9821016662d94f952f18498dcc3f616595f56fd44"
+dependencies = [
+ "encoding_rs",
+ "hashlink",
+ "ordered-float",
+ "saphyr-parser",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27fbff2b37a9ac0b496eff9046f702203a77d64c5364f7ada7191ed0d02d9b07"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2919,6 +2964,7 @@ dependencies = [
  "bytes",
  "http",
  "jiff 0.2.46",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "sha2",
@@ -2983,6 +3029,53 @@ dependencies = [
  "strait-sdk",
  "tokio",
  "tower",
+ "url",
+]
+
+[[package]]
+name = "strait-kit"
+version = "0.0.3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "strait-fake-forge",
+ "strait-sdk",
+ "tempfile",
+ "tokio",
+ "tower",
+ "url",
+]
+
+[[package]]
+name = "strait-kit-live"
+version = "0.0.3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "clap",
+ "futures-util",
+ "http",
+ "jiff 0.2.46",
+ "saphyr",
+ "serde",
+ "serde_json",
+ "strait-engine",
+ "strait-forgejo",
+ "strait-github",
+ "strait-gitlab",
+ "strait-kit",
+ "strait-sdk",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
  "url",
 ]
 

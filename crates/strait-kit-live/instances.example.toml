@@ -1,0 +1,153 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# What the live kit runs on: the environment's variable KIT_INSTANCES. The instances and the
+# credentials are in Strait's own configuration format, and hold no secret: each names the
+# variable its token is in. A subject is what the kit owns on one instance.
+
+[instances.github]
+kind = "github"
+url = "https://github.com"
+
+[instances.gitlab-com]
+kind = "gitlab"
+url = "https://gitlab.com"
+scratch_namespace = "example-kit-scratch"
+
+[instances.gitlab-19]
+kind = "gitlab"
+url = "https://gitlab.example"
+scratch_namespace = "kit-scratch"
+
+[instances.forgejo-17]
+kind = "forgejo"
+url = "https://forgejo.example"
+scratch_namespace = "kit-scratch"
+
+[credentials.github-app]
+instance = "github"
+kind = "github-app"
+app_id = 1
+installation_id = 1
+private_key_file = "github-app.pem"
+
+[credentials.github-pat]
+instance = "github"
+kind = "github-pat"
+token_env = "KIT_GITHUB_TOKEN"
+
+# Writes to the test organizations, which the connector's own credentials can't.
+[credentials.github-hands]
+instance = "github"
+kind = "github-pat"
+token_env = "KIT_GITHUB_HANDS_TOKEN"
+
+# The App on the test user's account.
+[credentials.github-user-app]
+instance = "github"
+kind = "github-app"
+app_id = 1
+installation_id = 2
+private_key_file = "github-app.pem"
+
+[credentials.github-user]
+instance = "github"
+kind = "github-pat"
+token_env = "KIT_GITHUB_USER_TOKEN"
+
+[credentials.github-user-hands]
+instance = "github"
+kind = "github-pat"
+token_env = "KIT_GITHUB_USER_HANDS_TOKEN"
+
+[credentials.gitlab-com]
+instance = "gitlab-com"
+kind = "token"
+token_env = "KIT_GITLAB_COM_TOKEN"
+
+[credentials.gitlab-owner]
+instance = "gitlab-19"
+kind = "token"
+token_env = "KIT_GITLAB_OWNER_TOKEN"
+
+[credentials.gitlab-maintainer]
+instance = "gitlab-19"
+kind = "token"
+token_env = "KIT_GITLAB_MAINTAINER_TOKEN"
+
+[credentials.gitlab-developer]
+instance = "gitlab-19"
+kind = "token"
+token_env = "KIT_GITLAB_DEVELOPER_TOKEN"
+
+[credentials.forgejo]
+instance = "forgejo-17"
+kind = "token"
+token_env = "KIT_FORGEJO_TOKEN"
+
+[credentials.forgejo-user]
+instance = "forgejo-17"
+kind = "token"
+token_env = "KIT_FORGEJO_USER_TOKEN"
+
+# The source (KIT-6).
+[subjects.github]
+credential = "github-pat"
+expires = true
+namespace = "example-kit"
+second = "example-kit-second"
+hands = "github-hands"
+# A user, an organization and a bot.
+accounts = ["octocat", "github", "dependabot[bot]"]
+collaboration = "example-kit-second/shared"
+
+# The connector is told no expiry of an App's token: the engine renews it.
+[[subjects.github.others]]
+credential = "github-app"
+
+[subjects.github.personal]
+credential = "github-user"
+expires = true
+namespace = "example-kit-user"
+hands = "github-user-hands"
+
+[[subjects.github.personal.others]]
+credential = "github-user-app"
+
+# GitLab.com Free (KIT-7).
+[subjects.gitlab-com]
+credential = "gitlab-com"
+role = "Owner"
+namespace = "example-kit"
+
+# GitLab on the 19.6 line (KIT-8).
+[subjects.gitlab-19]
+credential = "gitlab-owner"
+role = "Owner"
+expires = true
+namespace = "kit"
+second = "kit-second"
+unreadable = { key = "1", path = "elsewhere/hidden" }
+
+[[subjects.gitlab-19.others]]
+credential = "gitlab-maintainer"
+role = "Maintainer"
+expires = true
+
+# Below what Strait takes: it shows what GitLab refuses that role (KIT-C15).
+[[subjects.gitlab-19.others]]
+credential = "gitlab-developer"
+role = "Developer"
+expires = true
+
+# Forgejo on the 17.0 line (KIT-9).
+[subjects.forgejo-17]
+credential = "forgejo"
+namespace = "kit"
+second = "kit-second"
+unreadable = { key = "1", path = "elsewhere/hidden" }
+
+[subjects.forgejo-17.personal]
+credential = "forgejo-user"
+namespace = "kit-user"
+limit = 3

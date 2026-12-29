@@ -28,6 +28,7 @@ mod listing;
 mod milestones;
 mod outcome;
 mod pages;
+mod pins;
 mod probe;
 mod projects;
 mod protections;
@@ -56,6 +57,7 @@ use url::Url;
 
 use assets::AssetCopies;
 use client::Client;
+pub use pins::pins;
 use probe::Groups;
 
 /// The `kind` of a GitLab instance.

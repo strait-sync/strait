@@ -33,11 +33,13 @@ CRATE_ROLES = {
     "strait-schema": BUILDING_CONNECTORS,  # canonical model, connector protocol, control messages
     "strait-sdk": BUILDING_CONNECTORS,
     "strait-fake-forge": BUILDING_CONNECTORS,  # the example connector (PROTO-34)
+    "strait-kit": BUILDING_CONNECTORS,  # the conformance kit (KIT-1)
     "strait-engine": PERFORMING_SYNC,
     "strait-github": PERFORMING_SYNC,  # core connector
     "strait-gitlab": PERFORMING_SYNC,  # core connector
     "strait-forgejo": PERFORMING_SYNC,  # core connector
     "strait": PERFORMING_SYNC,  # the CLI, which embeds the engine
+    "strait-kit-live": REPOSITORY_TOOLING,  # the kit's live runs, on the core connectors (KIT-14)
     "xtask": REPOSITORY_TOOLING,  # its output, the schema's generated types, is Apache-2.0
 }
 

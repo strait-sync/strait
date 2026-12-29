@@ -233,7 +233,7 @@ pub(crate) async fn update(
 pub(crate) const DESCRIPTION_LIMIT: usize = 2048;
 
 /// The longest topic Forgejo takes, and how many a repository holds.
-const TOPIC_LIMIT: usize = 35;
+pub(crate) const TOPIC_LIMIT: usize = 35;
 const TOPICS_PER_REPOSITORY: usize = 25;
 
 /// The topics Forgejo keeps of `topics`, as it validates them: trimmed and lowercased,
@@ -434,7 +434,7 @@ const NAME_LIMIT: usize = 100;
 
 /// The suffixes Forgejo reserves for a repository's wiki and feeds, and its Git path,
 /// compared without case.
-const RESERVED_SUFFIXES: [&str; 4] = [".git", ".wiki", ".rss", ".atom"];
+pub(crate) const RESERVED_SUFFIXES: [&str; 4] = [".git", ".wiki", ".rss", ".atom"];
 
 /// The path a source repository named `name` takes on Forgejo, by the rule the kit pins
 /// (FJ-16): each run of characters other than ASCII letters, digits, `_`, `-` and `.`

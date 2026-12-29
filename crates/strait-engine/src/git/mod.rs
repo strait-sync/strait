@@ -250,6 +250,24 @@ impl Git {
             .to_string())
     }
 
+    /// Pushes a repository's refs, as refspecs, to a remote no sync owns: with no lease.
+    pub(crate) async fn push_refs(
+        &self,
+        repository: &Path,
+        remote: &Url,
+        auth: Option<&GitAuth>,
+        refspecs: &[&str],
+    ) -> Result<(), Error> {
+        let mut command = self.command(auth);
+        command
+            .arg("-C")
+            .arg(repository)
+            .args(["push", "--quiet", "--force"])
+            .arg(remote.as_str())
+            .args(refspecs);
+        self.run(command, "push refs").await.map(drop)
+    }
+
     /// Whether `ancestor` is an ancestor of `descendant`, or the same commit: a fast
     /// forward from one to the other.
     pub(crate) async fn is_ancestor(
