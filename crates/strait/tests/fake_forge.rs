@@ -17,6 +17,7 @@ use std::process::{Output, Stdio};
 use strait_engine::clock::{Clock, SystemClock};
 use strait_engine::sync_log::{Kind, SyncLog};
 use strait_fake_forge::Forge;
+use strait_sdk::pins::Template;
 use support::{refs, sh};
 
 const SOURCE_TOKEN: &str = "fake-SENTINEL-source-token";
@@ -235,6 +236,30 @@ async fn the_daemon_runs_until_a_sigterm_stops_it() {
     for token in [SOURCE_TOKEN, DESTINATION_TOKEN] {
         assert!(!logs.contains(token), "a log line holds a token");
     }
+}
+
+/// A route's end, announced on an answer, reaches the log by its host and its header alone
+/// (KIT-C6, PROTO-22).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deprecation_the_forge_announces_reaches_the_log() {
+    let deployment = Deployment::new().await;
+    let route = Template::new("GET", "/api/account");
+    let sunset = "Wed, 31 Dec 2031 23:59:59 GMT";
+    deployment
+        .destination
+        .deprecate(route, "@1735689600", sunset);
+    let output = deployment.strait(&["run", "--once"]).await;
+    assert!(output.status.success(), "strait failed:\n{}", logs(&output));
+    let logs = logs(&output);
+    let told = logs.lines();
+    let told = told.filter(|line| line.contains("the forge announces a deprecation"));
+    let told: Vec<_> = told.collect();
+    for header in ["deprecation", "sunset"] {
+        let named = format!("\"{header}\"");
+        assert!(told.iter().any(|line| line.contains(&named)), "{told:?}");
+    }
+    let path = told.iter().find(|line| line.contains("/api/"));
+    assert_eq!(path, None, "a path in the log");
 }
 
 /// `refs purge` lists what it would delete and deletes nothing without `--yes` and without
