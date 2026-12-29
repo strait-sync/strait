@@ -180,7 +180,7 @@ impl Run<'_> {
             .filter(|text| text.kind == TextKind::Body)
             .collect();
         let body = fingerprint::of(&(&embedding.object.origin, bodies));
-        let parsed = parse(&*embedding.source.connector, embedding.path, texts)?;
+        let parsed = parse(&*embedding.source.connector, embedding.path, texts).await?;
         let spans = parsed.iter().flat_map(|text| &text.spans);
         let embedded: BTreeSet<&String> = spans
             .filter_map(|span| match &span.target {

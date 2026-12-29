@@ -34,7 +34,7 @@ impl Run<'_> {
     /// name of another repository of `sweep`, selected or not, compared without case as the
     /// forges compare names, is `path_taken` (ENG-66). An outcome when there is none: the
     /// repository is then not provisioned, or not renamed.
-    pub(super) fn choose_path(
+    pub(super) async fn choose_path(
         &self,
         destination: &Destination,
         (swept, sweep): (&Swept, &[Swept]),
@@ -47,9 +47,10 @@ impl Run<'_> {
                 overridden: true,
             }));
         }
-        let derived = destination.connected.connector.derive_path(DerivePath {
+        let derive = DerivePath {
             name: repository.name.clone(),
-        });
+        };
+        let derived = destination.connected.connector.derive_path(derive).await;
         match derived {
             Ok(derived) if derived.name == repository.name => Ok(Ok(Chosen {
                 name: derived.name,
@@ -101,7 +102,7 @@ impl Run<'_> {
         if !source_renamed && !overridden {
             return Ok(replica);
         }
-        let chosen = match self.choose_path(destination, (swept, sweep))? {
+        let chosen = match self.choose_path(destination, (swept, sweep)).await? {
             Ok(chosen) if chosen.name == replica.key.path.name => None,
             Ok(chosen) => Some(chosen),
             Err(outcome) => {

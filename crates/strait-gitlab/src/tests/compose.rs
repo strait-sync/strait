@@ -40,11 +40,11 @@ fn marked(kind: TextKind, marked: &str, renderings: Vec<Rendering>) -> ComposeTe
     }
 }
 
-fn compose(text: ComposeText) -> Composed {
-    compose_with(text, vec![])
+async fn compose(text: ComposeText) -> Composed {
+    compose_with(text, vec![]).await
 }
 
-fn compose_with(text: ComposeText, techniques: Vec<DeclaredTechnique>) -> Composed {
+async fn compose_with(text: ComposeText, techniques: Vec<DeclaredTechnique>) -> Composed {
     let mut composed = gitlab(&Replay::default())
         .compose(Compose {
             texts: vec![text],
@@ -52,6 +52,7 @@ fn compose_with(text: ComposeText, techniques: Vec<DeclaredTechnique>) -> Compos
             command_ran: None,
             techniques,
         })
+        .await
         .unwrap();
     composed.remove(0)
 }
@@ -70,16 +71,16 @@ fn all_proven() -> Vec<DeclaredTechnique> {
 }
 
 /// A text composed for an instance on which every technique is proven.
-fn proven(kind: TextKind, text: &str) -> Composed {
-    compose_with(marked(kind, text, vec![]), all_proven())
+async fn proven(kind: TextKind, text: &str) -> Composed {
+    compose_with(marked(kind, text, vec![]), all_proven()).await
 }
 
-fn body(text: &str) -> String {
-    compose(marked(TextKind::Body, text, vec![])).text
+async fn body(text: &str) -> String {
+    compose(marked(TextKind::Body, text, vec![])).await.text
 }
 
-fn title(text: &str) -> String {
-    compose(marked(TextKind::Title, text, vec![])).text
+async fn title(text: &str) -> String {
+    compose(marked(TextKind::Title, text, vec![])).await.text
 }
 
 fn text(text: &str) -> Rendering {
@@ -101,8 +102,8 @@ fn reference(path: Option<(&str, &str)>, number: u64) -> Rendering {
     Rendering::Reference { repository, number }
 }
 
-#[test]
-fn a_body_s_mentions_and_references_are_inline_code() {
+#[tokio::test]
+async fn a_body_s_mentions_and_references_are_inline_code() {
     let cases = [
         ("by @alice, #1 and !2.", "by `@alice`, `#1` and `!2`."),
         ("@all, @group/sub/", "`@all`, `@group/sub`/"),
@@ -125,12 +126,12 @@ fn a_body_s_mentions_and_references_are_inline_code() {
         ("`a`@bob", "`a`<code>@bob</code>"),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
     }
 }
 
-#[test]
-fn a_line_that_starts_with_a_slash_is_inline_code() {
+#[tokio::test]
+async fn a_line_that_starts_with_a_slash_is_inline_code() {
     let cases = [
         ("a\n/close\nb", "a\n`/close`\nb"),
         ("/label ~a `b`  \nc", "`` /label ~a `b` ``  \nc"),
@@ -156,14 +157,14 @@ fn a_line_that_starts_with_a_slash_is_inline_code() {
         ("<pre>\n/close\n</pre>", "<pre>\n/close\n</pre>"),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
     }
 }
 
 /// GitLab reads these lines as definitions, where a tag starts raw HTML that holds no code.
 /// GitHub shows them as they are written.
-#[test]
-fn a_line_that_would_start_a_definition_is_text() {
+#[tokio::test]
+async fn a_line_that_would_start_a_definition_is_text() {
     let cases = [
         ("a\n\n: <h1>@alice", "a\n\n\\: <h1>`@alice`"),
         ("a\n~\tb", "a\n\\~\tb"),
@@ -175,14 +176,14 @@ fn a_line_that_would_start_a_definition_is_text() {
         ("<pre>\n: a\n</pre>", "<pre>\n: a\n</pre>"),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
     }
 }
 
 /// What GitLab takes for something else than GitHub does, so that a mention would leave the
 /// code it is written in.
-#[test]
-fn a_mention_stays_neutralised_where_gitlab_reads_markdown_its_own_way() {
+#[tokio::test]
+async fn a_mention_stays_neutralised_where_gitlab_reads_markdown_its_own_way() {
     let cases = [
         // A backtick that closes nothing would pair with the fence.
         ("a ` b @c", "a \\` b `@c`"),
@@ -201,20 +202,23 @@ fn a_mention_stays_neutralised_where_gitlab_reads_markdown_its_own_way() {
         ("[a </a>@c](x)", "[a </a>`@c`](x)"),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
     }
 }
 
-#[test]
-fn a_body_is_composed_as_gitlab_stores_it() {
-    assert_eq!(body("a\r\nb  \r\n\r\n \t"), "a\nb");
-    assert_eq!(title(" \ta  b "), "a  b");
+#[tokio::test]
+async fn a_body_is_composed_as_gitlab_stores_it() {
+    assert_eq!(body("a\r\nb  \r\n\r\n \t").await, "a\nb");
+    assert_eq!(title(" \ta  b ").await, "a  b");
     let unchanged = "  Une phrase, *gras*, &amp; et \\* `$HOME` ` seul.\n\n- [ ] a\n\n$x$";
-    assert_eq!(body(unchanged), unchanged.replace("` seul", "\\` seul"));
+    assert_eq!(
+        body(unchanged).await,
+        unchanged.replace("` seul", "\\` seul")
+    );
 }
 
-#[test]
-fn a_title_s_mentions_and_references_are_between_single_backticks() {
+#[tokio::test]
+async fn a_title_s_mentions_and_references_are_between_single_backticks() {
     let cases = [
         ("by @alice, #1 and !2", "by `@alice`, `#1` and `!2`"),
         ("`@alice` ``@bob``", "`@alice` ```@bob```"),
@@ -233,12 +237,12 @@ fn a_title_s_mentions_and_references_are_between_single_backticks() {
         ("/close | a", "/close | a"),
     ];
     for (source, expected) in cases {
-        assert_eq!(title(source), expected, "{source:?}");
+        assert_eq!(title(source).await, expected, "{source:?}");
     }
 }
 
-#[test]
-fn resolved_spans_are_written_in_gitlab_s_dialect() {
+#[tokio::test]
+async fn resolved_spans_are_written_in_gitlab_s_dialect() {
     let commit = Rendering::Commit {
         repository: Some(RepositoryPath {
             owner: "acme/replicas".into(),
@@ -264,7 +268,8 @@ fn resolved_spans_are_written_in_gitlab_s_dialect() {
             url(),
             link("octo/gadgets#15"),
         ],
-    ));
+    ))
+    .await;
     let target = "https://github.com/octo/gadgets/issues/15";
     let raw = format!("<a href=\"{target}\">octo/gadgets#15</a>");
     assert_eq!(
@@ -279,7 +284,8 @@ fn resolved_spans_are_written_in_gitlab_s_dialect() {
         TextKind::Title,
         "Fix ⟦#1⟧, ⟦#3⟧ by ⟦@d⟧",
         vec![reference(None, 7), link("octo/gadgets#15"), text("@d")],
-    ));
+    ))
+    .await;
     assert_eq!(title.text, "Fix #7, `octo/gadgets#15` by `@d`");
     let code = |syntax| Fallback {
         syntax,
@@ -293,17 +299,21 @@ fn resolved_spans_are_written_in_gitlab_s_dialect() {
 }
 
 /// A span written as a link leaves a mention right after it in a text node of its own.
-#[test]
-fn a_mention_next_to_a_span_is_neutralised() {
-    let composed = |kind| compose(marked(kind, "⟦#1⟧@d", vec![reference(None, 7)])).text;
-    assert_eq!(composed(TextKind::Body), "#7<code>@d</code>");
-    assert_eq!(composed(TextKind::Title), "#7`@d`");
+#[tokio::test]
+async fn a_mention_next_to_a_span_is_neutralised() {
+    let composed = async |kind| {
+        compose(marked(kind, "⟦#1⟧@d", vec![reference(None, 7)]))
+            .await
+            .text
+    };
+    assert_eq!(composed(TextKind::Body).await, "#7<code>@d</code>");
+    assert_eq!(composed(TextKind::Title).await, "#7`@d`");
 }
 
-#[test]
-fn each_fallback_is_recorded_in_text_order() {
+#[tokio::test]
+async fn each_fallback_is_recorded_in_text_order() {
     let source = "!1 by @alice\n\n/close @bob\n\n#2";
-    let composed = compose(marked(TextKind::Body, source, vec![]));
+    let composed = compose(marked(TextKind::Body, source, vec![])).await;
     assert_eq!(
         composed
             .degraded
@@ -319,8 +329,8 @@ fn each_fallback_is_recorded_in_text_order() {
     );
 }
 
-#[test]
-fn strait_s_block_lines_are_left_as_they_are() {
+#[tokio::test]
+async fn strait_s_block_lines_are_left_as_they_are() {
     let marker = "<!-- strait origin @a #1 -->";
     let source = format!("{marker}\n@alice\n");
     let mut text = marked(TextKind::Body, &source, vec![]);
@@ -328,11 +338,11 @@ fn strait_s_block_lines_are_left_as_they_are() {
         start: 0,
         end: marker.len() as u64,
     }];
-    assert_eq!(compose(text).text, format!("{marker}\n`@alice`"));
+    assert_eq!(compose(text).await.text, format!("{marker}\n`@alice`"));
 }
 
-#[test]
-fn a_range_that_is_not_one_of_the_text_is_a_protocol_error() {
+#[tokio::test]
+async fn a_range_that_is_not_one_of_the_text_is_a_protocol_error() {
     let text = |ranges: &[(u64, u64)], block: Option<(u64, u64)>| ComposeText {
         kind: TextKind::Body,
         text: "\u{e9}a @b".into(),
@@ -356,20 +366,22 @@ fn a_range_that_is_not_one_of_the_text_is_a_protocol_error() {
         (&[(2, 4), (3, 5)], None),
         (&[(0, 2)], Some((0, 3))),
     ] {
-        let composed = gitlab(&Replay::default()).compose(Compose {
-            texts: vec![text(ranges, block)],
-            external_tracker: None,
-            command_ran: None,
-            techniques: vec![],
-        });
+        let composed = gitlab(&Replay::default())
+            .compose(Compose {
+                texts: vec![text(ranges, block)],
+                external_tracker: None,
+                command_ran: None,
+                techniques: vec![],
+            })
+            .await;
         assert!(matches!(composed, Err(Outcome::ProtocolError { .. })));
     }
 }
 
 /// Every syntax of NEU-5, where nothing is proven and where all is, with what each is recorded
 /// as. A technique that isn't a backslash is the same on both.
-#[test]
-fn each_syntax_gitlab_alone_links_carries_its_technique() {
+#[tokio::test]
+async fn each_syntax_gitlab_alone_links_carries_its_technique() {
     use Syntax::*;
     let sha = "1fe2d8bb8d363ebe23542a4e4f37fd11ab2cf919";
     let range = format!("7a022ba...{sha}");
@@ -484,7 +496,7 @@ fn each_syntax_gitlab_alone_links_carries_its_technique() {
         };
         let (fallback, escaped) = (close(fallback), close(escaped));
         let context = |text: &str| format!("Voil\u{e0} {text} \\* *x*");
-        let composed = compose(marked(TextKind::Body, &context(source), vec![]));
+        let composed = compose(marked(TextKind::Body, &context(source), vec![])).await;
         assert_eq!(composed.text, context(&fallback), "{source:?}");
         let code = Fallback {
             syntax,
@@ -492,7 +504,7 @@ fn each_syntax_gitlab_alone_links_carries_its_technique() {
         };
         assert_eq!(composed.degraded, vec![code.clone()], "{source:?}");
 
-        let composed = proven(TextKind::Body, &context(source));
+        let composed = proven(TextKind::Body, &context(source)).await;
         assert_eq!(composed.text, context(&escaped), "{source:?}");
         let degraded = if escaped.contains('`') {
             vec![code]
@@ -504,20 +516,20 @@ fn each_syntax_gitlab_alone_links_carries_its_technique() {
 }
 
 /// What looks like one of those syntaxes and is none is left as it is.
-#[test]
-fn what_gitlab_links_nowhere_is_left_as_it_is() {
+#[tokio::test]
+async fn what_gitlab_links_nowhere_is_left_as_it_is() {
     let same = "#1abc 50% off, 100 % sure, ~ 5, ~/x, ~..., a & b, AT&T, [issue: 1], [issues:1], \
                 [a] [ b], a > b, b>c, x->y, *it*, ^2, GL-x, ABC-1, AB_C-12, 1.5...2.5, \
                 deadbeef, a@b, me@example.org, [ ] x";
-    assert_eq!(body(same), same);
-    assert_eq!(title(same), same);
-    assert_eq!(proven(TextKind::Body, same).text, same);
+    assert_eq!(body(same).await, same);
+    assert_eq!(title(same).await, same);
+    assert_eq!(proven(TextKind::Body, same).await.text, same);
 }
 
 /// NEU-8: where Markdown isn't read, no backslash is, and a sigil in a quoted name links by
 /// itself once the name's own is escaped.
-#[test]
-fn a_backslash_is_written_where_it_works() {
+#[tokio::test]
+async fn a_backslash_is_written_where_it_works() {
     let cases = [
         (
             "<div>@a and #1</div>",
@@ -534,33 +546,37 @@ fn a_backslash_is_written_where_it_works() {
         ("| a |\n| - |\n| #1 |", "| a |\n| - |\n| \\#1 |"),
     ];
     for (source, expected) in cases {
-        assert_eq!(proven(TextKind::Body, source).text, expected, "{source:?}");
+        assert_eq!(
+            proven(TextKind::Body, source).await.text,
+            expected,
+            "{source:?}"
+        );
     }
 }
 
 /// NEU-9: a title's inline code is its technique and its fallback, recorded as degraded until it
 /// is proven.
-#[test]
-fn a_title_s_inline_code_is_degraded_until_it_is_proven() {
+#[tokio::test]
+async fn a_title_s_inline_code_is_degraded_until_it_is_proven() {
     let source = "#1 by @all, a/b@0123456 and [wiki_page:a]\n";
     let expected = "`#1` by `@all`, a/b`@0123456` and `[wiki_page:a]`";
-    let unproven = compose(marked(TextKind::Title, source, vec![]));
+    let unproven = compose(marked(TextKind::Title, source, vec![])).await;
     assert_eq!(unproven.text, expected);
     assert_eq!(unproven.degraded.len(), 4);
-    let proven = proven(TextKind::Title, source);
+    let proven = proven(TextKind::Title, source).await;
     assert_eq!(proven.text, expected);
     assert_eq!(proven.degraded, []);
 }
 
 /// NEU-11, NEU-17: each syntax is proven for itself, the quick action by the scratch namespace
 /// alone. An occurrence of several takes a backslash where it is proven for them all.
-#[test]
-fn a_syntax_that_isnt_proven_keeps_its_fallback() {
+#[tokio::test]
+async fn a_syntax_that_isnt_proven_keeps_its_fallback() {
     let mut numbers = all_proven();
     numbers.retain(|declared| declared.syntax == Syntax::Number);
     let text = "#1 !2 #3@a\n/close #4\n\u{27e6}x\u{27e7} \u{27e6}y\u{27e7}";
     let renderings = vec![self::text("#5"), self::text("#6 @b")];
-    let composed = compose_with(marked(TextKind::Body, text, renderings), numbers);
+    let composed = compose_with(marked(TextKind::Body, text, renderings), numbers).await;
     assert_eq!(composed.text, "\\#1 `!2` `#3@a`\n`/close #4`\n\\#5 `#6 @b`");
     use Syntax::*;
     let found: Vec<_> = composed.degraded.iter().map(|found| found.syntax).collect();
@@ -568,13 +584,13 @@ fn a_syntax_that_isnt_proven_keeps_its_fallback() {
 
     let mut commands = all_proven();
     commands.retain(|declared| declared.syntax == QuickAction);
-    let composed = compose_with(marked(TextKind::Body, "/close #1", vec![]), commands);
+    let composed = compose_with(marked(TextKind::Body, "/close #1", vec![]), commands).await;
     assert_eq!(composed.text, "\\/close `#1`");
 }
 
 /// NEU-9: a title links no label, no milestone, no project and no wiki page in brackets.
-#[test]
-fn a_title_s_references_are_those_gitlab_links_in_one() {
+#[tokio::test]
+async fn a_title_s_references_are_those_gitlab_links_in_one() {
     let cases = [
         ("GL-1 $5 &1 ^alert#1", "`GL-1` `$5` `&1` `^alert#1`"),
         ("[issue:1] [wiki_page:a]", "`[issue:1]` `[wiki_page:a]`"),
@@ -585,14 +601,14 @@ fn a_title_s_references_are_those_gitlab_links_in_one() {
         ("~bug %1 a/b> [[Page]]", "~bug %1 a/b> [[Page]]"),
     ];
     for (source, expected) in cases {
-        assert_eq!(title(source), expected, "{source:?}");
+        assert_eq!(title(source).await, expected, "{source:?}");
     }
 }
 
 /// GL-45: a custom issue tracker makes `ABC-N` a reference.
-#[test]
-fn an_external_tracker_s_references_are_neutralised_once_one_is_set() {
-    let tracked = |kind, text: &str, tracker| {
+#[tokio::test]
+async fn an_external_tracker_s_references_are_neutralised_once_one_is_set() {
+    let tracked = async |kind, text: &str, tracker| {
         let texts = vec![marked(kind, text, vec![])];
         let arguments = Compose {
             texts,
@@ -600,13 +616,13 @@ fn an_external_tracker_s_references_are_neutralised_once_one_is_set() {
             command_ran: None,
             techniques: vec![],
         };
-        let mut composed = gitlab(&Replay::default()).compose(arguments).unwrap();
+        let mut composed = gitlab(&Replay::default()).compose(arguments).await.unwrap();
         composed.remove(0)
     };
     let source = "ABC-1, AB_2-34 X-Y-5 abc-1 xABC-1 ABC-1x ABC- UTF-8 GL-1 &1ABC-1";
     let expected = "`ABC-1`, `AB_2-34` X-`Y-5` abc-1 xABC-1 ABC-1x ABC- `UTF-8` `GL-1` `&1ABC-1`";
     for kind in [TextKind::Body, TextKind::Title] {
-        let composed = tracked(kind, source, Some(true));
+        let composed = tracked(kind, source, Some(true)).await;
         assert_eq!(composed.text, expected);
         let found: Vec<_> = composed.degraded.iter().map(|found| found.syntax).collect();
         let external = Syntax::ExternalReference;
@@ -623,7 +639,7 @@ fn an_external_tracker_s_references_are_neutralised_once_one_is_set() {
             ]
         );
         for none in [None, Some(false)] {
-            let composed = tracked(kind, "ABC-1 GL-1", none);
+            let composed = tracked(kind, "ABC-1 GL-1", none).await;
             assert_eq!(composed.text, "ABC-1 `GL-1`");
         }
     }
@@ -631,8 +647,8 @@ fn an_external_tracker_s_references_are_neutralised_once_one_is_set() {
 
 /// `[[` starts a wiki link before GitLab reads any other: written in a link, or around
 /// something else than text, one of its brackets is escaped, which reads the same anywhere.
-#[test]
-fn a_double_bracket_that_code_would_break_is_escaped() {
+#[tokio::test]
+async fn a_double_bracket_that_code_would_break_is_escaped() {
     let cases = [
         ("see [[1]](https://x.org)", "see [\\[1\\]](https://x.org)"),
         ("[[a [b]]](x) ]]", "[\\[a [b]\\]](x) ]]"),
@@ -649,15 +665,19 @@ fn a_double_bracket_that_code_would_break_is_escaped() {
         ("<!-- --> [[a]](x)", "<!-- --> <code>[[a]]</code>(x)"),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
-        assert_eq!(proven(TextKind::Body, source).text, expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
+        assert_eq!(
+            proven(TextKind::Body, source).await.text,
+            expected,
+            "{source:?}"
+        );
     }
 }
 
 /// GitLab makes a reference, or a mention, of a link whose whole destination reads as one.
 /// The same address with a `./` or a `?` before it is none.
-#[test]
-fn a_link_s_destination_is_no_reference() {
+#[tokio::test]
+async fn a_link_s_destination_is_no_reference() {
     let cases = [
         ("[x](@alice)", "[x](./@alice)"),
         ("[x](<@alice> \"t\")", "[x](<./@alice> \"t\")"),
@@ -676,14 +696,18 @@ fn a_link_s_destination_is_no_reference() {
         ),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
-        assert_eq!(proven(TextKind::Body, source).text, expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
+        assert_eq!(
+            proven(TextKind::Body, source).await.text,
+            expected,
+            "{source:?}"
+        );
     }
 }
 
 /// Written as code, what is neutralised ends a word before it, and starts one after it.
-#[test]
-fn a_reference_next_to_a_neutralised_one_is_neutralised_too() {
+#[tokio::test]
+async fn a_reference_next_to_a_neutralised_one_is_neutralised_too() {
     let cases = [
         ("~a::b1GL-1", "`~a::b1GL-1`"),
         ("#1GL-1", "`#1GL-1`"),
@@ -692,31 +716,31 @@ fn a_reference_next_to_a_neutralised_one_is_neutralised_too() {
         ("x_abcdef1...abcdef2", "x_`abcdef1...abcdef2`"),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
     }
 }
 
 /// A backslash before a letter is text, and escapes nothing of what is written there.
-#[test]
-fn a_backslash_in_the_text_escapes_nothing_strait_writes() {
+#[tokio::test]
+async fn a_backslash_in_the_text_escapes_nothing_strait_writes() {
     let cases = [
         ("C:\\GL-1 \\\\GL-1", "C:\\\\`GL-1` \\\\`GL-1`"),
         ("<p>\\GL-1</p>", "<p>\\<code>GL-1</code></p>"),
         ("\\#1", "`#1`"),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
     }
     let spans = vec![reference(None, 7), link("a/b#1")];
-    let composed = compose(marked(TextKind::Body, "\\⟦o/r#1⟧ \\⟦a/b#1⟧", spans));
+    let composed = compose(marked(TextKind::Body, "\\⟦o/r#1⟧ \\⟦a/b#1⟧", spans)).await;
     let target = "https://github.com/octo/gadgets/issues/15";
     assert_eq!(composed.text, format!("\\\\#7 \\\\[a/b#1]({target})"));
 }
 
 /// GitLab reads Markdown in raw `<code>`: a wiki link, or a link whose brackets the source
 /// escaped, would be one there again.
-#[test]
-fn raw_code_holds_no_markdown() {
+#[tokio::test]
+async fn raw_code_holds_no_markdown() {
     let cases = [
         ("[[a|b]]", "<code>&#91;&#91;a&#124;b&#93;&#93;</code>"),
         (
@@ -726,14 +750,14 @@ fn raw_code_holds_no_markdown() {
         ("<p>[issue:1]</p>", "<p><code>[issue:1]</code></p>"),
     ];
     for (source, expected) in cases {
-        assert_eq!(body(source), expected, "{source:?}");
+        assert_eq!(body(source).await, expected, "{source:?}");
     }
 }
 
 /// What follows a span of Strait's own would join it: a `+` shows the title of the reference
 /// before it, and dots between two commits make a range of them.
-#[test]
-fn a_span_joins_nothing_of_the_text() {
+#[tokio::test]
+async fn a_span_joins_nothing_of_the_text() {
     let commit = |sha: &str| Rendering::Commit {
         repository: None,
         sha: sha.into(),
@@ -748,7 +772,7 @@ fn a_span_joins_nothing_of_the_text() {
             commit("2222222b"),
             commit("1111111a"),
         ];
-        let composed = compose(marked(kind, &text, renderings));
+        let composed = compose(marked(kind, &text, renderings)).await;
         // Next to a span, code in a body is raw.
         let expected = format!("#7`+` 1111111a`{dots}`2222222b 1111111a`{dots}abcdef1`.");
         let text = composed.text.replace("<code>", "`").replace("</code>", "`");
@@ -761,9 +785,9 @@ fn a_span_joins_nothing_of_the_text() {
 
 /// ENG-57: once a command ran in a text, none of its lines starts with `/`, whatever Strait
 /// takes them for, and whatever is proven.
-#[test]
-fn no_line_of_a_restored_text_starts_with_a_slash() {
-    let restored = |text: &str| {
+#[tokio::test]
+async fn no_line_of_a_restored_text_starts_with_a_slash() {
+    let restored = async |text: &str| {
         let mut composed = gitlab(&Replay::default())
             .compose(Compose {
                 texts: vec![marked(TextKind::Body, text, vec![])],
@@ -771,6 +795,7 @@ fn no_line_of_a_restored_text_starts_with_a_slash() {
                 command_ran: Some(true),
                 techniques: all_proven(),
             })
+            .await
             .unwrap();
         composed.remove(0).text
     };
@@ -782,19 +807,19 @@ fn no_line_of_a_restored_text_starts_with_a_slash() {
         ("a @b", "a \\@b"),
     ];
     for (source, expected) in cases {
-        assert_eq!(restored(source), expected, "{source:?}");
+        assert_eq!(restored(source).await, expected, "{source:?}");
     }
 }
 
 /// ENG-43, GL-32: an attachment's URL is written alone where its source's was, a link's, an
 /// image's or a definition's destination, and what is around it is left as it is.
-#[test]
-fn an_attachment_s_url_is_written_at_its_destination() {
+#[tokio::test]
+async fn an_attachment_s_url_is_written_at_its_destination() {
     let url = "https://gitlab.example/-/project/17/uploads/0123/a_shot.png";
     let written = |url: &str| {
         format!("![a *shot*]({url} \"t\") [![x](<{url}>)]({url})\n\n{url}\n\n[r]: {url}")
     };
     let renderings = vec![Rendering::Url { url: url.into() }; 5];
-    let composed = compose(marked(TextKind::Body, &written("⟦u⟧"), renderings));
+    let composed = compose(marked(TextKind::Body, &written("⟦u⟧"), renderings)).await;
     assert_eq!(composed.text, written(url));
 }

@@ -525,29 +525,32 @@ async fn a_command_the_forge_ran_is_a_failed_escape() {
         text(TextKind::Title, "/T"),
         text(TextKind::Body, "Steps\n/close\nDone"),
     ];
-    let composed = |command_ran| {
+    let composed = async |command_ran| {
         let arguments = Compose {
             texts: texts.clone(),
             external_tracker: None,
             command_ran,
             techniques: Vec::new(),
         };
-        let composed = world.connector().compose(arguments).unwrap();
+        let composed = world.connector().compose(arguments).await.unwrap();
         composed
             .into_iter()
             .map(|composed| composed.text)
             .collect::<Vec<_>>()
     };
-    assert_eq!(composed(None), ["/T", "Steps\n/close\nDone"]);
-    assert_eq!(composed(Some(true)), ["/T", "Steps\n`/close`\nDone"]);
+    assert_eq!(composed(None).await, ["/T", "Steps\n/close\nDone"]);
+    assert_eq!(composed(Some(true)).await, ["/T", "Steps\n`/close`\nDone"]);
 
     // Each fallback is told, in the text's order.
-    let composed = world.connector().compose(Compose {
-        texts: vec![text(TextKind::Body, "ABC-1\n/close ABC-2\nSee ABC-3")],
-        external_tracker: Some(true),
-        command_ran: Some(true),
-        techniques: Vec::new(),
-    });
+    let composed = world
+        .connector()
+        .compose(Compose {
+            texts: vec![text(TextKind::Body, "ABC-1\n/close ABC-2\nSee ABC-3")],
+            external_tracker: Some(true),
+            command_ran: Some(true),
+            techniques: Vec::new(),
+        })
+        .await;
     let [composed] = composed.unwrap().try_into().unwrap();
     assert_eq!(composed.text, "`ABC-1`\n`/close ABC-2`\nSee `ABC-3`");
     let syntaxes: Vec<_> = composed.degraded.iter().map(|told| told.syntax).collect();

@@ -225,7 +225,11 @@ impl Connector for GitHub {
         }
     }
 
-    fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
+    async fn git_remote(
+        &self,
+        repository: &RepositoryPath,
+        side: Side,
+    ) -> Result<GitRemote, Outcome> {
         if side != Side::Source {
             return Err(Outcome::refused("the destination role"));
         }
@@ -237,7 +241,7 @@ impl Connector for GitHub {
         })
     }
 
-    fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
+    async fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
         Ok(arguments
             .texts
             .iter()
@@ -245,7 +249,7 @@ impl Connector for GitHub {
             .collect())
     }
 
-    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+    async fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         Ok(pages::url_of(&self.endpoints, object))
     }
 }

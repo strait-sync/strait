@@ -141,7 +141,7 @@ async fn an_attachment_is_a_span_of_the_text_that_embeds_it() {
             text: text.clone(),
         }],
     };
-    let parsed = FakeForge::new(world.context()).parse(parse).unwrap();
+    let parsed = FakeForge::new(world.context()).parse(parse).await.unwrap();
     let [number, attachment] = &parsed[0].spans[..] else {
         panic!("two spans, not {:?}", parsed[0].spans);
     };

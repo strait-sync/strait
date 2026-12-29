@@ -187,7 +187,7 @@ impl Connector for Forgejo {
         }
     }
 
-    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+    async fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
         let options = compose::Options {
             external_tracker: arguments.external_tracker.unwrap_or(false),
             techniques: &InUse::proven(&arguments.techniques),
@@ -200,13 +200,17 @@ impl Connector for Forgejo {
     }
 
     /// The page of a replica, or of what one holds (CLI-21, ENG-43).
-    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+    async fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         pages::url_of(&self.endpoints, object)
     }
 
     /// A replica's Git remote. Forgejo takes the token as the password of basic auth, under
     /// any username.
-    fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
+    async fn git_remote(
+        &self,
+        repository: &RepositoryPath,
+        side: Side,
+    ) -> Result<GitRemote, Outcome> {
         if side != Side::Destination {
             return Err(Outcome::refused("the source role"));
         }
@@ -220,7 +224,7 @@ impl Connector for Forgejo {
 
     /// The path a source repository takes on Forgejo: its name, or one derived by the
     /// pinned rule when Forgejo refuses it (FJ-16).
-    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+    async fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
         let name = repositories::derive_path(&arguments.name)?;
         Ok(DerivedPath { name })
     }

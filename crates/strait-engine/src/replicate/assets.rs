@@ -101,7 +101,7 @@ impl Run<'_> {
         // A copy that holds its bytes keeps them, whatever the destination takes now.
         let link = match linked {
             Some(false) => None,
-            _ => self.asset_link(into, &release, asset)?,
+            _ => self.asset_link(into, &release, asset).await?,
         };
         if let (Some(true), None, Some(stale)) = (linked, &link, copy) {
             // The destination takes bytes since: the asset replaces its link.
@@ -221,7 +221,7 @@ impl Run<'_> {
 
     /// What an asset's copy links in place of holding its bytes: what a link at the source
     /// points at, or the file at the source, where the destination takes no bytes.
-    fn asset_link(
+    async fn asset_link(
         &self,
         into: ReleaseDrain<'_>,
         release: &Release,
@@ -242,6 +242,7 @@ impl Run<'_> {
                 tag: tags::name_of(&release.tag).to_string(),
                 name: asset.name.clone(),
             })
+            .await
             .map_err(|outcome| outcome_error(ConnectorOperation::UrlOf, outcome))?;
         Ok(Some(url.into()))
     }

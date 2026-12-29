@@ -132,11 +132,11 @@ fn title(marked: &str, renderings: Vec<Rendering>) -> ComposeText {
     }
 }
 
-fn compose(texts: Vec<ComposeText>, external_tracker: bool) -> Vec<Composed> {
-    compose_with(texts, external_tracker, vec![])
+async fn compose(texts: Vec<ComposeText>, external_tracker: bool) -> Vec<Composed> {
+    compose_with(texts, external_tracker, vec![]).await
 }
 
-fn compose_with(
+async fn compose_with(
     texts: Vec<ComposeText>,
     external_tracker: bool,
     techniques: Vec<DeclaredTechnique>,
@@ -148,6 +148,7 @@ fn compose_with(
             command_ran: None,
             techniques,
         })
+        .await
         .unwrap()
 }
 
@@ -227,10 +228,10 @@ fn fallback(syntax: Syntax, technique: Technique) -> Fallback {
     Fallback { syntax, technique }
 }
 
-#[test]
-fn an_entity_in_raw_html_is_neutralised_as_the_character_it_stands_for() {
+#[tokio::test]
+async fn an_entity_in_raw_html_is_neutralised_as_the_character_it_stands_for() {
     let source = "<p>caf&#233; &commat;alice_b &#64bob_c !&#49;</p>";
-    let composed = &compose(vec![body(source, vec![])], false)[0];
+    let composed = &compose(vec![body(source, vec![])], false).await[0];
     let expected = "<p>caf&#233; <code>@alice_b</code> <code>@bob_c</code> <code>!1</code></p>";
     assert!(composed.text.contains(expected), "{}", composed.text);
 }
@@ -268,15 +269,15 @@ fn corpus() -> ComposeText {
     )
 }
 
-#[test]
-fn a_body_composes_to_its_golden_output() {
+#[tokio::test]
+async fn a_body_composes_to_its_golden_output() {
     let text = corpus();
     let blocks: Vec<String> = text
         .blocks
         .iter()
         .map(|block| text.text[block.start as usize..block.end as usize].to_string())
         .collect();
-    let composed = &compose(vec![text.clone()], true)[0];
+    let composed = &compose(vec![text.clone()], true).await[0];
     golden("corpus.golden.md", &composed.text);
 
     // Strait's block lines are untouched, and no technique yields a marker.
@@ -323,10 +324,10 @@ fn a_body_composes_to_its_golden_output() {
 
 /// NEU-A2 where the comment is proven: each form that starts with its sigil takes it, and the
 /// others stay inline code, degraded (NEU-12).
-#[test]
-fn a_body_composes_with_the_proven_techniques_to_its_golden_output() {
+#[tokio::test]
+async fn a_body_composes_with_the_proven_techniques_to_its_golden_output() {
     let text = corpus();
-    let composed = &compose_with(vec![text.clone()], true, comments())[0];
+    let composed = &compose_with(vec![text.clone()], true, comments()).await[0];
     golden("corpus.proven.golden.md", &composed.text);
     assert_eq!(
         composed.text.matches("<!-- strait:").count(),
@@ -352,8 +353,8 @@ fn a_body_composes_with_the_proven_techniques_to_its_golden_output() {
 
 /// NEU-A3: the comment shows nothing and is all that is added, so that its removal gives the
 /// source text back exactly, in every context a sigil may stand in.
-#[test]
-fn removing_the_comments_gives_the_source_text_back() {
+#[tokio::test]
+async fn removing_the_comments_gives_the_source_text_back() {
     let source = "#1 and !2, @erin_x, @dana@social.example and !team@forge.example.\n\
                   \n\
                   *#3* (!4) \"@bob_c\" \\#5 &#33;6 &commat;alice_b, on `#7` alone.\n\
@@ -367,7 +368,7 @@ fn removing_the_comments_gives_the_source_text_back() {
                   \n\
                   <details>\n<summary>#12 and &#64;gina_z</summary>\n<p>!13</p>\n</details>";
     let written = body(source, vec![]);
-    let composed = &compose_with(vec![written.clone()], false, comments())[0];
+    let composed = &compose_with(vec![written.clone()], false, comments()).await[0];
     assert!(composed.degraded.is_empty(), "{:?}", composed.degraded);
     for technique in [
         "#<!-- -->1 and !<!-- -->2, @<!-- -->erin_x, ",
@@ -384,22 +385,26 @@ fn removing_the_comments_gives_the_source_text_back() {
 }
 
 /// The comment parts a sigil from a name Forgejo would then read by itself.
-#[test]
-fn a_mention_that_holds_an_external_reference_keeps_the_fallback() {
+#[tokio::test]
+async fn a_mention_that_holds_an_external_reference_keeps_the_fallback() {
     let texts = |marked, renderings| vec![body(marked, renderings)];
-    let composed = compose_with(texts("Ask @ABC-1", vec![]), true, comments()).remove(0);
+    let composed = compose_with(texts("Ask @ABC-1", vec![]), true, comments())
+        .await
+        .remove(0);
     assert!(composed.text.contains("Ask `@ABC-1`"), "{}", composed.text);
-    let composed = compose_with(texts("Ask ⟦@x⟧", vec![text("@ABC-1")]), true, comments());
+    let composed = compose_with(texts("Ask ⟦@x⟧", vec![text("@ABC-1")]), true, comments()).await;
     assert!(composed[0].text.contains("Ask `@ABC-1`"));
-    let composed = compose_with(texts("Ask @ABC-1", vec![]), false, comments()).remove(0);
+    let composed = compose_with(texts("Ask @ABC-1", vec![]), false, comments())
+        .await
+        .remove(0);
     assert!(composed.text.contains("Ask @<!-- -->ABC-1"));
 }
 
 /// Each sigil is proven for itself (NEU-11).
-#[test]
-fn a_sigil_that_isnt_proven_keeps_the_fallback() {
+#[tokio::test]
+async fn a_sigil_that_isnt_proven_keeps_the_fallback() {
     let hash = proven(TextKind::Body, Technique::EmptyComment, [Syntax::Number]);
-    let composed = &compose_with(vec![body("#1 !2 @erin_x", vec![])], false, hash)[0];
+    let composed = &compose_with(vec![body("#1 !2 @erin_x", vec![])], false, hash).await[0];
     assert!(composed.text.contains("#<!-- -->1 `!2` `@erin_x`"));
     let code = |syntax| fallback(syntax, Technique::InlineCode);
     assert_eq!(composed.degraded, [Syntax::Pull, Syntax::Mention].map(code));
@@ -409,14 +414,14 @@ fn a_sigil_that_isnt_proven_keeps_the_fallback() {
         reason: TechniqueReason::UnprovenVersion,
         ..declared
     });
-    let composed = &compose_with(vec![body("#1", vec![])], false, unproven.collect())[0];
+    let composed = &compose_with(vec![body("#1", vec![])], false, unproven.collect()).await[0];
     assert!(composed.text.contains("`#1`"));
 }
 
 /// NEU-4: the login of the attribution header is a text the engine gives, as a deleted issue's
 /// reference is.
-#[test]
-fn a_text_the_engine_gives_takes_the_comment_where_all_of_it_does() {
+#[tokio::test]
+async fn a_text_the_engine_gives_takes_the_comment_where_all_of_it_does() {
     let texts = vec![
         text("@ada_b"),
         text("octo/gadgets#15"),
@@ -431,7 +436,8 @@ fn a_text_the_engine_gives_takes_the_comment_where_all_of_it_does() {
         })],
         false,
         comments(),
-    )[0];
+    )
+    .await[0];
     assert!(
         composed.text.contains(
             "@<!-- -->ada\\_b `octo/gadgets#15` see \\[#<!-- -->4\\] of @<!-- -->ada\\_b \
@@ -443,22 +449,25 @@ fn a_text_the_engine_gives_takes_the_comment_where_all_of_it_does() {
 }
 
 /// NEU-13: inline code where the kit, or the scratch namespace, proved it for titles.
-#[test]
-fn a_title_takes_inline_code_where_it_is_proven() {
+#[tokio::test]
+async fn a_title_takes_inline_code_where_it_is_proven() {
     use Syntax::*;
     let techniques = proven(
         TextKind::Title,
         Technique::InlineCode,
         [Number, Pull, CrossNumber, CrossPull, WikiLink, Mention],
     );
-    let compose = |marked, renderings| {
+    let compose = async |marked, renderings| {
         let texts = vec![title(marked, renderings)];
-        compose_with(texts, true, techniques.clone()).remove(0)
+        compose_with(texts, true, techniques.clone())
+            .await
+            .remove(0)
     };
     let composed = compose(
         "Fix ⟦#1⟧, (#4), octo/gadgets!5, [[Page]], @erin and ⟦octo/widgets#9⟧",
         vec![reference(7), text("octo/widgets#9")],
-    );
+    )
+    .await;
     assert_eq!(
         composed.text,
         "Fix #7, (`#4`), `octo/gadgets!5`, `[[Page]]`, `@erin` and `octo/widgets#9`"
@@ -467,45 +476,46 @@ fn a_title_takes_inline_code_where_it_is_proven() {
 
     // A syntax with no proof of its own keeps its fallback.
     let wide = |syntax| fallback(syntax, Technique::FullwidthSigil);
-    let composed = compose("ABC-1 and #4", vec![]);
+    let composed = compose("ABC-1 and #4", vec![]).await;
     assert_eq!(composed.text, "ABC－1 and `#4`");
     assert_eq!(composed.degraded, [wide(ExternalReference)]);
 
     // Forgejo reads a reference between spaces before it reads the code around it, and another
     // backtick would pair with one of the title's own.
-    let composed = compose("Why `see #4 now` and #5", vec![]);
+    let composed = compose("Why `see #4 now` and #5", vec![]).await;
     assert_eq!(composed.text, "Why `see ＃4 now` and ＃5");
     assert_eq!(composed.degraded, [wide(Number), wide(Number)]);
 
     // Nor does code hide what a wiki link holds between spaces.
-    let composed = compose("On [[Page #4 notes]] and [[Page 4]]", vec![]);
+    let composed = compose("On [[Page #4 notes]] and [[Page 4]]", vec![]).await;
     assert_eq!(composed.text, "On ［[Page ＃4 notes]] and `[[Page 4]]`");
     assert_eq!(composed.degraded, [wide(WikiLink), wide(Number)]);
 }
 
-#[test]
-fn text_outside_spans_and_neutralised_syntax_is_unchanged_byte_for_byte() {
+#[tokio::test]
+async fn text_outside_spans_and_neutralised_syntax_is_unchanged_byte_for_byte() {
     let source = "Une phrase — avec é, *gras*, &amp; et \\* un échappement. Rien à neutraliser.";
-    let composed = &compose(vec![body(source, vec![])], false)[0];
+    let composed = &compose(vec![body(source, vec![])], false).await[0];
     assert!(composed.text.contains(source));
     assert!(composed.degraded.is_empty());
 }
 
-#[test]
-fn an_external_tracker_s_references_are_neutralised_only_when_one_is_configured() {
-    let without = &compose(vec![body("See JIRA-42.", vec![])], false)[0];
+#[tokio::test]
+async fn an_external_tracker_s_references_are_neutralised_only_when_one_is_configured() {
+    let without = &compose(vec![body("See JIRA-42.", vec![])], false).await[0];
     assert!(without.text.contains("See JIRA-42."));
-    let with = &compose(vec![body("See JIRA-42.", vec![])], true)[0];
+    let with = &compose(vec![body("See JIRA-42.", vec![])], true).await[0];
     assert!(with.text.contains("See `JIRA-42`."));
 }
 
-#[test]
-fn unproven_syntax_takes_the_inline_code_fallback_and_is_degraded() {
+#[tokio::test]
+async fn unproven_syntax_takes_the_inline_code_fallback_and_is_degraded() {
     // NEU-A7: no technique is proven on this instance, so each takes inline code.
     let composed = &compose(
         vec![body("[[Page]] JIRA-42 octo/gadgets!4 !3", vec![])],
         true,
-    )[0];
+    )
+    .await[0];
     assert!(
         composed
             .text
@@ -519,8 +529,8 @@ fn unproven_syntax_takes_the_inline_code_fallback_and_is_degraded() {
     );
 }
 
-#[test]
-fn a_title_s_references_and_mentions_take_fullwidth_sigils() {
+#[tokio::test]
+async fn a_title_s_references_and_mentions_take_fullwidth_sigils() {
     // NEU-A4: Forgejo's title fallback on an unproven version. `#6` is no reference to
     // Forgejo after a backtick, and no span: it stays.
     let composed = &compose(
@@ -537,7 +547,7 @@ fn a_title_s_references_and_mentions_take_fullwidth_sigils() {
             ],
         )],
         false,
-    )[0];
+    ).await[0];
     assert_eq!(
         composed.text,
         "Fix #7, octo/gadgets＃15 by ＠alice, octo/widgets＃9, ！3, ＃4, octo/gadgets！5, `#6` and ＠erin"
@@ -558,15 +568,16 @@ fn a_title_s_references_and_mentions_take_fullwidth_sigils() {
     );
 }
 
-#[test]
-fn a_span_with_backticks_takes_a_longer_fence_and_padding() {
+#[tokio::test]
+async fn a_span_with_backticks_takes_a_longer_fence_and_padding() {
     let composed = &compose(
         vec![body(
             "A ⟦x⟧ and ⟦y⟧.",
             vec![text("`octo/widgets#9"), text("octo/widgets#9``a`")],
         )],
         false,
-    )[0];
+    )
+    .await[0];
     assert!(
         composed
             .text
@@ -576,19 +587,20 @@ fn a_span_with_backticks_takes_a_longer_fence_and_padding() {
     );
 }
 
-#[test]
-fn one_result_per_text_in_order() {
+#[tokio::test]
+async fn one_result_per_text_in_order() {
     let composed = compose(
         vec![title("Fix ⟦#1⟧", vec![reference(2)]), body("!3", vec![])],
         false,
-    );
+    )
+    .await;
     assert_eq!(composed.len(), 2);
     assert_eq!(composed[0].text, "Fix #2");
     assert!(composed[1].text.contains("`!3`"));
 }
 
-#[test]
-fn spans_out_of_order_or_inside_a_block_are_refused() {
+#[tokio::test]
+async fn spans_out_of_order_or_inside_a_block_are_refused() {
     let mut overlapping = body("⟦#1⟧ ⟦#2⟧", vec![reference(1), reference(2)]);
     overlapping.spans.reverse();
     let mut in_block = body("text", vec![]);
@@ -605,12 +617,14 @@ fn spans_out_of_order_or_inside_a_block_are_refused() {
         rendering: reference(1),
     }];
     for text in [overlapping, in_block, off_boundary] {
-        let result = connector().compose(Compose {
-            texts: vec![text],
-            external_tracker: None,
-            command_ran: None,
-            techniques: vec![],
-        });
+        let result = connector()
+            .compose(Compose {
+                texts: vec![text],
+                external_tracker: None,
+                command_ran: None,
+                techniques: vec![],
+            })
+            .await;
         assert!(
             matches!(result, Err(Outcome::ProtocolError { .. })),
             "{result:?}"
@@ -618,8 +632,8 @@ fn spans_out_of_order_or_inside_a_block_are_refused() {
     }
 }
 
-#[test]
-fn a_link_after_a_bang_is_no_image() {
+#[tokio::test]
+async fn a_link_after_a_bang_is_no_image() {
     let composed = &compose(
         vec![body(
             "Look !⟦#12⟧",
@@ -629,7 +643,8 @@ fn a_link_after_a_bang_is_no_image() {
             )],
         )],
         false,
-    )[0];
+    )
+    .await[0];
     assert!(
         composed.text.contains(
             "Look !<a href=\"https://github.com/octo/gadgets/issues/15\">octo/gadgets#15</a>"
@@ -639,9 +654,9 @@ fn a_link_after_a_bang_is_no_image() {
     );
 }
 
-#[test]
-fn inline_code_next_to_a_backtick_doesn_t_merge_with_it() {
-    let composed = &compose(vec![body("`a`!3 and !4`b`", vec![])], false)[0];
+#[tokio::test]
+async fn inline_code_next_to_a_backtick_doesn_t_merge_with_it() {
+    let composed = &compose(vec![body("`a`!3 and !4`b`", vec![])], false).await[0];
     assert!(
         composed
             .text
@@ -651,10 +666,10 @@ fn inline_code_next_to_a_backtick_doesn_t_merge_with_it() {
     );
 }
 
-#[test]
-fn a_pipe_in_a_table_cell_stays_out_of_the_cell_split() {
+#[tokio::test]
+async fn a_pipe_in_a_table_cell_stays_out_of_the_cell_split() {
     let source = "| a | b |\n| - | - |\n| [[x\\|y]] | c |";
-    let composed = &compose(vec![body(source, vec![])], false)[0];
+    let composed = &compose(vec![body(source, vec![])], false).await[0];
     assert!(
         composed.text.contains("| <code>[[x&#124;y]]</code> | c |"),
         "{}",
@@ -662,12 +677,13 @@ fn a_pipe_in_a_table_cell_stays_out_of_the_cell_split() {
     );
 }
 
-#[test]
-fn a_text_span_records_each_syntax_it_holds() {
+#[tokio::test]
+async fn a_text_span_records_each_syntax_it_holds() {
     let composed = &compose(
         vec![body("⟦x⟧", vec![text("octo/widgets#9 and !3")])],
         false,
-    )[0];
+    )
+    .await[0];
     use Syntax::*;
     assert_eq!(
         composed.degraded,
@@ -677,13 +693,13 @@ fn a_text_span_records_each_syntax_it_holds() {
 
 /// ENG-43, FJ-30: an attachment's URL is written alone where its source's was, a link's, an
 /// image's or a definition's destination, and what is around it is left as it is.
-#[test]
-fn an_attachment_s_url_is_written_at_its_destination() {
+#[tokio::test]
+async fn an_attachment_s_url_is_written_at_its_destination() {
     let url = "https://forgejo.example/attachments/0b8e6a94-8c0f-4b3f-a0b3-0f6e2e0c9a11";
     let written = |url: &str| {
         format!("![a *shot*]({url} \"t\") [![x](<{url}>)]({url})\n\n{url}\n\n[r]: {url}")
     };
     let renderings = vec![Rendering::Url { url: url.into() }; 5];
-    let composed = &compose(vec![body(&written("⟦u⟧"), renderings)], false)[0];
+    let composed = &compose(vec![body(&written("⟦u⟧"), renderings)], false).await[0];
     assert!(composed.text.contains(&written(url)), "{}", composed.text);
 }

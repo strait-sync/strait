@@ -337,7 +337,7 @@ impl Connector for GitLab {
         self.copy_written(result, &replica).await
     }
 
-    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+    async fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
         let options = compose::Options {
             techniques: &InUse::proven(&arguments.techniques),
             external_tracker: arguments.external_tracker.unwrap_or(false),
@@ -349,19 +349,23 @@ impl Connector for GitLab {
 
     /// The path a source repository takes on GitLab: its name, or one derived by the pinned
     /// rule when GitLab refuses it (GL-18).
-    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+    async fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
         let name = repositories::derive_path(&arguments.name)?;
         Ok(DerivedPath { name })
     }
 
     /// The page of a replica, or of what one holds (CLI-21, ENG-43).
-    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+    async fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         pages::url_of(&self.client, object)
     }
 
     /// A replica's Git remote, under its group's full path. GitLab takes a token as the
     /// password of basic auth, under any username.
-    fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
+    async fn git_remote(
+        &self,
+        repository: &RepositoryPath,
+        side: Side,
+    ) -> Result<GitRemote, Outcome> {
         if side != Side::Destination {
             return Err(Outcome::refused("the source role"));
         }

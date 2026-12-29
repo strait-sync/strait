@@ -349,7 +349,7 @@ async fn a_release_s_page_is_named_by_its_tag() {
             repository: path(),
             tag: tag.into(),
         };
-        let url = github.url_of(&release).unwrap();
+        let url = github.url_of(&release).await.unwrap();
         assert_eq!(url.as_str(), page);
         assert_eq!(crate::pages::object(&url, &web), Some(release));
     }
@@ -359,6 +359,7 @@ async fn a_release_s_page_is_named_by_its_tag() {
             tag: "release/1.1".into(),
             name: "app-linux.tar.gz".into(),
         })
+        .await
         .unwrap();
     assert_eq!(
         asset.as_str(),

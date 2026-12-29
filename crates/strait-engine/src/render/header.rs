@@ -143,16 +143,16 @@ pub(crate) struct Header<'a> {
 /// as a date, is read from the body itself. `compose` is the destination's, over those lines
 /// alone. None where the body isn't laid out as this version lays one out, or where another line
 /// holds the repository's former name: that copy is to be rendered again whole.
-pub(crate) fn header_again<E>(
+pub(crate) async fn header_again<E>(
     body: &str,
     header: &Header<'_>,
-    compose: impl FnOnce(ComposeText) -> Result<Composed, E>,
+    compose: impl AsyncFnOnce(ComposeText) -> Result<Composed, E>,
 ) -> Result<Option<Composed>, E> {
     let Some((lines, rest)) = laid_out_again(body, header) else {
         return Ok(None);
     };
     let count = lines.text.lines().count();
-    let mut composed = compose(lines)?;
+    let mut composed = compose(lines).await?;
     let text = composed.text.trim_end_matches('\n');
     if text.lines().count() != count || after_markers(text, header.origin).is_none() {
         return Ok(None);

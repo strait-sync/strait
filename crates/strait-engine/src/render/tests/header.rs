@@ -22,7 +22,7 @@ fn people(issue: &Issue) -> People {
 }
 
 /// The page of issue 3 of the repository `name`.
-fn page(name: &str) -> Url {
+async fn page(name: &str) -> Url {
     let repository = RepositoryPath {
         owner: "acme".into(),
         name: name.into(),
@@ -31,11 +31,11 @@ fn page(name: &str) -> Url {
         repository,
         number: 3,
     };
-    github().url_of(&path).unwrap()
+    github().url_of(&path).await.unwrap()
 }
 
 /// `body` with its header written again on `destination`, for an object credited to `people`.
-fn again(
+async fn again(
     destination: &dyn Connector,
     body: &str,
     (origin, people, closed): (&Origin, &People, bool),
@@ -52,16 +52,18 @@ fn again(
         closed,
         former_name,
     };
-    let written = header_again(body, &header, |text| {
-        let composed = destination.compose(Compose {
-            texts: vec![text],
-            external_tracker: None,
-            command_ran: None,
-            techniques: Vec::new(),
-        })?;
+    let written = header_again(body, &header, async |text| {
+        let composed = destination
+            .compose(Compose {
+                texts: vec![text],
+                external_tracker: None,
+                command_ran: None,
+                techniques: Vec::new(),
+            })
+            .await?;
         Ok::<_, Outcome>(composed.into_iter().next().unwrap())
     });
-    written.unwrap().map(|composed| composed.text)
+    written.await.unwrap().map(|composed| composed.text)
 }
 
 /// Every shape of the lines that name someone, before the text a user wrote.
@@ -107,10 +109,11 @@ async fn a_header_written_again_reads_as_a_whole_new_render_does() {
     ];
     // Opened once: it is on disk.
     let state = State::empty();
-    let render = |to: &dyn Connector, issue: &Issue| render_from(&state, to, issue, None).1;
+    let render =
+        async |to: &dyn Connector, issue: &Issue| render_from(&state, to, issue, None).await.1;
     for destination in [forgejo(), gitlab()] {
         for issue in shapes() {
-            let before = render(&*destination, &issue);
+            let before = render(&*destination, &issue).await;
             for actor in &becomes {
                 let mut renamed = issue.clone();
                 renamed.author = actor.clone();
@@ -119,10 +122,11 @@ async fn a_header_written_again_reads_as_a_whole_new_render_does() {
                         *credited = actor.clone();
                     }
                 }
-                let whole = render(&*destination, &renamed);
+                let whole = render(&*destination, &renamed).await;
                 let credits = people(&renamed);
                 let of = (&issue.origin, &credits, issue.state == IssueState::Closed);
-                let written = again(&*destination, &before, of, (&page("widgets"), None));
+                let written =
+                    again(&*destination, &before, of, (&page("widgets").await, None)).await;
                 assert_eq!(written.as_deref(), Some(whole.as_str()), "from {before}");
             }
         }
@@ -134,10 +138,10 @@ async fn a_header_written_again_reads_as_a_whole_new_render_does() {
 async fn an_open_issues_closer_is_on_no_line() {
     let mut issue = plain("Open again", Some("Text."));
     issue.closed_by = Some(person("bea", 2, ActorKind::User));
-    let (_, before) = render(&issue, None);
+    let (_, before) = render(&issue, None).await;
     let credits = people(&issue);
     let of = (&issue.origin, &credits, false);
-    let written = again(&*forgejo(), &before, of, (&page("widgets"), None));
+    let written = again(&*forgejo(), &before, of, (&page("widgets").await, None)).await;
     assert_eq!(written, Some(before));
 }
 
@@ -146,38 +150,39 @@ async fn an_open_issues_closer_is_on_no_line() {
 #[tokio::test]
 async fn a_renamed_repositorys_link_is_written_again_unless_the_text_names_it_too() {
     let named = |text| plain("Broken", Some(text));
-    let of = |issue: &Issue| {
-        let (_, before) = render(issue, None);
+    let of = async |issue: &Issue| {
+        let (_, before) = render(issue, None).await;
         let credits = people(issue);
         let of = (&issue.origin, &credits, false);
         again(
             &*forgejo(),
             &before,
             of,
-            (&page("gadgets"), Some("acme/Widgets")),
+            (&page("gadgets").await, Some("acme/Widgets")),
         )
+        .await
     };
-    let written = of(&named("It breaks.")).unwrap();
+    let written = of(&named("It breaks.")).await.unwrap();
     assert!(
         written.contains(" · [source](https://github.com/acme/gadgets/issues/3) · "),
         "{written}"
     );
     assert!(!written.contains("acme/widgets"), "{written}");
-    assert_eq!(of(&named("See #4.")), None);
+    assert_eq!(of(&named("See #4.")).await, None);
 }
 
 #[tokio::test]
 async fn a_body_laid_out_otherwise_is_left_to_a_whole_render() {
     let mut issue = plain("Broken", Some("Text."));
     issue.assignees = vec![person("ada", 1, ActorKind::User)];
-    let (_, whole) = render(&issue, None);
+    let (_, whole) = render(&issue, None).await;
     let credits = people(&issue);
-    let page = page("widgets");
-    let written = |body: &str| {
+    let page = page("widgets").await;
+    let written = async |body: &str| {
         let of = (&issue.origin, &credits, false);
-        again(&*forgejo(), body, of, (&page, None))
+        again(&*forgejo(), body, of, (&page, None)).await
     };
-    assert_eq!(written(&whole).as_ref(), Some(&whole));
+    assert_eq!(written(&whole).await.as_ref(), Some(&whole));
     for (from, to) in [
         ("strait:attribution", "strait:other"),
         ("<!-- strait origin ", "<!-- strait origin 2 "),
@@ -189,10 +194,10 @@ async fn a_body_laid_out_otherwise_is_left_to_a_whole_render() {
     ] {
         let other = whole.replace(from, to);
         assert_ne!(other, whole);
-        assert_eq!(written(&other), None, "{other}");
+        assert_eq!(written(&other).await, None, "{other}");
     }
-    assert_eq!(written(&deleted_issue_stub(&issue.origin).body), None);
-    assert_eq!(written(""), None);
+    assert_eq!(written(&deleted_issue_stub(&issue.origin).body).await, None);
+    assert_eq!(written("").await, None);
 }
 
 /// A comment's header, its collapse after it, and an undated release's.
@@ -200,7 +205,7 @@ async fn a_body_laid_out_otherwise_is_left_to_a_whole_render() {
 async fn a_comment_and_a_release_have_their_author_written_again() {
     let mut comment = plain_comment(Some("Fine by @bea."));
     comment.minimized = Some("spam".into());
-    let (before, _) = render_comment(&comment);
+    let (before, _) = render_comment(&comment).await;
     let author = person("beatrix", 2, ActorKind::User);
     comment.author = author.clone();
     let credits = People {
@@ -208,10 +213,10 @@ async fn a_comment_and_a_release_have_their_author_written_again() {
         assignees: Vec::new(),
         closed_by: None,
     };
-    let url = page("widgets").join("#issuecomment-1300002").unwrap();
+    let url = page("widgets").await.join("#issuecomment-1300002").unwrap();
     let of = (&comment.origin, &credits, false);
-    let written = again(&*forgejo(), &before, of, (&url, None));
-    assert_eq!(written, Some(render_comment(&comment).0));
+    let written = again(&*forgejo(), &before, of, (&url, None)).await;
+    assert_eq!(written, Some(render_comment(&comment).await.0));
 
     let mut release: Release = releases::published();
     release.published_at = None;
@@ -219,12 +224,17 @@ async fn a_comment_and_a_release_have_their_author_written_again() {
         prerelease: true,
         labels: true,
     };
-    let before = releases::body(&*forgejo(), &release, shown);
+    let before = releases::body(&*forgejo(), &release, shown).await;
     release.author = author;
     let tag = "v1.0".to_string();
     let repository = widgets();
-    let url = github().url_of(&ObjectPath::Release { repository, tag });
+    let url = github()
+        .url_of(&ObjectPath::Release { repository, tag })
+        .await;
     let of = (&release.origin, &credits, false);
-    let written = again(&*forgejo(), &before, of, (&url.unwrap(), None));
-    assert_eq!(written, Some(releases::body(&*forgejo(), &release, shown)));
+    let written = again(&*forgejo(), &before, of, (&url.unwrap(), None)).await;
+    assert_eq!(
+        written,
+        Some(releases::body(&*forgejo(), &release, shown).await)
+    );
 }

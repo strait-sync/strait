@@ -654,7 +654,7 @@ async fn git_remotes_and_pages_are_under_the_forges_url() {
         name: "widgets".into(),
     };
     for side in [Side::Source, Side::Destination] {
-        let remote = connector.git_remote(&path, side).unwrap();
+        let remote = connector.git_remote(&path, side).await.unwrap();
         assert_eq!(
             remote.url,
             format!("{}git/acme/widgets.git", world.forge.url())
@@ -676,6 +676,7 @@ async fn git_remotes_and_pages_are_under_the_forges_url() {
             owner: repository.owner.clone(),
             name: repository.name.clone(),
         })
+        .await
         .unwrap();
     assert_eq!(page.as_str(), format!("{}acme/widgets", world.forge.url()));
 }
@@ -1546,6 +1547,7 @@ async fn an_issue_named_by_its_number_is_a_span() {
                 text: text.into(),
             }],
         })
+        .await
         .unwrap();
     let found: Vec<_> = parsed[0]
         .spans
@@ -1581,6 +1583,7 @@ async fn no_reference_starts_inside_another() {
                 text: text.into(),
             }],
         })
+        .await
         .unwrap();
     let found: Vec<_> = parsed[0]
         .spans
@@ -1614,6 +1617,7 @@ async fn a_title_takes_a_link_s_text_alone() {
             command_ran: None,
             techniques: Vec::new(),
         })
+        .await
         .unwrap();
     let composed: Vec<_> = composed.iter().map(|composed| &*composed.text).collect();
     assert_eq!(

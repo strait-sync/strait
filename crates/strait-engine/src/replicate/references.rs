@@ -111,7 +111,7 @@ impl Run<'_> {
 
 /// What `parse` finds in the texts of one object of the repository at `path` on `source`, in
 /// one call (ENG-42).
-pub(super) fn parse(
+pub(super) async fn parse(
     source: &dyn Connector,
     path: &RepositoryPath,
     texts: Vec<SourceText>,
@@ -121,6 +121,7 @@ pub(super) fn parse(
             repository: path.clone(),
             texts,
         })
+        .await
         .map_err(|outcome| outcome_error(ConnectorOperation::Parse, outcome))
 }
 
@@ -158,7 +159,7 @@ impl Resolver<'_> {
         Ok(match target {
             Target::Number { repository, number } => {
                 let named = self.issue(repository, *number)?;
-                self.reference(named, (repository, *number))?
+                self.reference(named, (repository, *number)).await?
             }
             Target::Commit { repository, sha } => match self.replicated(repository)? {
                 Replicated::Here(repository) => Rendering::Commit {
@@ -169,6 +170,7 @@ impl Resolver<'_> {
                     let text = format!("{}/{}@{sha}", repository.owner, repository.name);
                     let sha = sha.clone();
                     self.link(text, &ObjectPath::Commit { repository, sha })
+                        .await
                 }
             },
             Target::Url { url, object } => {
@@ -177,14 +179,10 @@ impl Resolver<'_> {
                     None => None,
                 };
                 // The replica's page, or the URL as it is.
-                let page = page.and_then(|page| {
-                    let mut to = self.destination.url_of(&page).ok()?;
-                    if heading(&page) {
-                        // The replica renders the same file, with the same anchors.
-                        to.set_fragment(Url::parse(url).ok()?.fragment());
-                    }
-                    Some(to)
-                });
+                let page = match page {
+                    Some(page) => self.replica_page(&page, url).await,
+                    None => None,
+                };
                 Rendering::Url {
                     url: page.map_or_else(|| url.clone(), String::from),
                 }
@@ -192,19 +190,25 @@ impl Resolver<'_> {
             Target::Attachment { key, url } => Rendering::Url {
                 url: self.attachment(key)?.unwrap_or_else(|| url.clone()),
             },
-            Target::Mention { login } => self.link(
-                format!("@{login}"),
-                &ObjectPath::Account {
-                    login: login.clone(),
-                },
-            ),
-            Target::Team { organization, team } => self.link(
-                format!("@{organization}/{team}"),
-                &ObjectPath::Team {
-                    organization: organization.clone(),
-                    team: team.clone(),
-                },
-            ),
+            Target::Mention { login } => {
+                self.link(
+                    format!("@{login}"),
+                    &ObjectPath::Account {
+                        login: login.clone(),
+                    },
+                )
+                .await
+            }
+            Target::Team { organization, team } => {
+                self.link(
+                    format!("@{organization}/{team}"),
+                    &ObjectPath::Team {
+                        organization: organization.clone(),
+                        team: team.clone(),
+                    },
+                )
+                .await
+            }
         })
     }
 
@@ -229,10 +233,21 @@ impl Resolver<'_> {
         Ok(copied)
     }
 
+    /// The URL of `page` on the destination, in place of the source's `url`; none where the
+    /// destination has no page for it.
+    async fn replica_page(&self, page: &ObjectPath, url: &str) -> Option<Url> {
+        let mut to = self.destination.url_of(page).await.ok()?;
+        if heading(page) {
+            // The replica renders the same file, with the same anchors.
+            to.set_fragment(Url::parse(url).ok()?.fragment());
+        }
+        Some(to)
+    }
+
     /// A link to an object's page on the source, or its text alone where the source has no
     /// page for it.
-    fn link(&self, text: String, object: &ObjectPath) -> Rendering {
-        match self.source.url_of(object) {
+    async fn link(&self, text: String, object: &ObjectPath) -> Rendering {
+        match self.source.url_of(object).await {
             Ok(url) => Rendering::Link {
                 text,
                 url: url.into(),
@@ -493,7 +508,7 @@ impl Resolver<'_> {
 
     /// What `named`, the issue `number` of `repository` on the source, is in a copy: a native
     /// reference to its copy, its name as text once deleted, or the link form.
-    fn reference(
+    async fn reference(
         &mut self,
         named: NamedIssue,
         (repository, number): (&RepositoryPath, u64),
@@ -509,6 +524,7 @@ impl Resolver<'_> {
             NamedIssue::Elsewhere { repository, number } => {
                 let text = format!("{}/{}#{number}", repository.owner, repository.name);
                 self.link(text, &ObjectPath::Issue { repository, number })
+                    .await
             }
         })
     }

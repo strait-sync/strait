@@ -240,17 +240,17 @@ pub(crate) fn comment_parse_texts(comment: &Comment) -> Vec<SourceText> {
 /// A cut can fall inside what neutralises a mention, such as between the backticks of inline
 /// code, and lay it bare: what is left is composed again, as text, and cut shorter while
 /// that makes it too long.
-pub(crate) fn compose_issue<E>(
+pub(crate) async fn compose_issue<E>(
     issue: &Issue,
     source: &Source<'_>,
     refers: (&[Resolved], &[ShownRelation]),
     limit: Option<u64>,
-    compose: impl Fn(Texts) -> Result<[Composed; 2], E>,
+    compose: impl AsyncFn(Texts) -> Result<[Composed; 2], E>,
 ) -> Result<[Composed; 2], E> {
     let cut = too_long(&issue.title, limit);
-    let [mut title, mut body] = compose(self::issue(issue, source, refers, cut))?;
+    let [mut title, mut body] = compose(self::issue(issue, source, refers, cut)).await?;
     if !cut && too_long(&title.text, limit) {
-        [title, body] = compose(self::issue(issue, source, refers, true))?;
+        [title, body] = compose(self::issue(issue, source, refers, true)).await?;
     }
     let whole = title.text.clone();
     for keep in (1..=limit.unwrap_or(0)).rev() {
@@ -266,7 +266,8 @@ pub(crate) fn compose_issue<E>(
         let [cut, _] = compose(Texts {
             title: text(TextKind::Title, cut_title(whole.clone(), Some(keep))),
             body: text(TextKind::Body, String::new()),
-        })?;
+        })
+        .await?;
         title.text = cut.text;
     }
     Ok([title, body])

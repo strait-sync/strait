@@ -384,24 +384,26 @@ async fn the_git_remote_takes_the_token_as_basic_auth() {
         owner: "replicas".into(),
         name: "wid gets".into(),
     };
-    let remote = forgejo.git_remote(&path, Side::Destination).unwrap();
+    let remote = forgejo.git_remote(&path, Side::Destination).await.unwrap();
     assert_eq!(
         remote.url.as_str(),
         "https://forgejo.example/replicas/wid%20gets.git"
     );
     assert!(matches!(remote.presentation, Presentation::Basic { .. }));
-    assert!(forgejo.git_remote(&path, Side::Source).is_err());
+    assert!(forgejo.git_remote(&path, Side::Source).await.is_err());
 }
 
 /// `strait replica delete` shows the page of the replica it is about to delete (CLI-21). No
 /// page is a source's: this connector has none.
-#[test]
-fn a_replicas_page_is_its_repositorys() {
+#[tokio::test]
+async fn a_replicas_page_is_its_repositorys() {
     let forgejo = forgejo(&Replay::new([]));
-    let page = forgejo.url_of(&ObjectPath::Repository {
-        owner: "replicas".into(),
-        name: "wid gets".into(),
-    });
+    let page = forgejo
+        .url_of(&ObjectPath::Repository {
+            owner: "replicas".into(),
+            name: "wid gets".into(),
+        })
+        .await;
     assert_eq!(
         page.unwrap().as_str(),
         "https://forgejo.example/replicas/wid%20gets"
@@ -410,8 +412,8 @@ fn a_replicas_page_is_its_repositorys() {
 
 /// ENG-43: what a URL to a copied object is rewritten to. An account or a team has no page
 /// here: a mention never links a destination account.
-#[test]
-fn each_object_a_replica_holds_has_its_page() {
+#[tokio::test]
+async fn each_object_a_replica_holds_has_its_page() {
     let connector = forgejo(&Replay::new([]));
     let repository = || RepositoryPath {
         owner: "replicas".into(),
@@ -477,7 +479,7 @@ fn each_object_a_replica_holds_has_its_page() {
         ),
     ];
     for (object, page) in cases {
-        let url = connector.url_of(&object).unwrap();
+        let url = connector.url_of(&object).await.unwrap();
         assert_eq!(
             url.as_str(),
             format!("https://forgejo.example/replicas/widgets/{page}")
@@ -497,7 +499,7 @@ fn each_object_a_replica_holds_has_its_page() {
             team: "core".into(),
         },
     ] {
-        assert!(connector.url_of(&object).is_err());
+        assert!(connector.url_of(&object).await.is_err());
     }
 }
 

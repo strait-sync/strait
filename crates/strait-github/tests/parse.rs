@@ -97,6 +97,7 @@ async fn parse(texts: &[(TextKind, &str)]) -> Vec<Parsed> {
                 })
                 .collect(),
         })
+        .await
         .unwrap()
 }
 
@@ -509,7 +510,7 @@ async fn url_of_is_the_github_com_page_of_each_kind() {
         ),
     ];
     for (object, page) in cases {
-        let url = github.url_of(&object).unwrap();
+        let url = github.url_of(&object).await.unwrap();
         assert_eq!(url.as_str(), format!("https://github.com/{page}"));
     }
 }

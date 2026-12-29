@@ -478,7 +478,7 @@ async fn the_git_remote_presents_basic_auth_as_x_access_token() {
         owner: "acme".into(),
         name: "widgets".into(),
     };
-    let remote = github.git_remote(&path, Side::Source).unwrap();
+    let remote = github.git_remote(&path, Side::Source).await.unwrap();
     assert_eq!(remote.url.as_str(), "https://github.com/acme/widgets.git");
     assert_eq!(
         remote.presentation,
@@ -486,7 +486,7 @@ async fn the_git_remote_presents_basic_auth_as_x_access_token() {
             username: "x-access-token".into()
         }
     );
-    assert!(github.git_remote(&path, Side::Destination).is_err());
+    assert!(github.git_remote(&path, Side::Destination).await.is_err());
 }
 
 #[test]

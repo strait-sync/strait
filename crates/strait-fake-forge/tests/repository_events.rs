@@ -418,13 +418,20 @@ async fn an_archived_repository_takes_nothing_but_its_unarchiving() {
     assert_eq!(world.forge.issues("acme", "widgets").len(), 1);
 }
 
-#[test]
-fn derive_path_takes_a_name_the_forge_takes_and_derives_one_it_refuses() {
+#[tokio::test]
+async fn derive_path_takes_a_name_the_forge_takes_and_derives_one_it_refuses() {
     let world = World::new();
     let connector = world.connector(BOT_TOKEN);
-    let derive = |name: &str| connector.derive_path(DerivePath { name: name.into() });
+    let derive = async |name: &str| {
+        connector
+            .derive_path(DerivePath { name: name.into() })
+            .await
+    };
     let derived = |name: &str| Ok(DerivedPath { name: name.into() });
-    assert_eq!(derive("widgets"), derived("widgets"));
-    assert_eq!(derive("x.git"), derived("x-git"));
-    assert!(matches!(derive(".."), Err(Outcome::Validation { .. })));
+    assert_eq!(derive("widgets").await, derived("widgets"));
+    assert_eq!(derive("x.git").await, derived("x-git"));
+    assert!(matches!(
+        derive("..").await,
+        Err(Outcome::Validation { .. })
+    ));
 }

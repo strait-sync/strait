@@ -263,6 +263,7 @@ async fn a_token_goes_in_private_token_and_a_push_on_git() {
 
     let remote = gitlab(&replay)
         .git_remote(&widgets().path, Side::Destination)
+        .await
         .unwrap();
     assert_eq!(
         remote.url,
@@ -284,6 +285,7 @@ async fn an_instance_under_a_relative_root_keeps_it() {
     );
     let remote = connector
         .git_remote(&widgets().path, Side::Destination)
+        .await
         .unwrap();
     assert_eq!(
         remote.url,

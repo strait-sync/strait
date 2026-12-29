@@ -187,7 +187,7 @@ async fn a_connector_without_a_technique_declares_none_and_writes_nothing() {
 #[tokio::test]
 async fn compose_writes_the_technique_that_is_proven() {
     let world = World::new();
-    let composed = |techniques: Vec<DeclaredTechnique>| {
+    let composed = async |techniques: Vec<DeclaredTechnique>| {
         let text = |kind| ComposeText {
             kind,
             text: "See ABC-1 now".into(),
@@ -200,7 +200,9 @@ async fn compose_writes_the_technique_that_is_proven() {
             command_ran: None,
             techniques,
         };
-        let composed = FakeForge::numbering(world.context()).compose(arguments);
+        let composed = FakeForge::numbering(world.context())
+            .compose(arguments)
+            .await;
         let composed = composed.unwrap().into_iter();
         composed
             .map(|composed| (composed.text, composed.degraded.len()))
@@ -209,11 +211,11 @@ async fn compose_writes_the_technique_that_is_proven() {
     let coded = "See `ABC-1` now";
     let text = |text: &str, degraded| (text.to_string(), degraded);
     let unproven = world.picked("5.0.0", None).await.techniques;
-    assert_eq!(composed(unproven), [text(coded, 1), text(coded, 1)]);
+    assert_eq!(composed(unproven).await, [text(coded, 1), text(coded, 1)]);
     let proven = world.picked("4.0.0", None).await.techniques;
     assert_eq!(proven[0].syntax, Syntax::ExternalReference);
     assert_eq!(
-        composed(proven),
+        composed(proven).await,
         [text("See ABC-<!-- -->1 now", 0), text(coded, 0)]
     );
 }

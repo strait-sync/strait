@@ -104,7 +104,7 @@ pub async fn plan_delete(
     let source_visibility = source_visibility(&run, &repository, &id)?;
     let configured = run.destination(&id.sync, &id.destination)?;
     run.same_instance(&configured, &repository.origin)?;
-    let url = run.replica_url(&configured, &replica)?;
+    let url = run.replica_url(&configured, &replica).await?;
     let issues = run.store.issue_copies(&repository.origin, &id)?;
     Ok(Deletion {
         repository,

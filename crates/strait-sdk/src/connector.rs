@@ -203,27 +203,31 @@ pub trait Connector: Send + Sync {
     /// when no path can be hosted (ADR 0009, ADR 0011, FJ-16). The engine calls it at
     /// provisioning and on a source rename only, and checks that a derived path takes no
     /// other source repository's name (ENG-66).
-    fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
+    async fn derive_path(&self, arguments: DerivePath) -> Result<DerivedPath, Outcome> {
         let _ = arguments;
         Err(not_in_role("derive_path"))
     }
 
     /// The Git remote of a repository on this forge (GIT-3).
-    fn git_remote(&self, repository: &RepositoryPath, side: Side) -> Result<GitRemote, Outcome> {
+    async fn git_remote(
+        &self,
+        repository: &RepositoryPath,
+        side: Side,
+    ) -> Result<GitRemote, Outcome> {
         let _ = (repository, side);
         Err(not_in_role("git_remote"))
     }
 
     /// Source: the spans of every text of one object that the forge autolinks, and whether
     /// each text is closed, one result per text in order (NEU-1, ENG-42).
-    fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
+    async fn parse(&self, arguments: Parse) -> Result<Vec<Parsed>, Outcome> {
         let _ = arguments;
         Err(not_in_role("parse"))
     }
 
     /// Destination: every text of one object in the destination's dialect, its resolved spans
     /// formatted and the rest neutralised, one result per text in order (NEU-2, ENG-42).
-    fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
+    async fn compose(&self, arguments: Compose) -> Result<Vec<Composed>, Outcome> {
         let _ = arguments;
         Err(not_in_role("compose"))
     }
@@ -233,7 +237,7 @@ pub trait Connector: Send + Sync {
     /// which `strait replica delete` shows before it deletes it (CLI-21), and of what a
     /// replica holds, which the URLs of its source are rewritten to (ENG-43); never an
     /// account's or a team's, since a mention links no destination account.
-    fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
+    async fn url_of(&self, object: &ObjectPath) -> Result<Url, Outcome> {
         let _ = object;
         Err(not_in_role("url_of"))
     }

@@ -68,21 +68,23 @@ fn record(state: &mut State, relations: &[Relation]) {
 }
 
 /// The lines between the attribution line and the block's end, on Forgejo and on GitLab.
-fn lines(relations: &[Relation], issue: &Issue) -> [String; 2] {
+async fn lines(relations: &[Relation], issue: &Issue) -> [String; 2] {
     let destinations = [("replicas", forgejo()), ("acme/replicas", gitlab())];
-    destinations.map(|(namespace, destination)| {
+    let mut found = Vec::new();
+    for (namespace, destination) in destinations {
         let mut state = state(namespace);
         record(&mut state, relations);
-        let (_, body) = render_from(&state, &*destination, issue, None);
+        let (_, body) = render_from(&state, &*destination, issue, None).await;
         let header = body.split_once("\n<!-- /strait -->").unwrap().0;
         let lines: Vec<&str> = header.lines().skip(3).collect();
-        lines.join("\n")
-    })
+        found.push(lines.join("\n"));
+    }
+    found.try_into().unwrap()
 }
 
 /// Checks the line of the relations given, the same on both destinations.
-fn golden(relations: &[Relation], expected: &str) {
-    let [on_forgejo, on_gitlab] = lines(relations, &plain("T", Some("Text.")));
+async fn golden(relations: &[Relation], expected: &str) {
+    let [on_forgejo, on_gitlab] = lines(relations, &plain("T", Some("Text."))).await;
     assert_eq!(on_forgejo, expected, "on Forgejo");
     assert_eq!(on_gitlab, expected, "on GitLab");
 }
@@ -96,14 +98,14 @@ async fn each_kind_reads_from_each_end() {
         (DuplicateOf, "Duplicate of", ""),
         (RelatesTo, "Relates to", "Relates to"),
     ] {
-        golden(&[relation(kind, ISSUE, "907")], &format!("{from} #17"));
+        golden(&[relation(kind, ISSUE, "907")], &format!("{from} #17")).await;
         // An original doesn't show what duplicates it.
         let reverse = if to.is_empty() {
             String::new()
         } else {
             format!("{to} #17")
         };
-        golden(&[relation(kind, "907", ISSUE)], &reverse);
+        golden(&[relation(kind, "907", ISSUE)], &reverse).await;
     }
 }
 
@@ -126,16 +128,17 @@ async fn a_target_with_no_copy_takes_the_link_form_from_each_end() {
             (Blocks, "Blocks", "Blocked by"),
             (RelatesTo, "Relates to", "Relates to"),
         ] {
-            golden(&[relation(kind, ISSUE, target)], &format!("{from} {link}"));
+            golden(&[relation(kind, ISSUE, target)], &format!("{from} {link}")).await;
             // Only the issue's own side says where one the state doesn't hold is.
             if target == "905" {
-                golden(&[relation(kind, target, ISSUE)], &format!("{to} {link}"));
+                golden(&[relation(kind, target, ISSUE)], &format!("{to} {link}")).await;
             }
         }
         golden(
             &[relation(DuplicateOf, ISSUE, target)],
             &format!("Duplicate of {link}"),
-        );
+        )
+        .await;
     }
 }
 
@@ -143,7 +146,7 @@ async fn a_target_with_no_copy_takes_the_link_form_from_each_end() {
 async fn a_target_in_another_repository_is_a_reference_by_its_replica_s_path() {
     let relations = [relation(RelationKind::Blocks, "915", ISSUE)];
     assert_eq!(
-        lines(&relations, &plain("T", None)),
+        lines(&relations, &plain("T", None)).await,
         [
             "Blocked by replicas/gizmos#115",
             "Blocked by acme/replicas/gizmos#115"
@@ -175,7 +178,7 @@ async fn the_line_holds_every_relation_in_one_order() {
         )
     };
     assert_eq!(
-        lines(&relations, &plain("T", None)),
+        lines(&relations, &plain("T", None)).await,
         [line("replicas/gizmos"), line("acme/replicas/gizmos")]
     );
 }
@@ -190,7 +193,7 @@ async fn the_line_comes_after_the_fields_and_before_the_reactions_moved_up() {
     issue.reactions = vec![reaction("👍", 3)];
     let expected = "Assigned to alice\nType: Bug\nBlocks #17\n👍 3";
     assert_eq!(
-        lines(&[relation(RelationKind::Blocks, ISSUE, "907")], &issue),
+        lines(&[relation(RelationKind::Blocks, ISSUE, "907")], &issue).await,
         [expected, expected]
     );
 }
@@ -205,7 +208,9 @@ async fn a_rendering_records_its_relations_and_what_each_target_came_to() {
     let original = relation(RelationKind::DuplicateOf, "910", ISSUE);
     record(&mut state, &[blocks.clone(), related.clone(), original]);
     let issue = plain("T", None).origin;
-    let (_, uses) = state.shown(&*github(), &*forgejo(), &widgets(), &issue);
+    let (_, uses) = state
+        .shown(&*github(), &*forgejo(), &widgets(), &issue)
+        .await;
     // The original shows nothing of its duplicate, and depends on nothing of it.
     assert_eq!(uses.relations, [blocks, related]);
     let copy = |key| Dependency::Copy {

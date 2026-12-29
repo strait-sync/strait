@@ -613,6 +613,7 @@ async fn url_of_an_issue_is_its_github_com_page() {
             },
             number: 12,
         })
+        .await
         .unwrap();
     assert_eq!(url.as_str(), "https://github.com/acme/widgets/issues/12");
 }
@@ -626,6 +627,7 @@ async fn url_of_a_comment_is_its_anchor_on_its_issues_page() {
             number: 3,
             key: "1300001".into(),
         })
+        .await
         .unwrap();
     assert_eq!(
         url.as_str(),

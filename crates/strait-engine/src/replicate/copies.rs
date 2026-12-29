@@ -6,6 +6,7 @@
 //! re-read (ST-7, FJ-35, ENG-83). What the destination answers instead of a result is sorted
 //! in `rejections` (ENG-77).
 
+use futures_util::future::LocalBoxFuture;
 use serde::Serialize;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{ObjectKind, Origin};
@@ -52,7 +53,7 @@ pub(super) struct CopyWrite<'a, T> {
     /// Renders the object again for its restore, once the destination ran a command in it
     /// (ENG-57); absent for a kind whose text no destination takes for one, and for a stub,
     /// whose text is Strait's: those are restored as they were rendered.
-    pub(super) render_restore: Option<&'a RenderRestore<'a, T>>,
+    pub(super) render_restore: Option<&'a (dyn RenderRestore<T> + 'a)>,
     /// What the rendering used, recorded with the copy (ST-10): nothing for a stub, or for a
     /// kind whose copy holds nothing of another object.
     pub(super) uses: Uses,
@@ -78,7 +79,18 @@ pub(super) struct Rendered<T> {
 }
 
 /// Renders an object so that no line of its text is a command.
-pub(super) type RenderRestore<'a, T> = dyn Fn(&Run<'_>) -> Result<Rendered<T>, Error> + 'a;
+pub(super) trait RenderRestore<T> {
+    fn render<'r>(&'r self, run: &'r Run<'_>) -> LocalBoxFuture<'r, Result<Rendered<T>, Error>>;
+}
+
+impl<T, F> RenderRestore<T> for F
+where
+    F: AsyncFn(&Run<'_>) -> Result<Rendered<T>, Error>,
+{
+    fn render<'r>(&'r self, run: &'r Run<'_>) -> LocalBoxFuture<'r, Result<Rendered<T>, Error>> {
+        Box::pin(self(run))
+    }
+}
 
 /// What a source `read` of one queued object answered.
 #[derive(Debug, Clone, PartialEq)]

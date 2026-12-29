@@ -143,7 +143,7 @@ impl Run<'_> {
         if copy.written_fingerprint.as_ref() != Some(&found) {
             return Ok(Rewrite::Whole(Some(stored.object())));
         }
-        let (forge, url) = of.source.page_of(page)?;
+        let (forge, url) = of.source.page_of(page).await?;
         let header = Header {
             origin: &queued.origin,
             people,
@@ -155,24 +155,25 @@ impl Run<'_> {
             former_name: queued.former_name.as_deref(),
         };
         let mut rendered = stored.clone();
-        let composed = header_again(rendered.body(), &header, |lines| {
-            let [composed] = self.compose(destination, [lines], false)?;
+        let composed = header_again(rendered.body(), &header, async |lines| {
+            let [composed] = self.compose(destination, [lines], false).await?;
             Ok::<_, Error>(composed)
-        })?;
+        })
+        .await?;
         let Some(composed) = composed else {
             return Ok(Rewrite::Whole(Some(stored.object())));
         };
         let degraded = degraded_body(&composed);
         *rendered.body() = composed.text;
         let (kind, again) = (queued.origin.kind, rendered.clone());
-        let restored = move |run: &Run<'_>| {
+        let restored = async move |run: &Run<'_>| {
             let whole = ComposeText {
                 kind: TextKind::Body,
                 text: again.clone().body().clone(),
                 spans: Vec::new(),
                 blocks: Vec::new(),
             };
-            let [composed] = run.compose(destination, [whole], true)?;
+            let [composed] = run.compose(destination, [whole], true).await?;
             let mut object = again.clone();
             let degraded = degraded_body(&composed);
             *object.body() = composed.text;
