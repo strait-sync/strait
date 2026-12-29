@@ -138,6 +138,17 @@ pub async fn send(
     }
 }
 
+/// What a write comes to that failed alone, was sent once more, and got `again`. A connector
+/// sends one so only where its forge fails on it in passing and can't make the object twice.
+/// The first may have made it, so that no refusal of the second is the object's own; a forge
+/// that is down or asks to wait is no reason to set the object aside.
+pub fn sent_twice(again: Outcome) -> Outcome {
+    match again {
+        Outcome::Unavailable | Outcome::RateLimited { .. } => again,
+        _ => Outcome::FailedAlone,
+    }
+}
+
 /// What a response says about its cost, as the connector reads it: that knowledge is the
 /// forge's, in its headers or its body (PROTO-22, ENG-4). Each figure is for the bucket the
 /// request named. The engine trusts each response's own figures, never differences between

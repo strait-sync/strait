@@ -183,10 +183,14 @@ async fn a_create_that_fails_alone_is_sent_once_more() {
     let account = || respond(StatusCode::OK, serde_json::json!({}));
     let conflict = respond(StatusCode::CONFLICT, serde_json::json!({}));
     let down = respond(StatusCode::BAD_GATEWAY, serde_json::json!({}));
+    let limited = respond(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({}));
+    let waits = Outcome::RateLimited { retry_after: None };
     for (again, expected) in [
         (vec![failed(), account()], Outcome::FailedAlone),
         (vec![conflict], Outcome::FailedAlone),
+        // The forge's own, and passing: the next cycle tries again, not the next day.
         (vec![down], Outcome::Unavailable),
+        (vec![limited], waits),
     ] {
         let replay = Replay::new([failed(), account()].into_iter().chain(again));
         let object = ReplicaObject::Release(release());

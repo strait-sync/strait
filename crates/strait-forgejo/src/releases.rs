@@ -16,7 +16,7 @@ use http::Request;
 use jiff::Timestamp;
 use strait_sdk::field_mask::FieldMask;
 use strait_sdk::protocol::{CopyKey, Outcome, ReplicaKey, ReplicaRelease, RepositoryPath, Written};
-use strait_sdk::transport::HttpService;
+use strait_sdk::transport::{HttpService, sent_twice};
 
 use crate::endpoints::{Endpoints, Route};
 use crate::write::{answer, index, json_request, named, unfinished};
@@ -38,15 +38,7 @@ pub(crate) async fn create(
 ) -> Result<Written, Outcome> {
     let request = create_request(endpoints, &replica.path, &release, mask);
     let created = match call(transport, request.clone()).await {
-        Err(Outcome::FailedAlone) => {
-            call(transport, request)
-                .await
-                .map_err(|outcome| match outcome {
-                    Outcome::Unavailable => Outcome::Unavailable,
-                    // Whatever this one is refused for, the first may have made the release.
-                    _ => Outcome::FailedAlone,
-                })
-        }
+        Err(Outcome::FailedAlone) => call(transport, request).await.map_err(sent_twice),
         answered => answered,
     };
     let created = created.map_err(|outcome| match outcome {
