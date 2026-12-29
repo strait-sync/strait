@@ -5,6 +5,7 @@
 //! any language would.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Request, Response};
@@ -18,6 +19,9 @@ use tokio::io::{
 };
 use tower::service_fn;
 use tower::util::BoxCloneSyncService;
+
+/// How long a test waits for a message that is due.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The end of the wire a test plays.
 pub struct Peer {
@@ -37,7 +41,8 @@ impl Peer {
     /// The next line as it came, without its newline; none once the other end closed.
     pub async fn line(&mut self) -> Option<String> {
         let mut line = String::new();
-        self.lines.read_line(&mut line).await.unwrap();
+        let read = tokio::time::timeout(PATIENCE, self.lines.read_line(&mut line)).await;
+        read.expect("the other end says nothing").unwrap();
         line.pop().map(|ended| {
             assert_eq!(ended, '\n', "a message ends with its line");
             line

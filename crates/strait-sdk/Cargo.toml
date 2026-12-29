@@ -33,6 +33,7 @@ serde_json.workspace = true
 sha2.workspace = true
 strait-schema.workspace = true
 thiserror.workspace = true
+# Not the workspace's, whose features are the engine's: a plugin links what the wire needs.
 tokio = { version = "1", features = ["io-util", "macros", "rt", "sync"] }
 tower.workspace = true
 url.workspace = true

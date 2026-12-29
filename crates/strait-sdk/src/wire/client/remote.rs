@@ -3,7 +3,6 @@
 
 //! One instance and credential of a connector in another process, as the engine calls it.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 
 use async_trait::async_trait;
@@ -16,9 +15,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use url::Url;
 
-use super::super::contract::{CONTRACT, Misread, Side as Of};
-use super::super::http::{Body, body_from_wire, body_to_wire, headers_from_wire, headers_to_wire};
-use super::super::message::{self, RpcError, code, value};
+use super::super::contract::{CONTRACT, Half, Misread};
+use super::super::http::{
+    Body, body_from_wire, body_to_wire, cost_from_wire, headers_from_wire, headers_to_wire,
+};
+use super::super::message::{RpcError, code, value};
 use super::{Event, Session, interned, params};
 use crate::protocol::{
     Actors, ActorsFound, BlobRequest, BlobSource, BlobUpload, CandidatesFound, Carriers,
@@ -32,7 +33,7 @@ use crate::protocol::{
 };
 use crate::request::uri;
 use crate::transport::{
-    Bucket, Cost, Held, Meter, Redirected, RefusedBody, ServerErrors, TransportError, send,
+    Bucket, Held, Meter, Redirected, RefusedBody, ServerErrors, TransportError, send,
 };
 use crate::{Connector, ConnectorContext};
 
@@ -66,37 +67,42 @@ impl Remote {
     ) -> Result<T, Outcome> {
         let (answer, ended) = self.run(method, arguments).await?;
         let answer = answer.map_err(|error| ended.failed(method, error))?;
-        let definition = CONTRACT.operation(method, Of::Answer);
+        let definition = CONTRACT.operation(method, Half::Answer);
         CONTRACT
             .read(definition, &answer)
             .map_err(|misread| misread_answer(method, &misread))
     }
 
     /// Makes a call whose answer holds one result for each of `count` items, each read on its
-    /// own: one that doesn't read fails that item alone (ADR 0012).
+    /// own: one that doesn't read fails that item alone (ADR 0012). `items` takes them out of
+    /// the answer, and reads what is around them.
     async fn items(
         &self,
         method: &'static str,
         arguments: impl Serialize,
-        read: impl FnOnce(Value) -> Option<Vec<Value>>,
+        items: impl FnOnce(Value) -> Result<Vec<Value>, Misread>,
         count: usize,
     ) -> Vec<Result<Written, Outcome>> {
         let all = |outcome: Outcome| vec![Err(outcome); count];
-        let (answer, ended) = match self.run(method, arguments).await {
+        let (answer, mut ended) = match self.run(method, arguments).await {
             Ok((Ok(answer), ended)) => (answer, ended),
             Ok((Err(error), ended)) => return all(ended.failed(method, error)),
             Err(outcome) => return all(outcome),
         };
-        let Some(items) = read(answer).filter(|items| items.len() == count) else {
+        let items = match items(answer) {
+            Ok(items) => items,
+            Err(misread) => return all(misread_answer(method, &misread)),
+        };
+        if items.len() != count {
             return all(protocol_error(format!(
                 "the connector's answer to `{method}` doesn't hold one result per item"
             )));
-        };
+        }
         let items: Vec<Result<ItemResult, Misread>> = items
             .iter()
             .map(|item| CONTRACT.read("ItemResult", item))
             .collect();
-        let admitted = items.iter().flatten().any(|item| {
+        let owns_up = |item: &&ItemResult| {
             matches!(
                 item,
                 ItemResult::Failed {
@@ -106,8 +112,8 @@ impl Remote {
                     ..
                 }
             )
-        });
-        let judged = |outcome| ended.judged(method, outcome, admitted);
+        };
+        ended.accounted = items.iter().flatten().filter(owns_up).count();
         let items = items
             .into_iter()
             .enumerate()
@@ -116,19 +122,16 @@ impl Remote {
                     let item = format!("item {index} of the connector's answer to `{method}`");
                     Err(protocol_error(misread.of(&item)))
                 }
-                Ok(ItemResult::Failed { failure }) => {
-                    Err(ended.assigned(method, failure, admitted))
-                }
+                Ok(ItemResult::Failed { failure }) => Err(ended.assigned(method, failure)),
                 Ok(ItemResult::Written {
                     mut written,
                     unanswered,
                 }) => {
-                    if unanswered == Some(true) {
-                        let failure = Failure::Unanswered;
-                        written.unfinished = Some(ended.assigned(method, failure, admitted));
-                    } else {
-                        written.unfinished = written.unfinished.map(judged);
-                    }
+                    let unfinished = match unanswered {
+                        Some(true) => Some(Failure::Unanswered),
+                        _ => written.unfinished.map(Failure::Outcome),
+                    };
+                    written.unfinished = unfinished.map(|failure| ended.assigned(method, failure));
                     Ok(written)
                 }
             });
@@ -142,7 +145,7 @@ impl Remote {
         arguments: impl Serialize,
     ) -> Result<(Result<Value, RpcError>, Ended), Outcome> {
         let arguments = value(arguments);
-        let definition = CONTRACT.operation(method, Of::Arguments);
+        let definition = CONTRACT.operation(method, Half::Arguments);
         CONTRACT.check(definition, &arguments).map_err(|misread| {
             protocol_error(misread.of(&format!("the engine's arguments to `{method}`")))
         })?;
@@ -151,7 +154,7 @@ impl Remote {
             .start(method, params(&self.connection, arguments))
             .map_err(|_| Outcome::Unavailable)?;
 
-        let unanswered = Cell::new(false);
+        let mut unanswered = 0;
         let mut requests = FuturesUnordered::new();
         let mut meters: HashMap<u64, Meter> = HashMap::new();
         let mut exchanges = 0;
@@ -164,70 +167,70 @@ impl Remote {
                     if let Some(meter) = sent.meter {
                         meters.insert(exchange, meter);
                     }
-                    unanswered.set(unanswered.get() || sent.unanswered);
-                    wire.send(message::answer(&id, sent.answer));
+                    unanswered += usize::from(sent.unanswered);
+                    call.answer(&id, sent.answer);
                     continue;
                 }
             };
             match event.map_err(|_| Outcome::Unavailable)? {
                 Event::Answer(answer) => {
-                    let unanswered = unanswered.get();
-                    return Ok((answer, Ended { unanswered }));
+                    let ended = Ended {
+                        unanswered,
+                        accounted: 0,
+                    };
+                    return Ok((answer, ended));
                 }
                 Event::Request { id, params } => {
-                    let request = CONTRACT.read("HttpRequest", &params);
-                    let request = request.and_then(|request| self.request(request));
-                    match request {
-                        Ok(request) => {
-                            exchanges += 1;
-                            let exchange = exchanges;
-                            requests.push(async move {
-                                let sent = match request {
-                                    Ok(request) => self.send(exchange, request).await,
-                                    Err(reason) => Sent::refused(reason),
-                                };
-                                (id, exchange, sent)
-                            });
-                        }
-                        Err(misread) => {
-                            wire.refuse(&id, code::INVALID_PARAMS);
+                    let request = match self.request(&params) {
+                        Err(Unsendable::Misread(misread)) => {
+                            call.refuse(&id, code::INVALID_PARAMS);
                             return Err(protocol_error(
                                 misread.of(&format!("an `http.request` of `{method}`")),
                             ));
                         }
-                    }
+                        Err(Unsendable::Refused(reason)) => Err(reason),
+                        Ok(request) => Ok(request),
+                    };
+                    exchanges += 1;
+                    let exchange = exchanges;
+                    requests.push(async move {
+                        let sent = match request {
+                            Ok(request) => self.send(exchange, request).await,
+                            Err(reason) => Sent::refused(reason.to_string()),
+                        };
+                        (id, exchange, sent)
+                    });
                 }
                 Event::Cost(params) => {
                     let cost: HttpCost = CONTRACT.read("HttpCost", &params).map_err(|misread| {
                         protocol_error(misread.of(&format!("an `http.cost` of `{method}`")))
                     })?;
                     if let Some(meter) = meters.get(&cost.exchange) {
-                        meter.report(Cost {
-                            spent: cost.spent,
-                            limit: cost.limit,
-                            remaining: cost.remaining,
-                            reset: cost.reset,
-                            secondary_limit: cost.secondary_limit.unwrap_or(false),
-                        });
+                        meter.report(cost_from_wire(cost));
                     }
                 }
             }
         }
     }
 
-    /// A request as the engine's transport takes it, or why the engine sends no such request.
-    fn request(&self, asked: HttpRequest) -> Result<Result<Request<Bytes>, String>, Misread> {
-        let body = body_from_wire(asked.body).map_err(Misread::undecoded)?;
-        let refused = asked.refused_body.iter();
-        let refused: Vec<StatusCode> = refused
+    /// The params of an `http.request` as the engine's transport takes them.
+    fn request(&self, params: &Value) -> Result<Request<Bytes>, Unsendable> {
+        let refused = |reason| Err(Unsendable::Refused(reason));
+        let asked: HttpRequest = CONTRACT
+            .read("HttpRequest", params)
+            .map_err(Unsendable::Misread)?;
+        let body = body_from_wire(asked.body)
+            .map_err(|field| Unsendable::Misread(Misread::undecoded(field)))?;
+        let pinned = asked.refused_body.iter();
+        let pinned: Vec<StatusCode> = pinned
             .filter_map(|status| StatusCode::from_u16(u16::try_from(*status).ok()?).ok())
             .collect();
         let buckets = &self.session.0.manifest.buckets;
         if !buckets.contains(&asked.bucket) {
-            return Ok(Err("its bucket isn't one of the manifest".to_string()));
+            return refused("its bucket isn't one of the manifest");
         }
         let Some(headers) = headers_from_wire(asked.headers) else {
-            return Ok(Err("one of its headers can't be one".to_string()));
+            return refused("one of its headers can't be one");
         };
         let request = Request::builder()
             .method(asked.method.as_str())
@@ -237,17 +240,17 @@ impl Remote {
             Body::Upload(upload) => (Bytes::new(), Some(upload)),
         };
         let Ok(mut request) = request.body(body) else {
-            return Ok(Err("its method or its URL can't be one".to_string()));
+            return refused("its method or its URL can't be one");
         };
         *request.headers_mut() = headers;
         let extensions = request.extensions_mut();
         extensions.insert(Bucket(interned(&asked.bucket)));
-        extensions.insert(RefusedBody(refused.into()));
+        extensions.insert(RefusedBody(pinned.into()));
         extensions.insert(ServerErrors);
         if let Some(upload) = upload {
             extensions.insert(upload);
         }
-        Ok(Ok(request))
+        Ok(request)
     }
 
     /// Sends a request through the engine's transport.
@@ -294,6 +297,14 @@ impl Remote {
     }
 }
 
+/// Why an `http.request` isn't sent.
+enum Unsendable {
+    /// It isn't what the schema takes, which fails its call.
+    Misread(Misread),
+    /// The engine sends no such request: the connector is told why.
+    Refused(&'static str),
+}
+
 /// What became of a request to the forge.
 struct Sent {
     answer: Result<Value, RpcError>,
@@ -315,48 +326,52 @@ impl Sent {
 
 /// What the engine saw of a call the connector answered.
 struct Ended {
-    /// Whether the forge left one of its requests unanswered.
-    unanswered: bool,
+    /// How many of its requests the forge left unanswered, a `5xx` they didn't pin included.
+    unanswered: usize,
+    /// How many items of its answer own up to one.
+    accounted: usize,
 }
 
 impl Ended {
     /// The outcome of a call answered with an error.
     fn failed(&self, method: &str, error: RpcError) -> Outcome {
         let Some(data) = error.data else {
+            if self.outage() {
+                return Outcome::Unavailable;
+            }
             // Its message is the connector's to write, so it isn't repeated.
             let code = error.code;
             return protocol_error(format!("the connector answered `{method}` with {code}"));
         };
         match CONTRACT.read("Failure", &data) {
-            Ok(failure) => self.assigned(method, failure, false),
+            Ok(failure) => self.assigned(method, failure),
             Err(misread) => {
                 protocol_error(misread.of(&format!("the connector's failure of `{method}`")))
             }
         }
     }
 
-    /// The outcome a failure comes to. `admitted` says that the answer owns up elsewhere to
-    /// what the forge left unanswered.
-    fn assigned(&self, method: &str, failure: Failure, admitted: bool) -> Outcome {
+    /// The outcome a failure comes to: the connector's own, unless it is the engine's to
+    /// assign (PROTO-25).
+    fn assigned(&self, method: &str, failure: Failure) -> Outcome {
         match failure {
-            Failure::Outcome(outcome) => self.judged(method, outcome, admitted),
-            Failure::Unanswered if self.unanswered => Outcome::Unavailable,
+            Failure::Outcome(Outcome::Unavailable) => protocol_error(format!(
+                "the connector answered `{method}` with `unavailable`, which the engine assigns"
+            )),
+            // What it makes of a request that failed: an outage must not read as a deletion.
+            Failure::Outcome(_) if self.outage() => Outcome::Unavailable,
+            Failure::Outcome(outcome) => outcome,
+            Failure::Unanswered if self.unanswered > 0 => Outcome::Unavailable,
             Failure::Unanswered => protocol_error(format!(
                 "the connector says a request of `{method}` met no answer, and each had one"
             )),
         }
     }
 
-    /// An outcome the connector answers, unless it is the engine's to assign (PROTO-25).
-    fn judged(&self, method: &str, outcome: Outcome, admitted: bool) -> Outcome {
-        match outcome {
-            Outcome::Unavailable => protocol_error(format!(
-                "the connector answered `{method}` with `unavailable`, which the engine assigns"
-            )),
-            // A `5xx` is no refusal of the request's body, but where the request pins it.
-            Outcome::Validation { .. } if self.unanswered && !admitted => Outcome::Unavailable,
-            outcome => outcome,
-        }
+    /// Whether a request went unanswered that no item owns up to. The engine knows the call a
+    /// request is for, and not the item.
+    fn outage(&self) -> bool {
+        self.unanswered > self.accounted
     }
 }
 
@@ -472,9 +487,13 @@ impl Connector for Remote {
 
     async fn write(&self, batch: Vec<WriteItem>) -> Vec<Result<Written, Outcome>> {
         let count = batch.len();
-        let read = |mut answer: Value| match answer.get_mut("items").map(Value::take) {
-            Some(Value::Array(items)) => Some(items),
-            _ => None,
+        let read = |mut answer: Value| {
+            let items = match answer.get_mut("items") {
+                Some(Value::Array(items)) => std::mem::take(items),
+                _ => Vec::new(),
+            };
+            CONTRACT.check(CONTRACT.operation("write", Half::Answer), &answer)?;
+            Ok(items)
         };
         self.items("write", WriteBatch { items: batch }, read, count)
             .await
@@ -485,7 +504,7 @@ impl Connector for Remote {
     }
 
     async fn blob_upload(&self, arguments: BlobUpload) -> Result<Written, Outcome> {
-        let one = |answer| Some(vec![answer]);
+        let one = |answer| Ok(vec![answer]);
         let mut uploaded = self.items("blob_upload", arguments, one, 1).await;
         uploaded.remove(0)
     }

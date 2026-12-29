@@ -4,7 +4,9 @@
 //! Hand-written methods on generated types.
 
 use crate::model::{ObjectFormat, ObjectKind, Origin, Relation, RelationKind, Snapshot};
-use crate::protocol::{CredentialKind, Manifest, NamespaceKind, Outcome, ReadObject, Unreadable};
+use crate::protocol::{
+    Call, CredentialKind, Manifest, NamespaceKind, Outcome, ReadObject, Unreadable,
+};
 
 impl ObjectKind {
     /// The kind's name, as it is written in the sync state and in origin markers.
@@ -136,6 +138,33 @@ impl From<Unreadable> for Outcome {
     fn from(unreadable: Unreadable) -> Self {
         Outcome::UnreadableResponse { unreadable }
     }
+}
+
+impl Call {
+    /// The name of each operation, the JSON-RPC method that calls it. There is no other
+    /// (PROTO-26).
+    pub const METHODS: [&'static str; 20] = [
+        "handshake",
+        "probe",
+        "probe_techniques",
+        "detect",
+        "estimate",
+        "list",
+        "keys",
+        "actors",
+        "cursor_now",
+        "read",
+        "carriers",
+        "find",
+        "write",
+        "blob_source",
+        "blob_upload",
+        "derive_path",
+        "git_remote",
+        "parse",
+        "compose",
+        "url_of",
+    ];
 }
 
 #[cfg(test)]

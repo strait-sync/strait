@@ -58,9 +58,9 @@ impl Misread {
     }
 }
 
-/// Which side of a call a definition is asked for.
+/// The half of a call a definition is asked for.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Side {
+pub(crate) enum Half {
     Arguments,
     Answer,
 }
@@ -72,10 +72,10 @@ pub(crate) static CONTRACT: LazyLock<Contract> = LazyLock::new(|| Contract {
 
 impl Contract {
     /// The definition of an operation's arguments or of its answer.
-    pub(crate) fn operation(&self, method: &str, side: Side) -> &str {
-        let union = match side {
-            Side::Arguments => "Call",
-            Side::Answer => "CallAnswer",
+    pub(crate) fn operation(&self, method: &str, half: Half) -> &str {
+        let union = match half {
+            Half::Arguments => "Call",
+            Half::Answer => "CallAnswer",
         };
         let variants = self.bundle["$defs"][union]["oneOf"].as_array();
         variants
@@ -114,6 +114,46 @@ impl Contract {
                 by: By::Types,
             }
         })
+    }
+
+    /// `value` without the fields a `definition` has none of, at every depth: a newer minor
+    /// version adds some.
+    pub(crate) fn known(&self, definition: &str, value: &Value) -> Value {
+        self.pruned(&self.bundle["$defs"][definition], value)
+    }
+
+    fn pruned(&self, node: &Value, value: &Value) -> Value {
+        if let Some(name) = referred(node) {
+            return self.known(name, value);
+        }
+        if let Some(list) = node["anyOf"].get(0) {
+            return self.pruned(list, value);
+        }
+        if let Some(variants) = node["oneOf"].as_array() {
+            return match variant(variants, value) {
+                Ok(variant) => self.pruned(variant, value),
+                Err(_) => value.clone(),
+            };
+        }
+        match value {
+            Value::Object(fields) => {
+                let closed = node["additionalProperties"] == false;
+                let known = fields.iter().filter_map(|(name, value)| {
+                    let value = match node["properties"].get(name) {
+                        Some(node) => self.pruned(node, value),
+                        None if closed => return None,
+                        None => value.clone(),
+                    };
+                    Some((name.clone(), value))
+                });
+                Value::Object(known.collect())
+            }
+            Value::Array(items) => {
+                let items = items.iter().map(|item| self.pruned(&node["items"], item));
+                Value::Array(items.collect())
+            }
+            _ => value.clone(),
+        }
     }
 
     fn takes(&self, node: &Value, value: &Value) -> bool {

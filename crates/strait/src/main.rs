@@ -67,7 +67,7 @@ enum Command {
         #[command(subcommand)]
         command: CredentialCommand,
     },
-    /// The connectors built into this binary.
+    /// The core connectors: those Strait ships.
     Connector {
         #[command(subcommand)]
         command: ConnectorCommand,
@@ -111,8 +111,8 @@ enum CredentialCommand {
 
 #[derive(Debug, Subcommand)]
 enum ConnectorCommand {
-    /// Serve a connector over the standard input and output, as Strait runs a plugin: one
-    /// JSON-RPC message to a line. For testing the protocol; `strait run` needs none of it.
+    /// Serve a core connector over the standard input and output, in the connector protocol:
+    /// one JSON-RPC message to a line. For testing the protocol; `strait run` needs none of it.
     /// It reads no configuration, and the requests it needs are its caller's to send.
     Serve {
         /// The connector: the kind of the instances it is for.

@@ -6,7 +6,7 @@
 
 use serde_json::json;
 use strait_schema::Version;
-use strait_sdk::wire::{Crash, control};
+use strait_sdk::wire::{Agreed, Crash, control};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
@@ -18,7 +18,7 @@ const fn version(major: u64, minor: u64) -> Version {
     }
 }
 
-type Shaken = Result<control::Settled, control::Error>;
+type Shaken = Result<Agreed, control::Error>;
 
 /// A client that speaks `client`, and a daemon that speaks `daemon`, on one socket.
 async fn shake(client: &[Version], daemon: &[Version]) -> (Shaken, Shaken) {

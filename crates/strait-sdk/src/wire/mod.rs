@@ -23,14 +23,18 @@ pub mod control;
 mod http;
 mod message;
 mod serve;
+#[cfg(feature = "client")]
 mod versions;
 
 #[cfg(feature = "client")]
 pub use client::{ConnectError, Session};
 pub use message::Crash;
 pub use serve::serve;
-pub use versions::{Deprecation, Settled, Surface};
+#[cfg(feature = "client")]
+pub use versions::{Agreed, Deprecation, Settled, Surface};
 
+/// The method either end of a stream opens it with (PROTO-11).
+pub(crate) const HANDSHAKE: &str = "handshake";
 /// The method the connector sends a request to the forge with (PROTO-22).
 pub const HTTP_REQUEST: &str = "http.request";
 /// The notification that reports what an answer says about its cost (PROTO-22).

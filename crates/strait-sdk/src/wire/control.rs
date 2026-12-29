@@ -9,19 +9,11 @@ use serde_json::json;
 use strait_schema::Version;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 
+use super::HANDSHAKE;
 use super::contract::{CONTRACT, Misread};
 use super::message::{self, Crash, Message, RpcError, code, value};
-use super::versions::{listed, settle};
+use super::versions::{Agreed, listed, settle};
 use strait_schema::control::{ControlHandshake, ControlVersion};
-
-/// The version of the control surface both ends share.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Settled {
-    pub version: Version,
-    /// The version this end speaks now, when the one settled on is of the major before it:
-    /// worth a warning.
-    pub deprecated_by: Option<Version>,
-}
 
 /// Why two ends of a control socket don't talk.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -50,8 +42,8 @@ pub async fn connect(
     input: &mut (impl AsyncBufRead + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
     speaks: &[Version],
-) -> Result<Settled, Error> {
-    let handshake = message::request(1, "handshake", value(handshake(speaks)));
+) -> Result<Agreed, Error> {
+    let handshake = message::request(1, HANDSHAKE, value(handshake(speaks)));
     write(output, handshake).await?;
     match next(input).await? {
         Message::Answer {
@@ -68,11 +60,11 @@ pub async fn accept(
     input: &mut (impl AsyncBufRead + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
     speaks: &[Version],
-) -> Result<Settled, Error> {
+) -> Result<Agreed, Error> {
     let Message::Request { id, method, params } = next(input).await? else {
         return Err(Error::NoHandshake);
     };
-    if method != "handshake" {
+    if method != HANDSHAKE {
         let first = RpcError::new(code::INVALID_REQUEST, "the first call is `handshake`");
         write(output, message::answer(&id, Err(first))).await?;
         return Err(Error::NoHandshake);
@@ -95,20 +87,14 @@ fn handshake(speaks: &[Version]) -> ControlHandshake {
 }
 
 /// What this end settles on with one that sent `theirs`.
-fn agree(ours: &[Version], theirs: &serde_json::Value) -> Result<Settled, Error> {
+fn agree(ours: &[Version], theirs: &serde_json::Value) -> Result<Agreed, Error> {
     let misread = |misread: Misread| Error::Misread(misread.of("the other end's handshake"));
     let theirs: ControlHandshake = CONTRACT.read("ControlHandshake", theirs).map_err(misread)?;
     let theirs: Vec<Version> = theirs.versions.iter().map(Version::from).collect();
-    match settle(ours, &theirs) {
-        Some(agreed) => Ok(Settled {
-            version: agreed.version,
-            deprecated_by: agreed.behind,
-        }),
-        None => Err(Error::NoSharedVersion {
-            ours: ours.to_vec(),
-            theirs,
-        }),
-    }
+    settle(ours, &theirs).ok_or_else(|| Error::NoSharedVersion {
+        ours: ours.to_vec(),
+        theirs,
+    })
 }
 
 async fn next(input: &mut (impl AsyncBufRead + Unpin)) -> Result<Message, Error> {

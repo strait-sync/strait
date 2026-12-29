@@ -40,8 +40,8 @@ async fn a_plugin_of_the_major_before_settles_on_it_with_a_deprecation_warning()
     assert_eq!(warned.surface, Surface::Protocol);
     assert_eq!(
         warned.to_string(),
-        "the connector org.example.forge speaks version 1.4 of the protocol, whose support \
-         ends with the next major of the engine's: 2.5 is current"
+        "the connector org.example.forge speaks version 1.4 of the protocol, older than \
+         this engine's 2.5: a later engine won't speak it"
     );
 }
 
@@ -149,4 +149,26 @@ async fn a_manifest_of_another_protocol_is_refused_for_its_version() {
         "the connector is refused: `roles` in its answer to `handshake` isn't what the schema \
          takes"
     );
+}
+
+/// A minor version only adds, so a plugin of a newer one says more than this engine knows: it
+/// is read for what both know, at every depth. One of a version this engine knows says nothing
+/// it doesn't.
+#[tokio::test]
+async fn a_newer_minors_additions_to_the_manifest_are_left_out() {
+    let offer = || engine(&[(1, 0)], &[(1, 9), (2, 5)]);
+    let more = |minor| {
+        let mut more = manifest(&versions(&[(1, 0)], &[(2, minor)]));
+        more["new_optional"] = json!(true);
+        more["credential_kinds"][0]["new_optional"] = json!({ "a": 1 });
+        more
+    };
+    let (session, _peer, _) = shake(offer(), more(6)).await;
+    let session = session.unwrap();
+    assert_eq!(session.settled().protocol, version(2, 5));
+    assert_eq!(session.manifest().credential_kinds[0].name, "token");
+
+    let (session, _peer, _) = shake(offer(), more(5)).await;
+    let refused = session.unwrap_err().to_string();
+    assert!(refused.contains("new_optional"), "{refused}");
 }

@@ -20,19 +20,19 @@ use tower::service_fn;
 use tower::util::BoxCloneSyncService;
 use url::Url;
 
-use super::http::{Body, body_from_wire, body_to_wire, headers_from_wire, headers_to_wire};
+use super::http::{
+    Body, body_from_wire, body_to_wire, cost_to_wire, headers_from_wire, headers_to_wire,
+};
 use super::message::{self, Crash, Message, Messages, RpcError, code, value};
-use super::{HTTP_COST, HTTP_REQUEST};
+use super::{HANDSHAKE, HTTP_COST, HTTP_REQUEST};
 use crate::blob::BlobBody;
 use crate::protocol::{
-    Call, CallAnswer, ComposedTexts, Connection, EngineCapabilities, Failure, HttpCost,
-    HttpFailure, HttpRequest, HttpResponse, ItemResult, KeysArguments, Manifest, Outcome, PageUrl,
-    ParsedTexts, ProbeAnswer, ProbeArguments, ReadAnswer, ReadArguments, WriteAnswer, Written,
+    Call, CallAnswer, ComposedTexts, Connection, EngineCapabilities, Failure, HttpFailure,
+    HttpRequest, HttpResponse, ItemResult, KeysArguments, Manifest, Outcome, PageUrl, ParsedTexts,
+    ProbeAnswer, ProbeArguments, ReadAnswer, ReadArguments, WriteAnswer, Written,
 };
 use crate::request::uri;
-use crate::transport::{
-    Bucket, Cost, Held, HttpService, Meter, Redirected, RefusedBody, TransportError,
-};
+use crate::transport::{Bucket, Held, HttpService, Meter, Redirected, RefusedBody, TransportError};
 use crate::{Connector, ConnectorContext};
 
 tokio::task_local! {
@@ -41,7 +41,7 @@ tokio::task_local! {
 }
 
 /// Serves a connector until the engine closes its end: the whole of a Rust plugin's `main`,
-/// with [`tokio::io::stdin`] and [`tokio::io::stdout`]. Nothing else may write to the output,
+/// with `tokio::io::stdin` and `tokio::io::stdout`. Nothing else may write to the output,
 /// where every line is a message: logs go to the standard error (PROTO-19).
 ///
 /// `start` makes a connector for one instance and credential, the first time a call names
@@ -127,7 +127,7 @@ impl<S: Fn(ConnectorContext) -> Arc<dyn Connector>> Serving<S> {
                 "it is none of the protocol's operations",
             ));
         }
-        if method == "handshake" {
+        if method == HANDSHAKE {
             // Whatever else a newer engine says is no reason to fail: the versions decide.
             let capabilities = params.get("capabilities").cloned().unwrap_or_default();
             self.capabilities = Some(EngineCapabilities {
@@ -146,24 +146,20 @@ impl<S: Fn(ConnectorContext) -> Arc<dyn Connector>> Serving<S> {
         let number = id.as_u64().ok_or_else(|| {
             RpcError::new(code::INVALID_REQUEST, "the id of a call is a whole number")
         })?;
-        let invalid = |error: serde_json::Error| {
-            RpcError::new(
-                code::INVALID_PARAMS,
-                format!("its params don't read: {error}"),
-            )
-        };
+        // Which of the two doesn't read, and never what it holds (PROTO-7).
+        let invalid = |reason: &str| RpcError::new(code::INVALID_PARAMS, reason);
         let part = |name: &str| params.get(name).cloned().unwrap_or_default();
-        let connection: Connection = serde_json::from_value(part("connection")).map_err(invalid)?;
+        let connection: Connection = serde_json::from_value(part("connection"))
+            .map_err(|_| invalid("its `connection` doesn't read"))?;
         let call: Call =
             serde_json::from_value(json!({ "tag": method, "data": part("arguments") }))
-                .map_err(invalid)?;
+                .map_err(|_| invalid("its `arguments` don't read"))?;
         let key = value(&connection).to_string();
         let connector = match self.connectors.get(&key) {
             Some(connector) => connector.clone(),
             None => {
-                let url = Url::parse(&connection.url).map_err(|_| {
-                    RpcError::new(code::INVALID_PARAMS, "`connection.url` isn't a URL")
-                })?;
+                let url = Url::parse(&connection.url)
+                    .map_err(|_| invalid("its `connection.url` isn't a URL"))?;
                 let connector = (self.start)(ConnectorContext {
                     instance: connection.instance,
                     url,
@@ -433,17 +429,5 @@ fn not_sent(error: RpcError) -> TransportError {
         Some(Ok(HttpFailure::Held { retry_after })) => TransportError::Held { retry_after },
         Some(Ok(HttpFailure::Refused { reason })) => TransportError::Invalid(reason),
         _ => TransportError::Invalid(error.message),
-    }
-}
-
-fn cost_to_wire(call: u64, exchange: u64, cost: Cost) -> HttpCost {
-    HttpCost {
-        call,
-        exchange,
-        spent: cost.spent,
-        limit: cost.limit,
-        remaining: cost.remaining,
-        reset: cost.reset,
-        secondary_limit: cost.secondary_limit.then_some(true),
     }
 }

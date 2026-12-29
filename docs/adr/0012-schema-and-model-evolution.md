@@ -59,7 +59,7 @@ typify, the generator, handles a subset of JSON Schema well and drops or misread
 
 ## Version negotiation
 
-- **Per surface.** In the handshake, each side lists the majors it supports and the highest minor of each, and they settle on the highest version both share.
+- **Per surface.** In the handshake, each side lists the majors it supports and the highest minor of each, and they settle on the highest version both share. _Added after [the milestone spec](../spec/README.md): a connector on a newer minor sends its manifest before anything is settled, and envelopes are closed. The engine leaves out the fields it has none of, only when the connector lists a newer version of the protocol than the one they settle on._
 - **The engine supports the current major and the one before it,** with a deprecation warning on the older. A self-hoster can upgrade the engine and their plugins in either order.
 - **Nothing in common:** the connector is refused at start, with a clear error, before any sync runs.
 - **Control clients** negotiate the control surface the same way when they connect.

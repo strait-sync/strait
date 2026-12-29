@@ -8,12 +8,11 @@ use std::fmt;
 
 use strait_schema::Version;
 
-/// One of the three versioned surfaces of the schema.
+/// A surface of the schema that a connector and the engine settle a version of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
     Model,
     Protocol,
-    Control,
 }
 
 impl fmt::Display for Surface {
@@ -21,7 +20,6 @@ impl fmt::Display for Surface {
         f.write_str(match self {
             Surface::Model => "the model",
             Surface::Protocol => "the protocol",
-            Surface::Control => "the control messages",
         })
     }
 }
@@ -48,8 +46,8 @@ impl fmt::Display for Deprecation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "the connector {} speaks version {} of {}, whose support ends with the next major of \
-             the engine's: {} is current",
+            "the connector {} speaks version {} of {}, older than this engine's {}: a later engine \
+             won't speak it",
             self.connector,
             shown(self.settled),
             self.surface,
@@ -58,12 +56,13 @@ impl fmt::Display for Deprecation {
     }
 }
 
-/// What two sides settle on for one surface.
+/// The version of one surface that both ends share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Agreed {
-    pub(crate) version: Version,
-    /// The newest version `ours` speaks, when the one settled on is of an older major.
-    pub(crate) behind: Option<Version>,
+pub struct Agreed {
+    pub version: Version,
+    /// The newest version this end speaks, when the one settled on is of an older major:
+    /// worth a warning.
+    pub deprecated_by: Option<Version>,
 }
 
 /// The highest version both sides share, none when they share none.
@@ -76,7 +75,7 @@ pub(crate) fn settle(ours: &[Version], theirs: &[Version]) -> Option<Agreed> {
     let current = ours.iter().copied().max();
     Some(Agreed {
         version,
-        behind: current.filter(|current| line(*current) != line(version)),
+        deprecated_by: current.filter(|current| line(*current) != line(version)),
     })
 }
 
@@ -98,7 +97,6 @@ fn shown(version: Version) -> String {
 }
 
 /// `versions`, as a sentence names them.
-#[cfg(feature = "client")]
 pub(crate) fn listed(versions: &[Version]) -> String {
     let mut versions = versions.to_vec();
     versions.sort_unstable();

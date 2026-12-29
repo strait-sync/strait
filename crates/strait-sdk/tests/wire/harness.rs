@@ -426,3 +426,33 @@ async fn a_handshake_with_more_in_it_is_answered() {
     engine.write(b"not a message\n").await;
     assert_eq!(served.await.unwrap(), Err(Crash::NotAMessage));
 }
+
+/// A call the engine gave up ends here too, once the request it waits for is refused.
+#[tokio::test]
+async fn a_call_ends_with_the_refusal_of_its_request() {
+    let (stream, _served, _) = harness();
+    let mut engine = Peer::new(stream);
+    let handshake = serde_json::to_value(Handshake::current()).unwrap();
+    let call = json!({
+        "connection": {
+            "instance": "example", "url": "https://forge.example/",
+            "credential": "bot", "credential_kind": "token"
+        },
+        "arguments": { "name": "get" }
+    });
+    for (id, method, params) in [(1, "handshake", handshake), (2, "derive_path", call)] {
+        engine
+            .send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await;
+    }
+    engine.message().await;
+    let request = engine.message().await;
+    assert_eq!(request["method"], "http.request");
+    let refused = json!({ "code": -32600, "message": "it serves no call in flight" });
+    engine
+        .send(json!({ "jsonrpc": "2.0", "id": request["id"], "error": refused }))
+        .await;
+    let ended = engine.message().await;
+    assert_eq!(ended["id"], 2);
+    assert_eq!(ended["error"]["data"]["outcome"]["kind"], "protocol_error");
+}

@@ -15,11 +15,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 
 use self::remote::Remote;
-use super::HTTP_COST;
-use super::HTTP_REQUEST;
 use super::contract::CONTRACT;
 use super::message::{self, Crash, Message, Messages, RpcError, code, value};
 use super::versions::{Agreed, Deprecation, Settled, Surface, listed, settle};
+use super::{HANDSHAKE, HTTP_COST, HTTP_REQUEST};
 use crate::protocol::{Handshake, Manifest, SurfaceVersion};
 use crate::{Connector, ConnectorContext};
 
@@ -75,14 +74,14 @@ impl Session {
     {
         let wire = Wire::open(input, output);
         let mut shaking = wire
-            .start("handshake", value(&offer))
+            .start(HANDSHAKE, value(&offer))
             .map_err(ConnectError::Crashed)?;
         let answer = loop {
             match shaking.next().await {
                 Err(crash) => return Err(ConnectError::Crashed(crash)),
                 Ok(Event::Answer(answer)) => break answer,
                 // Nothing of a handshake is the forge's.
-                Ok(Event::Request { id, .. }) => wire.refuse(&id, code::INVALID_REQUEST),
+                Ok(Event::Request { id, .. }) => shaking.refuse(&id, code::INVALID_REQUEST),
                 Ok(Event::Cost(_)) => {}
             }
         };
@@ -104,6 +103,14 @@ impl Session {
         let model = agreed(Surface::Model, "model", &offer.versions.model);
         let (protocol, model) = (protocol.transpose()?, model.transpose()?);
         let misread = || ConnectError::Misread("its manifest names no version".to_string());
+        // A newer version than the one settled on may say more of itself.
+        let newest =
+            spoken(&answer["versions"]["protocol"]).and_then(|spoken| spoken.into_iter().max());
+        let says_more = protocol.is_some_and(|protocol| newest > Some(protocol.version));
+        let answer = match says_more {
+            true => CONTRACT.known("Manifest", &answer),
+            false => answer,
+        };
         let manifest: Manifest = CONTRACT
             .read("Manifest", &answer)
             .map_err(|misread| ConnectError::Misread(misread.of("its answer to `handshake`")))?;
@@ -114,7 +121,7 @@ impl Session {
                 connector: manifest.id.clone(),
                 surface,
                 settled: agreed.version,
-                current: agreed.behind?,
+                current: agreed.deprecated_by?,
             })
         };
         let agreed = [(Surface::Protocol, protocol), (Surface::Model, model)];
@@ -260,15 +267,6 @@ impl Wire {
         wire
     }
 
-    fn send(&self, line: String) {
-        // Nobody reads any more: the reader's end says why.
-        let _ = self.lines.send(Some(line));
-    }
-
-    fn refuse(&self, id: &Value, code: i64) {
-        self.send(refusal(id, code));
-    }
-
     /// Makes a call.
     fn start(&self, method: &str, params: Value) -> Result<InFlight, Crash> {
         let (sender, events) = mpsc::unbounded_channel();
@@ -282,22 +280,25 @@ impl Wire {
             calls.running.insert(id, sender);
             id
         };
-        self.send(message::request(id, method, params));
-        Ok(InFlight {
+        let call = InFlight {
             id,
             events,
             calls: self.calls.clone(),
-        })
+            lines: self.lines.clone(),
+            asked: Vec::new(),
+        };
+        call.send(message::request(id, method, params));
+        Ok(call)
     }
 }
 
-fn refusal(id: &Value, code: i64) -> String {
+fn refused(code: i64) -> RpcError {
     let why = match code {
         code::METHOD_NOT_FOUND => "the engine has no such method",
         code::INVALID_PARAMS => "its params aren't what the schema takes",
         _ => "it serves no call in flight",
     };
-    message::answer(id, Err(RpcError::new(code, why)))
+    RpcError::new(code, why)
 }
 
 enum Refused {
@@ -323,11 +324,12 @@ fn received(calls: &Mutex<Calls>, message: Message) -> Result<(), Refused> {
             }
         }
         Message::Request { id, method, params } => {
+            let refusal = |code| Refused::Request(message::answer(&id, Err(refused(code))));
             if method != HTTP_REQUEST {
-                return Err(Refused::Request(refusal(&id, code::METHOD_NOT_FOUND)));
+                return Err(refusal(code::METHOD_NOT_FOUND));
             }
             let Some(call) = running(&calls, &params) else {
-                return Err(Refused::Request(refusal(&id, code::INVALID_REQUEST)));
+                return Err(refusal(code::INVALID_REQUEST));
             };
             let _ = call.send(Event::Request { id, params });
         }
@@ -342,25 +344,60 @@ fn received(calls: &Mutex<Calls>, message: Message) -> Result<(), Refused> {
     Ok(())
 }
 
-/// A call the connector has yet to answer. Dropped, it is given up: its requests to the forge
-/// go with it, and what the connector still says of it is ignored.
+/// A call the connector has yet to answer. Dropped, it is over: its requests to the forge go
+/// with it, each answered that it serves no call any more, and what the connector still says of
+/// it is ignored.
 struct InFlight {
     id: u64,
     events: mpsc::UnboundedReceiver<Event>,
     calls: Arc<Mutex<Calls>>,
+    lines: mpsc::UnboundedSender<Option<String>>,
+    /// The requests the engine has yet to answer.
+    asked: Vec<Value>,
 }
 
 impl InFlight {
     /// What the connector says next of the call, or why it says nothing more.
     async fn next(&mut self) -> Result<Event, Crash> {
         let event = self.events.recv().await;
-        event.ok_or_else(|| locked(&self.calls).crash.unwrap_or(Crash::Closed))
+        let event = event.ok_or_else(|| locked(&self.calls).crash.unwrap_or(Crash::Closed))?;
+        if let Event::Request { id, .. } = &event {
+            self.asked.push(id.clone());
+        }
+        Ok(event)
+    }
+
+    fn send(&self, line: String) {
+        // Nobody reads any more: the reader's end says why.
+        let _ = self.lines.send(Some(line));
+    }
+
+    /// Answers one of its requests.
+    fn answer(&mut self, id: &Value, result: Result<Value, RpcError>) {
+        if let Some(index) = self.asked.iter().position(|asked| asked == id) {
+            self.asked.swap_remove(index);
+        }
+        self.send(message::answer(id, result));
+    }
+
+    fn refuse(&mut self, id: &Value, code: i64) {
+        self.answer(id, Err(refused(code)));
     }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
+        // Once it isn't running, the reader answers its requests itself.
         locked(&self.calls).running.remove(&self.id);
+        let mut asked = std::mem::take(&mut self.asked);
+        while let Ok(event) = self.events.try_recv() {
+            if let Event::Request { id, .. } = event {
+                asked.push(id);
+            }
+        }
+        for id in asked {
+            self.refuse(&id, code::INVALID_REQUEST);
+        }
     }
 }
 

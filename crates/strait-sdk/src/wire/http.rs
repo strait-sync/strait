@@ -9,7 +9,8 @@ use data_encoding::BASE64;
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::blob::BlobBody;
-use crate::protocol::{HttpBody, HttpHeader};
+use crate::protocol::{HttpBody, HttpCost, HttpHeader};
+use crate::transport::Cost;
 
 /// Headers on the wire. A value that isn't UTF-8 keeps what can be read of it.
 pub(crate) fn headers_to_wire(headers: &HeaderMap) -> Vec<HttpHeader> {
@@ -56,6 +57,10 @@ pub(crate) fn upload_to_wire(upload: BlobBody) -> HttpBody {
 }
 
 /// A body off the wire: bytes, or the upload that stands for them.
+#[cfg_attr(
+    not(feature = "client"),
+    allow(dead_code, reason = "a connector is never sent an upload")
+)]
 pub(crate) enum Body {
     Bytes(Bytes),
     Upload(BlobBody),
@@ -81,4 +86,28 @@ pub(crate) fn body_from_wire(body: Option<HttpBody>) -> Result<Body, &'static st
             after: decoded(after, "body.after")?,
         }),
     })
+}
+
+/// What the answer of `exchange`, a request of `call`, says about its cost.
+pub(crate) fn cost_to_wire(call: u64, exchange: u64, cost: Cost) -> HttpCost {
+    HttpCost {
+        call,
+        exchange,
+        spent: cost.spent,
+        limit: cost.limit,
+        remaining: cost.remaining,
+        reset: cost.reset,
+        secondary_limit: cost.secondary_limit.then_some(true),
+    }
+}
+
+#[cfg(feature = "client")]
+pub(crate) fn cost_from_wire(cost: HttpCost) -> Cost {
+    Cost {
+        spent: cost.spent,
+        limit: cost.limit,
+        remaining: cost.remaining,
+        reset: cost.reset,
+        secondary_limit: cost.secondary_limit.unwrap_or(false),
+    }
 }

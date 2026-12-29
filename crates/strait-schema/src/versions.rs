@@ -5,7 +5,7 @@
 
 use crate::Version;
 use crate::control::ControlVersion;
-use crate::protocol::{Call, EngineCapabilities, Handshake, SurfaceVersion, SurfaceVersions};
+use crate::protocol::{EngineCapabilities, Handshake, SurfaceVersion, SurfaceVersions};
 
 impl SurfaceVersions {
     /// The current version of each surface alone: what a connector built with this crate
@@ -27,33 +27,6 @@ impl Handshake {
             capabilities: EngineCapabilities { costs: Some(true) },
         }
     }
-}
-
-impl Call {
-    /// The name of each operation, the JSON-RPC method that calls it. There is no other
-    /// (PROTO-26).
-    pub const METHODS: [&'static str; 20] = [
-        "handshake",
-        "probe",
-        "probe_techniques",
-        "detect",
-        "estimate",
-        "list",
-        "keys",
-        "actors",
-        "cursor_now",
-        "read",
-        "carriers",
-        "find",
-        "write",
-        "blob_source",
-        "blob_upload",
-        "derive_path",
-        "git_remote",
-        "parse",
-        "compose",
-        "url_of",
-    ];
 }
 
 impl From<Version> for SurfaceVersion {
@@ -98,7 +71,7 @@ impl From<&ControlVersion> for Version {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::protocol::Call;
 
     #[test]
     fn the_operations_are_those_the_schema_calls() {

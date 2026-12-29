@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use strait_sdk::Connector;
 use strait_sdk::protocol::{Action, DerivePath, Outcome, WriteItem, Written};
 use strait_sdk::transport::{Bucket, Cost, Held, Meter, Redirected, TransportError};
+use tower::service_fn;
+use tower::util::BoxCloneSyncService;
 
 use crate::support::{Peer, forge, offline, plugin};
 
@@ -206,8 +208,72 @@ async fn a_5xx_is_a_refusal_only_where_it_is_pinned() {
     };
     assert_eq!(results, [Err(validation)]);
 
-    let results = write(&connector, &mut peer, &["1"], json!({}), |_, _| refused()).await;
-    assert_eq!(results, [Err(Outcome::Unavailable)]);
+    // Elsewhere it is the engine's to name, whatever the connector makes of it: an outage must
+    // never read as a deletion.
+    for outcome in [
+        json!({ "kind": "validation", "field": "title" }),
+        json!({ "kind": "not_found" }),
+        json!({ "kind": "deleted" }),
+        json!({ "kind": "no_access" }),
+        json!({ "kind": "protocol_error", "detail": "its answer isn't JSON" }),
+    ] {
+        let results = write(&connector, &mut peer, &["1"], json!({}), |_, _| {
+            failed(outcome.clone())
+        })
+        .await;
+        assert_eq!(results, [Err(Outcome::Unavailable)], "{outcome}");
+    }
+}
+
+/// The engine sees requests, not which item each is for: an outcome stands next to an item
+/// that owns up to the outage, and not when more requests went unanswered than items say.
+#[tokio::test]
+async fn an_outcome_stands_where_other_items_account_for_the_outage() {
+    let transport = forge(|request| match request.uri().path() {
+        "/refused" => status(422),
+        _ => status(503),
+    });
+    let (connector, _session, mut peer) = plugin(transport).await;
+    let refused = || failed(json!({ "kind": "validation" }));
+    let answer = |key: &str, _: &Value| match key {
+        "down" => unanswered(),
+        _ => refused(),
+    };
+    let validation = Err(Outcome::Validation { field: None });
+    let keys = ["down", "refused"];
+    let results = write(&connector, &mut peer, &keys, json!({}), answer).await;
+    assert_eq!(results, [Err(Outcome::Unavailable), validation]);
+
+    let keys = ["down", "claims"];
+    let results = write(&connector, &mut peer, &keys, json!({}), answer).await;
+    assert_eq!(results, [const { Err(Outcome::Unavailable) }; 2]);
+}
+
+/// A connector in another language may have nothing better to say of a request that failed.
+#[tokio::test]
+async fn a_call_that_fails_without_a_reason_after_an_outage_is_unavailable() {
+    for (transport, expected) in [
+        (forge(|_| Err(TransportError::Unavailable)), true),
+        (forge(|_| status(200)), false),
+    ] {
+        let (connector, _session, mut peer) = plugin(transport).await;
+        let (derived, ()) = tokio::join!(
+            connector.derive_path(DerivePath { name: "a".into() }),
+            async {
+                let call = peer.message().await;
+                ask(&mut peer, &call, "a", json!({})).await;
+                let error = json!({ "code": -32603, "message": "http.request failed" });
+                peer.send(json!({ "jsonrpc": "2.0", "id": call["id"], "error": error }))
+                    .await;
+            }
+        );
+        assert_eq!(
+            derived == Err(Outcome::Unavailable),
+            expected,
+            "{derived:?}"
+        );
+        assert!(expected || matches!(derived, Err(Outcome::ProtocolError { .. })));
+    }
 }
 
 /// ADR 0012: the item alone.
@@ -239,6 +305,20 @@ async fn an_item_that_doesnt_read_fails_alone() {
     });
     assert!(results.iter().all(is_protocol_error), "{results:?}");
     assert_eq!(results.len(), 2);
+
+    // What is around the items is nobody's.
+    let (results, ()) = tokio::join!(connector.write(batch(&["1"])), async {
+        let call = peer.message().await;
+        peer.answer(&call, json!({ "items": [written("1")], "more": 1 }))
+            .await;
+    });
+    assert_eq!(
+        results,
+        [Err(Outcome::ProtocolError {
+            detail: "`more` in the connector's answer to `write` isn't what the schema takes"
+                .into()
+        })]
+    );
 }
 
 /// What a request carries, and what its answer brings back.
@@ -428,4 +508,50 @@ async fn the_engine_serves_no_other_method_and_no_call_that_ended() {
     peer.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "http.request", "params": params }))
         .await;
     assert_eq!(peer.message().await["error"]["code"], -32600);
+}
+
+/// JSON-RPC answers every request: a plugin that waits for one isn't left waiting because the
+/// engine gave its call up, or because it answered the call without it.
+#[tokio::test]
+async fn a_request_whose_call_ended_is_answered() {
+    let never = BoxCloneSyncService::new(service_fn(|_| std::future::pending()));
+    let (connector, _session, mut peer) = plugin(never).await;
+    let request = |call: &Value, id: &str| {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "http.request",
+            "params": {
+                "call": call["id"], "method": "GET", "url": "https://forge.example/",
+                "bucket": "api"
+            }
+        })
+    };
+    let arguments = || DerivePath { name: "a".into() };
+
+    let mut given_up = connector.derive_path(arguments());
+    let call = tokio::select! {
+        _ = &mut given_up => unreachable!("it isn't answered"),
+        call = peer.message() => call,
+    };
+    for id in ["first", "second"] {
+        peer.send(request(&call, id)).await;
+    }
+    let time = std::time::Duration::from_millis(50);
+    assert!(tokio::time::timeout(time, given_up).await.is_err());
+    for id in ["first", "second"] {
+        let refused = peer.message().await;
+        assert_eq!(
+            (&refused["id"], &refused["error"]["code"]),
+            (&json!(id), &json!(-32600))
+        );
+    }
+
+    let (derived, ()) = tokio::join!(connector.derive_path(arguments()), async {
+        let call = peer.message().await;
+        peer.send(request(&call, "ignored")).await;
+        peer.answer(&call, json!({ "name": "a" })).await;
+    });
+    assert!(derived.is_ok());
+    let refused = peer.message().await;
+    assert_eq!(refused["id"], "ignored");
+    assert_eq!(refused["error"]["code"], -32600);
 }
