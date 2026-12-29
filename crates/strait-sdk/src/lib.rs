@@ -20,6 +20,7 @@ pub mod field_mask;
 pub mod fingerprint;
 pub mod marker;
 pub mod model;
+pub mod pins;
 pub mod protocol;
 pub mod request;
 pub mod techniques;
