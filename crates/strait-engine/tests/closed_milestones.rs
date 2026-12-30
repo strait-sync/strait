@@ -228,7 +228,7 @@ async fn a_destination_that_takes_closed_milestones_keeps_its_order() {
 /// ENG-26: an edit of an issue sends its milestone only where it changed.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_leaves_an_issue_in_its_closed_milestone() {
-    let (world, v1) = closed().await;
+    let (world, _) = closed().await;
     let sent = edits(&world);
     rename(&world, 1, "One, again");
     let report = clean(&world).await;
@@ -249,7 +249,6 @@ async fn an_edit_leaves_an_issue_in_its_closed_milestone() {
     clean(&world).await;
     assert_eq!(shown(&world, 1), (None, None));
     assert!(corrections(&world).is_empty());
-    let _ = v1;
 }
 
 /// ENG-31, GL-39: an edit that left the milestone out, stored otherwise than it was sent, is
@@ -341,6 +340,11 @@ async fn killed_at(world: &World, wanted: fn(&Method, &str) -> bool, lands: bool
     world.clock.advance(SignedDuration::from_mins(15));
 }
 
+/// The request that closes a milestone already created.
+fn closing(method: &Method, path: &str) -> bool {
+    *method == Method::PATCH && path.starts_with(MILESTONES)
+}
+
 /// GIT-28, ENG-83: cut short before the milestone is closed, or after with no answer, the next
 /// pass closes it, and makes nothing twice.
 #[tokio::test(flavor = "multi_thread")]
@@ -351,8 +355,6 @@ async fn a_pass_cut_short_before_the_closing_closes_it_next_time() {
         issue(&world, "One", v1);
         issue(&world, "Two", v1);
         turn(&world, v1, CLOSED);
-        let closing =
-            |method: &Method, path: &str| *method == Method::PATCH && path.starts_with(MILESTONES);
         killed_at(&world, closing, lands).await;
         let left = if lands { CLOSED } else { OPEN };
         assert_eq!(milestones(&world), only("v1", left));
@@ -384,8 +386,6 @@ async fn an_issue_put_in_a_milestone_whose_closing_got_no_answer_isn_t_left_with
     let v1 = milestone(&world, "v1");
     issue(&world, "One", v1);
     turn(&world, v1, CLOSED);
-    let closing =
-        |method: &Method, path: &str| *method == Method::PATCH && path.starts_with(MILESTONES);
     killed_at(&world, closing, true).await;
     issue(&world, "Two", v1);
     clean(&world).await;
@@ -397,28 +397,17 @@ async fn an_issue_put_in_a_milestone_whose_closing_got_no_answer_isn_t_left_with
 /// is corrected to its fields line.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_issue_taken_out_of_a_closed_milestone_there_is_corrected_on_its_fields_line() {
-    let (world, v1) = closed().await;
-    let v2 = milestone(&world, "v2");
-    issue(&world, "Two", v2);
-    let three = issue(&world, "Three", v2);
-    put(&world, three, None);
-    clean(&world).await;
-    let theirs = world.destination.milestones("replicas", "widgets");
-    let theirs = theirs.iter().find(|one| one.title == "v2").unwrap().id;
-    let _ = v1;
-    for (moved, title) in [(None, "Uno"), (Some(theirs), "Eins")] {
+    for moved in [false, true] {
         let (world, _) = closed().await;
-        let theirs = moved.map(|_| {
-            let made = world
+        let theirs = moved.then(|| {
+            world
                 .destination
-                .create_milestone("replicas", "widgets", "theirs");
-            assert_ne!(made, 0);
-            made
+                .create_milestone("replicas", "widgets", "theirs")
         });
         world
             .destination
             .edit_issue("replicas", "widgets", 1, |issue| issue.milestone = theirs);
-        rename(&world, 1, title);
+        rename(&world, 1, "One, again");
         let report = clean(&world).await;
         assert_eq!(report.corrections, 1, "{report:?}");
         assert_eq!(shown(&world, 1), on_its_line("v1"));
@@ -493,6 +482,149 @@ async fn the_closing_waits_for_the_issues_tried_again_and_for_no_refused_one() {
     }
 }
 
+/// GL-37, ENG-83: a milestone created and not read back, once or again right after, isn't closed
+/// before its issues are in it: nothing says yet that it is open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestone_created_and_not_read_back_waits_for_its_issues() {
+    for answer in [
+        Answer::NotFound,
+        Answer::Unavailable(500),
+        Answer::Unavailable(503),
+    ] {
+        for reads in 1..=2 {
+            let world = world().await;
+            let v1 = milestone(&world, "v1");
+            issue(&world, "One", v1);
+            issue(&world, "Two", v1);
+            turn(&world, v1, CLOSED);
+            let (forge, failing) = (world.destination.clone(), answer);
+            let left = Mutex::new(None);
+            world.destination.on_api_request(move |method, path| {
+                let mut left = left.lock().unwrap();
+                if *method == Method::POST && path.starts_with(MILESTONES) {
+                    *left = Some(reads);
+                } else if let Some(more @ 1..) = &mut *left
+                    && *method == Method::GET
+                    && path.starts_with(MILESTONES)
+                {
+                    *more -= 1;
+                    forge.answer_api([failing]);
+                }
+            });
+            for _ in 0..4 {
+                world.clock.advance(SignedDuration::from_mins(15));
+                next(&world).await;
+            }
+            let at = format!("{answer:?}, {reads} times");
+            assert_eq!(milestones(&world), only("v1", CLOSED), "{at}");
+            assert_eq!(shown(&world, 1), native("v1"), "{at}");
+            assert_eq!(shown(&world, 2), native("v1"), "{at}");
+        }
+    }
+}
+
+/// SCOPE-17: only the closing waits. A milestone renamed as it closes leaves its title to the
+/// next one, whose issues are in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestone_renamed_as_it_closes_leaves_its_title_at_once() {
+    let world = world().await;
+    world.destination.refuse_taken_names();
+    let first = milestone(&world, "Next");
+    issue(&world, "One", first);
+    clean(&world).await;
+
+    let rename = |one: &mut Milestone| one.title = "v1".into();
+    world
+        .source
+        .edit_milestone("acme", "widgets", first, rename);
+    turn(&world, first, CLOSED);
+    let second = milestone(&world, "Next");
+    issue(&world, "Two", second);
+    let report = clean(&world).await;
+    assert_eq!(report.rejected, 0, "{report:?}");
+    let mut held = milestones(&world);
+    held.sort_by(|one, other| one.0.cmp(&other.0));
+    assert_eq!(held, [("Next".into(), OPEN), ("v1".into(), CLOSED)]);
+    assert_eq!(shown(&world, 1), native("v1"));
+    assert_eq!(shown(&world, 2), native("Next"));
+}
+
+/// Its other fields are written while its closing waits, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestone_whose_closing_waits_is_edited_meanwhile() {
+    let world = world().await;
+    let v1 = milestone(&world, "v1");
+    issue(&world, "One", v1);
+    clean(&world).await;
+    let describe = |one: &mut Milestone| one.description = Some("The first.".into());
+    world.source.edit_milestone("acme", "widgets", v1, describe);
+    turn(&world, v1, CLOSED);
+    issue(&world, "Two", v1);
+    world.destination.refuse_writes(503, |method, path, _| {
+        *method == Method::POST && path.ends_with("/issues")
+    });
+    let seen = world.destination.requests().len();
+    for _ in 0..2 {
+        next(&world).await;
+    }
+    let held = world
+        .destination
+        .milestones("replicas", "widgets")
+        .remove(0);
+    assert_eq!(held.description.as_deref(), Some("The first."));
+    assert_eq!(held.state, OPEN);
+    let written = writes(&world, seen).into_iter();
+    let edits = written.filter(|write| write.ends_with("milestone"));
+    assert_eq!(edits.count(), 1);
+
+    world.destination.accept_writes();
+    world.clock.advance(SignedDuration::from_mins(15));
+    clean(&world).await;
+    assert_eq!(milestones(&world), only("v1", CLOSED));
+    assert_eq!(shown(&world, 2), native("v1"));
+}
+
+/// An issue the source never serves whole again, whose copy is there, holds no milestone open for
+/// ever; on a first copy, a list that isn't whole holds them all.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_unreadable_for_good_holds_no_milestone_once_the_replica_is_complete() {
+    let world = world().await;
+    let v1 = milestone(&world, "v1");
+    issue(&world, "One", v1);
+    let other = world
+        .source
+        .open_issue("acme", "widgets", "ada", "Other", None);
+    let unreadable = |unreadable| {
+        world
+            .source
+            .set_issue_unreadable("acme", "widgets", other, unreadable);
+    };
+    turn(&world, v1, CLOSED);
+    unreadable(true);
+    next(&world).await;
+    assert!(world.destination.issues("replicas", "widgets").is_empty());
+    assert_ne!(
+        milestones(&world),
+        only("v1", CLOSED),
+        "its issues are to come"
+    );
+    unreadable(false);
+    clean(&world).await;
+    assert_eq!(milestones(&world), only("v1", CLOSED));
+    assert_eq!(shown(&world, 1), native("v1"));
+
+    let v2 = milestone(&world, "v2");
+    put(&world, 1, Some(v2));
+    clean(&world).await;
+    unreadable(true);
+    rename(&world, other, "Other, again");
+    turn(&world, v2, CLOSED);
+    next(&world).await;
+    let held = vec![("v1".to_string(), CLOSED), ("v2".to_string(), CLOSED)];
+    assert_eq!(milestones(&world), held);
+    assert_eq!(shown(&world, 1), native("v2"));
+}
+
 /// An update that fails holds its own milestone open, and no other.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_that_fails_holds_its_own_milestone_alone() {
@@ -511,15 +643,14 @@ async fn an_update_that_fails_holds_its_own_milestone_alone() {
         *method == Method::PATCH && path == format!("{ISSUES}/1")
     });
     next(&world).await;
-    let states = |world: &World| milestones(world);
     let held = |v1| vec![("v1".to_string(), v1), ("v2".to_string(), CLOSED)];
     // The instance backs off after it, so that v2's closing may wait for the next pass too.
-    assert_eq!(states(&world)[0], held(OPEN)[0]);
+    assert_eq!(milestones(&world)[0], held(OPEN)[0]);
 
     world.destination.accept_writes();
     world.clock.advance(SignedDuration::from_mins(15));
     clean(&world).await;
-    assert_eq!(states(&world), held(CLOSED));
+    assert_eq!(milestones(&world), held(CLOSED));
     assert_eq!(shown(&world, 1), native("v1"));
 }
 

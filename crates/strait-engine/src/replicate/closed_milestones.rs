@@ -7,14 +7,15 @@
 //! pass cut short in between leaves the closing to the next. An issue that comes to it once it is
 //! closed names it on its fields line (ENG-48), until the milestone is reopened.
 //!
-//! The closing waits for the issues still to be written, whose milestone isn't known before they
-//! are read; for one whose write failed, its own milestone alone does. An issue the destination
-//! refused holds none open: it is tried again only once something changes (ENG-78).
+//! The closing waits for the issues still to be created, whose milestone isn't known before they
+//! are read; for one whose update failed, its own milestone alone does. An issue the destination
+//! refused holds none open: it is tried again only once something changes (ENG-78). Nor does one
+//! that has a copy and that the source doesn't serve, which it may never do again.
 
 use std::collections::BTreeSet;
 
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::{MilestoneReference, MilestoneState, ObjectKind, Origin};
+use strait_sdk::model::{Milestone, MilestoneReference, MilestoneState, ObjectKind, Origin};
 use strait_sdk::protocol::{ReplicaObject, Swept};
 
 use super::capabilities::{CLOSED_MILESTONE, MILESTONE};
@@ -30,7 +31,7 @@ use crate::store::{MilestoneStore, ObjectStore, RecordedCopy, Replica, Repositor
 /// queued as long as it has it.
 pub(super) const TO_CLOSE: &str = "to-close";
 
-/// The milestones an issue still to be written may be put in.
+/// The milestones an issue still to be written may be put in, as the drain of the issues left it.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Awaited {
     /// Any of them: what is left to write wasn't read.
@@ -155,9 +156,9 @@ impl Run<'_> {
     }
 
     /// Brings the copies of the milestones closed at the source up to date, once their issues are
-    /// written: each is closed, but those an issue may still be put in, which `awaited` or the
-    /// state says. Nothing to do on a destination that takes an issue in a closed one. Returns
-    /// whether every one of them is up to date, set aside, or left to its issues.
+    /// written: each still open there is closed, but those an issue may still be put in, which
+    /// `awaited` or the state says. Nothing to do on a destination that takes an issue in a closed
+    /// one. Returns whether every one of them is up to date, set aside, or left to its issues.
     pub(super) async fn close_milestones(
         &mut self,
         source: &Connected,
@@ -179,14 +180,18 @@ impl Run<'_> {
         }
         let queue = (ObjectKind::Milestone, Work::Changes);
         let due = self.due(destination, repository, &replica, queue)?;
-        let mask = read.mask();
         let (mut complete, mut relisted) = (true, false);
         for queued in due.queued {
             if self.stopping() {
                 return Ok(false);
             }
-            // One with no copy is created with its replica's others, before the issues.
-            let Some(copy) = &queued.copy else {
+            // Any other is written before the issues: one with no copy, one closed there already,
+            // and one that couldn't be read, which may be open without the issues kept out of it.
+            let Some(copy) = queued
+                .copy
+                .as_ref()
+                .filter(|copy| copy.closed == Some(false))
+            else {
                 continue;
             };
             let found = self
@@ -197,10 +202,7 @@ impl Run<'_> {
                 _ => continue,
             };
             let origin = &milestone.origin;
-            if copy.closed != Some(true)
-                && (awaited.holds(origin)
-                    || self.store.awaits_milestone(origin, &destination.id)?)
-            {
+            if awaited.holds(origin) || self.store.awaits_milestone(origin, &destination.id)? {
                 tracing::debug!(
                     milestone = %origin.key,
                     repository = %repository.key,
@@ -209,33 +211,18 @@ impl Run<'_> {
                 );
                 continue;
             }
-            let rendered = FieldMask::new(&mask).fingerprint(&replica_milestone(&milestone));
-            let mut landing = Landing::default();
-            if copy.written_fingerprint.as_ref() != Some(&rendered) {
-                let subject = Subject {
-                    origin,
-                    repository,
-                    replica: &replica,
-                    copy: Some(&copy.key.key),
-                    mask: &mask,
-                    source_fingerprint: &queued.fingerprint,
-                    capability: ObjectKind::Milestone.as_str(),
-                    stands_in: false,
-                };
-                let stored = self.read_written(destination, &subject, &copy.key, None);
-                match stored.await? {
-                    Ok(stored) => landing.read = Some(stored),
-                    Err(Found::Failed(sorted)) => match wrote(sorted, false) {
-                        Wrote::ReplicaLost => return Ok(false),
-                        wrote => {
-                            complete &= wrote != Wrote::Failed;
-                            continue;
-                        }
-                    },
-                    // Deleted there: created again open, for the issues it held.
-                    Err(_) => landing.to_close = true,
+            let place = (repository, &replica, copy);
+            let landing = match self
+                .land_closed(destination, place, read, &milestone, &queued.fingerprint)
+                .await?
+            {
+                Ok(landing) => landing,
+                Err(Wrote::ReplicaLost) => return Ok(false),
+                Err(wrote) => {
+                    complete &= wrote != Wrote::Failed;
+                    continue;
                 }
-            }
+            };
             let place = (repository, &replica, Some(copy));
             match self
                 .write_milestone(destination, place, read, &milestone, landing)
@@ -246,5 +233,70 @@ impl Run<'_> {
             }
         }
         Ok(complete)
+    }
+
+    /// How a milestone closed at the source is written before the issues: open, until they are in
+    /// it, unless its copy is closed already. What became of it instead, where nothing says
+    /// whether it is: written open, it may be reopened.
+    pub(super) async fn land_before_issues(
+        &mut self,
+        destination: &Destination,
+        (repository, replica, copy): (&Origin, &Replica, Option<&RecordedCopy>),
+        read: &MilestonesRead,
+        milestone: &Milestone,
+        source_fingerprint: &str,
+    ) -> Result<Result<Landing, Wrote>, Error> {
+        let open = Landing {
+            read: None,
+            to_close: true,
+        };
+        let Some(copy) = copy else {
+            return Ok(Ok(open));
+        };
+        match copy.closed {
+            Some(false) => Ok(Ok(open)),
+            Some(true) => {
+                let place = (repository, replica, copy);
+                self.land_closed(destination, place, read, milestone, source_fingerprint)
+                    .await
+            }
+            None => Ok(Err(Wrote::Failed)),
+        }
+    }
+
+    /// How the copy of a milestone closed at the source is written closed. It is read first,
+    /// unless it holds what is to be written: deleted there, it is created again open, for the
+    /// issues it held. What became of it instead, where it couldn't be read.
+    async fn land_closed(
+        &mut self,
+        destination: &Destination,
+        (repository, replica, copy): (&Origin, &Replica, &RecordedCopy),
+        read: &MilestonesRead,
+        milestone: &Milestone,
+        source_fingerprint: &str,
+    ) -> Result<Result<Landing, Wrote>, Error> {
+        let mask = read.mask();
+        let mut landing = Landing::default();
+        let rendered = FieldMask::new(&mask).fingerprint(&replica_milestone(milestone));
+        if copy.written_fingerprint.as_ref() == Some(&rendered) {
+            return Ok(Ok(landing));
+        }
+        let subject = Subject {
+            origin: &milestone.origin,
+            repository,
+            replica,
+            copy: Some(&copy.key.key),
+            mask: &mask,
+            source_fingerprint,
+            capability: ObjectKind::Milestone.as_str(),
+            stands_in: false,
+        };
+        let stored = self.read_written(destination, &subject, &copy.key, None);
+        match stored.await? {
+            Ok(stored) => landing.read = Some(stored),
+            Err(Found::Failed(sorted)) => return Ok(Err(wrote(sorted, false))),
+            Err(_) => landing.to_close = true,
+        }
+        Ok(Ok(landing))
     }
 }

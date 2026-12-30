@@ -45,8 +45,8 @@ pub(super) enum Found {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Compared {
     pub(super) found: Found,
-    /// Of the fields an update sends only where they change, those the copy holds as rendered.
-    pub(super) held: Vec<&'static str>,
+    /// Of the fields an update sends only where they change, those the copy has as rendered.
+    pub(super) unchanged: Vec<&'static str>,
 }
 
 /// The fields of an issue an update sends only where they change: a forge may refuse, without a
@@ -85,7 +85,7 @@ impl Run<'_> {
     ) -> Result<Compared, Error> {
         let alone = |found| Compared {
             found,
-            held: Vec::new(),
+            unchanged: Vec::new(),
         };
         let answered = self.answers(&destination.connected);
         let stored = match &write.read {
@@ -103,7 +103,7 @@ impl Run<'_> {
         match (fields(&stored), fields(&expected)) {
             (Some((kind, stored)), Some((expected_kind, rendered))) if kind == expected_kind => {
                 let found = compare(&rendered, &stored, copy, write.mask);
-                let mut held = Vec::new();
+                let mut unchanged = Vec::new();
                 if kind == ObjectKind::Issue {
                     let same = |field: &&str| {
                         let field = [field.to_string()];
@@ -111,7 +111,7 @@ impl Run<'_> {
                             .differing(&rendered, &stored)
                             .is_empty()
                     };
-                    held.extend(SENT_IF_CHANGED.into_iter().filter(same));
+                    unchanged.extend(SENT_IF_CHANGED.into_iter().filter(same));
                 }
                 if matches!(found, Found::Drifted(_)) && kind == ObjectKind::Issue {
                     // What the destination took off the copy with a label or a milestone Strait
@@ -126,10 +126,10 @@ impl Run<'_> {
                         Found::Drifted(_)
                     ) {
                         let found = Found::AsWritten;
-                        return Ok(Compared { found, held });
+                        return Ok(Compared { found, unchanged });
                     }
                 }
-                Ok(Compared { found, held })
+                Ok(Compared { found, unchanged })
             }
             _ => {
                 let outcome = Outcome::ProtocolError {

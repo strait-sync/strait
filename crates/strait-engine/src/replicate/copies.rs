@@ -222,7 +222,7 @@ impl Run<'_> {
         }
         let mut copy = write.copy;
         let mut recreated = false;
-        let mut held = Vec::new();
+        let mut unchanged = Vec::new();
         // The highest issue number a copy holds in the replica, before a first create: what
         // tells a native object's number where numbers follow the order of creation.
         let highest = match (copy, write.number) {
@@ -237,7 +237,7 @@ impl Run<'_> {
             let compared = self
                 .read_before_write(destination, &write, recorded)
                 .await?;
-            held = compared.held;
+            unchanged = compared.unchanged;
             match compared.found {
                 Found::AsRendered { fingerprint } => {
                     self.store.record_copy(
@@ -293,7 +293,7 @@ impl Run<'_> {
             true => vec!["body".to_string()],
             false => write.mask.to_vec(),
         };
-        set.retain(|field| !held.contains(&field.as_str()));
+        set.retain(|field| !unchanged.contains(&field.as_str()));
         let part = (set.len() < write.mask.len())
             .then(|| FieldMask::new(&set).fingerprint(write.rendered));
         if created {

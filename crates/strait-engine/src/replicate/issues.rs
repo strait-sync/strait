@@ -27,7 +27,9 @@ use super::rejections::Subject;
 use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, Resolved, ShownRelation};
-use crate::store::{GapStore, ObjectRecord, ObjectStore, RepositoryStore, TombstoneStore, Work};
+use crate::store::{
+    Authority, GapStore, ObjectRecord, ObjectStore, RepositoryStore, TombstoneStore, Work,
+};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
@@ -344,6 +346,9 @@ impl Run<'_> {
             complete: creating,
             awaited: BTreeSet::new(),
         };
+        // On a first copy, a list that isn't whole may lack issues of any milestone. Later, an
+        // issue the source never serves would hold every closing for ever.
+        let mut to_create = !creating && replica.authority == Authority::Provisioning;
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
             if self.stopping() {
@@ -351,6 +356,7 @@ impl Run<'_> {
             }
             let copy = queued.copy.as_ref();
             if copy.is_none() && !progress.creating {
+                to_create = true;
                 continue;
             }
             if due.stubs.contains(&queued.origin.key) {
@@ -519,8 +525,9 @@ impl Run<'_> {
                 Wrote::ReplicaLost => return Ok(false),
             }
         }
-        // The creates held back are of any milestone.
-        if progress.creating {
+        // The issues whose create failed or was held back may be of any milestone.
+        to_create |= creating && !progress.creating;
+        if !to_create {
             *awaited = Awaited::These(progress.awaited);
         }
         Ok(progress.complete)

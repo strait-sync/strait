@@ -176,9 +176,9 @@ impl Run<'_> {
     /// order: each whose copy is missing or behind, written by id with its fields native and
     /// recorded from the write's re-read (FJ-33, FJ-35). Only once the replica exists.
     /// Where the destination takes no issue in a closed milestone, one closed at the source is
-    /// created open, and left to [`Run::close_milestones`] once it has a copy. Returns whether
-    /// every other milestone's copy is up to date, or set aside: provisioning completes only
-    /// then (GIT-28).
+    /// written open as long as its copy is, and left to [`Run::close_milestones`]. Returns whether
+    /// every milestone's copy is up to date but for that, or set aside: provisioning completes
+    /// only then (GIT-28).
     pub(super) async fn drain_milestones(
         &mut self,
         source: &Connected,
@@ -204,16 +204,16 @@ impl Run<'_> {
                 None => return Ok(false),
             }
         }
-        let last = !self.takes_closed_milestones(destination, &replica)?;
-        if last
-            && work == Work::Changes
+        let closes_last =
+            work == Work::Changes && !self.takes_closed_milestones(destination, &replica)?;
+        if closes_last
             && !self
                 .look_at_milestones(destination, repository, &replica)
                 .await?
         {
             return Ok(false);
         }
-        let mut complete = settled;
+        let (mut complete, mut written) = (settled, true);
         let due = self.due(destination, repository, &replica, (kind, work))?;
         let mut relisted = false;
         for queued in due.queued {
@@ -247,24 +247,39 @@ impl Run<'_> {
                 complete = false;
                 continue;
             }
-            let after_its_issues = last && milestone.state == MilestoneState::Closed;
-            if after_its_issues && work == Work::Changes && copy.is_some() {
-                continue;
-            }
-            let landing = Landing {
-                read: None,
-                to_close: after_its_issues && copy.is_none(),
-            };
             let place = (repository, &replica, copy.as_ref());
+            let mut landing = Landing::default();
+            if closes_last && milestone.state == MilestoneState::Closed {
+                let fingerprint = &queued.fingerprint;
+                let before =
+                    self.land_before_issues(destination, place, read, &milestone, fingerprint);
+                landing = match before.await? {
+                    Ok(landing) => landing,
+                    Err(Wrote::ReplicaLost) => return Ok(false),
+                    Err(wrote) => {
+                        complete &= wrote != Wrote::Failed;
+                        continue;
+                    }
+                };
+            }
             match self
                 .write_milestone(destination, place, read, &milestone, landing)
                 .await?
             {
-                Some(up_to_date) => complete &= up_to_date,
+                Some(up_to_date) => written &= up_to_date,
                 None => return Ok(false),
             }
         }
-        Ok(complete)
+        // One created or edited, and not read back, may still take the issues that follow.
+        if closes_last
+            && !written
+            && !self
+                .look_at_milestones(destination, repository, &replica)
+                .await?
+        {
+            return Ok(false);
+        }
+        Ok(complete && written)
     }
 
     /// A queued milestone as the source has it. For one not read this pass, its repository's
