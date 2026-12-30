@@ -21,6 +21,7 @@ use strait_sdk::protocol::{ReplicaObject, Swept};
 use super::capabilities::{CLOSED_MILESTONE, MILESTONE};
 use super::copies::{Fetched, Wrote, closed, wrote};
 use super::drift::Found;
+use super::issues::IssuesRead;
 use super::milestones::{Landing, MilestonesRead, replica_milestone};
 use super::rejections::{Sorted, Subject};
 use super::{Connected, Destination, Run};
@@ -74,13 +75,14 @@ impl Run<'_> {
 
     /// Reads the milestones' copies of which nothing says whether they are closed, before an issue
     /// is put in one: those an earlier release wrote, and those whose last write got no answer.
-    /// Whether the replica still takes writes.
+    /// The keys of those deleted there, or none where the replica takes no more writes.
     pub(super) async fn look_at_milestones(
         &mut self,
         destination: &Destination,
         repository: &Origin,
         replica: &Replica,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<BTreeSet<String>>, Error> {
+        let mut deleted = BTreeSet::new();
         for unknown in self.store.unknown_milestones(repository, &destination.id)? {
             if self.stopping() {
                 break;
@@ -103,15 +105,17 @@ impl Run<'_> {
                             .record_closed(&unknown.origin, &destination.id, closed)?;
                     }
                 }
-                Err(Found::Failed(Sorted::ReplicaLost)) => return Ok(false),
+                Err(Found::Failed(Sorted::ReplicaLost)) => return Ok(None),
                 // Told and counted: its issues name it on their fields line until it is read.
                 Err(Found::Failed(_)) => {}
-                Err(_) => self
-                    .store
-                    .requeue_milestone(&unknown.origin, &destination.id)?,
+                Err(_) => {
+                    self.store
+                        .requeue_milestone(&unknown.origin, &destination.id)?;
+                    deleted.insert(unknown.origin.key);
+                }
             }
         }
-        Ok(true)
+        Ok(Some(deleted))
     }
 
     /// Which milestones the replica takes the issue of `subject` in, whose copy is `copy`. That
@@ -165,6 +169,7 @@ impl Run<'_> {
         destination: &Destination,
         swept: &Swept,
         read: &MilestonesRead,
+        issues: &IssuesRead,
         awaited: &Awaited,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
@@ -202,7 +207,8 @@ impl Run<'_> {
                 _ => continue,
             };
             let origin = &milestone.origin;
-            if awaited.holds(origin) || self.store.awaits_milestone(origin, &destination.id)? {
+            let sides = (source, destination);
+            if awaited.holds(origin) || self.awaits_issue(sides, swept, issues, origin).await? {
                 tracing::debug!(
                     milestone = %origin.key,
                     repository = %repository.key,
@@ -235,16 +241,41 @@ impl Run<'_> {
         Ok(complete)
     }
 
+    /// Whether an issue whose copy is there is still to be put in `milestone`. One the source
+    /// doesn't serve isn't: it may never do so again.
+    async fn awaits_issue(
+        &mut self,
+        (source, destination): (&Connected, &Destination),
+        swept: &Swept,
+        read: &IssuesRead,
+        milestone: &Origin,
+    ) -> Result<bool, Error> {
+        for (issue, number) in self.store.issues_awaiting(milestone, &destination.id)? {
+            if read.issues.contains_key(&issue.key) {
+                return Ok(true);
+            }
+            let of = (&issue, number);
+            let reading = self.read_issue((&destination.id.sync, source), swept, of);
+            let fetched = read
+                .reread
+                .take(&destination.id.destination, &issue.key, reading);
+            if matches!(fetched.await?, Fetched::Found(_)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// How a milestone closed at the source is written before the issues: open, until they are in
     /// it, unless its copy is closed already. What became of it instead, where nothing says
-    /// whether it is: written open, it may be reopened.
+    /// whether it is: written open, it may be reopened. One `deleted` there is created again.
     pub(super) async fn land_before_issues(
         &mut self,
         destination: &Destination,
         (repository, replica, copy): (&Origin, &Replica, Option<&RecordedCopy>),
         read: &MilestonesRead,
-        milestone: &Milestone,
-        source_fingerprint: &str,
+        (milestone, source_fingerprint): (&Milestone, &str),
+        deleted: &BTreeSet<String>,
     ) -> Result<Result<Landing, Wrote>, Error> {
         let open = Landing {
             read: None,
@@ -260,6 +291,7 @@ impl Run<'_> {
                 self.land_closed(destination, place, read, milestone, source_fingerprint)
                     .await
             }
+            None if deleted.contains(&milestone.origin.key) => Ok(Ok(open)),
             None => Ok(Err(Wrote::Failed)),
         }
     }

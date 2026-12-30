@@ -87,36 +87,50 @@ impl MilestoneStore for Sqlite {
         Ok(())
     }
 
-    fn awaits_milestone(&self, milestone: &Origin, destination: &DestinationId) -> Result<bool> {
+    fn issues_awaiting(
+        &self,
+        milestone: &Origin,
+        destination: &DestinationId,
+    ) -> Result<Vec<(Origin, Option<u64>)>> {
         self.connection
             .prepare_cached(&format!(
-                "SELECT EXISTS (
-                     SELECT 1 FROM render_dependencies d JOIN objects o
-                         ON o.instance = d.instance AND o.kind = d.kind AND o.key = d.key
-                      WHERE o.fingerprint IS NOT NULL AND NOT o.withdrawn
-                        AND d.target IN ('milestone', 'open_milestone')
-                        AND d.target_instance = ?1 AND d.target_key = ?2
-                        AND d.sync = ?3 AND d.destination = ?4 AND d.kind = 'issue'
-                        AND d.seen IS NOT {CURRENT}
-                        AND NOT EXISTS (
-                            SELECT 1 FROM rejections r
-                             WHERE r.instance = d.instance AND r.kind = d.kind AND r.key = d.key
-                               AND r.sync = d.sync AND r.destination = d.destination)
-                        AND NOT EXISTS (
-                            SELECT 1 FROM issue_gaps g
-                             WHERE g.instance = d.instance AND g.issue = d.key
-                               AND g.sync = d.sync AND g.destination = d.destination
-                               AND g.deleted))"
+                "SELECT DISTINCT o.instance, o.key, o.number
+                   FROM render_dependencies d JOIN objects o
+                     ON o.instance = d.instance AND o.kind = d.kind AND o.key = d.key
+                  WHERE o.fingerprint IS NOT NULL AND NOT o.withdrawn
+                    AND d.target IN ('milestone', 'open_milestone')
+                    AND d.target_instance = ?1 AND d.target_key = ?2
+                    AND d.sync = ?3 AND d.destination = ?4 AND d.kind = 'issue'
+                    AND d.seen IS NOT {CURRENT}
+                    AND NOT EXISTS (
+                        SELECT 1 FROM rejections r
+                         WHERE r.instance = d.instance AND r.kind = d.kind AND r.key = d.key
+                           AND r.sync = d.sync AND r.destination = d.destination)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM issue_gaps g
+                         WHERE g.instance = d.instance AND g.issue = d.key
+                           AND g.sync = d.sync AND g.destination = d.destination
+                           AND g.deleted)
+                  ORDER BY o.number, o.key"
             ))?
-            .query_row(
+            .query_map(
                 params![
                     milestone.instance,
                     milestone.key,
                     destination.sync,
                     destination.destination
                 ],
-                |row| row.get(0),
-            )
+                |row| {
+                    let origin = Origin {
+                        instance: row.get(0)?,
+                        kind: ObjectKind::Issue,
+                        key: row.get(1)?,
+                    };
+                    let number: Option<i64> = row.get(2)?;
+                    Ok((origin, number.map(i64::cast_unsigned)))
+                },
+            )?
+            .collect()
     }
 }
 
@@ -194,8 +208,10 @@ mod tests {
     }
 
     fn awaits(store: &Sqlite) -> bool {
-        let awaits = store.awaits_milestone(&milestone(), &destination());
-        awaits.unwrap()
+        let awaiting = store.issues_awaiting(&milestone(), &destination());
+        let awaiting = awaiting.unwrap();
+        assert!(awaiting.is_empty() || awaiting == [(issue("1"), Some(1))]);
+        !awaiting.is_empty()
     }
 
     fn unknown(store: &Sqlite) -> Vec<UnknownMilestone> {

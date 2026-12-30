@@ -314,7 +314,14 @@ impl Run<'_> {
         }
         if work == Work::Changes && self.takes(destination, ObjectKind::Milestone)? {
             let drained = self
-                .close_milestones(source, destination, swept, &reads.milestones, &awaited)
+                .close_milestones(
+                    source,
+                    destination,
+                    swept,
+                    &reads.milestones,
+                    &reads.issues,
+                    &awaited,
+                )
                 .await;
             done &= self.drained("milestones", destination, swept, drained);
         }

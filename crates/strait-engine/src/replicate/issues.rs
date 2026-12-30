@@ -56,7 +56,7 @@ pub(super) struct IssuesRead {
     /// the state doesn't hold: none for one whose last listing failed.
     pub(super) unread: BTreeMap<String, u64>,
     /// What the destinations' queues read again, each object once for all of them (ENG-24).
-    reread: Rereads<Issue>,
+    pub(super) reread: Rereads<Issue>,
     pub(super) comments_reread: Rereads<Comment>,
 }
 

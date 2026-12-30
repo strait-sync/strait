@@ -206,12 +206,13 @@ impl Run<'_> {
         }
         let closes_last =
             work == Work::Changes && !self.takes_closed_milestones(destination, &replica)?;
-        if closes_last
-            && !self
-                .look_at_milestones(destination, repository, &replica)
-                .await?
-        {
-            return Ok(false);
+        let mut deleted = BTreeSet::new();
+        if closes_last {
+            let looked = self.look_at_milestones(destination, repository, &replica);
+            match looked.await? {
+                Some(found) => deleted = found,
+                None => return Ok(false),
+            }
         }
         let (mut complete, mut written) = (settled, true);
         let due = self.due(destination, repository, &replica, (kind, work))?;
@@ -250,9 +251,8 @@ impl Run<'_> {
             let place = (repository, &replica, copy.as_ref());
             let mut landing = Landing::default();
             if closes_last && milestone.state == MilestoneState::Closed {
-                let fingerprint = &queued.fingerprint;
-                let before =
-                    self.land_before_issues(destination, place, read, &milestone, fingerprint);
+                let of = (&milestone, queued.fingerprint.as_str());
+                let before = self.land_before_issues(destination, place, read, of, &deleted);
                 landing = match before.await? {
                     Ok(landing) => landing,
                     Err(Wrote::ReplicaLost) => return Ok(false),
@@ -273,9 +273,10 @@ impl Run<'_> {
         // One created or edited, and not read back, may still take the issues that follow.
         if closes_last
             && !written
-            && !self
+            && self
                 .look_at_milestones(destination, repository, &replica)
                 .await?
+                .is_none()
         {
             return Ok(false);
         }

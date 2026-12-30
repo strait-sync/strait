@@ -36,8 +36,12 @@ pub(crate) trait MilestoneStore {
     /// Queues a milestone's copy again, found deleted there: its next write reads it first, and
     /// creates it again (ENG-32).
     fn requeue_milestone(&mut self, milestone: &Origin, destination: &DestinationId) -> Result<()>;
-    /// Whether an issue's copy is to be rendered again for the copy a milestone has now, and may
-    /// then be put in it. One that nothing renders again isn't counted: refused by the
-    /// destination, or deleted at the source.
-    fn awaits_milestone(&self, milestone: &Origin, destination: &DestinationId) -> Result<bool>;
+    /// The issues whose copy is to be rendered again for the copy a milestone has now, and may
+    /// then be put in it, each with its number, in that order. None that nothing renders again:
+    /// refused by the destination, or deleted at the source.
+    fn issues_awaiting(
+        &self,
+        milestone: &Origin,
+        destination: &DestinationId,
+    ) -> Result<Vec<(Origin, Option<u64>)>>;
 }

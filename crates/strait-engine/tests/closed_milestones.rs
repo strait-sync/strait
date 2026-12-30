@@ -625,6 +625,68 @@ async fn an_issue_unreadable_for_good_holds_no_milestone_once_the_replica_is_com
     assert_eq!(shown(&world, 1), native("v2"));
 }
 
+/// ENG-31, ENG-83: a milestone whose last write was never read back, then deleted on the replica,
+/// is created again with its issues, though nothing ever said whether it was closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestone_deleted_there_before_it_was_read_back_comes_back() {
+    let (world, v1) = closed().await;
+    let retitle = |one: &mut Milestone| one.title = "v1.0".into();
+    world.source.edit_milestone("acme", "widgets", v1, retitle);
+    let forge = world.destination.clone();
+    let written = Mutex::new(false);
+    world.destination.on_api_request(move |method, path| {
+        let mut written = written.lock().unwrap();
+        *written |= *method == Method::PATCH && path.starts_with(MILESTONES);
+        if *written && *method == Method::GET && path.starts_with(MILESTONES) {
+            forge.answer_api([Answer::Unavailable(500)]);
+        }
+    });
+    next(&world).await;
+    assert_eq!(milestones(&world), only("v1.0", CLOSED));
+    world.destination.on_api_request(|_, _| {});
+    let held = world.destination.milestones("replicas", "widgets");
+    world
+        .destination
+        .delete_milestone("replicas", "widgets", held[0].id);
+
+    for _ in 0..3 {
+        world.clock.advance(SignedDuration::from_mins(15));
+        next(&world).await;
+    }
+    assert_eq!(milestones(&world), only("v1.0", CLOSED));
+    assert_eq!(shown(&world, 1), native("v1.0"));
+}
+
+/// An issue that names a closed milestone on its fields line, and that the source no longer
+/// serves, doesn't hold it open once it is reopened and closed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_unreadable_since_it_named_a_milestone_does_not_hold_it_open() {
+    let (world, v1) = closed().await;
+    let late = issue(&world, "Late", v1);
+    clean(&world).await;
+    assert_eq!(shown(&world, late), on_its_line("v1"));
+    let unreadable = |unreadable| {
+        world
+            .source
+            .set_issue_unreadable("acme", "widgets", late, unreadable);
+    };
+    unreadable(true);
+    turn(&world, v1, OPEN);
+    next(&world).await;
+    assert_eq!(milestones(&world), only("v1", OPEN));
+    turn(&world, v1, CLOSED);
+    for _ in 0..2 {
+        next(&world).await;
+    }
+    assert_eq!(milestones(&world), only("v1", CLOSED));
+
+    // Served again, it is in a milestone that is closed.
+    unreadable(false);
+    clean(&world).await;
+    assert_eq!(shown(&world, late), on_its_line("v1"));
+    assert_eq!(shown(&world, 1), native("v1"));
+}
+
 /// An update that fails holds its own milestone open, and no other.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_that_fails_holds_its_own_milestone_alone() {
