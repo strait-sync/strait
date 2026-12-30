@@ -28,13 +28,13 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{IssueState, ObjectFormat, ObjectKind, Origin, Visibility};
 use strait_sdk::pins::{Answer, Provocation};
 use strait_sdk::protocol::{
-    Action, CapabilityLevel, CopyKey, DeclaredTechnique, KindFields, LowerCapability, Namespace,
-    NamespaceKind, Outcome, ReadCopy, ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository,
-    RepositoryPath, WriteItem, Written,
+    Action, BlobUpload, CapabilityLevel, CopyKey, DeclaredTechnique, KindFields, LowerCapability,
+    Namespace, NamespaceKind, Outcome, ReadCopy, ReplicaIssue, ReplicaKey, ReplicaObject,
+    ReplicaRepository, RepositoryPath, WriteItem, Written,
 };
 
 use crate::report::{Announced, CaseReport, Checked, Fact, Flaw, Parts, Proof};
-use crate::stage::Push;
+use crate::stage::{Push, shown};
 use crate::subject::{Party, Subject};
 
 /// A case of the spec, `KIT-C1` to `KIT-C25`.
@@ -255,7 +255,7 @@ impl<'a> World<'a> {
             parent: None,
             copy: None,
         };
-        one(party, item).await
+        self.write(party, item).await
     }
 
     /// A replica of this run, in the kit's namespace, through the main connector.
@@ -316,7 +316,64 @@ impl<'a> World<'a> {
             parent: parent.cloned(),
             ..item
         };
-        whole(one(self.main(), item).await?)
+        whole(self.write(self.main(), item).await?)
+    }
+
+    /// Writes one item, again while its forge doesn't show what it is on or what it made
+    /// (KIT-17). An object whose create was left unfinished is there: an update finishes it, as
+    /// the engine's next pass does (ENG-83).
+    async fn write(&self, party: &Party, mut item: WriteItem) -> Result<Written, Outcome> {
+        let (mut made, mut asked) = (None, 0);
+        loop {
+            let written = one(party, item.clone()).await;
+            asked += 1;
+            let late = unlanded(&written);
+            if !late || !self.subject.stage.shows_late("a write", asked).await {
+                return match (written, made) {
+                    (Err(outcome), Some(made)) if unseen(&outcome) => Ok(made),
+                    (written, _) => written,
+                };
+            }
+            if let Ok(written) = written {
+                item.action = Action::Update;
+                item.copy.clone_from(&written.copy);
+                made = Some(written);
+            }
+        }
+    }
+
+    /// Uploads a file, again while its forge doesn't show what it is for. One left unfinished is
+    /// there, and an update finishes it, as in [`World::write`].
+    async fn upload(&self, party: &Party, upload: BlobUpload) -> Result<Written, Outcome> {
+        let refused = |sent: &Result<Written, Outcome>| sent.as_ref().is_err_and(unseen);
+        let send = || party.upload(upload.clone());
+        let sent = shown(&*self.subject.stage, "an upload", refused, send).await;
+        let copy = match &sent {
+            Ok(written) if unlanded(&sent) => written.copy.clone(),
+            _ => return sent,
+        };
+        let finish = WriteItem {
+            action: Action::Update,
+            object: upload.object,
+            mask: upload.mask,
+            replica: Some(upload.replica),
+            parent: upload.parent,
+            copy,
+        };
+        self.write(party, finish).await
+    }
+
+    /// Changes a replica's own fields.
+    async fn change(
+        &self,
+        party: &Party,
+        replica: &ReplicaKey,
+        to: ReplicaRepository,
+        fields: &[&str],
+    ) -> Result<ReplicaKey, Outcome> {
+        let object = ReplicaObject::Repository(to);
+        let change = item(Action::Update, replica, object, fields);
+        Ok(self.write(party, change).await?.key)
     }
 
     /// An issue of a replica with that title and body, and its copy.
@@ -332,8 +389,21 @@ impl<'a> World<'a> {
         Ok((written, copy))
     }
 
-    /// A copy as the forge stores it.
+    /// A copy as the forge stores it, once it shows it (KIT-17).
     async fn copy(
+        &self,
+        replica: &ReplicaKey,
+        parent: Option<&CopyKey>,
+        kind: ObjectKind,
+        copy: &CopyKey,
+    ) -> Result<ReplicaObject, Outcome> {
+        let missing = |read: &Result<ReplicaObject, Outcome>| read.as_ref().is_err_and(unseen);
+        let read = || self.copy_now(replica, parent, kind, copy);
+        shown(&*self.subject.stage, "a read back", missing, read).await
+    }
+
+    /// What the forge says of a copy now, one there may be none of.
+    async fn copy_now(
         &self,
         replica: &ReplicaKey,
         parent: Option<&CopyKey>,
@@ -443,7 +513,7 @@ fn item(action: Action, replica: &ReplicaKey, object: ReplicaObject, fields: &[&
     }
 }
 
-/// Writes one item.
+/// Writes one item, once.
 async fn one(party: &Party, item: WriteItem) -> Result<Written, Outcome> {
     let mut results = party.write(vec![item]).await;
     let detail = "a batch of one item has one result";
@@ -455,16 +525,22 @@ async fn one(party: &Party, item: WriteItem) -> Result<Written, Outcome> {
     }
 }
 
-/// Changes a replica's own fields.
-async fn change(
-    party: &Party,
-    replica: &ReplicaKey,
-    to: ReplicaRepository,
-    fields: &[&str],
-) -> Result<ReplicaKey, Outcome> {
-    let object = ReplicaObject::Repository(to);
-    let written = one(party, item(Action::Update, replica, object, fields)).await?;
-    Ok(written.key)
+/// Whether a forge that shows late what it made may have answered so of it (KIT-17): a
+/// repository it doesn't show yet is one the credential has no access to.
+fn unseen(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::NotFound | Outcome::NoAccess)
+}
+
+/// Whether a write met what its forge doesn't show yet, before what it made or after. One whose
+/// text ran a command is never written again (NEU-21).
+fn unlanded(written: &Result<Written, Outcome>) -> bool {
+    match written {
+        Ok(written) => {
+            let unfinished = written.unfinished.as_ref().is_some_and(unseen);
+            unfinished && written.copy.is_some() && written.failed_escapes.is_empty()
+        }
+        Err(outcome) => unseen(outcome),
+    }
 }
 
 /// A result whose write landed whole.

@@ -165,6 +165,13 @@ pub trait Stage: Send + Sync {
     /// next.
     async fn settle(&self) {}
 
+    /// Whether to ask again for what the forge made and says isn't there, once a moment passed:
+    /// `what`, asked for `asked` times by now. A forge that shows at once what it made, as most,
+    /// never has the kit ask twice (KIT-17).
+    async fn shows_late(&self, _what: &'static str, _asked: u32) -> bool {
+        false
+    }
+
     /// A repository no connector made, public, with every feature on and one commit.
     async fn create_repository(&self, _repository: &RepositoryPath) -> Staged<Made> {
         Err(StageError::Unsupported("a repository's create"))
@@ -260,5 +267,23 @@ pub trait Stage: Send + Sync {
     /// A route the connector builds that the instance announces the end of.
     fn deprecated(&self) -> Staged<Template> {
         Err(StageError::Unsupported("a route whose end is announced"))
+    }
+}
+
+/// What `ask` answers, asked again while `unseen` takes it for something its forge made and
+/// doesn't show yet, for as long as the stage says (KIT-17).
+pub async fn shown<T, F: Future<Output = T>>(
+    stage: &dyn Stage,
+    what: &'static str,
+    unseen: impl Fn(&T) -> bool,
+    ask: impl Fn() -> F,
+) -> T {
+    let mut asked = 0;
+    loop {
+        let answered = ask().await;
+        asked += 1;
+        if !unseen(&answered) || !stage.shows_late(what, asked).await {
+            return answered;
+        }
     }
 }

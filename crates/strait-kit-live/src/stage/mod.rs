@@ -19,6 +19,7 @@ use http::{Method, Request, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use strait_engine::standalone::Standalone;
+use strait_engine::{Error, GitError};
 use strait_kit::{Fetched, Push, Stage, StageError, Staged};
 use strait_sdk::protocol::{RepositoryPath, Side};
 use strait_sdk::request::url_with_segments;
@@ -232,7 +233,7 @@ impl Hand {
     }
 
     async fn push(&self, to: &RepositoryPath, side: Side, push: &Push<'_>) -> Staged<()> {
-        let failed = |_| StageError::Failed("a push", 0);
+        let failed = |_| StageError::Failed("a commit to push", 0);
         let committed = push::commit(push).await.map_err(failed)?;
         let refs: Vec<&str> = committed.refs.iter().map(String::as_str).collect();
         let pushed = self.started.push(to, side, committed.at(), &refs).await;
@@ -240,8 +241,37 @@ impl Hand {
             // Git's own complaint may quote what a forge said: it is for whoever runs the kit
             // on a machine of theirs, never for a public log.
             tracing::debug!("a push failed: {error}");
-            StageError::Failed("a push", 0)
+            match &error {
+                Error::Git(GitError::Failed { complaint, .. }) => refused_push(complaint),
+                _ => StageError::Failed("a push never sent", 0),
+            }
         })
+    }
+}
+
+/// Why a push failed, of what Git itself says of it: the status the forge answered, and none of
+/// the words.
+fn refused_push(complaint: &str) -> StageError {
+    const STATUS: &str = "The requested URL returned error: ";
+    let said = |words: &str| complaint.contains(words);
+    if let Some((_, status)) = complaint.split_once(STATUS) {
+        let digits = status.split(|c: char| !c.is_ascii_digit()).next();
+        let status = digits.and_then(|digits| digits.parse().ok());
+        return StageError::Failed("a push", status.unwrap_or(0));
+    }
+    if said("fatal: repository ") && said(" not found") {
+        return StageError::Failed("a push", 404);
+    }
+    if said("Authentication failed") || said("could not read Username") {
+        return StageError::Failed("a push", 401);
+    }
+    if said("failed to push some refs") {
+        // The forge took the push, and refused what is in it.
+        return StageError::Failed("a push whose refs are refused", 200);
+    }
+    match said("unable to access") || said("hung up") {
+        true => StageError::Failed("a push", 0),
+        false => StageError::Failed("a push Git gave up on", 0),
     }
 }
 
@@ -253,4 +283,52 @@ const POLLS: usize = 120;
 /// No answer: the forge, or the way to it, is down.
 fn unanswered(what: &'static str) -> impl FnOnce(TransportError) -> StageError {
     move |_| StageError::Failed(what, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each of Git's own lines, its URL cut to its origin, as the engine keeps it.
+    #[test]
+    fn a_failed_push_is_told_by_the_forges_status_alone() {
+        const AT: &str = "https://gitlab.example";
+        let access = format!("fatal: unable to access {AT}");
+        for (complaint, expected) in [
+            (format!("fatal: repository {AT} not found"), ("a push", 404)),
+            (
+                format!("{access} The requested URL returned error: 403"),
+                ("a push", 403),
+            ),
+            (
+                format!("{access} The requested URL returned error: 502; error: x"),
+                ("a push", 502),
+            ),
+            (
+                format!("fatal: Authentication failed for {AT}"),
+                ("a push", 401),
+            ),
+            (
+                format!("fatal: could not read Username for {AT} terminal prompts disabled"),
+                ("a push", 401),
+            ),
+            (
+                format!("{access} Could not resolve host: gitlab.example"),
+                ("a push", 0),
+            ),
+            (
+                "fatal: the remote end hung up unexpectedly".into(),
+                ("a push", 0),
+            ),
+            (
+                format!("error: failed to push some refs to {AT}"),
+                ("a push whose refs are refused", 200),
+            ),
+            ("git failed".into(), ("a push Git gave up on", 0)),
+        ] {
+            let (what, status) = expected;
+            let told = refused_push(&complaint);
+            assert_eq!(told, StageError::Failed(what, status), "{complaint}");
+        }
+    }
 }

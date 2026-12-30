@@ -4,27 +4,30 @@
 //! The kit's subject with no network (KIT-2): the example connector, and the fake forge it
 //! targets as a [`Stage`] acts on it. A connector's author writes the same of their forge.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use http::{Method, Request};
+use http::{Method, Request, Response, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use serde::de::DeserializeOwned;
 use strait_fake_forge::{FakeForge, Forge, WORKFLOWS, api, numbering_manifest, pins};
 use strait_kit::{
     Change, Fetched, KnownAccount, Made, Page, Party, Personal, Push, Runs, Stage, StageError,
-    Staged, Subject, Traffic,
+    Staged, Subject, Traffic, shown,
 };
 use strait_sdk::model::{MilestoneState, Visibility};
 use strait_sdk::pins::{Pins, Routes, Template};
 use strait_sdk::protocol::{Namespace, NamespaceKind, ReplicaKey, RepositoryPath};
 use strait_sdk::testing::looped;
-use strait_sdk::transport::Bucket;
+use strait_sdk::transport::{Bucket, HttpService, TransportError};
 use strait_sdk::{Connector, ConnectorContext};
 use tower::ServiceExt;
+use tower::util::BoxCloneSyncService;
 
 pub const ORGANIZATION: &str = "kit";
 pub const USER: &str = "kit-user";
@@ -59,7 +62,37 @@ pub struct Fake {
     /// How far the forge's clock is ahead of this one.
     ahead: Arc<Mutex<SignedDuration>>,
     unreadable: ReplicaKey,
+    late: Arc<Late>,
     _dir: Arc<tempfile::TempDir>,
+}
+
+/// A forge that doesn't show at once what it made, as GitLab.com (KIT-17).
+#[derive(Default)]
+struct Late {
+    /// How many times each kind of object of a repository of the kit's, and the repository,
+    /// answers `404` before it is served.
+    unseen: AtomicU32,
+    /// How many times each was asked for, by its path with no number in it.
+    asked: Mutex<BTreeMap<String, u32>>,
+    /// How many times the kit asked whether to ask again.
+    waits: AtomicU32,
+}
+
+impl Late {
+    fn hides(&self, path: &str) -> bool {
+        let unseen = self.unseen.load(Ordering::Relaxed);
+        if unseen == 0 || !path.starts_with("/api/repositories/kit") || path.contains("/releases") {
+            return false;
+        }
+        let kind = path.split('/').map(|word| match word.parse::<u64>() {
+            Ok(_) => "{}",
+            Err(_) => word,
+        });
+        let mut asked = self.asked.lock().unwrap();
+        let asked = asked.entry(kind.collect::<Vec<_>>().join("/")).or_default();
+        *asked = asked.saturating_add(1);
+        *asked <= unseen
+    }
 }
 
 impl Fake {
@@ -102,8 +135,36 @@ impl Fake {
             },
             forge,
             ahead,
+            late: Arc::default(),
             _dir: Arc::new(dir),
         }
+    }
+
+    /// Has the forge answer `404` the first `times` it is asked for a repository of the kit's,
+    /// and for each kind of object in it. Releases are shown at once: the example connector
+    /// doesn't leave one's create unfinished.
+    pub fn show_late(&self, times: u32) {
+        self.late.unseen.store(times, Ordering::Relaxed);
+    }
+
+    /// How many times the kit asked whether to ask again.
+    pub fn waits(&self) -> u32 {
+        self.late.waits.load(Ordering::Relaxed)
+    }
+
+    /// The forge as whoever holds `token` reaches it.
+    fn transport(&self, token: &str) -> HttpService {
+        let (forge, late) = (self.forge.transport(token), self.late.clone());
+        BoxCloneSyncService::new(tower::service_fn(move |request: Request<Bytes>| {
+            let (forge, late) = (forge.clone(), late.clone());
+            async move {
+                if late.hides(request.uri().path()) {
+                    let answer = Response::builder().status(StatusCode::NOT_FOUND);
+                    return Ok::<_, TransportError>(answer.body(Bytes::new()).unwrap());
+                }
+                forge.oneshot(request).await
+            }
+        }))
     }
 
     /// What the kit runs on.
@@ -128,7 +189,7 @@ impl Fake {
             credential: "kit".into(),
             credential_kind: "token".into(),
             engine: Default::default(),
-            transport: traffic.record(self.forge.transport(token)),
+            transport: traffic.record(self.transport(token)),
         };
         Party::new(connector(flavour, driven, context), traffic)
     }
@@ -172,13 +233,15 @@ impl Fake {
             .extension(Bucket("api"))
             .body(Bytes::from(body))
             .expect("a request");
-        let answered = self.forge.transport(token).oneshot(request).await;
+        let answered = self.transport(token).oneshot(request).await;
         let answered = answered.map_err(|_| StageError::Failed("a request", 0))?;
         Ok((answered.status().as_u16(), answered.into_body()))
     }
 
     async fn get<T: DeserializeOwned>(&self, what: &'static str, path: &str) -> Staged<T> {
-        let answered = self.ask(TOKENS[0], Method::GET, path, Vec::new()).await?;
+        let ask = || self.ask(TOKENS[0], Method::GET, path, Vec::new());
+        let unseen = |answered: &Staged<(u16, Bytes)>| matches!(answered, Ok((404, _)));
+        let answered = shown(self, what, unseen, ask).await?;
         let failed = StageError::Failed(what, answered.0);
         serde_json::from_slice(&answered.1).map_err(|_| failed)
     }
@@ -283,6 +346,12 @@ impl Stage for Fake {
     /// The forge's dates have a second's resolution.
     async fn settle(&self) {
         *self.ahead.lock().unwrap() += SignedDuration::from_secs(2);
+    }
+
+    /// Longer than any connector takes to find each path an operation asks for.
+    async fn shows_late(&self, _what: &'static str, asked: u32) -> bool {
+        self.late.waits.fetch_add(1, Ordering::Relaxed);
+        self.late.unseen.load(Ordering::Relaxed) > 0 && asked < 20
     }
 
     async fn create_repository(&self, repository: &RepositoryPath) -> Staged<Made> {

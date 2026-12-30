@@ -10,7 +10,7 @@ use strait_sdk::protocol::{
     TextLimit, WriteItem,
 };
 
-use super::{World, change, issue, item, named, one, repository, whole};
+use super::{World, issue, item, named, repository, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, ensure};
 use crate::stage::Change;
 
@@ -204,7 +204,9 @@ impl World<'_> {
             topics: vec![longest.clone()],
             ..repository(&replica.path.name, Visibility::Public)
         };
-        let key = change(self.main(), replica, topics, &["topics"]).await?;
+        let key = self
+            .change(self.main(), replica, topics, &["topics"])
+            .await?;
         let read = strait_sdk::protocol::ReadCopy {
             replica: key,
             parent: None,
@@ -259,7 +261,7 @@ impl World<'_> {
             copy: Some(copy.clone()),
             ..lock
         };
-        whole(one(self.main(), lock).await?)?;
+        whole(self.write(self.main(), lock).await?)?;
         let stored = self.issue_copy(replica, &copy).await?;
         ensure(stored.locked, "the forge doesn't keep the lock")?;
         let shown = self

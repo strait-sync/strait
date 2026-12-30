@@ -14,7 +14,7 @@ use strait_sdk::protocol::{
 };
 
 use super::uploads::attachment;
-use super::{SOURCE, World, change, fingerprint, item, mask, named, one, repository, whole};
+use super::{SOURCE, World, fingerprint, item, mask, named, repository, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, ensure};
 
 /// An object of a replica, written once, and what it is written again as.
@@ -122,7 +122,10 @@ impl World<'_> {
     ) -> Checked {
         for edited in [false, true] {
             if edited {
-                whole(one(self.main(), edit(replica, draft, copy.clone())).await?)?;
+                whole(
+                    self.write(self.main(), edit(replica, draft, copy.clone()))
+                        .await?,
+                )?;
             }
             let read = self.copy(replica, None, ObjectKind::Issue, copy).await?;
             ensure(
@@ -176,7 +179,7 @@ impl World<'_> {
         let mut ends = Vec::new();
         for _ in 0..2 {
             let item = edit(replica, draft, copy.clone());
-            let written = whole(one(self.main(), item).await?)?;
+            let written = whole(self.write(self.main(), item).await?)?;
             let sent = (&draft.edited, &draft.edited_fields[..]);
             ends.push(self.stored(replica, draft, copy, sent, &written).await?);
         }
@@ -248,7 +251,7 @@ impl World<'_> {
         let mut ends = Vec::new();
         for _ in 0..2 {
             let write = item(Action::Update, &replica, settings.clone(), &fields);
-            let written = whole(one(self.main(), write).await?)?;
+            let written = whole(self.write(self.main(), write).await?)?;
             ensure(
                 written.key.key == replica.key,
                 "a write names another replica",
@@ -274,7 +277,9 @@ impl World<'_> {
         let fields = ["description", "topics"];
         let mut ends = Vec::new();
         for _ in 0..2 {
-            let key = change(self.main(), replica, described.clone(), &fields).await?;
+            let key = self
+                .change(self.main(), replica, described.clone(), &fields)
+                .await?;
             let read = strait_sdk::protocol::ReadCopy {
                 replica: key,
                 parent: None,
@@ -350,7 +355,7 @@ impl World<'_> {
             replica: replica.clone(),
             resume: None,
         };
-        let written = whole(self.main().upload(upload).await?)?;
+        let written = whole(self.upload(self.main(), upload).await?)?;
         let copy = named(&written)?;
         self.agrees(&replica, &draft, &written, &copy).await
     }
