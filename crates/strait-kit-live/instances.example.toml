@@ -25,6 +25,7 @@ app_id = 1
 installation_id = 1
 private_key_file = "github-app.pem"
 
+# Of another owner of the organization than the test user (KIT-C25).
 [credentials.github-pat]
 instance = "github"
 kind = "github-pat"

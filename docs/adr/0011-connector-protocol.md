@@ -167,7 +167,7 @@ Detection on the write response (ADR 0007) stays, as the last line of defence, n
 - **CI and secrets:**
   - Pull requests from forks run the example connector over the wire and each connector's offline tests, with no secrets.
   - The live kit runs nightly on `main`, and on a pull request only after a maintainer adds a label. It runs in a protected environment holding the test org's tokens, and the label is dropped on each new push.
-  - The kit's tokens are scoped to the test org only.
+  - The kit's tokens are scoped to the test org only; _amended after [the milestone spec](../spec/README.md): but for one, a classic PAT of the kit's test user on GitHub, which makes the changes to the test org that a person would. The kit transfers a repository out of it, which GitHub documents for no fine-grained PAT. A classic one reaches all that its user does, so that user belongs to no other org, and collaborates on one repository alone, which holds nothing. It is no credential of Strait's: a connector still reads the test org with an App or a fine-grained PAT (ADR 0010)._
   - Third-party plugins run the kit themselves against their own instances. Strait's CI never runs plugins.
 
 ## Amendments to earlier ADRs

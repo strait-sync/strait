@@ -32,6 +32,9 @@ pub async fn check(name: &str, instances: &Instances, subject: &Subject) -> bool
         hands.push((&described.hands, namespace));
     }
 
+    let user = subject.personal.as_ref();
+    let user = user.map(|personal| personal.namespace.login.as_str());
+
     let mut passed = true;
     let mut told = |credential: &str, wrong: &[String]| {
         match wrong {
@@ -46,6 +49,7 @@ pub async fn check(name: &str, instances: &Instances, subject: &Subject) -> bool
         let own = app || namespace.kind == NamespaceKind::User;
         let expected = Expected {
             account: own.then_some(&namespace.login),
+            not_of: user.filter(|_| !own),
             role: party.role,
             expires: party.expires,
             destination: subject.destination,
@@ -117,6 +121,8 @@ async fn mismatches(
 struct Expected<'a> {
     /// The login of its account, where it is the namespace's own.
     account: Option<&'a str>,
+    /// The login of an account it isn't of.
+    not_of: Option<&'a str>,
     role: Option<&'static str>,
     expires: bool,
     /// Whether it is a destination's, and whether its account owns the namespace there.
@@ -128,13 +134,16 @@ struct Expected<'a> {
 /// logs (KIT-5).
 fn misreported(expected: &Expected<'_>, probe: &Probe) -> Vec<&'static str> {
     let role = probe.role.as_ref().and_then(|role| role.held.as_deref());
+    let of = |login: &str| probe.account.login.eq_ignore_ascii_case(login);
     [
         (probe.namespace.is_none(), "its namespace isn't found"),
         (
-            expected
-                .account
-                .is_some_and(|login| !probe.account.login.eq_ignore_ascii_case(login)),
+            expected.account.is_some_and(|login| !of(login)),
             "it is of another account",
+        ),
+        (
+            expected.not_of.is_some_and(of),
+            "it is of the kit's user, whose own namespace it would pass for",
         ),
         (
             expected.role.is_some() && role != expected.role,
@@ -182,6 +191,7 @@ mod tests {
 
     const OWNER: Expected = Expected {
         account: None,
+        not_of: None,
         role: Some("Owner"),
         expires: true,
         destination: true,
@@ -243,6 +253,19 @@ mod tests {
         assert_eq!(misreported(&of("kit"), &probe(json!({}))), told);
         // Logins are compared as forges do.
         assert_eq!(misreported(&of("Kit-Bot"), &probe(json!({}))), [""; 0]);
+    }
+
+    /// The user's own token passes for theirs whatever it was made for (ADR 0017), so the
+    /// organization's is another account's, or KIT-C24 and KIT-C25 fail.
+    #[test]
+    fn an_organization_s_credential_of_the_kit_s_user_is_told() {
+        let not_of = |user| Expected {
+            not_of: Some(user),
+            ..OWNER
+        };
+        let told = ["it is of the kit's user, whose own namespace it would pass for"];
+        assert_eq!(misreported(&not_of("Kit-Bot"), &probe(json!({}))), told);
+        assert_eq!(misreported(&not_of("kit-user"), &probe(json!({}))), [""; 0]);
     }
 
     #[test]
