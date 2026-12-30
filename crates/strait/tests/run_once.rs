@@ -1731,17 +1731,19 @@ async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
 
     let output = world.run_once().await;
     assert_success(&output);
-    // Before the issues (GIT-28), and never on the group (GL-35).
+    // Before the issues (GIT-28), and never on the group (GL-35). A closed milestone is closed
+    // after them (GL-37).
     let writes = lab.writes();
     let first = writes.iter().position(|write| write.ends_with("/labels"));
     let expected = [
         "POST /api/v4/projects/71/labels",
         "POST /api/v4/projects/71/labels",
         "POST /api/v4/projects/71/milestones",
-        "PUT /api/v4/projects/71/milestones/601",
         "POST /api/v4/projects/71/milestones",
         "POST /api/v4/projects/71/issues",
         "POST /api/v4/projects/71/issues",
+        "PUT /api/v4/projects/71/milestones/601",
+        "PUT /api/v4/projects/71/milestones/601",
     ];
     assert_eq!(writes[first.unwrap()..][..expected.len()], expected);
 
@@ -1771,8 +1773,9 @@ async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
         entry(Kind::Degraded, "label 41", "name"),
         entry(Kind::Degraded, "lab", "milestone.number"),
         entry(Kind::Degraded, "lab", "milestone.created_at"),
-        entry(Kind::Degraded, "lab", "milestone.closed_at"),
         entry(Kind::Rejected, "milestone 7002", "title"),
+        // Told as the milestone is closed.
+        entry(Kind::Degraded, "lab", "milestone.closed_at"),
     ];
     assert_eq!(told_of_lab(&world), expected);
 
