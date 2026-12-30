@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -72,6 +72,8 @@ struct Late {
     /// How many times each kind of object of a repository of the kit's, and the repository,
     /// answers `404` before it is served.
     unseen: AtomicU32,
+    /// Whether its stage says so.
+    told: AtomicBool,
     /// How many times each was asked for, by its path with no number in it.
     asked: Mutex<BTreeMap<String, u32>>,
     /// How many times the kit asked whether to ask again.
@@ -144,6 +146,12 @@ impl Fake {
     /// and for each kind of object in it. Releases are shown at once: the example connector
     /// doesn't leave one's create unfinished.
     pub fn show_late(&self, times: u32) {
+        self.show_late_untold(times);
+        self.late.told.store(true, Ordering::Relaxed);
+    }
+
+    /// The same, of a forge whose stage says it shows at once what it makes.
+    pub fn show_late_untold(&self, times: u32) {
         self.late.unseen.store(times, Ordering::Relaxed);
     }
 
@@ -351,7 +359,7 @@ impl Stage for Fake {
     /// Longer than any connector takes to find each path an operation asks for.
     async fn shows_late(&self, _what: &'static str, asked: u32) -> bool {
         self.late.waits.fetch_add(1, Ordering::Relaxed);
-        self.late.unseen.load(Ordering::Relaxed) > 0 && asked < 20
+        self.late.told.load(Ordering::Relaxed) && asked < 20
     }
 
     async fn create_repository(&self, repository: &RepositoryPath) -> Staged<Made> {

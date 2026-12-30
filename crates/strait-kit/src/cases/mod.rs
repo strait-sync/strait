@@ -320,47 +320,53 @@ impl<'a> World<'a> {
     }
 
     /// Writes one item, again while its forge doesn't show what it is on or what it made
-    /// (KIT-17). An object whose create was left unfinished is there: an update finishes it, as
-    /// the engine's next pass does (ENG-83).
-    async fn write(&self, party: &Party, mut item: WriteItem) -> Result<Written, Outcome> {
-        let (mut made, mut asked) = (None, 0);
-        loop {
-            let written = one(party, item.clone()).await;
-            asked += 1;
-            let late = unlanded(&written);
-            if !late || !self.subject.stage.shows_late("a write", asked).await {
-                return match (written, made) {
-                    (Err(outcome), Some(made)) if unseen(&outcome) => Ok(made),
-                    (written, _) => written,
-                };
-            }
-            if let Ok(written) = written {
-                item.action = Action::Update;
-                item.copy.clone_from(&written.copy);
-                made = Some(written);
-            }
-        }
+    /// (KIT-17).
+    async fn write(&self, party: &Party, item: WriteItem) -> Result<Written, Outcome> {
+        let written = one(party, item.clone()).await;
+        self.landed(party, item, written).await
     }
 
-    /// Uploads a file, again while its forge doesn't show what it is for. One left unfinished is
-    /// there, and an update finishes it, as in [`World::write`].
+    /// Uploads a file, again while its forge doesn't show what it is for or what it made.
     async fn upload(&self, party: &Party, upload: BlobUpload) -> Result<Written, Outcome> {
         let refused = |sent: &Result<Written, Outcome>| sent.as_ref().is_err_and(unseen);
         let send = || party.upload(upload.clone());
-        let sent = shown(&*self.subject.stage, "an upload", refused, send).await;
-        let copy = match &sent {
-            Ok(written) if unlanded(&sent) => written.copy.clone(),
-            _ => return sent,
-        };
-        let finish = WriteItem {
+        let sent = shown(&*self.subject.stage, "an upload", refused, send).await?;
+        let item = WriteItem {
             action: Action::Update,
             object: upload.object,
             mask: upload.mask,
             replica: Some(upload.replica),
             parent: upload.parent,
-            copy,
+            copy: sent.copy.clone(),
         };
-        self.write(party, finish).await
+        self.landed(party, item, Ok(sent)).await
+    }
+
+    /// What writing `item` comes to, of its first result, for as long as the stage has the kit
+    /// ask again. An object left unfinished is there: an update finishes it, as the engine's
+    /// next pass does (ENG-83).
+    async fn landed(
+        &self,
+        party: &Party,
+        mut item: WriteItem,
+        mut written: Result<Written, Outcome>,
+    ) -> Result<Written, Outcome> {
+        let (mut made, mut asked) = (None, 0);
+        loop {
+            asked += 1;
+            if !unlanded(&written) || !self.subject.stage.shows_late("a write", asked).await {
+                return match (written, made) {
+                    (Err(outcome), Some(made)) if unseen(&outcome) => Ok(made),
+                    (written, _) => written,
+                };
+            }
+            if let Ok(unfinished) = written {
+                item.action = Action::Update;
+                item.copy.clone_from(&unfinished.copy);
+                made = Some(unfinished);
+            }
+            written = one(party, item.clone()).await;
+        }
     }
 
     /// Changes a replica's own fields.

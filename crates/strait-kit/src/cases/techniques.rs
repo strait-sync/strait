@@ -86,7 +86,8 @@ impl World<'_> {
             // is to prove, so it is told of none.
             version: Some("0.0.0".into()),
         };
-        // Its own writes there meet what the forge shows late too (KIT-17).
+        // Its own writes there meet what the forge shows late too (KIT-17). Each proof is of an
+        // issue of its own: that one is late says nothing of the next.
         let late = |found: &Result<ProbedTechniques, Outcome>| {
             let proof = found.as_ref().ok().and_then(|found| found.scratch.as_ref());
             matches!(
