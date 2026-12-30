@@ -67,6 +67,10 @@ pub fn numbering_manifest() -> Manifest {
         scope: CapabilityScopeKind::Instance,
     });
     manifest.capabilities.push(CapabilityDeclaration {
+        name: CLOSED_MILESTONE.to_string(),
+        scope: CapabilityScopeKind::Instance,
+    });
+    manifest.capabilities.push(CapabilityDeclaration {
         name: NEUTRALISATION.to_string(),
         scope: CapabilityScopeKind::Instance,
     });
@@ -94,3 +98,5 @@ pub(crate) const ASSET_BYTES: &str = "asset.bytes";
 /// And the attachments of bodies, which its repository holds, and which such a forge may not
 /// take.
 pub(crate) const ATTACHMENTS: &str = "attachment";
+/// And a closed milestone put on an issue, which such a forge may ignore.
+pub(crate) const CLOSED_MILESTONE: &str = "issue.closed_milestone";

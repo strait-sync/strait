@@ -66,6 +66,10 @@ pub struct Limits {
     /// 17.1: the connector then says it can't write them (SCOPE-11).
     #[serde(default)]
     pub attachments_unwritable: bool,
+    /// Whether it ignores a closed milestone put on an issue, which keeps the one it had, as
+    /// GitLab does (GL-37): its probe says so.
+    #[serde(default)]
+    pub closed_milestones_ignored: bool,
     /// Whether its probe says it lists an object kind's keys without their content, as
     /// GitHub's GraphQL does.
     #[serde(default)]

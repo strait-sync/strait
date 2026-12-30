@@ -66,7 +66,10 @@ use url::Url;
 pub use forge::{Answer, Disagreement, Forge, PushFault, Recorded, Runs, WORKFLOWS};
 pub use manifest::{manifest, numbering_manifest};
 
-use manifest::{ARCHIVING, ASSET_BYTES, ATTACHMENTS, DELETE, FROM_OWNERS, SETTINGS, VISIBILITY};
+use manifest::{
+    ARCHIVING, ASSET_BYTES, ATTACHMENTS, CLOSED_MILESTONE, DELETE, FROM_OWNERS, SETTINGS,
+    VISIBILITY,
+};
 use outcome::{answered, decode, outcome_of};
 
 /// The `kind` of a fake-forge instance.
@@ -375,6 +378,13 @@ impl Connector for FakeForge {
                 capability: ATTACHMENTS.to_string(),
                 level: CapabilityLevel::NotHeld,
                 reason: CapabilityReason::Version,
+            });
+        }
+        if limits.closed_milestones_ignored && self.numbering {
+            lower.push(LowerCapability {
+                capability: CLOSED_MILESTONE.to_string(),
+                level: CapabilityLevel::NotHeld,
+                reason: CapabilityReason::Forge,
             });
         }
         // The forge stamps its own close time on a milestone, as Forgejo does, and its own

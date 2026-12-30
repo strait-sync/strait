@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use strait_fake_forge::{Answer, FakeForge, Forge};
-use strait_sdk::model::{IssueState, ObjectFormat, Visibility};
+use strait_sdk::model::{IssueState, MilestoneState, ObjectFormat, Visibility};
 use strait_sdk::protocol::{
     Action, CapabilityLevel, CapabilityReason, CapabilityScopeKind, Compose, ComposeText,
     LowerCapability, Namespace, NamespaceKind, Outcome, ProbeContainer, ReplicaComment,
@@ -390,6 +390,55 @@ async fn a_milestone_the_repository_drops_is_reported_dropped() {
         .find(|declared| declared.name == "issue.milestone")
         .map(|declared| declared.scope);
     assert_eq!(scope, Some(CapabilityScopeKind::Repository));
+}
+
+/// As GitLab: a closed milestone put on an issue is ignored, which the forge says of itself, and
+/// an issue in one before it closed stays in it.
+#[tokio::test]
+async fn a_closed_milestone_takes_no_issue_where_the_forge_says_so() {
+    let world = World::new();
+    world.forge.set_closed_milestones_ignored(true);
+    let connector = world.numbering();
+    let probe = connector.probe(&replicas()).await.unwrap();
+    let declared = LowerCapability {
+        capability: "issue.closed_milestone".into(),
+        level: CapabilityLevel::NotHeld,
+        reason: CapabilityReason::Forge,
+    };
+    assert!(probe.lower.contains(&declared), "{:?}", probe.lower);
+    let named = |one: &strait_sdk::protocol::CapabilityDeclaration| {
+        (one.name == declared.capability).then_some(one.scope)
+    };
+    let scopes: Vec<_> = strait_fake_forge::numbering_manifest()
+        .capabilities
+        .iter()
+        .filter_map(named)
+        .collect();
+    assert_eq!(scopes, [CapabilityScopeKind::Instance]);
+
+    let id = world.forge.create_milestone("replicas", "widgets", "v1");
+    let held = |number| {
+        let issues = world.forge.issues("replicas", "widgets");
+        let mut issues = issues.into_iter();
+        issues
+            .find(|issue| issue.number == number)
+            .unwrap()
+            .milestone
+    };
+    let put = async || {
+        let mut item = issue(Some(id.to_string()));
+        item.replica = Some(world.replica());
+        let written = connector.write(vec![item]).await.remove(0).unwrap();
+        written.copy.unwrap().number.unwrap()
+    };
+    let before = put().await;
+    world
+        .forge
+        .edit_milestone("replicas", "widgets", id, |milestone| {
+            milestone.state = MilestoneState::Closed;
+        });
+    let after = put().await;
+    assert_eq!((held(before), held(after)), (Some(id), None));
 }
 
 /// An edit setting a milestone on a repository that drops them leaves the issue without

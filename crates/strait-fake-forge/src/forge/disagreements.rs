@@ -49,6 +49,8 @@ pub enum Disagreement {
     DueDatesShift,
     /// A repository's name may not start with a dot.
     RefusesDottedNames,
+    /// An issue can be put in a closed milestone, where the forge's limits say it can't.
+    ClosedMilestonesTaken,
     /// A new issue fills a gap in the numbers, but one a transferred issue left.
     GapsAreFilled,
     /// A repository's attachments are listed for whoever may push to it.
