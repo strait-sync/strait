@@ -70,6 +70,20 @@ async fn every_case_passes_where_a_closed_milestone_takes_no_issue() {
     }
 }
 
+/// KIT-C11: a command that fails a new issue, as GitLab's `/create_merge_request` does with a
+/// `500`, made nothing there: the comment still shows it caught.
+#[tokio::test]
+async fn a_quick_action_that_fails_a_new_issue_is_still_caught_in_a_comment() {
+    for driven in [Driven::InProcess, Driven::OverTheWire] {
+        let fake = Fake::new();
+        announcing(&fake);
+        fake.forge.set_failing_command("/label");
+        let report = run(&fake.subject(Flavour::Plain, driven), "a1").await;
+        let commands = report.case(CaseId::new(11)).unwrap();
+        assert!(commands.parts.iter().all(|part| part.passed()), "{report}");
+    }
+}
+
 fn fails_alone(case: u8, report: &Report) {
     let failed = report.ended(CaseResult::Fail);
     assert_eq!(failed, [CaseId::new(case)], "{report}");

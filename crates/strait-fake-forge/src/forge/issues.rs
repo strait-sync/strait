@@ -338,6 +338,9 @@ pub(super) async fn create_issue(
     if !state.fits(&create.title) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
+    if state.capabilities.fails_new_issue(create.body.as_deref()) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     if !state.owners.contains(&(owner, account.login.clone())) {
         (create.number, create.created_at) = (None, None);
     }

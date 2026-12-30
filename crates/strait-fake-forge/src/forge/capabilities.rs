@@ -36,6 +36,8 @@ pub(super) struct Capabilities {
     missing_scope: Option<String>,
     /// Whether a line starting with `/` is a command the forge runs and strips.
     commands: bool,
+    /// The command that fails the issue it is in the body of.
+    failing_command: Option<String>,
 }
 
 impl Forge {
@@ -116,6 +118,13 @@ impl Forge {
         self.state().capabilities.commands = commands;
     }
 
+    /// Makes the forge answer `500` to a new issue whose body has a line that starts with
+    /// `command`, and make none, as GitLab does with `/create_merge_request`. In a comment it
+    /// runs as any other.
+    pub fn set_failing_command(&self, command: &str) {
+        self.state().capabilities.failing_command = Some(command.to_string());
+    }
+
     /// Makes the token lack `scope`, one of [`api::TOKEN_SCOPES`], or lack none. Without
     /// `write:repository`, every change to a repository itself, its settings and its releases
     /// included, is refused with `403` and an [`api::Refusal`] naming it; without any other
@@ -172,6 +181,13 @@ impl Forge {
 }
 
 impl Capabilities {
+    /// Whether a new issue with this body fails.
+    pub(super) fn fails_new_issue(&self, body: Option<&str>) -> bool {
+        let failing = self.failing_command.as_deref();
+        let starts = |line: &str| failing.is_some_and(|command| line.starts_with(command));
+        body.is_some_and(|body| body.lines().any(starts))
+    }
+
     /// A body as the forge stores it, and whether it ran a line of it as a command.
     fn after_commands(&self, body: Option<String>, in_code: bool) -> (Option<String>, bool) {
         let command = |line: &str| line.starts_with('/') || (in_code && line.starts_with("`/"));
