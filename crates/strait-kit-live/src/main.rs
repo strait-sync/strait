@@ -8,6 +8,7 @@
 //! What it prints lands in public logs. A report holds nothing a forge answered or the run
 //! wrote (KIT-5), and an error names keys of the file, never a value of a credential.
 
+mod check;
 mod instances;
 mod stage;
 mod start;
@@ -20,7 +21,7 @@ use futures_util::future::join_all;
 use jiff::Timestamp;
 use serde::Deserialize;
 use strait_kit::table::tables;
-use strait_kit::{Recorded, Report};
+use strait_kit::{Recorded, Report, Subject};
 
 use instances::Instances;
 
@@ -58,6 +59,16 @@ enum Command {
         /// Also write each report here, as <subject>.json.
         #[arg(long, value_name = "DIRECTORY")]
         reports: Option<PathBuf>,
+    },
+    /// Only check that each credential of a file is what the file says it was set up as, as a run
+    /// does before its cases. Changes nothing.
+    Check {
+        /// The file, as for a run.
+        #[arg(long, value_name = "FILE")]
+        instances: PathBuf,
+        /// Check these subjects alone.
+        #[arg(long = "subject", value_name = "NAME")]
+        subjects: Vec<String>,
     },
     /// Print the proven-versions table that the reports of runs make, as each connector's code
     /// holds it.
@@ -124,6 +135,13 @@ async fn main() -> ExitCode {
                 Err(error) => Err(error),
             }
         }
+        Command::Check {
+            instances,
+            subjects,
+        } => match Instances::load(&instances, &subjects) {
+            Ok(instances) => as_set_up(&instances).await,
+            Err(error) => Err(error),
+        },
         Command::Table { reports } => table(&reports).map(|()| true),
     };
     match ended {
@@ -140,6 +158,21 @@ async fn main() -> ExitCode {
 /// other one, counted from 1970, so that no month's or week's end repeats one.
 fn over_the_wire_on(at: Timestamp) -> bool {
     at.as_second().div_euclid(24 * 60 * 60) % 2 == 1
+}
+
+/// Whether every credential is what the file says (KIT-A4).
+async fn as_set_up(instances: &Instances) -> Result<bool, Error> {
+    let connectors = start::Connectors::new(None).await?;
+    let subjects = connectors.subjects(instances)?;
+    Ok(checked(instances, &subjects).await)
+}
+
+async fn checked(instances: &Instances, subjects: &[(String, Subject)]) -> bool {
+    let mut passed = true;
+    for (name, subject) in subjects {
+        passed &= check::check(name, instances, subject).await;
+    }
+    passed
 }
 
 /// Runs the kit on every subject at once, each on namespaces of its own; whether all passed.
@@ -167,7 +200,8 @@ async fn live(
     let ran = subjects
         .iter()
         .map(|(name, subject)| async move { (name, strait_kit::run(subject, run).await) });
-    let mut passed = true;
+    // A credential set up otherwise fails the run, and its cases may still say more.
+    let mut passed = checked(instances, &subjects).await;
     for (name, report) in join_all(ran).await {
         println!("== {name} ==\n{report}");
         passed &= report.passed();
