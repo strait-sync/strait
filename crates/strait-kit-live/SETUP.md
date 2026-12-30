@@ -46,7 +46,7 @@ All four are made signed in as the test user, under *Settings > Developer settin
 - [ ] `KIT_GITHUB_USER_TOKEN`, what Strait reads the test user's account with.
 - [ ] `KIT_GITHUB_USER_HANDS_TOKEN`, which creates, lists and deletes the test user's repositories, and changes nothing in them.
 
-> **To decide before you make `KIT_GITHUB_HANDS_TOKEN`.** [ADR 0011](../../docs/adr/0011-connector-protocol.md#conformance-kit) has the kit's tokens scoped to the test organization only, and a classic token can't be: it reaches all that the test user does, which is the organization, the user's own account and the shared repository. Either the ADR is amended to allow this one, or it is a fine-grained token too: resource owner the organization, all repositories, Administration, Contents and Issues: read and write, Metadata: read-only. `second` is then left out of the file, and KIT-C4's transfer of a repository is skipped, unproven.
+> **To decide before you make `KIT_GITHUB_HANDS_TOKEN`.** [ADR 0011](../../docs/adr/0011-connector-protocol.md#conformance-kit) has the kit's tokens scoped to the test organization only, and a classic token can't be: it reaches all that the test user does, which is the organization, the user's own account and the shared repository. Either the ADR is amended to allow this one, or it is a fine-grained token too: resource owner the organization, all repositories, Administration, Contents and Issues: read and write, Metadata: read-only. `second` is then left out of the file, and KIT-C4's transfer of a repository is skipped, unproven. GitHub's documentation doesn't say whether such a token may upload a release's asset, or transfer or delete an issue, which the cases do too: the first run would tell.
 
 ### Check it
 
