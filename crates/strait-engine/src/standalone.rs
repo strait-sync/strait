@@ -8,6 +8,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use strait_sdk::Connector;
 use strait_sdk::protocol::{Manifest, RepositoryPath, Side};
 use strait_sdk::transport::HttpService;
@@ -74,6 +75,13 @@ pub struct Standalone {
 impl Standalone {
     pub fn connector(&self) -> Arc<dyn Connector> {
         self.connected.connector()
+    }
+
+    /// Has the credential's requests, the connector's and Git's included, wait for a forge or a
+    /// budget no longer than until `at`: one held past it fails at once, as `rate_limited`.
+    /// Without it they wait as long as they are asked to (ENG-5).
+    pub fn wait_until(&self, at: Timestamp) {
+        self.connected.wait_until(at);
     }
 
     /// The credential's transport, for requests that aren't the connector's: paced with its

@@ -250,7 +250,11 @@ impl Hand {
 const POLL: Duration = Duration::from_millis(250);
 const POLLS: usize = 120;
 
-/// No answer: the forge, or the way to it, is down.
+/// No answer: the forge, or the way to it, is down; or the forge asked to wait longer than a run
+/// does, and the request wasn't sent.
 fn unanswered(what: &'static str) -> impl FnOnce(TransportError) -> StageError {
-    move |_| StageError::Failed(what, 0)
+    move |error| match error {
+        TransportError::Held { .. } => StageError::Failed(what, 429),
+        _ => StageError::Failed(what, 0),
+    }
 }

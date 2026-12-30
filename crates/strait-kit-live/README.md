@@ -9,6 +9,8 @@ Strait's own runs of [`strait-kit`](../strait-kit), on its core connectors and a
 - every night on `main`, the connectors in process on one night and over the wire on the next;
 - on a pull request, in process, once a maintainer adds the label `kit-live`. [`kit-label.yml`](../../.github/workflows/kit-label.yml) drops the label on each push. A pull request from a fork never runs it, labelled or not: its tests run with no network and no secret in `ci.yml`.
 
+GitLab.com lets one user create 200 projects a day, and a run creates some 60 there, 44 of them for KIT-C12: count on three runs a day, the nightly one included. Past the limit GitLab.com asks to wait a day. A run waits for nothing past an hour and a half after its start, so its cases fail as `rate_limited`, the log says until when GitLab.com is held, and what the run leaves there goes with the next one.
+
 It has three jobs, all in the environment `kit-live`:
 
 - `hosted`, on GitHub.com and GitLab.com. One runs at a time, whatever started it. The environment holds what it needs: the variable `KIT_INSTANCES`, a file like [`instances.example.toml`](instances.example.toml), which names no secret; the App's private key, which a run writes to `github-app.pem` beside that file; and one secret a token. [SETUP.md](SETUP.md) is the checklist of what to make, with each token's exact permissions. Without `KIT_INSTANCES`, the job fails: it would have run on nothing;
