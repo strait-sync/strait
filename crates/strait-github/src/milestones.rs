@@ -49,10 +49,11 @@ pub(crate) async fn list(
     Ok(listed)
 }
 
-/// The pinned rule for GitHub's `due_on` (GH-34, ADR 0004): its date in UTC. A due date set
-/// in GitHub's web UI is stored as midnight Pacific time, 07:00 or 08:00 UTC by the season,
-/// and one set through the API as written, usually midnight UTC; both fall on the date
-/// meant. The conformance kit checks the rule against GitHub (KIT-C13).
+/// The pinned rule for GitHub's `due_on` (GH-34, ADR 0004): its date in UTC. GitHub stores a
+/// due date as its midnight UTC, and older ones as midnight Pacific time, 07:00 or 08:00 UTC
+/// by the season; both fall on it. It takes the date of what a client sends in Pacific time:
+/// one sent as midnight UTC is stored as the day before, and is read as stored. The
+/// conformance kit checks the rule against GitHub (KIT-C13).
 pub(crate) fn due_date(due_on: Timestamp) -> Date {
     due_on.to_zoned(TimeZone::UTC).date()
 }
@@ -127,9 +128,9 @@ mod tests {
 
     #[test]
     fn a_due_on_is_its_date_in_utc() {
-        // Set through the API at midnight UTC.
+        // As GitHub stores one today: midnight UTC.
         assert_eq!(date("2026-12-24T00:00:00Z"), "2026-12-24");
-        // Set in the web UI: midnight Pacific, in winter and in summer.
+        // As it stored older ones: midnight Pacific, in winter and in summer.
         assert_eq!(date("2026-12-24T08:00:00Z"), "2026-12-24");
         assert_eq!(date("2026-06-30T07:00:00Z"), "2026-06-30");
         // The last second of the day is still that day.
