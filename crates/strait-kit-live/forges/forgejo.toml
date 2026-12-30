@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# What forgejo.sh sets up: a Forgejo on the 17.0 line (KIT-9), twice. A text over 255 characters
+# is kept whole on SQLite and answered a `500` on PostgreSQL (KIT-C5), so every case runs on both.
+
+[instances.forgejo-17-sqlite]
+kind = "forgejo"
+url = "http://localhost:13017"
+scratch_namespace = "kit-scratch"
+
+[instances.forgejo-17-postgresql]
+kind = "forgejo"
+url = "http://localhost:13018"
+scratch_namespace = "kit-scratch"
+
+[credentials.forgejo-17-sqlite]
+instance = "forgejo-17-sqlite"
+kind = "token"
+token_env = "KIT_FORGEJO_SQLITE_TOKEN"
+
+[credentials.forgejo-17-sqlite-user]
+instance = "forgejo-17-sqlite"
+kind = "token"
+token_env = "KIT_FORGEJO_SQLITE_USER_TOKEN"
+
+[credentials.forgejo-17-postgresql]
+instance = "forgejo-17-postgresql"
+kind = "token"
+token_env = "KIT_FORGEJO_POSTGRESQL_TOKEN"
+
+[credentials.forgejo-17-postgresql-user]
+instance = "forgejo-17-postgresql"
+kind = "token"
+token_env = "KIT_FORGEJO_POSTGRESQL_USER_TOKEN"
+
+# The unreadable repository is the first one made on each instance.
+[subjects.forgejo-17-sqlite]
+credential = "forgejo-17-sqlite"
+namespace = "kit"
+second = "kit-second"
+unreadable = { key = "1", path = "elsewhere/hidden" }
+
+[subjects.forgejo-17-sqlite.personal]
+credential = "forgejo-17-sqlite-user"
+namespace = "kit-user"
+limit = 3
+
+[subjects.forgejo-17-postgresql]
+credential = "forgejo-17-postgresql"
+namespace = "kit"
+second = "kit-second"
+unreadable = { key = "1", path = "elsewhere/hidden" }
+
+[subjects.forgejo-17-postgresql.personal]
+credential = "forgejo-17-postgresql-user"
+namespace = "kit-user"
+limit = 3

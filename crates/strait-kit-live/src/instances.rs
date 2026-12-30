@@ -141,6 +141,9 @@ impl Instances {
         if let Some(none) = only.iter().find(|name| !described.contains_key(*name)) {
             return Err(refused(&format!("it has no subject {none:?}")));
         }
+        if described.is_empty() {
+            return Err(refused("it has no subject"));
+        }
         // Reads and validates what is left as Strait does.
         let config = Config::parse(&file.to_string())?;
         Ok(Instances {
@@ -155,31 +158,37 @@ mod tests {
     use super::*;
 
     const EXAMPLE: &str = include_str!("../instances.example.toml");
+    const FORGEJO: &str = include_str!("../forges/forgejo.toml");
+    const GITLAB: &str = include_str!("../forges/gitlab.toml");
 
     #[test]
-    fn the_example_reads_and_names_only_credentials_it_has() {
-        let instances = Instances::parse(EXAMPLE, &[]).unwrap();
-        let of = |credential: &String| instances.config.credentials.contains_key(credential);
-        for (name, subject) in &instances.subjects {
-            assert!(of(&subject.credential), "{name}");
-            assert!(subject.hands.iter().all(of), "{name}");
-            let personal = subject.personal.iter();
-            assert!(personal.clone().all(|own| of(&own.credential)), "{name}");
-            assert!(
-                personal.flat_map(|own| &own.hands).all(of),
-                "{name}: the user's hands"
-            );
-            let others = subject.personal.iter().flat_map(|own| &own.others);
-            let mut others = subject.others.iter().chain(others);
-            assert!(others.all(|other| of(&other.credential)), "{name}");
+    fn each_file_reads_and_names_only_credentials_it_has() {
+        // As a run on both self-managed forges has them, one after the other.
+        let together = format!("{FORGEJO}{GITLAB}");
+        for (text, count) in [(EXAMPLE, 2), (FORGEJO, 2), (GITLAB, 1), (&together, 3)] {
+            let instances = Instances::parse(text, &[]).unwrap();
+            let of = |credential: &String| instances.config.credentials.contains_key(credential);
+            for (name, subject) in &instances.subjects {
+                assert!(of(&subject.credential), "{name}");
+                assert!(subject.hands.iter().all(of), "{name}");
+                let personal = subject.personal.iter();
+                assert!(personal.clone().all(|own| of(&own.credential)), "{name}");
+                assert!(
+                    personal.flat_map(|own| &own.hands).all(of),
+                    "{name}: the user's hands"
+                );
+                let others = subject.personal.iter().flat_map(|own| &own.others);
+                let mut others = subject.others.iter().chain(others);
+                assert!(others.all(|other| of(&other.credential)), "{name}");
+            }
+            assert_eq!(instances.subjects.len(), count);
         }
-        assert_eq!(instances.subjects.len(), 4);
     }
 
     /// KIT-C15: with none below it, that the listing is refused there is never seen.
     #[test]
-    fn the_example_has_the_role_gitlab_lists_uploads_for_and_one_below() {
-        let instances = Instances::parse(EXAMPLE, &[]).unwrap();
+    fn the_self_managed_gitlab_has_the_role_uploads_are_listed_for_and_one_below() {
+        let instances = Instances::parse(GITLAB, &[]).unwrap();
         let subject = &instances.subjects["gitlab-19"];
         let others = subject.others.iter().map(|other| other.role);
         let held = std::iter::once(subject.role).chain(others).flatten();
@@ -191,16 +200,43 @@ mod tests {
         assert!(ranks.iter().any(|rank| *rank < pinned));
     }
 
+    /// KIT-9: a scope more would hide that the guide lists one too few (KIT-C18).
+    #[test]
+    fn the_forgejo_tokens_are_given_exactly_the_scopes_pinned() {
+        let script = include_str!("../forges/forgejo.sh");
+        let set = |name: &str| {
+            let mut lines = script.lines();
+            lines.find_map(|line| line.strip_prefix(&format!("{name}=")))
+        };
+        let pins = strait_forgejo::pins();
+        let scopes = pins.token_scopes.join(",");
+        assert_eq!(set("FORGEJO_SCOPES"), Some(&*scopes));
+        let scopes = pins.personal_token_scopes.join(",");
+        assert_eq!(set("FORGEJO_USER_SCOPES"), Some(&*scopes));
+        // The limit the kit counts up to is the one the instance holds the user to.
+        for subject in Instances::parse(FORGEJO, &[]).unwrap().subjects.values() {
+            let limit = subject.personal.as_ref().unwrap().limit.unwrap();
+            assert_eq!(set("FORGEJO_USER_LIMIT"), Some(&*limit.to_string()));
+        }
+    }
+
     #[test]
     fn only_the_subjects_asked_for_are_kept() {
-        let only = ["forgejo-17".to_string()];
+        let only = ["gitlab-com".to_string()];
         let instances = Instances::parse(EXAMPLE, &only).unwrap();
         assert_eq!(
             instances.subjects.keys().collect::<Vec<_>>(),
-            ["forgejo-17"]
+            ["gitlab-com"]
         );
         let unknown = Instances::parse(EXAMPLE, &["nobody".to_string()]);
         assert!(unknown.err().unwrap().to_string().contains("nobody"));
+    }
+
+    /// KIT-14: a run on nothing would pass, having proved nothing.
+    #[test]
+    fn a_file_with_no_subject_is_refused() {
+        let refused = Instances::parse("[subjects]\n", &[]).err().unwrap();
+        assert!(refused.to_string().contains("no subject"), "{refused}");
     }
 
     #[test]

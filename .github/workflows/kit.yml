@@ -24,8 +24,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  live:
-    if: >-
+  # GitHub.com and GitLab.com, with what the environment holds.
+  hosted:
+    if: &live >-
       (github.event_name == 'schedule' && github.repository == 'strait-sync/strait' &&
       github.ref == 'refs/heads/main') ||
       (github.event_name == 'pull_request' && github.event.label.name == 'kit-live' &&
@@ -38,6 +39,15 @@ jobs:
       group: kit-live
       cancel-in-progress: false
     steps:
+      # A kit that ran on nothing found nothing, which must not pass for a success.
+      - name: The environment names the instances
+        env:
+          KIT_INSTANCES: ${{ vars.KIT_INSTANCES }}
+        run: |
+          if [ -z "$KIT_INSTANCES" ]; then
+            echo "::error::the environment has no KIT_INSTANCES, so the kit can't run on GitHub.com and GitLab.com: see crates/strait-kit-live/SETUP.md"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -46,7 +56,6 @@ jobs:
       - run: cargo build --locked -p strait -p strait-kit-live
       # In process on one night and over the wire on the next; in process on a pull request.
       - name: Run the kit
-        id: kit
         env:
           NIGHTLY: ${{ github.event_name == 'schedule' }}
           KIT_INSTANCES: ${{ vars.KIT_INSTANCES }}
@@ -56,22 +65,11 @@ jobs:
           KIT_GITHUB_USER_TOKEN: ${{ secrets.KIT_GITHUB_USER_TOKEN }}
           KIT_GITHUB_USER_HANDS_TOKEN: ${{ secrets.KIT_GITHUB_USER_HANDS_TOKEN }}
           KIT_GITLAB_COM_TOKEN: ${{ secrets.KIT_GITLAB_COM_TOKEN }}
-          KIT_GITLAB_OWNER_TOKEN: ${{ secrets.KIT_GITLAB_OWNER_TOKEN }}
-          KIT_GITLAB_MAINTAINER_TOKEN: ${{ secrets.KIT_GITLAB_MAINTAINER_TOKEN }}
-          KIT_GITLAB_DEVELOPER_TOKEN: ${{ secrets.KIT_GITLAB_DEVELOPER_TOKEN }}
-          KIT_FORGEJO_TOKEN: ${{ secrets.KIT_FORGEJO_TOKEN }}
-          KIT_FORGEJO_USER_TOKEN: ${{ secrets.KIT_FORGEJO_USER_TOKEN }}
         run: |
-          if [ -z "$KIT_INSTANCES" ]; then
-            echo "::warning::the environment has no KIT_INSTANCES: the kit ran on nothing"
-            exit 0
-          fi
           umask 077
           cd "$RUNNER_TEMP"
           printf '%s\n' "$KIT_INSTANCES" > instances.toml
           printf '%s\n' "$KIT_GITHUB_APP_KEY" > github-app.pem
-          mkdir reports
-          echo "ran=true" >> "$GITHUB_OUTPUT"
           driven=()
           if [ "$NIGHTLY" = true ]; then
             driven=(--served-by "$GITHUB_WORKSPACE/target/debug/strait" --alternate-nights)
@@ -79,12 +77,57 @@ jobs:
           "$GITHUB_WORKSPACE/target/debug/strait-kit-live" run --instances instances.toml \
             --run "${GITHUB_RUN_ID}n${GITHUB_RUN_ATTEMPT}" --reports reports "${driven[@]}"
       # What a connector's release ships as its proven versions (KIT-4).
-      - name: The proven-versions table this run makes
-        if: ${{ !cancelled() && steps.kit.outputs.ran == 'true' }}
-        run: ./target/debug/strait-kit-live table "$RUNNER_TEMP"/reports/*.json
+      - &table
+        name: The proven-versions table this run makes
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          reports=("$RUNNER_TEMP"/reports/*.json)
+          [ ${#reports[@]} -eq 0 ] || ./target/debug/strait-kit-live table "${reports[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && steps.kit.outputs.ran == 'true' }}
+        if: ${{ !cancelled() }}
         with:
-          name: kit-reports
+          name: kit-reports-hosted
+          path: ${{ runner.temp }}/reports
+          if-no-files-found: ignore
+
+  # The self-managed instances, in containers the run starts and sets up (KIT-12): one job for
+  # both Forgejo and one for GitLab, so that each has its runner's disk and memory to itself, and
+  # one that doesn't start hides nothing of the other's results. Their tokens are made during the
+  # run and end with it: the job is handed no secret. It is in the environment all the same, as
+  # every live run is (KIT-14).
+  self-managed:
+    name: self-managed (${{ matrix.forge }})
+    if: *live
+    strategy:
+      fail-fast: false
+      matrix:
+        forge: [forgejo, gitlab]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: kit-live
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # Builds the kit first, as on any machine.
+      - name: Start the forge, and run the kit on it
+        env:
+          NIGHTLY: ${{ github.event_name == 'schedule' }}
+          FORGE: ${{ matrix.forge }}
+        run: |
+          driven=()
+          if [ "$NIGHTLY" = true ]; then
+            driven=(--served-by "$GITHUB_WORKSPACE/target/debug/strait" --alternate-nights)
+          fi
+          crates/strait-kit-live/forges/run.sh "$FORGE" -- \
+            --run "${GITHUB_RUN_ID}n${GITHUB_RUN_ATTEMPT}" --reports "$RUNNER_TEMP/reports" \
+            "${driven[@]}"
+      - *table
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: kit-reports-${{ matrix.forge }}
           path: ${{ runner.temp }}/reports
           if-no-files-found: ignore

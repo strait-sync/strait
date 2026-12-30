@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: The Strait contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# What gitlab.sh sets up: a GitLab EE on the 19.6 line, with no licence (KIT-8).
+
+[instances.gitlab-19]
+kind = "gitlab"
+url = "http://localhost:13019"
+scratch_namespace = "kit-scratch"
+
+[credentials.gitlab-19-owner]
+instance = "gitlab-19"
+kind = "token"
+token_env = "KIT_GITLAB_OWNER_TOKEN"
+
+[credentials.gitlab-19-maintainer]
+instance = "gitlab-19"
+kind = "token"
+token_env = "KIT_GITLAB_MAINTAINER_TOKEN"
+
+[credentials.gitlab-19-developer]
+instance = "gitlab-19"
+kind = "token"
+token_env = "KIT_GITLAB_DEVELOPER_TOKEN"
+
+# The unreadable project is the first one made on the instance.
+[subjects.gitlab-19]
+credential = "gitlab-19-owner"
+role = "Owner"
+expires = true
+namespace = "kit"
+second = "kit-second"
+unreadable = { key = "1", path = "elsewhere/hidden" }
+
+[[subjects.gitlab-19.others]]
+credential = "gitlab-19-maintainer"
+role = "Maintainer"
+expires = true
+
+# Below what Strait takes: it shows what GitLab refuses that role (KIT-C15).
+[[subjects.gitlab-19.others]]
+credential = "gitlab-19-developer"
+role = "Developer"
+expires = true

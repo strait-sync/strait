@@ -9,17 +9,32 @@ Strait's own runs of [`strait-kit`](../strait-kit), on its core connectors and a
 - every night on `main`, the connectors in process on one night and over the wire on the next;
 - on a pull request, in process, once a maintainer adds the label `kit-live`. [`kit-label.yml`](../../.github/workflows/kit-label.yml) drops the label on each push. A pull request from a fork never runs it, labelled or not: its tests run with no network and no secret in `ci.yml`.
 
-The repository needs the label `kit-live` and an environment of that name, whose deployments are limited to `main` and to pull requests' merge refs. The environment holds:
+It has three jobs, all in the environment `kit-live`:
 
-- the variable `KIT_INSTANCES`: a file like [`instances.example.toml`](instances.example.toml), which names no secret. Without it, a run warns that it ran on nothing;
-- the secret `KIT_GITHUB_APP_KEY`, the App's private key, which a run writes to `github-app.pem` beside that file;
-- one secret a token, each scoped to what the kit owns: `KIT_GITHUB_TOKEN`, `KIT_GITHUB_HANDS_TOKEN`, `KIT_GITHUB_USER_TOKEN`, `KIT_GITHUB_USER_HANDS_TOKEN`, `KIT_GITLAB_COM_TOKEN`, `KIT_GITLAB_OWNER_TOKEN`, `KIT_GITLAB_MAINTAINER_TOKEN`, `KIT_GITLAB_DEVELOPER_TOKEN`, `KIT_FORGEJO_TOKEN` and `KIT_FORGEJO_USER_TOKEN`. The four of GitHub's are Strait's own read-only tokens and, as `HANDS`, the ones that make the changes a person would.
+- `hosted`, on GitHub.com and GitLab.com. One runs at a time, whatever started it. The environment holds what it needs: the variable `KIT_INSTANCES`, a file like [`instances.example.toml`](instances.example.toml), which names no secret; the App's private key, which a run writes to `github-app.pem` beside that file; and one secret a token. [SETUP.md](SETUP.md) is the checklist of what to make, with each token's exact permissions. Without `KIT_INSTANCES`, the job fails: it would have run on nothing;
+- `self-managed (forgejo)` and `self-managed (gitlab)`, on forges the job starts itself. They are handed no secret.
+
+## On the self-managed forges
+
+```sh
+crates/strait-kit-live/forges/run.sh
+```
+
+One command, the same as in CI (KIT-12). It starts two Forgejo, one on SQLite and one on PostgreSQL, and a GitLab EE with no licence, as containers of this machine's Docker; makes their users, organizations, tokens, Actions runner, unreadable repository and scratch namespace; runs the kit on them; and removes the containers however the run ended. `run.sh forgejo` and `run.sh gitlab` take one of the two alone, and what follows `--` goes to the kit:
+
+```sh
+crates/strait-kit-live/forges/run.sh forgejo -- --subject forgejo-17-sqlite --reports reports
+```
+
+It needs `docker`, `curl`, `jq`, `git`, `flock` and `cargo`, and the ports 13017 to 13019 of the loopback interface. GitLab takes some 5 GB of memory and a few minutes to start. The instances and what the kit owns there are in [`forgejo.toml`](forges/forgejo.toml) and [`gitlab.toml`](forges/gitlab.toml), and the versions, pinned by digest, in the script of each. The tokens are made anew each time, and end with the containers.
 
 ## By hand
 
 ```sh
 cargo run -p strait-kit-live -- run --instances instances.toml
 ```
+
+A run starts by checking that each credential is what the file says it was set up as, its role and its expiry among others (KIT-A4). `check` in place of `run` does that alone, and changes nothing.
 
 `--subject` picks one subject of the file, `--served-by target/debug/strait` drives the connectors over the wire, and `--reports` keeps each report as JSON. It exits `0` when no case failed, `1` when one did, and `2` when it couldn't run.
 

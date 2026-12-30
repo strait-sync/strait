@@ -262,8 +262,8 @@ impl World<'_> {
                 )?;
                 ran
             }
-            // GitLab fails on `/create_merge_request` in a new issue, and makes none.
-            Err(Outcome::Unavailable) => false,
+            // GitLab answers `/create_merge_request` in a new issue a `500`, and makes none.
+            Err(Outcome::FailedAlone) => false,
             Err(outcome) => return Err(outcome.into()),
         };
         let written = self.comment(replica, on, &body).await?;
