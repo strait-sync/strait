@@ -429,8 +429,8 @@ impl Stage for GitHub {
 fn milestone(title: &str, due: Option<Date>) -> Value {
     let mut milestone = json!({ "title": title });
     if let Some(due) = due {
-        // As the pinned rule has one set through the API (GH-34).
-        milestone["due_on"] = json!(format!("{due}T00:00:00Z"));
+        // GitHub keeps its date in Pacific time, the day before at midnight UTC (GH-34).
+        milestone["due_on"] = json!(format!("{due}T12:00:00Z"));
     }
     milestone
 }
@@ -439,11 +439,11 @@ fn milestone(title: &str, due: Option<Date>) -> Value {
 mod tests {
     use super::*;
 
-    /// GitHub answers `422` to a `due_on` of null in a create.
+    /// GitHub stores a `due_on`'s date in Pacific time, and answers `422` to a null one.
     #[test]
-    fn a_milestone_without_a_due_date_names_none() {
+    fn a_milestone_is_due_on_the_same_day_in_utc_and_in_pacific_time_or_names_none() {
         let due = Some(Date::constant(2030, 7, 1));
-        let dated = json!({ "title": "Kit", "due_on": "2030-07-01T00:00:00Z" });
+        let dated = json!({ "title": "Kit", "due_on": "2030-07-01T12:00:00Z" });
         assert_eq!(milestone("Kit", due), dated);
         assert_eq!(milestone("Kit", None), json!({ "title": "Kit" }));
     }
