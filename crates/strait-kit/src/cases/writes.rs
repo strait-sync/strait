@@ -100,15 +100,15 @@ impl World<'_> {
         };
         let of_closed = issue("an issue of a milestone to close", label, Some(&copy));
         let of_closed = self.written(parts, replica, of_closed).await;
-        let refused = issue("a closed milestone put on an issue", label, Some(&copy));
+        let ignored = issue("a closed milestone put on an issue", label, Some(&copy));
         let closed = self.agrees(replica, &milestone, &written, &copy).await;
         parts.add(milestone.name, closed);
         if let Some((draft, copy)) = &of_closed {
             let kept = self.still_in_its_milestone(replica, draft, copy).await;
             parts.add("an issue of a closed milestone", kept);
         }
-        let ignored = self.left_out_of_its_milestone(replica, &refused).await;
-        parts.add(refused.name, ignored);
+        let left_out = self.left_out_of_its_milestone(replica, &ignored).await;
+        parts.add(ignored.name, left_out);
         (Some((milestone, copy)), of_closed)
     }
 
