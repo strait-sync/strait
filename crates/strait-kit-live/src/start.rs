@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 
+use jiff::{SignedDuration, Timestamp};
 use strait_engine::Registry;
 use strait_engine::clock::SystemClock;
 use strait_engine::pacing::Pacing;
@@ -16,6 +17,7 @@ use strait_kit::{Party, Subject, Traffic};
 use strait_sdk::pins::Pins;
 use strait_sdk::protocol::{Handshake, Namespace, NamespaceKind, ReplicaKey, Role};
 use strait_sdk::request::url_with_segments;
+use strait_sdk::transport::HttpService;
 use strait_sdk::wire::Session;
 use tokio::process::{Child, Command};
 use url::Url;
@@ -24,10 +26,16 @@ use crate::Error;
 use crate::instances::{Described, Instances, Other};
 use crate::stage::{self, Hand, Hands, repository};
 
+/// How long after its start a run still waits for a forge that asks it to (KIT-14): past a limit
+/// that resets every hour, and short of the job's own end.
+const PATIENCE: SignedDuration = SignedDuration::from_mins(90);
+
 /// The core connectors, and nothing else: no plugin is ever run here (KIT-15).
 pub struct Connectors {
     registry: Registry,
     pacing: Pacing,
+    /// What a request would have to wait for past this isn't waited for.
+    patient_until: Timestamp,
     /// The processes that serve them over the wire, which end with this.
     _served: Vec<Child>,
 }
@@ -65,6 +73,7 @@ impl Connectors {
         Ok(Connectors {
             registry,
             pacing: Pacing::new(Arc::new(SystemClock)),
+            patient_until: Timestamp::now() + PATIENCE,
             _served: served,
         })
     }
@@ -77,6 +86,7 @@ impl Connectors {
             .map(|(name, described)| {
                 let subject = Starting {
                     starter: &starter,
+                    patient_until: self.patient_until,
                     instances,
                     name,
                 }
@@ -126,6 +136,7 @@ fn pinned(kind: &str, url: &Url) -> Option<(Pins, Vec<Url>)> {
 
 struct Starting<'a> {
     starter: &'a Starter<'a>,
+    patient_until: Timestamp,
     instances: &'a Instances,
     name: &'a str,
 }
@@ -209,16 +220,24 @@ impl Starting<'_> {
 
     /// The connector with a credential, its requests recorded.
     fn party(&self, credential: &str, traffic: Traffic) -> Result<(Party, Standalone), Error> {
-        let started = self
-            .starter
-            .start(credential, |transport| traffic.record(transport))?;
+        let started = self.start(credential, |transport| traffic.record(transport))?;
         Ok((Party::new(started.connector(), traffic), started))
+    }
+
+    fn start(
+        &self,
+        credential: &str,
+        around: impl FnOnce(HttpService) -> HttpService,
+    ) -> Result<Standalone, Error> {
+        let started = self.starter.start(credential, around)?;
+        started.wait_until(self.patient_until);
+        Ok(started)
     }
 
     /// What acts as a person does: the credential `named`, or the one already started.
     fn hand(&self, named: Option<&str>, started: Standalone, url: &Url) -> Result<Hand, Error> {
         let started = match named {
-            Some(named) => self.starter.start(named, |transport| transport)?,
+            Some(named) => self.start(named, |transport| transport)?,
             None => started,
         };
         Ok(Hand::new(started, url))
@@ -248,5 +267,47 @@ fn namespace(kind: NamespaceKind, login: &str) -> Namespace {
     Namespace {
         kind,
         login: login.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use strait_kit::StageError;
+    use strait_sdk::protocol::Outcome;
+
+    use super::*;
+    use crate::local;
+
+    /// As GitLab answers a user who created the projects a day allows. The connector's request
+    /// and the stage's own each start the wait on a forge of their own.
+    #[tokio::test]
+    async fn a_wait_past_the_runs_end_fails_at_once() {
+        let day = |_: &str| Some("429 Too Many Requests\r\nretry-after: 86400");
+        let (one, other) = (local::forge(day).await, local::forge(day).await);
+        let forges = [("one", "gitlab", &*one), ("other", "gitlab", &*other)];
+        let (_dir, file) = local::instances(&forges);
+        let instances = Instances::load(&file, &[]).unwrap();
+        let connectors = Connectors::new(None).await.unwrap();
+        let subjects = connectors.subjects(&instances).unwrap();
+        let (one, other) = (&subjects[0].1, &subjects[1].1);
+
+        let at_once = Duration::from_secs(20);
+        let listed = tokio::time::timeout(at_once, other.stage.repositories("kit"));
+        let listed = listed.await.expect("the stage doesn't wait");
+        assert!(
+            matches!(listed, Err(StageError::Failed(_, 429))),
+            "{listed:?}"
+        );
+        for _ in 0..2 {
+            let probed = one.main.connector.probe(&one.namespace);
+            let probed = tokio::time::timeout(at_once, probed).await;
+            let probed = probed.expect("the connector doesn't wait");
+            assert!(
+                matches!(probed, Err(Outcome::RateLimited { .. })),
+                "{probed:?}"
+            );
+        }
     }
 }

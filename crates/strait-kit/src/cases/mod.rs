@@ -42,10 +42,12 @@ use crate::subject::{Party, Subject};
 pub struct CaseId(u8);
 
 impl CaseId {
-    /// Every case, in the order a run makes them: those that look at all the others last.
+    /// Every case, in the order a run makes them: those that look at all the others last, and
+    /// before them KIT-C12, which creates more repositories than all the others together. A
+    /// forge that allows so many a day may take the rest of the run's before it refuses.
     pub const ALL: [CaseId; 25] = {
         const ORDER: [u8; 25] = [
-            1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 6, 18,
+            1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 12, 6, 18,
             23,
         ];
         let mut all = [CaseId(0); 25];
@@ -373,6 +375,12 @@ impl<'a> World<'a> {
         result: &Result<T, Outcome>,
         pinned: Answer,
     ) -> Checked {
+        // Of a forge that takes no more for now, nothing is known.
+        if let Err(outcome @ Outcome::RateLimited { .. }) = result
+            && pinned.outcome != outcome.name()
+        {
+            return Err(outcome.clone().into());
+        }
         let exchanges = party.traffic.since(mark);
         if !exchanges.iter().any(|one| one.status == pinned.status) {
             let refused = exchanges.iter().rev().find(|one| !one.succeeded());

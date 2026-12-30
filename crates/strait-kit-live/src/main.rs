@@ -10,6 +10,8 @@
 
 mod check;
 mod instances;
+#[cfg(test)]
+mod local;
 mod stage;
 mod start;
 
@@ -21,9 +23,13 @@ use futures_util::future::join_all;
 use jiff::Timestamp;
 use serde::Deserialize;
 use strait_kit::table::tables;
-use strait_kit::{Recorded, Report, Subject};
+use strait_kit::{Recorded, Report};
 
 use instances::Instances;
+
+/// What the log shows by default: what the engine warns of, and each wait a forge asked for, but
+/// not those of a budget, which are one a request.
+const LOGGED: &str = "info,strait_engine::pacing=debug,strait_engine::pacing::budget=info";
 
 /// A run that couldn't be made: neither a pass nor a failure of a case.
 const USAGE_ERROR: u8 = 2;
@@ -110,7 +116,7 @@ async fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(LOGGED)),
         )
         .with_target(false)
         .with_ansi(false)
@@ -164,18 +170,14 @@ fn over_the_wire_on(at: Timestamp) -> bool {
 async fn as_set_up(instances: &Instances) -> Result<bool, Error> {
     let connectors = start::Connectors::new(None).await?;
     let subjects = connectors.subjects(instances)?;
-    Ok(checked(instances, &subjects).await)
+    let checks = subjects.iter();
+    let checks = checks.map(|(name, subject)| check::check(name, instances, subject));
+    Ok(join_all(checks).await.into_iter().all(|passed| passed))
 }
 
-async fn checked(instances: &Instances, subjects: &[(String, Subject)]) -> bool {
-    let mut passed = true;
-    for (name, subject) in subjects {
-        passed &= check::check(name, instances, subject).await;
-    }
-    passed
-}
-
-/// Runs the kit on every subject at once, each on namespaces of its own; whether all passed.
+/// Runs the kit on every subject at once, each on namespaces of its own, and gives each report as
+/// soon as its cases end: a subject that hangs costs the results of no other. Whether all passed,
+/// their credentials' checks included.
 async fn live(
     instances: &Instances,
     served_by: Option<&std::path::Path>,
@@ -197,17 +199,19 @@ async fn live(
     println!("the conformance kit, its connectors driven {driven}");
     let connectors = start::Connectors::new(served_by).await?;
     let subjects = connectors.subjects(instances)?;
-    let ran = subjects
-        .iter()
-        .map(|(name, subject)| async move { (name, strait_kit::run(subject, run).await) });
-    // A credential set up otherwise fails the run, and its cases may still say more.
-    let mut passed = checked(instances, &subjects).await;
-    for (name, report) in join_all(ran).await {
+    let ran = subjects.iter().map(|(name, subject)| async move {
+        // A credential set up otherwise fails the run, and its cases may still say more.
+        let as_set_up = check::check(name, instances, subject).await;
+        let report = strait_kit::run(subject, run).await;
         println!("== {name} ==\n{report}");
-        passed &= report.passed();
         if let Some(reports) = reports {
             write(&reports.join(format!("{name}.json")), &report)?;
         }
+        Ok::<_, Error>(as_set_up && report.passed())
+    });
+    let mut passed = true;
+    for ended in join_all(ran).await {
+        passed &= ended?;
     }
     Ok(passed)
 }
@@ -254,6 +258,37 @@ mod tests {
             // A run that starts late is of the same night.
             assert_eq!(over_the_wire_on(night), over_the_wire_on(night + 9.hours()));
             night = next;
+        }
+    }
+
+    /// A forge that answers nothing, or stops at its first write, costs the results of no other.
+    #[tokio::test]
+    async fn a_report_is_written_as_soon_as_its_cases_end() {
+        let gone = local::forge(|_| Some("404 Not Found")).await;
+        let silent = local::forge(|_| None).await;
+        let stops = local::forge(|asked| (!asked.starts_with("POST")).then_some("404 Not Found"));
+        let stops = stops.await;
+        let forges = [
+            ("a-silent", "forgejo", &*silent),
+            ("gone", "forgejo", &*gone),
+            ("stops", "forgejo", &*stops),
+        ];
+        let (dir, file) = local::instances(&forges);
+        let instances = Instances::load(&file, &[]).unwrap();
+        let reports = dir.path().join("reports");
+        let written = async {
+            while !reports.join("gone.json").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        tokio::select! {
+            _ = live(&instances, None, "1", Some(&reports)) => panic!("a forge answered nothing"),
+            written = tokio::time::timeout(std::time::Duration::from_secs(30), written) => {
+                written.expect("the report of the forge that answered");
+            }
+        }
+        for other in ["a-silent.json", "stops.json"] {
+            assert!(!reports.join(other).exists(), "{other}");
         }
     }
 
