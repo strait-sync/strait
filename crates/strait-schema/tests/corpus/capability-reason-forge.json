@@ -1,0 +1,7 @@
+{
+  "type": "CapabilityReason",
+  "about": "what the forge does at no version, such as GitLab taking a closed milestone on an issue",
+  "value": "forge",
+  "validator": "accept",
+  "serde": "accept"
+}

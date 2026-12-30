@@ -775,7 +775,7 @@ pub mod types {
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct CapabilityDeclaration {
-        ///The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`). A field a copy takes at its create alone, `issue.number`, `issue.created_at` or `comment.created_at`, is asked only of a destination whose connector names it (GL-8).
+        ///The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`). A field a copy takes at its create alone, `issue.number`, `issue.created_at` or `comment.created_at`, is asked only of a destination whose connector names it (GL-8). So is `issue.closed_milestone`, putting an issue in a closed milestone: a connector lists it, not held, when the forge ignores that, and the engine closes a milestone after its issues (GL-37).
         pub name: ::std::string::String,
         pub scope: CapabilityScopeKind,
     }
@@ -834,7 +834,7 @@ pub mod types {
             value.parse()
         }
     }
-    ///Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, the version is one no proof covers, or the connector doesn't write it yet.
+    ///Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, the version is one no proof covers, the connector doesn't write it yet, or the forge does it at no version.
     #[derive(
         ::serde::Deserialize,
         ::serde::Serialize,
@@ -860,6 +860,8 @@ pub mod types {
         UnprovenVersion,
         #[serde(rename = "connector")]
         Connector,
+        #[serde(rename = "forge")]
+        Forge,
     }
     impl ::std::fmt::Display for CapabilityReason {
         fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -870,6 +872,7 @@ pub mod types {
                 Self::Version => f.write_str("version"),
                 Self::UnprovenVersion => f.write_str("unproven_version"),
                 Self::Connector => f.write_str("connector"),
+                Self::Forge => f.write_str("forge"),
             }
         }
     }
@@ -885,6 +888,7 @@ pub mod types {
                 "version" => Ok(Self::Version),
                 "unproven_version" => Ok(Self::UnprovenVersion),
                 "connector" => Ok(Self::Connector),
+                "forge" => Ok(Self::Forge),
                 _ => Err("invalid value".into()),
             }
         }
@@ -4694,7 +4698,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 34,
+        minor: 35,
         patch: 0,
     };
     pub use super::types::{
