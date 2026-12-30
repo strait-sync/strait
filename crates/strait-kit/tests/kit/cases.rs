@@ -56,6 +56,20 @@ async fn every_case_passes_over_the_wire() {
     every_case_passes(&runs(Driven::OverTheWire).await);
 }
 
+/// KIT-C1: a forge that ignores a closed milestone put on an issue, and says so, as GitLab.
+#[tokio::test]
+async fn every_case_passes_where_a_closed_milestone_takes_no_issue() {
+    for driven in [Driven::InProcess, Driven::OverTheWire] {
+        let fake = Fake::new();
+        announcing(&fake);
+        fake.forge.set_closed_milestones_ignored(true);
+        let report = run(&fake.subject(Flavour::Numbering, driven), "a1").await;
+        assert!(report.passed(), "{report}");
+        let writes = report.case(CaseId::new(1)).unwrap();
+        assert!(writes.parts.iter().all(|part| part.passed()), "{report}");
+    }
+}
+
 fn fails_alone(case: u8, report: &Report) {
     let failed = report.ended(CaseResult::Fail);
     assert_eq!(failed, [CaseId::new(case)], "{report}");
@@ -79,6 +93,11 @@ macro_rules! disagreeing {
 disagreeing! {
     colors_that_change: 1, Plain, |forge| forge.disagree(ColorsChange);
     edits_that_change_nothing: 1, Plain, |forge| forge.disagree(EditsAreIgnored);
+    closed_milestones_ignored: 1, Plain, |forge| forge.set_closed_milestones_ignored(true);
+    closed_milestones_taken: 1, Numbering, |forge| {
+        forge.set_closed_milestones_ignored(true);
+        forge.disagree(ClosedMilestonesTaken);
+    };
     comments_that_move_no_date: 2, Plain, |forge| forge.disagree(CommentsMoveNoDate);
     relations_left_out_of_their_listing: 2, Plain, |forge| forge.disagree(RelationsUnlisted);
     relations_listed_to_another_number: 2, Plain, |forge| forge.disagree(RelationsMisnumbered);
