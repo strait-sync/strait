@@ -100,7 +100,7 @@ pub fn manifest() -> Manifest {
 /// The scope each capability the connector names varies at (PROTO-30, ADR 0014): what takes
 /// Owner, per group; a replica's settings, per project, those only GitLab takes named each
 /// (GL-15), which are the protections it has for one (GL-12); and what depends on the version
-/// (SCOPE-11), per instance.
+/// (SCOPE-11) or on GitLab itself (GL-37), per instance.
 fn capabilities() -> Vec<CapabilityDeclaration> {
     let owners = probe::TAKING_OWNER.map(|(name, _)| (name, CapabilityScopeKind::Organization));
     let settings = [
@@ -123,6 +123,7 @@ fn capabilities() -> Vec<CapabilityDeclaration> {
         instance::ATTACHMENTS,
         instance::UPLOAD_DELETE,
         instance::UPLOAD_LIST,
+        instance::CLOSED_MILESTONE,
         NEUTRALISATION,
     ]
     .map(|name| (name, CapabilityScopeKind::Instance));

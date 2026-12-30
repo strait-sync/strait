@@ -44,6 +44,10 @@ pub(crate) const UPLOAD_DELETE: &str = "upload.delete";
 /// (SCOPE-11, ADR 0015). The kit pins its version and role (KIT-C15).
 pub(crate) const UPLOAD_LIST: &str = "upload.list";
 
+/// The capability of putting an issue in a closed milestone, which GitLab holds at no version: it
+/// answers as if it had, and leaves the issue as it was (GL-37).
+pub(crate) const CLOSED_MILESTONE: &str = "issue.closed_milestone";
+
 /// The first version whose upload answers a URL built from the project's id: an older one
 /// builds it from the project's path, which a rename breaks.
 const UPLOAD_URL_BY_ID: Version = Version(17, 1);
@@ -236,8 +240,9 @@ impl Instance {
         })
     }
 
-    /// The capabilities its version makes lower than full (SCOPE-10, SCOPE-11). A version
-    /// that couldn't be read reaches none: a capability it has is held once a probe reads it.
+    /// The capabilities its version makes lower than full (SCOPE-10, SCOPE-11), and the one no
+    /// version holds. A version that couldn't be read reaches none: a capability it has is held
+    /// once a probe reads it.
     pub(crate) fn lower(&self) -> Vec<LowerCapability> {
         use CapabilityLevel::{Degraded, NotHeld};
         let below = CapabilityReason::Version;
@@ -252,6 +257,7 @@ impl Instance {
             ),
             (self.reaches(UPLOADS_API), (UPLOAD_DELETE, Degraded, below)),
             (self.reaches(UPLOADS_API), (UPLOAD_LIST, NotHeld, below)),
+            (false, (CLOSED_MILESTONE, NotHeld, CapabilityReason::Forge)),
         ]
         .into_iter()
         .filter(|(full, _)| !full)
