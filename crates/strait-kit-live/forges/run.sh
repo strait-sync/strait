@@ -114,9 +114,12 @@ for needed in docker curl jq git flock cargo; do
     command -v "$needed" >/dev/null || fail "needs $needed"
 done
 
-# Held until the run ends, by the kit it started too. Out of the checkout: another would have its
-# own, and the containers are the machine's.
-exec 9>> "${XDG_RUNTIME_DIR:-/tmp}/strait-kit-forges.lock"
+# Held until the run ends, by the kit it started too. One path for the whole machine, as the
+# containers are, whatever the checkout, the session and the user. Opened to be read, which any
+# user may.
+lock=/tmp/strait-kit-forges.lock
+[ -e "$lock" ] || (umask 022 && : > "$lock")
+exec 9< "$lock"
 flock --nonblock 9 || fail "another run is under way on this machine"
 
 # Built before anything is started, and before any token is at hand.
