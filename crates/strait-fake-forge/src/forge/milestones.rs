@@ -52,6 +52,11 @@ impl Forge {
         milestone.updated_at = now;
     }
 
+    /// Makes the forge ignore a closed milestone put on an issue, as GitLab does, or take it.
+    pub fn set_closed_milestones_ignored(&self, ignored: bool) {
+        self.state().limits.closed_milestones_ignored = ignored;
+    }
+
     /// Deletes the milestone `id` of `owner/name`, which moves no issue's date.
     pub fn delete_milestone(&self, owner: &str, name: &str, id: u64) {
         let mut state = self.state();
@@ -75,6 +80,18 @@ impl Forge {
 }
 
 impl ForgeState {
+    /// Whether the forge ignores milestone `id` put on an issue that isn't in it: a closed one,
+    /// where it takes none.
+    pub(super) fn ignores_milestone(&self, repository: u64, id: u64) -> bool {
+        let milestone = self
+            .milestones
+            .get(&repository)
+            .and_then(|held| held.get(&id));
+        self.limits.closed_milestones_ignored
+            && !self.disagrees(Disagreement::ClosedMilestonesTaken)
+            && milestone.is_some_and(|milestone| milestone.state == MilestoneState::Closed)
+    }
+
     /// Deletes a milestone, off everything that carries it, and says whether there was one.
     fn delete_milestone(&mut self, repository: u64, id: u64) -> bool {
         let milestones = self.milestones.entry(repository).or_default();

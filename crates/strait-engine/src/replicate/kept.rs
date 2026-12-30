@@ -340,6 +340,7 @@ fn kept_write<'a, T>(
         file: None,
         read: None,
         header_alone: false,
+        to_close: false,
     }
 }
 

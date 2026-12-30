@@ -588,6 +588,7 @@ impl Run<'_> {
                     file: None,
                     read: already_read,
                     header_alone: false,
+                    to_close: false,
                 },
             )
             .await?;

@@ -58,13 +58,13 @@ The engine moves Git data itself with the `git` CLI, between a bare cache of eac
 - **GIT-28.** A new replica is provisioned in this order, within each destination's budget and resumable from pending rows, after taking the source's cursors (`cursor_now`) so that changes made meanwhile are caught afterwards:
   1. the repository, created private, then `refs/strait/replica` (GIT-20), its settings and protections (ENG-67), then signposting;
   2. LFS objects, then refs, chunked if needed;
-  3. labels, then milestones;
+  3. labels, then milestones, one closed at the source created open where the destination takes no issue in a closed one (GL-37), and closed after step 4's issues;
   4. issues in source-number order, each followed by its comments, then relations;
   5. releases, once their tags exist;
   6. attachments, as the objects embedding them are written;
   7. visibility widened to its final value.
 
-  The replica becomes `replicating` once every step completes. Provisioning uses REST only; Forgejo's `POST /repos/migrate` is not used [ADR 0009](../adr/0009-organization-lifecycle.md#provisioning) [ADR 0010](../adr/0010-running-strait.md#the-repository-marker) [ADR 0011](../adr/0011-connector-protocol.md#operations).
+  The replica becomes `replicating` once every step completes. Provisioning uses REST only; Forgejo's `POST /repos/migrate` is not used [ADR 0009](../adr/0009-organization-lifecycle.md#provisioning) [ADR 0010](../adr/0010-running-strait.md#the-repository-marker) [ADR 0011](../adr/0011-connector-protocol.md#operations) [ADR 0014](../adr/0014-destination-rules.md#an-issue-in-a-closed-milestone-amendment).
 - **GIT-29.** When the LFS allowance is spent during provisioning, steps 3 to 6 go on; refs, releases and the final widening wait, and the replica stays at its creation visibility and in `provisioning` until they land. Copies already written keep receiving source changes [ADR 0010](../adr/0010-running-strait.md#git-lfs).
 - **GIT-30.** A replica is created private and widened last unless the destination's `protections.create_private` is `false`, its default on Codeberg (CLI-9, CLI-10). Then the replica is created at its final visibility, public when that is public, and signposting is set before any content is pushed. It never makes a replica looser than its final visibility [ADR 0009](../adr/0009-organization-lifecycle.md#what-strait-sets-on-the-repositories-it-creates).
 - **GIT-31.** A ref waiting to be pushed counts in lag from the time its new tip was seen, except while it waits on the LFS allowance, or for a trigger after a hook refused it (GIT-33), each its own condition [ADR 0016](../adr/0016-observability.md#lag-and-backlog-amends-adr-0008) [ADR 0015](../adr/0015-rejected-objects.md#refused-refs-amends-adr-0009).

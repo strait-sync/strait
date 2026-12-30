@@ -10,7 +10,8 @@
 //! module with a read phase, which records what the source changed, and a drain phase,
 //! which brings one repository's replica on one destination up to date: `repositories`
 //! (the replica itself, its path, its fields, its settings and its refs), `labels`,
-//! `milestones`, `issues`, `comments`, whose read is their issues', and `releases` with their
+//! `milestones`, closed last in `closed_milestones` where a destination asks for it, `issues`,
+//! `comments`, whose read is their issues', and `releases` with their
 //! `assets`. The `attachments` an issue's or a comment's body embeds are copied before it is
 //! rendered. The bytes of both come through `downloads`. Copies are written through `copies`, which
 //! sets a refused one aside through `rejections`, and removed through `removals`. What became of a
@@ -26,6 +27,7 @@ mod attribution;
 mod backlog;
 mod batch;
 pub(crate) mod capabilities;
+mod closed_milestones;
 mod comments;
 mod connect;
 mod copies;

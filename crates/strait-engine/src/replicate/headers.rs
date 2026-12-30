@@ -204,6 +204,7 @@ impl Run<'_> {
             file: None,
             read: Some(stored.object()),
             header_alone: true,
+            to_close: false,
         };
         let wrote = self.write_copy(destination, write).await?;
         Ok(self.rewritten(kind, wrote))

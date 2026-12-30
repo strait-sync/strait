@@ -13,6 +13,7 @@ mod config;
 mod deletions;
 mod gaps;
 mod lfs;
+mod milestones;
 mod not_provisioned;
 mod objects;
 mod orphans;
@@ -40,6 +41,7 @@ pub(crate) use config::{ConfigKeys, ConfigStore, KnownNamespace, NamespaceOf};
 pub(crate) use deletions::{DeletionStore, HeldAttachment, Withdrawn};
 pub(crate) use gaps::{Gap, GapStore};
 pub(crate) use lfs::{LfsMonth, LfsStore};
+pub(crate) use milestones::{MilestoneStore, UnknownMilestone};
 pub(crate) use not_provisioned::{NotProvisioned, NotProvisionedReason, NotProvisionedStore};
 pub(crate) use objects::{CopyRecord, ObjectRecord, ObjectStore, Queued, RecordedCopy, Work};
 pub(crate) use orphans::{Orphan, OrphanReason, OrphanStore};
@@ -79,6 +81,7 @@ pub(crate) trait Store:
     + ObjectStore
     + ActorStore
     + GapStore
+    + MilestoneStore
     + ReleaseStore
     + ReferenceStore
     + AttachmentStore
@@ -106,6 +109,7 @@ impl<T> Store for T where
         + ObjectStore
         + ActorStore
         + GapStore
+        + MilestoneStore
         + ReleaseStore
         + ReferenceStore
         + AttachmentStore

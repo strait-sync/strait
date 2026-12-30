@@ -243,7 +243,7 @@ impl PendingStore for Sqlite {
                  written_fingerprint = excluded.written_fingerprint,
                  field_mask = excluded.field_mask, source_fingerprint = NULL,
                  rendering_version = NULL, rejection_stub = excluded.rejection_stub,
-                 tag = excluded.tag",
+                 closed = NULL, tag = excluded.tag",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -283,7 +283,7 @@ impl PendingStore for Sqlite {
         at: Timestamp,
     ) -> Result<()> {
         self.connection.execute(
-            "UPDATE copies SET status = 'writing', writing_since = ?6
+            "UPDATE copies SET status = 'writing', writing_since = ?6, closed = NULL
              WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4 AND destination = ?5",
             params![
                 origin.instance,
@@ -418,6 +418,7 @@ mod tests {
             rendering_version: 1,
             rejection_stub: false,
             header_alone: false,
+            closed: None,
             uses,
         }
     }

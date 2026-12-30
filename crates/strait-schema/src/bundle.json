@@ -1160,7 +1160,7 @@
       "description": "One capability a connector names, and the scope it varies at (PROTO-30).",
       "properties": {
         "name": {
-          "description": "The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`). A field a copy takes at its create alone, `issue.number`, `issue.created_at` or `comment.created_at`, is asked only of a destination whose connector names it (GL-8).",
+          "description": "The capability, by its names in the model: a field of an object kind (`issue.milestone`), a whole kind (`issue`), or an operation on one (`repository.delete`). A field a copy takes at its create alone, `issue.number`, `issue.created_at` or `comment.created_at`, is asked only of a destination whose connector names it (GL-8). So is `issue.closed_milestone`, putting an issue in a closed milestone: a connector lists it, not held, when the forge ignores that, and the engine closes a milestone after its issues (GL-37).",
           "type": "string"
         },
         "scope": {
@@ -1182,14 +1182,15 @@
       "type": "string"
     },
     "CapabilityReason": {
-      "description": "Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, the version is one no proof covers, or the connector doesn't write it yet.",
+      "description": "Why a capability is lower than full, from a closed set, never a forge's text (ADR 0016): the account's role lacks it, its token's scopes do, an instance setting turns it off, the instance's version is below the one that has it, the version is one no proof covers, the connector doesn't write it yet, or the forge does it at no version.",
       "enum": [
         "role",
         "token_scope",
         "instance_setting",
         "version",
         "unproven_version",
-        "connector"
+        "connector",
+        "forge"
       ],
       "type": "string"
     },

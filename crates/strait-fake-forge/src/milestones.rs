@@ -13,7 +13,7 @@ use strait_sdk::protocol::{
 };
 use url::Url;
 
-use crate::issues::id;
+use crate::issues::{id, unfinished};
 use crate::releases::{deleted, named};
 use crate::{FakeForge, api};
 
@@ -73,8 +73,14 @@ impl FakeForge {
         };
         let url = self.milestones_url(&replica.path, None);
         let created: api::Milestone = self.call(Method::POST, url, Some(&create)).await?;
-        self.reread_milestone(replica, created.id, &milestone, mask)
+        let copy = CopyKey {
+            key: created.id.to_string(),
+            number: None,
+        };
+        let read = self.reread_milestone(replica.clone(), created.id, &milestone, mask);
+        Ok(read
             .await
+            .unwrap_or_else(|outcome| unfinished(replica, copy, outcome)))
     }
 
     /// Edits a milestone by its copy's id, the fields in the mask only, then re-reads it.

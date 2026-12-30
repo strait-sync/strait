@@ -138,7 +138,7 @@ impl ObjectStore for Sqlite {
                     CASE WHEN {behind} THEN 0 WHEN {names_otherwise} THEN 1 ELSE 2 END,
                     NOT {behind} AND c.rendering_version IS ?5
                     AND ({names_otherwise} OR NOT {depends_otherwise}),
-                    CASE WHEN {renamed} THEN c.source_name END, c.status = 'writing'
+                    CASE WHEN {renamed} THEN c.source_name END, c.status = 'writing', c.closed
              FROM objects o LEFT JOIN copies c
                ON c.instance = o.instance AND c.kind = o.kind AND c.key = o.key
               AND c.sync = ?3 AND c.destination = ?4
@@ -189,6 +189,7 @@ impl ObjectStore for Sqlite {
                                 field_mask: mask(row.get(7)?),
                                 rejection_stub: row.get(8)?,
                                 writing: row.get(14)?,
+                                closed: row.get(15)?,
                             }),
                             None => None,
                         },
@@ -240,7 +241,7 @@ impl ObjectStore for Sqlite {
         self.connection
             .query_row(
                 "SELECT copy_key, copy_number, written_fingerprint, field_mask, rejection_stub,
-                        status = 'writing'
+                        status = 'writing', closed
                  FROM copies
                  WHERE instance = ?1 AND kind = ?2 AND key = ?3 AND sync = ?4
                    AND destination = ?5",
@@ -261,6 +262,7 @@ impl ObjectStore for Sqlite {
                         field_mask: mask(row.get(3)?),
                         rejection_stub: row.get(4)?,
                         writing: row.get(5)?,
+                        closed: row.get(6)?,
                     })
                 },
             )
@@ -354,10 +356,10 @@ impl ObjectStore for Sqlite {
             "INSERT INTO copies (instance, kind, key, sync, destination, copy_instance, copy_key,
                                  copy_owner, copy_name, status, copy_number,
                                  written_fingerprint, field_mask, source_fingerprint,
-                                 rendering_version, rejection_stub, source_name, tag)
+                                 rendering_version, rejection_stub, source_name, closed, tag)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'written', ?10, ?11, ?12, ?13, ?14,
-                     ?15, ?16, (SELECT tag FROM objects
-                                WHERE instance = ?1 AND kind = ?2 AND key = ?3))
+                     ?15, ?16, ?18, (SELECT tag FROM objects
+                                     WHERE instance = ?1 AND kind = ?2 AND key = ?3))
              ON CONFLICT (instance, kind, key, sync, destination) DO UPDATE SET
                  copy_instance = excluded.copy_instance, copy_key = excluded.copy_key,
                  copy_owner = excluded.copy_owner, copy_name = excluded.copy_name,
@@ -370,7 +372,7 @@ impl ObjectStore for Sqlite {
                  rejection_stub = excluded.rejection_stub,
                  source_name = CASE WHEN ?17 THEN coalesce(excluded.source_name, source_name)
                                     ELSE excluded.source_name END,
-                 tag = excluded.tag",
+                 closed = excluded.closed, tag = excluded.tag",
             params![
                 origin.instance,
                 origin.kind.as_str(),
@@ -388,7 +390,8 @@ impl ObjectStore for Sqlite {
                 stored(record.rendering_version),
                 record.rejection_stub,
                 record.uses.source_name,
-                record.header_alone
+                record.header_alone,
+                record.closed
             ],
         )?;
         actors::replace_named(&transaction, origin, destination, &record.uses.actors)?;
@@ -625,6 +628,7 @@ mod tests {
                     rendering_version: 1,
                     rejection_stub: false,
                     header_alone: false,
+                    closed: None,
                     uses: &Uses::default(),
                 },
             )
@@ -643,6 +647,7 @@ mod tests {
                 field_mask: vec!["title".into(), "body".into(), "state".into()],
                 rejection_stub: false,
                 writing: false,
+                closed: None,
             })
         );
         record(&mut store, "900003", 3, "f3", &[(&ada, "author")]);
@@ -663,6 +668,7 @@ mod tests {
                     rendering_version: 1,
                     rejection_stub: false,
                     header_alone: false,
+                    closed: None,
                     uses: &Uses::default(),
                 },
             )
@@ -763,6 +769,7 @@ mod tests {
                     rendering_version: 1,
                     rejection_stub: false,
                     header_alone: false,
+                    closed: None,
                     uses: &Uses::default(),
                 },
             )
@@ -775,6 +782,7 @@ mod tests {
                 field_mask: vec!["title".into()],
                 rejection_stub: false,
                 writing: false,
+                closed: None,
             })
         );
     }
@@ -830,6 +838,7 @@ mod tests {
                         rendering_version: 1,
                         rejection_stub: false,
                         header_alone: false,
+                        closed: None,
                         uses: &Uses::default(),
                     },
                 )

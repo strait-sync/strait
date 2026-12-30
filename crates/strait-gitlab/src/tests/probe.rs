@@ -88,6 +88,13 @@ async fn probed_at(url: &str, rest: impl IntoIterator<Item = Response<Bytes>>) -
 const SELF_MANAGED: &str = "https://gitlab.example/";
 const GITLAB_COM: &str = "https://gitlab.com/";
 
+/// What GitLab holds at no version, whoever asks (GL-37).
+const AT_NONE: (&str, CapabilityLevel, CapabilityReason) = (
+    "issue.closed_milestone",
+    CapabilityLevel::NotHeld,
+    CapabilityReason::Forge,
+);
+
 /// What the probe found lower than full.
 fn lower(probe: &Probe) -> Vec<(&str, CapabilityLevel, CapabilityReason)> {
     probe
@@ -119,7 +126,7 @@ async fn an_owner_holds_everything_in_the_group() {
         (Some(true), Some(true))
     );
     assert_eq!(probe.lfs, Some(true));
-    assert!(lower(&probe).is_empty());
+    assert_eq!(lower(&probe), [AT_NONE]);
     assert_eq!(
         probe.visibilities,
         [
@@ -356,6 +363,7 @@ async fn what_depends_on_the_version_is_lower_below_it() {
             CapabilityLevel::NotHeld,
             CapabilityReason::Version,
         ),
+        AT_NONE,
     ];
     let mib = 1024 * 1024;
 
@@ -381,7 +389,7 @@ async fn what_depends_on_the_version_is_lower_below_it() {
     };
     assert_eq!(probe.attachments, Some(writable));
     for version in ["17.2.0", "19.6.0", "19.7.0-pre"] {
-        assert_eq!(lower(&at(version).await), [], "{version}");
+        assert_eq!(lower(&at(version).await), [AT_NONE], "{version}");
     }
 }
 
@@ -437,7 +445,13 @@ async fn what_gitlab_doesnt_answer_is_unknown() {
         .collect();
     assert_eq!(
         lowered,
-        ["asset.bytes", "attachment", "upload.delete", "upload.list"]
+        [
+            "asset.bytes",
+            "attachment",
+            "upload.delete",
+            "upload.list",
+            "issue.closed_milestone"
+        ]
     );
 }
 
@@ -460,6 +474,7 @@ async fn a_maintainer_creates_and_holds_none_of_what_takes_owner() {
             ("issue.number", CapabilityLevel::NotHeld, role),
             ("issue.created_at", CapabilityLevel::NotHeld, role),
             ("comment.created_at", CapabilityLevel::NotHeld, role),
+            AT_NONE,
         ]
     );
     // A Developer, or a member of nothing, creates none: the engine refuses it.

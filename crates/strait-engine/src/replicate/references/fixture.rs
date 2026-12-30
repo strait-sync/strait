@@ -188,6 +188,7 @@ impl State {
             rendering_version: 1,
             rejection_stub: false,
             header_alone: false,
+            closed: None,
             uses: &Uses::default(),
         };
         self.store.record_copy(of, &self.id, &record).unwrap();

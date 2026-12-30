@@ -6,9 +6,12 @@
 //! name an Actor as they were (ENG-56), and its gradual queue: those that only render otherwise
 //! now, written again below every source change (ENG-7, ENG-53, ENG-54).
 
+use std::collections::BTreeSet;
+
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::Swept;
 
+use super::closed_milestones::Awaited;
 use super::repositories::Standing;
 use super::sweep::Sweep;
 use super::{Connected, Destination, Run};
@@ -251,7 +254,8 @@ impl Run<'_> {
     }
 
     /// Drains one repository's labels and milestones, which its issues carry, then its issues,
-    /// then their comments, with the attachments no text embeds any more, then its releases.
+    /// then closes the milestones the destination takes an issue in only while they are open
+    /// (GL-37), then their comments, with the attachments no text embeds any more, then its releases.
     /// Whether nothing is left pending of what `work` says.
     async fn drain_kinds(
         &mut self,
@@ -293,11 +297,33 @@ impl Run<'_> {
                 .await;
             done &= self.drained("milestones", destination, swept, drained);
         }
+        let mut awaited = Awaited::These(BTreeSet::new());
         if self.takes(destination, ObjectKind::Issue)? {
+            awaited = Awaited::Any;
             let drained = self
-                .drain_issues(source, destination, swept, &reads.issues, work)
+                .drain_issues(
+                    source,
+                    destination,
+                    swept,
+                    &reads.issues,
+                    work,
+                    &mut awaited,
+                )
                 .await;
             texts &= self.drained("issues", destination, swept, drained);
+        }
+        if work == Work::Changes && self.takes(destination, ObjectKind::Milestone)? {
+            let drained = self
+                .close_milestones(
+                    source,
+                    destination,
+                    swept,
+                    &reads.milestones,
+                    &reads.issues,
+                    &awaited,
+                )
+                .await;
+            done &= self.drained("milestones", destination, swept, drained);
         }
         if self.takes(destination, ObjectKind::Comment)? {
             let drained = self

@@ -27,6 +27,9 @@ pub(crate) enum Dependency {
     /// An object's copy on the copy's destination: for an issue, the number it holds, or that
     /// the source transferred it, or deleted it with no copy there; for any other, its key.
     Copy { origin: Origin },
+    /// The copy of a milestone that takes no issue now, being closed on a destination that takes
+    /// none in a closed one: `closed` as long as it isn't known to be open, then its key (GL-37).
+    OpenMilestone { origin: Origin },
     /// The copy, on the copy's destination, of the release a repository has on a tag, given by
     /// its full ref name: its key.
     Release { repository: Origin, tag: String },

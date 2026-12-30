@@ -333,6 +333,8 @@ pub(super) async fn create_issue(
     }
     let now = forge.now();
     let mut state = forge.state();
+    let ignored = |id: &u64| state.ignores_milestone(repository, *id);
+    create.milestone = create.milestone.filter(|id| !ignored(id));
     if !state.fits(&create.title) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
@@ -424,6 +426,8 @@ pub(super) async fn edit_issue(
     }
     let now = forge.now();
     let mut state = forge.state();
+    let ignored = |id: &u64| state.ignores_milestone(repository, *id);
+    edit.milestone = edit.milestone.filter(|id| !ignored(id));
     if edit.title.as_ref().is_some_and(|title| !state.fits(title)) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }

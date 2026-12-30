@@ -5,7 +5,8 @@
 //! and written to each replica in source-number order (ENG-17, ENG-22, FJ-20), locked as
 //! the destination's protection says, each write setting the fields of its mask alone
 //! (ENG-26, ENG-68). An issue carries its labels and milestone natively where their copies
-//! exist (FJ-23); a milestone with no copy is rendered on the fields line (ENG-48).
+//! exist (FJ-23); a milestone with no copy, or with one the destination puts no issue in, is
+//! rendered on the fields line (ENG-48).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,15 +18,18 @@ use strait_sdk::protocol::{
 };
 
 use super::attachments::Embedding;
-use super::capabilities::MILESTONE;
+use super::closed_milestones::{Awaited, Takes};
 use super::copies::{CopyWrite, Fetched, Rendered, Wrote, degraded_body};
 use super::headers::{HeaderOf, Rewrite};
 use super::labels::LabelsRead;
 use super::references::Resolver;
+use super::rejections::Subject;
 use super::rereads::Rereads;
 use super::{Connected, Destination, Run, outcome_error, path_of, second};
 use crate::render::{self, Resolved, ShownRelation};
-use crate::store::{GapStore, ObjectRecord, ObjectStore, RepositoryStore, TombstoneStore, Work};
+use crate::store::{
+    Authority, GapStore, ObjectRecord, ObjectStore, RepositoryStore, TombstoneStore, Work,
+};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica issue, each with the source field it is written from.
@@ -52,7 +56,7 @@ pub(super) struct IssuesRead {
     /// the state doesn't hold: none for one whose last listing failed.
     pub(super) unread: BTreeMap<String, u64>,
     /// What the destinations' queues read again, each object once for all of them (ENG-24).
-    reread: Rereads<Issue>,
+    pub(super) reread: Rereads<Issue>,
     pub(super) comments_reread: Rereads<Comment>,
 }
 
@@ -315,7 +319,8 @@ impl Run<'_> {
     /// and the creates after it go on (ENG-81). Updates go on either way.
     ///
     /// Returns whether every issue's copy is up to date, or set aside: provisioning
-    /// completes only then (GIT-28).
+    /// completes only then (GIT-28). Once it went through them all, `awaited` is the milestones
+    /// those left are to be put in.
     pub(super) async fn drain_issues(
         &mut self,
         source: &Connected,
@@ -323,6 +328,7 @@ impl Run<'_> {
         swept: &Swept,
         read: &IssuesRead,
         work: Work,
+        awaited: &mut Awaited,
     ) -> Result<bool, Error> {
         let repository = &swept.repository.origin;
         let Some(replica) = self
@@ -338,15 +344,19 @@ impl Run<'_> {
         let mut progress = Progress {
             creating,
             complete: creating,
+            awaited: BTreeSet::new(),
         };
+        // On a first copy, a list that isn't whole may lack issues of any milestone. Later, an
+        // issue the source never serves would hold every closing for ever.
+        let mut to_create = !creating && replica.authority == Authority::Provisioning;
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
             if self.stopping() {
-                progress.complete = false;
-                break;
+                return Ok(false);
             }
             let copy = queued.copy.as_ref();
             if copy.is_none() && !progress.creating {
+                to_create = true;
                 continue;
             }
             if due.stubs.contains(&queued.origin.key) {
@@ -365,7 +375,7 @@ impl Run<'_> {
                 replica: &replica,
                 queued: &queued,
             };
-            let already_read = match self.rewrite_header(destination, of).await? {
+            let mut already_read = match self.rewrite_header(destination, of).await? {
                 Rewrite::Done(up_to_date) => {
                     progress.complete &= up_to_date;
                     continue;
@@ -409,7 +419,28 @@ impl Run<'_> {
             let source_fingerprint = self.record_issue(&issue)?;
             // A replica that drops an issue's milestone gets it on the fields line (ENG-37),
             // from the issue after the write that found it dropped.
-            let milestones = !self.lowered(destination, Some(&replica.key.key), MILESTONE)?;
+            let subject = Subject {
+                origin: &issue.origin,
+                repository,
+                replica: &replica,
+                copy: copy.map(|copy| copy.key.key.as_str()),
+                mask: &mask,
+                source_fingerprint: &source_fingerprint,
+                capability: ObjectKind::Issue.as_str(),
+                stands_in: false,
+            };
+            let (milestone, read_as) = (issue.milestone.as_ref(), &mut already_read);
+            let takes = self.takes_milestone(destination, &subject, milestone, copy, read_as);
+            let takes = match takes.await? {
+                Ok(takes) => takes,
+                Err(Wrote::ReplicaLost) => return Ok(false),
+                Err(wrote) => {
+                    if wrote == Wrote::Failed {
+                        progress.failed(&issue);
+                    }
+                    continue;
+                }
+            };
             let object = EmbeddedIn {
                 origin: issue.origin.clone(),
                 number: issue.number,
@@ -429,7 +460,7 @@ impl Run<'_> {
             };
             let (copy, mut resolver) = (attached.copy, attached.resolver);
             let read = (&issue, attached.parsed);
-            let resolved = resolve_issue(&mut resolver, read, milestones).await?;
+            let resolved = resolve_issue(&mut resolver, read, &takes).await?;
             let mut uses = resolver.uses;
             uses.actors = credited(&issue).map(|(actor, _)| actor.into()).collect();
             let render = async |run: &Run<'_>, command_ran| {
@@ -458,6 +489,7 @@ impl Run<'_> {
                         file: None,
                         read: already_read,
                         header_alone: false,
+                        to_close: false,
                     },
                 )
                 .await?;
@@ -466,7 +498,9 @@ impl Run<'_> {
                 Wrote::Written { created } => self.report.count_written(ObjectKind::Issue, created),
                 Wrote::Unfinished { created, rejected } => {
                     self.report.count_written(ObjectKind::Issue, created);
-                    progress.complete &= rejected;
+                    if !rejected {
+                        progress.failed(&issue);
+                    }
                 }
                 Wrote::Rejected { missing: false } => {}
                 // Its number stays free, which its rejection recorded (ENG-81, GL-22).
@@ -482,7 +516,7 @@ impl Run<'_> {
                 }
                 Wrote::Failed => {
                     progress.creating &= copy.is_some();
-                    progress.complete = false;
+                    progress.failed(&issue);
                 }
                 Wrote::Halted { created } => {
                     self.report.count_written(ObjectKind::Issue, created);
@@ -490,6 +524,11 @@ impl Run<'_> {
                 }
                 Wrote::ReplicaLost => return Ok(false),
             }
+        }
+        // The issues whose create failed or was held back may be of any milestone.
+        to_create |= creating && !progress.creating;
+        if !to_create {
+            *awaited = Awaited::These(progress.awaited);
         }
         Ok(progress.complete)
     }
@@ -627,11 +666,11 @@ struct ResolvedIssue {
 }
 
 /// Resolves what an issue refers to: what its texts name, as `parsed`, its relations, and its
-/// labels and milestone. No milestone where `milestones` says the replica keeps none (ENG-37).
+/// labels and milestone, where `takes` lets it in.
 async fn resolve_issue(
     resolver: &mut Resolver<'_>,
     (issue, parsed): (&Issue, Vec<Parsed>),
-    milestones: bool,
+    takes: &Takes,
 ) -> Result<ResolvedIssue, Error> {
     let mut labels = Vec::new();
     for label in &issue.labels {
@@ -642,14 +681,14 @@ async fn resolve_issue(
     labels.sort();
     labels.dedup();
     let milestone = match &issue.milestone {
-        Some(milestone) => resolver.copy(&milestone.origin)?.map(|copy| copy.key.key),
+        Some(milestone) => resolver.milestone(&milestone.origin, takes)?,
         None => None,
     };
     Ok(ResolvedIssue {
         relations: resolver.relations(&issue.origin).await?,
         texts: resolver.texts(parsed).await?,
         labels,
-        milestone: milestone.filter(|_| milestones),
+        milestone,
     })
 }
 
@@ -660,6 +699,18 @@ pub(super) struct Progress {
     pub(super) creating: bool,
     /// Whether every issue's copy is up to date so far, or set aside.
     pub(super) complete: bool,
+    /// The keys of the milestones of those tried again next pass.
+    awaited: BTreeSet<String>,
+}
+
+impl Progress {
+    /// An issue's write failed, and is tried again next pass.
+    fn failed(&mut self, issue: &Issue) {
+        self.complete = false;
+        let milestone = issue.milestone.iter();
+        self.awaited
+            .extend(milestone.map(|milestone| milestone.origin.key.clone()));
+    }
 }
 
 /// An issue's source fingerprint: its canonical snapshot with times truncated to seconds

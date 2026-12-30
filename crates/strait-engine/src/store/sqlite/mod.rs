@@ -13,6 +13,7 @@ mod deletions;
 mod gaps;
 mod lfs;
 mod migrations;
+mod milestones;
 mod not_provisioned;
 mod objects;
 mod orphans;

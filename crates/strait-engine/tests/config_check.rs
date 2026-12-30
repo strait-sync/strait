@@ -306,11 +306,16 @@ async fn a_forge_that_said_to_wait_is_left_alone() {
 }
 
 /// Takes the state back to the version an earlier release left it at, with what `sql` puts in
-/// it. Version 31 only forgets rows, so that version 30's tables are this release's.
+/// it. Version 31 only forgets rows; of what version 32 adds, version 30 has nothing.
 fn at_version_30(world: &World, sql: &str) {
     let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
     state
-        .execute_batch(&format!("{sql}; PRAGMA user_version = 30;"))
+        .execute_batch(&format!(
+            "{sql};
+             DROP INDEX render_dependencies_milestone;
+             ALTER TABLE copies DROP COLUMN closed;
+             PRAGMA user_version = 30;"
+        ))
         .unwrap();
 }
 

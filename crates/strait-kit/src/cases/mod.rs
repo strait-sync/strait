@@ -28,8 +28,9 @@ use strait_sdk::field_mask::FieldMask;
 use strait_sdk::model::{IssueState, ObjectFormat, ObjectKind, Origin, Visibility};
 use strait_sdk::pins::{Answer, Provocation};
 use strait_sdk::protocol::{
-    Action, CopyKey, DeclaredTechnique, KindFields, Namespace, NamespaceKind, Outcome, ReadCopy,
-    ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository, RepositoryPath, WriteItem, Written,
+    Action, CapabilityLevel, CopyKey, DeclaredTechnique, KindFields, LowerCapability, Namespace,
+    NamespaceKind, Outcome, ReadCopy, ReplicaIssue, ReplicaKey, ReplicaObject, ReplicaRepository,
+    RepositoryPath, WriteItem, Written,
 };
 
 use crate::report::{Announced, CaseReport, Checked, Fact, Flaw, Parts, Proof};
@@ -86,6 +87,8 @@ struct Notes {
     /// The fields the instance has no way to keep as sent, degraded or rendered in another, as
     /// the probe declares them.
     lost: Vec<KindFields>,
+    /// The names of the capabilities the probe declares not held.
+    not_held: Vec<String>,
     /// The techniques in use, as the scratch namespace proved them (KIT-C9).
     techniques: Vec<DeclaredTechnique>,
     proofs: Vec<Proof>,
@@ -120,6 +123,9 @@ impl<'a> World<'a> {
             notes.version = probe.version;
             notes.lost = probe.degraded;
             notes.lost.extend(probe.rendered);
+            let not_held = |lower: &LowerCapability| lower.level == CapabilityLevel::NotHeld;
+            let lower = probe.lower.into_iter().filter(not_held);
+            notes.not_held = lower.map(|lower| lower.capability).collect();
         }
     }
 
@@ -162,6 +168,12 @@ impl<'a> World<'a> {
         let notes = self.notes();
         let mut lost = notes.lost.iter();
         lost.any(|one| one.kind == kind && one.fields.iter().any(|held| held == field))
+    }
+
+    /// Whether the probe declares that this instance doesn't hold a capability.
+    fn declared_not_held(&self, capability: &str) -> bool {
+        let notes = self.notes();
+        notes.not_held.iter().any(|name| name == capability)
     }
 
     fn notes(&self) -> MutexGuard<'_, Notes> {

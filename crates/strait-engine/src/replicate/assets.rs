@@ -169,6 +169,7 @@ impl Run<'_> {
             file,
             read: None,
             header_alone: false,
+            to_close: false,
         };
         let too_big = |limit| asset.size.is_some_and(|size| size > limit);
         if file.is_some() && copy.is_none() && destination.asset_limit.is_some_and(too_big) {

@@ -7,7 +7,7 @@
 //! refuses what the role of Strait's account doesn't allow, an Owner's unless a test sets
 //! another. An issue takes the number and the date an Owner gives it, and none is reopened
 //! while it is locked. A label's name and a milestone's title are each held once, those of the
-//! group's own milestones included.
+//! group's own milestones included. A closed milestone put on an issue is ignored.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -574,7 +574,10 @@ fn set_collections(shared: &Shared, project: u64, issue: &mut Value, body: &Valu
         let id = id.trim_matches('"');
         let held = shared.milestones.lock().unwrap();
         let found = held.iter().find(|(of, m)| *of == project && is(m, id));
-        issue["milestone"] = found.map_or(Value::Null, |(_, milestone)| milestone.clone());
+        // A closed one is ignored, even the one it is in, and the issue left as it was.
+        if found.is_none_or(|(_, milestone)| milestone["state"] != "closed") {
+            issue["milestone"] = found.map_or(Value::Null, |(_, milestone)| milestone.clone());
+        }
     }
 }
 

@@ -41,10 +41,16 @@ impl World<'_> {
         parts.add("a replayed write of a replica's settings", replayed);
         let label = self.written(parts, &replica, label()).await;
         let milestone = self.written(parts, &replica, milestone()).await;
-        let closed = self.written(parts, &replica, closed_milestone()).await;
-        let of_closed = issue("an issue of a closed milestone", &label, &closed);
-        let of_closed = self.written(parts, &replica, of_closed).await;
-        let issue = issue("an issue", &label, &milestone);
+        let (closed, of_closed) = match self.declared_not_held(CLOSED_MILESTONE) {
+            true => self.closed_after_its_issue(parts, &replica, &label).await,
+            false => {
+                let closed = self.written(parts, &replica, closed_milestone()).await;
+                let of_closed = issue("an issue of a closed milestone", &label, copy_of(&closed));
+                let of_closed = self.written(parts, &replica, of_closed).await;
+                (closed, of_closed)
+            }
+        };
+        let issue = issue("an issue", &label, copy_of(&milestone));
         let issue = self.written(parts, &replica, issue).await;
         let comment = match &issue {
             Some((_, copy)) => self.written(parts, &replica, comment(copy)).await,
@@ -76,6 +82,65 @@ impl World<'_> {
         let agrees = self.agrees(replica, &draft, &written, &copy).await;
         parts.add(draft.name, agrees);
         Some((draft, copy))
+    }
+
+    /// Writes a milestone, an issue in it, then closes it, where the probe declares that an
+    /// instance puts no issue in a closed one: the issue is still in it, and an issue created
+    /// since isn't, or what is declared is out of date.
+    async fn closed_after_its_issue(
+        &self,
+        parts: &mut Parts,
+        replica: &ReplicaKey,
+        label: &Option<(Draft, CopyKey)>,
+    ) -> (Option<(Draft, CopyKey)>, Option<(Draft, CopyKey)>) {
+        let milestone = closed_milestone();
+        let created = self.created(replica, &milestone).await;
+        let Some((written, copy)) = parts.needs(milestone.name, created) else {
+            return (None, None);
+        };
+        let of_closed = issue("an issue of a milestone to close", label, Some(&copy));
+        let of_closed = self.written(parts, replica, of_closed).await;
+        let ignored = issue("a closed milestone put on an issue", label, Some(&copy));
+        let closed = self.agrees(replica, &milestone, &written, &copy).await;
+        parts.add(milestone.name, closed);
+        if let Some((draft, copy)) = &of_closed {
+            let kept = self.still_in_its_milestone(replica, draft, copy).await;
+            parts.add("an issue of a closed milestone", kept);
+        }
+        let left_out = self.left_out_of_its_milestone(replica, &ignored).await;
+        parts.add(ignored.name, left_out);
+        (Some((milestone, copy)), of_closed)
+    }
+
+    /// Whether an issue is in the milestone it was put in, closed since, and stays in it once
+    /// edited.
+    async fn still_in_its_milestone(
+        &self,
+        replica: &ReplicaKey,
+        draft: &Draft,
+        copy: &CopyKey,
+    ) -> Checked {
+        for edited in [false, true] {
+            if edited {
+                whole(one(self.main(), edit(replica, draft, copy.clone())).await?)?;
+            }
+            let read = self.copy(replica, None, ObjectKind::Issue, copy).await?;
+            ensure(
+                milestone_of(&read) == milestone_of(&draft.object),
+                "an issue left the milestone it was in, closed since",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether a new issue is left out of the closed milestone it is sent in, as declared.
+    async fn left_out_of_its_milestone(&self, replica: &ReplicaKey, draft: &Draft) -> Checked {
+        let (_, copy) = self.created(replica, draft).await?;
+        let read = self.copy(replica, None, ObjectKind::Issue, &copy).await?;
+        ensure(
+            milestone_of(&read).is_none(),
+            "a closed milestone takes an issue, though declared not to",
+        )
     }
 
     async fn created(
@@ -309,6 +374,20 @@ fn edit(replica: &ReplicaKey, draft: &Draft, copy: CopyKey) -> WriteItem {
     }
 }
 
+fn copy_of(made: &Option<(Draft, CopyKey)>) -> Option<&CopyKey> {
+    made.as_ref().map(|(_, copy)| copy)
+}
+
+fn milestone_of(object: &ReplicaObject) -> Option<&str> {
+    match object {
+        ReplicaObject::Issue(issue) => issue.milestone.as_deref(),
+        _ => None,
+    }
+}
+
+/// The capability of putting an issue in a closed milestone.
+const CLOSED_MILESTONE: &str = "issue.closed_milestone";
+
 /// When what the kit writes was made on its source.
 const MADE: Timestamp = Timestamp::constant(1_614_852_000, 0);
 
@@ -373,12 +452,12 @@ fn closed_milestone() -> Draft {
 fn issue(
     name: &'static str,
     label: &Option<(Draft, CopyKey)>,
-    milestone: &Option<(Draft, CopyKey)>,
+    milestone: Option<&CopyKey>,
 ) -> Draft {
-    let key = |made: &Option<(Draft, CopyKey)>| made.as_ref().map(|(_, copy)| copy.key.clone());
+    let key = |copy: Option<&CopyKey>| copy.map(|copy| copy.key.clone());
     let of = |title: &str, state| {
         ReplicaObject::Issue(ReplicaIssue {
-            labels: key(label).into_iter().collect(),
+            labels: key(copy_of(label)).into_iter().collect(),
             milestone: key(milestone),
             state,
             created_at: Some(MADE),
