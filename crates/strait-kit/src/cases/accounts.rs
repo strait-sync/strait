@@ -92,16 +92,16 @@ impl World<'_> {
             let created = self.subject.stage.change(&watched.path, change).await?;
             made.push((created.key, due));
         }
+        self.subject.stage.settle().await;
         let listed = self.listed(&watched, ObjectKind::Milestone, None).await?;
         for (key, due) in made {
             let read = listed.snapshots.iter().find_map(|snapshot| match snapshot {
                 Snapshot::Milestone(read) if read.origin.key == key => Some(read.due),
                 _ => None,
             });
-            ensure(
-                read == Some(Some(due)),
-                "a due date reads back as another day",
-            )?;
+            let read =
+                read.ok_or_else(|| Flaw::failed("the listing doesn't return a milestone"))?;
+            ensure(read == Some(due), "a due date reads back as another day")?;
         }
         Ok(())
     }

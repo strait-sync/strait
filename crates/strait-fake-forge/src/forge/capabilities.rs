@@ -12,6 +12,7 @@ use axum::Json;
 use axum::extract::{Path as Segments, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use jiff::SignedDuration;
 use strait_sdk::model::ObjectKind;
 
 use super::{Disagreement, Forge, ForgeState, authenticated, under_repository};
@@ -38,6 +39,8 @@ pub(super) struct Capabilities {
     commands: bool,
     /// The command that fails the issue it is in the body of.
     failing_command: Option<String>,
+    /// How long after its create the listing leaves a milestone out.
+    pub(super) milestones_listed_after: SignedDuration,
 }
 
 impl Forge {

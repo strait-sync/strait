@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::{Path as Segments, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::MilestoneState;
 
 use super::issues::issues_of;
@@ -55,6 +55,12 @@ impl Forge {
     /// Makes the forge ignore a closed milestone put on an issue, as GitLab does, or take it.
     pub fn set_closed_milestones_ignored(&self, ignored: bool) {
         self.state().limits.closed_milestones_ignored = ignored;
+    }
+
+    /// Has the listing leave a milestone out until this long after its create, as a forge does
+    /// whose reads may answer from before a write.
+    pub fn set_milestones_listed_after(&self, delay: SignedDuration) {
+        self.state().capabilities.milestones_listed_after = delay;
     }
 
     /// Deletes the milestone `id` of `owner/name`, which moves no issue's date.
@@ -139,12 +145,15 @@ pub(super) async fn list_milestones(
         Ok((_, repository)) => repository,
         Err(response) => return response,
     };
+    let now = forge.now();
     let state = forge.state();
     let mut milestones: Vec<api::Milestone> = state
         .milestones
         .get(&repository)
         .map(|milestones| milestones.values().cloned().collect())
         .unwrap_or_default();
+    let delay = state.capabilities.milestones_listed_after;
+    milestones.retain(|milestone| now.duration_since(milestone.created_at) >= delay);
     milestones.sort_by_key(|milestone| milestone.number);
     if state.disagrees(Disagreement::DueDatesShift) {
         for due in milestones.iter_mut().filter_map(|one| one.due.as_mut()) {
