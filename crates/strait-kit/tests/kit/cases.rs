@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::fake::{DEPRECATED, Driven, Fake, Flavour, TOKENS};
 use async_trait::async_trait;
+use jiff::SignedDuration;
 use strait_fake_forge::Disagreement::*;
 use strait_fake_forge::Forge;
 use strait_kit::{CaseId, CaseResult, Report, Stage, Staged, run};
@@ -82,6 +83,18 @@ async fn a_quick_action_that_fails_a_new_issue_is_still_caught_in_a_comment() {
         let commands = report.case(CaseId::new(11)).unwrap();
         assert!(commands.parts.iter().all(|part| part.passed()), "{report}");
     }
+}
+
+/// KIT-C13: a forge whose listing holds a milestone only a moment after its create, as GitHub's.
+#[tokio::test]
+async fn milestones_a_forge_lists_late_are_waited_for() {
+    let fake = Fake::new();
+    announcing(&fake);
+    fake.forge
+        .set_milestones_listed_after(SignedDuration::from_secs(2));
+    let report = run(&fake.subject(Flavour::Plain, Driven::InProcess), "a1").await;
+    let dates = report.case(CaseId::new(13)).unwrap();
+    assert!(dates.parts.iter().all(|part| part.passed()), "{report}");
 }
 
 fn fails_alone(case: u8, report: &Report) {

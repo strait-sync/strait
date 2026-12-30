@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use http::{Method, StatusCode};
+use jiff::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use strait_github::{GRAPHQL, REST};
@@ -255,9 +256,7 @@ impl GitHub {
                 self.make("a label", repository, &["labels"], label).await
             }
             Change::CreateMilestone { title, due } => {
-                // As the pinned rule has one set through the API (GH-34).
-                let due = due.map(|due| format!("{due}T00:00:00Z"));
-                let milestone = json!({ "title": title, "due_on": due });
+                let milestone = milestone(title, due);
                 self.make("a milestone", repository, &["milestones"], milestone)
                     .await
             }
@@ -424,5 +423,28 @@ impl Stage for GitHub {
             key: found.id.to_string(),
             number: None,
         })
+    }
+}
+
+fn milestone(title: &str, due: Option<Date>) -> Value {
+    let mut milestone = json!({ "title": title });
+    if let Some(due) = due {
+        // As the pinned rule has one set through the API (GH-34).
+        milestone["due_on"] = json!(format!("{due}T00:00:00Z"));
+    }
+    milestone
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GitHub answers `422` to a `due_on` of null in a create.
+    #[test]
+    fn a_milestone_without_a_due_date_names_none() {
+        let due = Some(Date::constant(2030, 7, 1));
+        let dated = json!({ "title": "Kit", "due_on": "2030-07-01T00:00:00Z" });
+        assert_eq!(milestone("Kit", due), dated);
+        assert_eq!(milestone("Kit", None), json!({ "title": "Kit" }));
     }
 }
