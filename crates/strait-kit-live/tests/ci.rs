@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::process::Command;
 
 use saphyr::{LoadableYamlNode, Yaml};
 
@@ -100,6 +101,25 @@ impl Job<'_> {
         let runs = steps.filter_map(|step| step.as_mapping_get("run")?.as_str());
         runs.filter(|run| run.contains(holding)).collect()
     }
+}
+
+/// What runs the kit on GitHub.com and GitLab.com, and on the forges the run starts itself.
+const HOSTED: &str = "strait-kit-live\" run";
+const SELF_MANAGED: &str = "crates/strait-kit-live/forges/run.sh";
+
+fn hosted<'a>(jobs: &'a [Job<'a>]) -> &'a Job<'a> {
+    running(jobs, HOSTED)
+}
+
+fn self_managed<'a>(jobs: &'a [Job<'a>]) -> &'a Job<'a> {
+    running(jobs, SELF_MANAGED)
+}
+
+fn running<'a>(jobs: &'a [Job<'a>], command: &str) -> &'a Job<'a> {
+    let mut found = jobs.iter().filter(|job| !job.step(command).is_empty());
+    let job = found.next().expect("a job runs it");
+    assert!(found.next().is_none(), "one job alone runs it");
+    job
 }
 
 /// An event as GitHub sends it.
@@ -235,17 +255,8 @@ fn a_pull_request_from_a_fork_reaches_nothing_of_the_kit_s() {
 }
 
 #[test]
-fn the_live_job_runs_nightly_on_main_and_where_a_maintainer_adds_the_label() {
+fn the_live_jobs_run_nightly_on_main_and_where_a_maintainer_adds_the_label() {
     let workflows = workflows();
-    let live: Vec<_> = jobs(&workflows)
-        .into_iter()
-        .filter(Job::in_environment)
-        .collect();
-    let [live] = &live[..] else {
-        panic!("one job is in the environment");
-    };
-    assert!(live.runs_on(&NIGHT));
-    assert!(live.runs_on(&LABELLED));
     let others = [
         Event {
             git_ref: "refs/heads/other",
@@ -275,10 +286,67 @@ fn the_live_job_runs_nightly_on_main_and_where_a_maintainer_adds_the_label() {
             ..NIGHT
         },
     ];
-    for event in others {
-        let (name, action) = (event.name, event.action);
-        assert!(!live.runs_on(&event), "{name} {action}");
+    let jobs = jobs(&workflows);
+    for live in [hosted(&jobs), self_managed(&jobs)] {
+        assert!(live.in_environment());
+        assert!(live.runs_on(&NIGHT));
+        assert!(live.runs_on(&LABELLED));
+        for event in &others {
+            let (name, action) = (event.name, event.action);
+            assert!(!live.runs_on(event), "{name} {action}");
+        }
     }
+    let live = jobs.iter().filter(|job| job.in_environment());
+    assert_eq!(live.count(), 2, "no other job is in the environment");
+}
+
+/// KIT-12: a forge that doesn't start, or fills its runner, hides nothing of another's results.
+#[test]
+fn each_self_managed_forge_has_a_runner_of_its_own_and_no_secret() {
+    let workflows = workflows();
+    let jobs = jobs(&workflows);
+    let job = self_managed(&jobs);
+    let strategy = &job.job["strategy"];
+    let forges = strategy["matrix"]["forge"].as_vec().unwrap().iter();
+    let forges: Vec<_> = forges.map(|forge| forge.as_str().unwrap()).collect();
+    assert_eq!(forges, ["forgejo", "gitlab"]);
+    assert_eq!(strategy["fail-fast"].as_bool(), Some(false));
+    assert!(
+        !job.text().contains("secrets."),
+        "their tokens are the run's"
+    );
+    // Its forges are its own: it waits for no other run.
+    assert!(job.job.as_mapping_get("concurrency").is_none());
+}
+
+/// KIT-16: a run deletes what any other left on the forges they share.
+#[test]
+fn runs_on_the_hosted_forges_never_overlap() {
+    let workflows = workflows();
+    let jobs = jobs(&workflows);
+    let concurrency = &hosted(&jobs).job["concurrency"];
+    // Whatever the event, the branch and the run.
+    let group = concurrency["group"].as_str().unwrap();
+    assert!(!group.contains("${{"), "{group}");
+    assert_eq!(concurrency["cancel-in-progress"].as_bool(), Some(false));
+}
+
+/// What ran on nothing proves nothing: the step that says so is run as the job's runner would.
+#[test]
+fn a_run_that_is_told_of_no_instance_fails() {
+    let workflows = workflows();
+    let jobs = jobs(&workflows);
+    let check = hosted(&jobs).step("::error::");
+    let run = |instances: &str| {
+        let mut bash = Command::new("bash");
+        bash.args(["-e", "-o", "pipefail", "-c", &check]);
+        bash.env("KIT_INSTANCES", instances).output().unwrap()
+    };
+    let refused = run("");
+    assert!(!refused.status.success());
+    let said = String::from_utf8(refused.stdout).unwrap();
+    assert!(said.starts_with("::error::"), "{said}");
+    assert!(run("[subjects.github]").status.success());
 }
 
 #[test]
@@ -314,14 +382,18 @@ fn a_push_drops_the_label() {
 #[test]
 fn the_nights_alternate_and_no_plugin_runs() {
     let workflows = workflows();
-    let live = jobs(&workflows).into_iter().find(Job::in_environment);
-    let run = live.unwrap().step("strait-kit-live\" run");
+    let jobs = jobs(&workflows);
     // Which night is which is the runner's own, and so is what it runs: the core connectors,
     // of this workspace (`src/start.rs`).
     let served = "--served-by \"$GITHUB_WORKSPACE/target/debug/strait\" --alternate-nights";
-    let nightly = run.split_once("if [ \"$NIGHTLY\" = true ]").unwrap().1;
-    assert!(nightly.contains(served), "{run}");
-    assert_eq!(run.matches("--served-by").count(), 1);
+    for run in [
+        hosted(&jobs).step(HOSTED),
+        self_managed(&jobs).step(SELF_MANAGED),
+    ] {
+        let nightly = run.split_once("if [ \"$NIGHTLY\" = true ]").unwrap().1;
+        assert!(nightly.contains(served), "{run}");
+        assert_eq!(run.matches("--served-by").count(), 1);
+    }
     for (file, text) in &workflows {
         let serves = text.matches("connector serve").count();
         let named = text.lines().filter(|line| line.contains("connector serve"));
