@@ -9,9 +9,9 @@ mod first;
 use first::*;
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 31] = [
+pub(super) const MIGRATIONS: [&str; 32] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32,
 ];
 
 /// Capabilities at finer scopes (ADR 0014, ADR 0016): each row's token scopes, for a
@@ -494,6 +494,15 @@ UPDATE config_destinations SET namespace_id = NULL, node_id = NULL
                 WHERE copies.kind = 'repository' AND copies.sync = config_destinations.sync
                   AND copies.destination = config_destinations.key
                   AND copies.copy_instance <> config_destinations.instance);
+";
+
+/// Whether a milestone's copy is closed on its destination, none where nothing says: one an
+/// earlier release wrote, or one whose last write got no answer. A destination that takes no
+/// closed milestone on an issue is asked (GL-37).
+pub(super) const V32: &str = "
+ALTER TABLE copies ADD COLUMN closed INTEGER;
+CREATE INDEX render_dependencies_milestone ON render_dependencies (target_instance, target_key)
+ WHERE target IN ('milestone', 'open_milestone');
 ";
 
 #[cfg(test)]

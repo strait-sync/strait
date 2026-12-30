@@ -87,6 +87,8 @@ pub(crate) struct RecordedCopy {
     /// Whether an update of it was sent, or its create found, and nothing says what it holds
     /// (ENG-84).
     pub(crate) writing: bool,
+    /// For a milestone, whether it is closed there; none where nothing says.
+    pub(crate) closed: Option<bool>,
 }
 
 /// A copy to record, after a write or a check that found it as Strait renders it.
@@ -108,6 +110,8 @@ pub(crate) struct CopyRecord<'a> {
     /// Whether its header block alone was rewritten: what the rest of it used stays, and of
     /// `uses` only the Actors and the repository's name count, where it has one (ENG-55).
     pub(crate) header_alone: bool,
+    /// For a milestone, whether the write left it closed; none where nothing says.
+    pub(crate) closed: Option<bool>,
     /// What its rendering used, which replaces what the last one did (ST-10).
     pub(crate) uses: &'a Uses,
 }

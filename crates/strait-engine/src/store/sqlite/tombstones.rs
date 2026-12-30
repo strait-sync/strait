@@ -246,6 +246,7 @@ mod tests {
             rendering_version: 1,
             rejection_stub: false,
             header_alone: false,
+            closed: None,
             uses: &Uses::default(),
         };
         store.record_copy(of, &destination(), &copy).unwrap();

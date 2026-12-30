@@ -135,7 +135,10 @@ async fn a_token_replaced_along_with_an_upgrade_stops_the_run() {
     let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
     state
         .execute_batch(
-            "DROP TABLE credential_accounts; DROP TABLE written_as; PRAGMA user_version = 29;",
+            "DROP TABLE credential_accounts; DROP TABLE written_as;
+             DROP INDEX render_dependencies_milestone;
+             ALTER TABLE copies DROP COLUMN closed;
+             PRAGMA user_version = 29;",
         )
         .unwrap();
     drop(state);

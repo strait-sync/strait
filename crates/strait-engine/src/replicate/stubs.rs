@@ -124,6 +124,7 @@ impl Run<'_> {
                     file: None,
                     read: None,
                     header_alone: false,
+                    to_close: false,
                 },
             )
             .await?;

@@ -44,6 +44,7 @@ fn fill(source: &Forge) {
     source.edit_issue(owner, name, second, |issue| {
         issue.state = IssueState::Closed;
         issue.locked = true;
+        issue.milestone = Some(done);
     });
     let log = source.attach("run.log", b"it broke\n");
     source.comment(owner, name, first, "ada", "Me too.");
@@ -184,6 +185,8 @@ struct Scenario {
     numbering: bool,
     /// Whether a first pass replicated the source, which then changed.
     changed: bool,
+    /// Whether the destination ignores a closed milestone put on an issue, as GitLab does.
+    open_only: bool,
 }
 
 async fn world(scenario: Scenario) -> World {
@@ -191,6 +194,9 @@ async fn world(scenario: Scenario) -> World {
     if scenario.numbering {
         world.connectors = numbering_registry;
     }
+    world
+        .destination
+        .set_closed_milestones_ignored(scenario.open_only);
     fill(&world.source);
     if scenario.changed {
         settle(&world).await;
@@ -355,14 +361,17 @@ fn pending(world: &World) -> i64 {
 const CREATES: Scenario = Scenario {
     numbering: false,
     changed: false,
+    open_only: false,
 };
 const UPDATES: Scenario = Scenario {
     numbering: false,
     changed: true,
+    open_only: false,
 };
 const NUMBERED: Scenario = Scenario {
     numbering: true,
     changed: false,
+    open_only: false,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -467,6 +476,39 @@ async fn an_update_throttled_midway_is_strait_s_own() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_killed_where_copies_take_their_source_s_numbers_creates_everything_once() {
     at_each_write(NUMBERED, || Answer::HangAfter).await;
+}
+
+/// GIT-28: where a milestone is closed after its issues, those of a closed one are in it whatever
+/// write the pass is cut short at, and it ends closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_killed_before_a_closed_milestone_s_issues_or_its_closing_does_the_rest() {
+    let open_only = Scenario {
+        open_only: true,
+        ..NUMBERED
+    };
+    let world = world(open_only).await;
+    settle(&world).await;
+    let held = held(&world);
+    assert!(held.contains(&"milestone Done Closed".to_string()));
+    let two = held.iter().find(|one| one.starts_with("issue 2 ")).unwrap();
+    assert!(two.contains("Some(\"Done\")"), "{two}");
+
+    at_each_write(open_only, || Answer::Hang).await;
+}
+
+/// The same, each write landing with no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_killed_after_a_write_of_a_closed_milestone_or_its_issues_finds_it() {
+    let open_only = Scenario {
+        open_only: true,
+        ..NUMBERED
+    };
+    at_each_write(open_only, || Answer::HangAfter).await;
+    let changed = Scenario {
+        changed: true,
+        ..open_only
+    };
+    at_each_write(changed, || Answer::HangAfter).await;
 }
 
 /// ENG-83: what became of a create is asked before anything of its kind is created again:

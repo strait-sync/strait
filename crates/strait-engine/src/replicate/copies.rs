@@ -9,15 +9,16 @@
 use futures_util::future::LocalBoxFuture;
 use serde::Serialize;
 use strait_sdk::field_mask::FieldMask;
-use strait_sdk::model::{ObjectKind, Origin};
+use strait_sdk::model::{MilestoneState, ObjectKind, Origin};
 use strait_sdk::protocol::{
     Action, BlobUpload, Composed, CopyKey, Outcome, PendingUpload, ReplicaObject, WriteItem,
     Written,
 };
 
 use super::capabilities::Why;
+use super::closed_milestones::TO_CLOSE;
 use super::downloads::SourceFile;
-use super::drift::Found;
+use super::drift::{Found, fields};
 use super::pending::changed_nothing;
 use super::rejections::{Sorted, Subject};
 use super::removals::{Removal, Removed};
@@ -69,6 +70,9 @@ pub(super) struct CopyWrite<'a, T> {
     /// Whether the copy's header block is all that changes: what the rest of it uses stays
     /// recorded (ENG-55).
     pub(super) header_alone: bool,
+    /// Whether it is a milestone closed at the source, written open for the issues that are to
+    /// be in it: its copy stays queued, to be closed after them (GL-37).
+    pub(super) to_close: bool,
 }
 
 /// An object as rendered for a destination.
@@ -218,6 +222,7 @@ impl Run<'_> {
         }
         let mut copy = write.copy;
         let mut recreated = false;
+        let mut held = Vec::new();
         // The highest issue number a copy holds in the replica, before a first create: what
         // tells a native object's number where numbers follow the order of creation.
         let highest = match (copy, write.number) {
@@ -229,10 +234,11 @@ impl Run<'_> {
             _ => None,
         };
         if let Some(recorded) = copy {
-            match self
+            let compared = self
                 .read_before_write(destination, &write, recorded)
-                .await?
-            {
+                .await?;
+            held = compared.held;
+            match compared.found {
                 Found::AsRendered { fingerprint } => {
                     self.store.record_copy(
                         write.origin,
@@ -287,7 +293,9 @@ impl Run<'_> {
             true => vec!["body".to_string()],
             false => write.mask.to_vec(),
         };
-        let body = body_alone.then(|| FieldMask::new(&set).fingerprint(write.rendered));
+        set.retain(|field| !held.contains(&field.as_str()));
+        let part = (set.len() < write.mask.len())
+            .then(|| FieldMask::new(&set).fingerprint(write.rendered));
         if created {
             set.extend(self.fields_at_create(destination, &replica_key, kind, write.rendered)?);
         }
@@ -412,17 +420,24 @@ impl Run<'_> {
                 ),
             }),
         };
-        let fingerprint = match (&unfinished, &body) {
-            (Some(_), _) => None,
-            (None, None) => written.fingerprint.as_deref(),
-            // The answer's is of the body alone. Stored as it was sent, the copy is as rendered;
-            // otherwise the next pass writes it whole, for a fingerprint of all of it.
-            (None, Some(body)) => {
-                (written.fingerprint.as_ref() == Some(body)).then_some(expected.as_str())
-            }
-        };
         // Nothing says what the copy holds once a command ran in it.
         let ran = !written.failed_escapes.is_empty();
+        let fingerprint = match (&unfinished, &part) {
+            (Some(_), _) => None,
+            (None, _) if ran => None,
+            (None, None) => written.fingerprint.clone(),
+            // The answer's is of the fields sent alone. Stored as they were sent, the copy is as
+            // rendered.
+            (None, Some(part)) if written.fingerprint.as_ref() == Some(part) => {
+                Some(expected.clone())
+            }
+            // The next pass writes it whole, for a fingerprint of all of it.
+            (None, Some(_)) if body_alone => None,
+            (None, Some(_)) => {
+                self.fingerprint_there(destination, &write, written_copy)
+                    .await?
+            }
+        };
         // Halted before the copy is even recorded: cut short in between, no later run sends the
         // line again (NEU-21).
         let logged = match ran {
@@ -432,8 +447,7 @@ impl Run<'_> {
             }
             false => Ok(()),
         };
-        let written_fingerprint = fingerprint.filter(|_| !ran);
-        let record = record(destination, &write, written_copy, written_fingerprint);
+        let record = record(destination, &write, written_copy, fingerprint.as_deref());
         let recorded = self.record_written(destination, write.origin, &record, recreated);
         self.count_attributed();
         if ran {
@@ -492,6 +506,21 @@ impl Run<'_> {
         } else {
             Wrote::Written { created }
         })
+    }
+
+    /// The fingerprint of a copy as it is on the destination, over the fields its rendering
+    /// covers; none where it couldn't be read, which has it written again.
+    async fn fingerprint_there<T: Serialize + Clone>(
+        &mut self,
+        destination: &Destination,
+        write: &CopyWrite<'_, T>,
+        copy: &CopyKey,
+    ) -> Result<Option<String>, Error> {
+        let (subject, parent) = (write.subject(), write.parent_in(false));
+        let read = self.read_written(destination, &subject, copy, parent);
+        let stored = read.await?.ok();
+        let stored = stored.as_ref().and_then(fields);
+        Ok(stored.map(|(_, stored)| FieldMask::new(write.mask).fingerprint(&stored)))
     }
 
     /// Removes what a forge kept apart of an asset deleted there, its upload, before the asset
@@ -610,22 +639,40 @@ pub(super) fn wrote(sorted: Sorted, missing: bool) -> Wrote {
 
 /// A copy as the state records it, written from the source fingerprint by this rendering
 /// version, its written fingerprint over the mask; none for an unfinished write.
-pub(super) fn record<'a, T>(
+pub(super) fn record<'a, T: Clone>(
     destination: &'a Destination,
     write: &'a CopyWrite<'_, T>,
     copy: &'a CopyKey,
     written_fingerprint: Option<&'a str>,
 ) -> CopyRecord<'a> {
+    let closed = match write.origin.kind {
+        ObjectKind::Milestone if written_fingerprint.is_some() => {
+            closed(&(write.object)(write.rendered.clone()))
+        }
+        _ => None,
+    };
     CopyRecord {
         instance: &destination.connected.instance,
         replica: &write.replica.key,
         copy,
         written_fingerprint,
         field_mask: write.mask.join(","),
-        source_fingerprint: write.source_fingerprint,
+        source_fingerprint: match write.to_close {
+            true => TO_CLOSE,
+            false => write.source_fingerprint,
+        },
         rendering_version: RENDERING_VERSION,
         rejection_stub: write.stands_in,
         header_alone: write.header_alone,
+        closed,
         uses: &write.uses,
+    }
+}
+
+/// Whether a milestone, as it was written or read, is closed; none for another object.
+pub(super) fn closed(object: &ReplicaObject) -> Option<bool> {
+    match object {
+        ReplicaObject::Milestone(milestone) => Some(milestone.state == MilestoneState::Closed),
+        _ => None,
     }
 }

@@ -41,6 +41,18 @@ pub(super) enum Found {
     Failed(Sorted),
 }
 
+/// A copy compared with what Strait last wrote, before its update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Compared {
+    pub(super) found: Found,
+    /// Of the fields an update sends only where they change, those the copy holds as rendered.
+    pub(super) held: Vec<&'static str>,
+}
+
+/// The fields of an issue an update sends only where they change: a forge may refuse, without a
+/// word, to put an issue in a milestone that is closed, even the one it is in (ENG-26, GL-37).
+const SENT_IF_CHANGED: [&str; 1] = ["milestone"];
+
 /// What a correction overwrites: the copy's fingerprint over the recorded mask, and those
 /// fields' values as JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +82,11 @@ impl Run<'_> {
         destination: &Destination,
         write: &CopyWrite<'_, T>,
         copy: &RecordedCopy,
-    ) -> Result<Found, Error> {
+    ) -> Result<Compared, Error> {
+        let alone = |found| Compared {
+            found,
+            held: Vec::new(),
+        };
         let answered = self.answers(&destination.connected);
         let stored = match &write.read {
             Some(read) => read.clone(),
@@ -79,7 +95,7 @@ impl Run<'_> {
                 let read = self.read_written(destination, &subject, &copy.key, parent);
                 match read.await? {
                     Ok(stored) => stored,
-                    Err(found) => return Ok(found),
+                    Err(found) => return Ok(alone(found)),
                 }
             }
         };
@@ -87,6 +103,16 @@ impl Run<'_> {
         match (fields(&stored), fields(&expected)) {
             (Some((kind, stored)), Some((expected_kind, rendered))) if kind == expected_kind => {
                 let found = compare(&rendered, &stored, copy, write.mask);
+                let mut held = Vec::new();
+                if kind == ObjectKind::Issue {
+                    let same = |field: &&str| {
+                        let field = [field.to_string()];
+                        FieldMask::new(&field)
+                            .differing(&rendered, &stored)
+                            .is_empty()
+                    };
+                    held.extend(SENT_IF_CHANGED.into_iter().filter(same));
+                }
                 if matches!(found, Found::Drifted(_)) && kind == ObjectKind::Issue {
                     // What the destination took off the copy with a label or a milestone Strait
                     // deleted there is nobody's edit (ENG-74).
@@ -99,10 +125,11 @@ impl Run<'_> {
                         compare(&rendered, &whole, copy, write.mask),
                         Found::Drifted(_)
                     ) {
-                        return Ok(Found::AsWritten);
+                        let found = Found::AsWritten;
+                        return Ok(Compared { found, held });
                     }
                 }
-                Ok(found)
+                Ok(Compared { found, held })
             }
             _ => {
                 let outcome = Outcome::ProtocolError {
@@ -111,7 +138,7 @@ impl Run<'_> {
                 let sorted = self
                     .sort(destination, &write.subject(), &outcome, answered)
                     .await?;
-                Ok(Found::Failed(sorted))
+                Ok(alone(Found::Failed(sorted)))
             }
         }
     }
@@ -499,6 +526,7 @@ mod tests {
             field_mask: mask(fields),
             rejection_stub: false,
             writing: false,
+            closed: None,
         }
     }
 

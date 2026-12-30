@@ -11,7 +11,7 @@ use crate::address::Repository;
 use crate::store::{Dependency, DestinationId, ReferenceStore, Result, Uses};
 
 /// What the dependency `d` comes to now: `d` is a row of `render_dependencies`, or one of its
-/// shape. A `target` that is none of the first six is an object's kind. A tag's is its
+/// shape. A `target` that is none of the first seven is an object's kind. A tag's is its
 /// repository's key and its name, with a space between. An attachment's copy is the one the
 /// object itself holds, or its repository. The copy of an object withdrawn since is as good as
 /// gone: it is to be removed, or kept for native objects alone.
@@ -39,6 +39,13 @@ pub(super) const CURRENT: &str = "
           WHERE o.instance = d.target_instance AND o.kind = 'release' AND NOT o.withdrawn
             AND o.repository = substr(d.target_key, 1, instr(d.target_key, ' ') - 1)
             AND o.tag = substr(d.target_key, instr(d.target_key, ' ') + 1) LIMIT 1)
+    WHEN 'open_milestone' THEN
+        (SELECT CASE t.closed WHEN 0 THEN t.copy_key ELSE 'closed' END FROM copies t
+          WHERE t.instance = d.target_instance AND t.kind = 'milestone' AND t.key = d.target_key
+            AND t.sync = d.sync AND t.destination = d.destination
+            AND NOT EXISTS (SELECT 1 FROM objects w
+                             WHERE w.instance = t.instance AND w.kind = t.kind
+                               AND w.key = t.key AND w.withdrawn))
     WHEN 'attachment' THEN
         (SELECT a.url FROM attachment_copies a
           WHERE a.instance = d.target_instance AND a.key = d.target_key
@@ -85,6 +92,9 @@ fn row(dependency: &Dependency) -> (&'static str, &str, String, i64) {
             format!("{} {tag}", repository.key),
             0,
         ),
+        Dependency::OpenMilestone { origin } => {
+            ("open_milestone", &origin.instance, origin.key.clone(), 0)
+        }
         Dependency::Place { issue } => ("place", &issue.instance, issue.key.clone(), 0),
         Dependency::Attachment { origin } | Dependency::Copy { origin } => (
             origin.kind.as_str(),
@@ -258,6 +268,7 @@ mod tests {
             rendering_version: 1,
             rejection_stub: false,
             header_alone: false,
+            closed: None,
             uses,
         };
         store.record_copy(of, &destination(), &record).unwrap();

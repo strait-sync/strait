@@ -5,7 +5,8 @@
 //! fingerprint, and written to each replica before its issues, which carry them natively
 //! once their copies exist (SCOPE-17, GIT-28, FJ-33).
 //!
-//! A milestone queued that this pass didn't read is looked for in a listing of its
+//! One closed at the source is closed after its issues where the destination takes none in a
+//! closed one: `closed_milestones` does that. A milestone queued that this pass didn't read is looked for in a listing of its
 //! repository's milestones. What becomes of the copy of one the source no longer lists is in
 //! `kept`. A field the destination can't hold whatever its value, such as
 //! `closed_at`, which Forgejo stamps itself and GitLab has no place for, is recorded once per
@@ -14,13 +15,15 @@
 use std::collections::BTreeSet;
 
 use strait_sdk::fingerprint;
-use strait_sdk::model::{Milestone, ObjectKind, Snapshot};
+use strait_sdk::model::{Milestone, MilestoneState, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{List, Outcome, ReplicaMilestone, ReplicaObject, Swept};
 
 use super::copies::{CopyWrite, Fetched, Wrote};
 use super::rereads::Listings;
 use super::{Connected, Destination, Run, mask, outcome_error, path_of, second};
-use crate::store::{ObjectRecord, ObjectStore, RepositoryStore, Uses, Work};
+use crate::store::{
+    ObjectRecord, ObjectStore, Queued, RecordedCopy, Replica, RepositoryStore, Uses, Work,
+};
 use crate::{ConnectorOperation, Error};
 
 /// The fields of a replica milestone, each with the source field it is written from.
@@ -44,6 +47,30 @@ impl MilestonesRead {
             milestones: Listings::new(),
             readable,
         }
+    }
+
+    /// A milestone copy's field mask: each field the engine writes that the source reads.
+    pub(super) fn mask(&self) -> Vec<String> {
+        mask(&MILESTONE_FIELDS, &self.readable)
+    }
+}
+
+/// How a milestone's copy is written.
+#[derive(Default)]
+pub(super) struct Landing {
+    /// The copy as it was just read, if it was.
+    pub(super) read: Option<ReplicaObject>,
+    /// Whether it is left open for the issues it is to hold, to be closed after them (GL-37).
+    pub(super) to_close: bool,
+}
+
+/// A milestone's copy as the destination gets it.
+pub(super) fn replica_milestone(milestone: &Milestone) -> ReplicaMilestone {
+    ReplicaMilestone {
+        title: milestone.title.clone(),
+        description: milestone.description.clone().unwrap_or_default(),
+        state: milestone.state,
+        due: milestone.due,
     }
 }
 
@@ -148,8 +175,10 @@ impl Run<'_> {
     /// Brings a replica's milestones on one destination up to date, in source-number
     /// order: each whose copy is missing or behind, written by id with its fields native and
     /// recorded from the write's re-read (FJ-33, FJ-35). Only once the replica exists.
-    /// Returns whether every milestone's copy is up to date, or set aside: provisioning
-    /// completes only then (GIT-28).
+    /// Where the destination takes no issue in a closed milestone, one closed at the source is
+    /// created open, and left to [`Run::close_milestones`] once it has a copy. Returns whether
+    /// every other milestone's copy is up to date, or set aside: provisioning completes only
+    /// then (GIT-28).
     pub(super) async fn drain_milestones(
         &mut self,
         source: &Connected,
@@ -175,9 +204,17 @@ impl Run<'_> {
                 None => return Ok(false),
             }
         }
+        let last = !self.takes_closed_milestones(destination, &replica)?;
+        if last
+            && work == Work::Changes
+            && !self
+                .look_at_milestones(destination, repository, &replica)
+                .await?
+        {
+            return Ok(false);
+        }
         let mut complete = settled;
         let due = self.due(destination, repository, &replica, (kind, work))?;
-        let mask = mask(&MILESTONE_FIELDS, &read.readable);
         let mut relisted = false;
         for queued in due.queued {
             // Stopping: what is left stays queued in the state.
@@ -185,17 +222,10 @@ impl Run<'_> {
                 complete = false;
                 break;
             }
-            if !read.milestones.holds(&queued.origin.key) && !relisted {
-                // Not read this pass: its repository's milestones are listed, once for every
-                // destination (ENG-24).
-                relisted = true;
-                let turn = read.milestones.turn(&repository.key);
-                let _turn = turn.lock().await;
-                if !read.milestones.listed(&repository.key) {
-                    complete &= self.read_milestones(source, swept, read).await;
-                }
-            }
-            let milestone = match read.milestones.find(&repository.key, &queued.origin.key) {
+            let found = self
+                .queued_milestone(source, swept, read, &queued, &mut relisted, &mut complete)
+                .await;
+            let milestone = match found {
                 Fetched::Found(milestone) => milestone,
                 Fetched::Gone => {
                     complete &= self.gone_with_no_copy(&queued)?;
@@ -206,7 +236,6 @@ impl Run<'_> {
                     continue;
                 }
             };
-            let source_fingerprint = self.record_milestone(&milestone)?;
             let copy = match queued.copy {
                 Some(copy) => Some(copy),
                 None => {
@@ -218,74 +247,106 @@ impl Run<'_> {
                 complete = false;
                 continue;
             }
-            let object = ReplicaMilestone {
-                title: milestone.title.clone(),
-                description: milestone.description.clone().unwrap_or_default(),
-                state: milestone.state,
-                due: milestone.due,
+            let after_its_issues = last && milestone.state == MilestoneState::Closed;
+            if after_its_issues && work == Work::Changes && copy.is_some() {
+                continue;
+            }
+            let landing = Landing {
+                read: None,
+                to_close: after_its_issues && copy.is_none(),
             };
-            let wrote = self
-                .write_copy(
-                    destination,
-                    CopyWrite {
-                        origin: &milestone.origin,
-                        repository,
-                        replica: &replica,
-                        number: None,
-                        copy: copy.as_ref(),
-                        parent: None,
-                        rendered: &object,
-                        object: ReplicaObject::Milestone,
-                        mask: &mask,
-                        source_fingerprint: &source_fingerprint,
-                        degraded: Vec::new(),
-                        render_restore: None,
-                        uses: Uses::default(),
-                        stands_in: false,
-                        file: None,
-                        read: None,
-                        header_alone: false,
-                    },
-                )
-                .await?;
-            match wrote {
-                // Also where the copy is as it should be already: a write whose read back
-                // failed told only a part.
-                Wrote::Unchanged | Wrote::Written { .. } => {
-                    if let Wrote::Written { created } = wrote {
-                        self.report.count_written(ObjectKind::Milestone, created);
-                    }
-                    self.degraded_in_scope(
-                        destination,
-                        kind,
-                        &read.readable,
-                        ["number", "created_at"],
-                    )?;
-                    // Only once the close landed, whose time a destination may stamp.
-                    let closed = milestone.closed_at.map(|_| "closed_at");
-                    self.degraded_in_scope(destination, kind, &read.readable, closed)?;
-                }
-                Wrote::Unfinished { created, rejected } => {
-                    self.report.count_written(ObjectKind::Milestone, created);
-                    self.degraded_in_scope(
-                        destination,
-                        kind,
-                        &read.readable,
-                        ["number", "created_at"],
-                    )?;
-                    complete &= rejected;
-                }
-                // Set aside: the issues using it are written without it (ENG-80).
-                Wrote::Rejected { .. } => {}
-                Wrote::Failed => complete = false,
-                Wrote::Halted { created } => {
-                    self.report.count_written(ObjectKind::Milestone, created);
-                    return Ok(false);
-                }
-                Wrote::ReplicaLost => return Ok(false),
+            let place = (repository, &replica, copy.as_ref());
+            match self
+                .write_milestone(destination, place, read, &milestone, landing)
+                .await?
+            {
+                Some(up_to_date) => complete &= up_to_date,
+                None => return Ok(false),
             }
         }
         Ok(complete)
+    }
+
+    /// A queued milestone as the source has it. For one not read this pass, its repository's
+    /// milestones are listed, once for every destination (ENG-24), and `relisted` once by this
+    /// drain: `complete` is whether they all were read.
+    pub(super) async fn queued_milestone(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+        read: &MilestonesRead,
+        queued: &Queued,
+        relisted: &mut bool,
+        complete: &mut bool,
+    ) -> Fetched<Milestone> {
+        let repository = &swept.repository.origin.key;
+        if !read.milestones.holds(&queued.origin.key) && !*relisted {
+            *relisted = true;
+            let turn = read.milestones.turn(repository);
+            let _turn = turn.lock().await;
+            if !read.milestones.listed(repository) {
+                *complete &= self.read_milestones(source, swept, read).await;
+            }
+        }
+        read.milestones.find(repository, &queued.origin.key)
+    }
+
+    /// Writes one milestone's copy and counts what it came to: whether it is up to date, or set
+    /// aside; none once nothing more is written to its replica.
+    pub(super) async fn write_milestone(
+        &mut self,
+        destination: &Destination,
+        (repository, replica, copy): (&Origin, &Replica, Option<&RecordedCopy>),
+        read: &MilestonesRead,
+        milestone: &Milestone,
+        landing: Landing,
+    ) -> Result<Option<bool>, Error> {
+        let kind = ObjectKind::Milestone;
+        let source_fingerprint = self.record_milestone(milestone)?;
+        let mut object = replica_milestone(milestone);
+        if landing.to_close {
+            object.state = MilestoneState::Open;
+        }
+        let wrote = self
+            .write_copy(
+                destination,
+                CopyWrite {
+                    origin: &milestone.origin,
+                    repository,
+                    replica,
+                    number: None,
+                    copy,
+                    parent: None,
+                    rendered: &object,
+                    object: ReplicaObject::Milestone,
+                    mask: &read.mask(),
+                    source_fingerprint: &source_fingerprint,
+                    degraded: Vec::new(),
+                    render_restore: None,
+                    uses: Uses::default(),
+                    stands_in: false,
+                    file: None,
+                    read: landing.read,
+                    header_alone: false,
+                    to_close: landing.to_close,
+                },
+            )
+            .await?;
+        let Some(up_to_date) = self.count_copy(kind, wrote) else {
+            return Ok(None);
+        };
+        // Also where the copy is as it should be already: a write whose read back failed told
+        // only a part.
+        if wrote.landed() {
+            let lost = ["number", "created_at"];
+            self.degraded_in_scope(destination, kind, &read.readable, lost)?;
+        }
+        // Only once the close landed, whose time a destination may stamp.
+        if matches!(wrote, Wrote::Unchanged | Wrote::Written { .. }) && !landing.to_close {
+            let closed = milestone.closed_at.map(|_| "closed_at");
+            self.degraded_in_scope(destination, kind, &read.readable, closed)?;
+        }
+        Ok(Some(up_to_date))
     }
 }
 

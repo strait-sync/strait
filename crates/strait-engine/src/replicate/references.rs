@@ -20,6 +20,7 @@ use strait_sdk::protocol::{
 use strait_sdk::request::uri;
 use url::Url;
 
+use super::closed_milestones::Takes;
 use super::releases::tags;
 use super::{Connected, Destination, Run, cache_of, outcome_error};
 use crate::git::Git;
@@ -153,6 +154,27 @@ impl Resolver<'_> {
             origin: origin.clone(),
         })?;
         Ok(self.store.copy(origin, self.id)?)
+    }
+
+    /// The key of the copy of a milestone the issue is to be put in, where it has one and `takes`
+    /// lets it in. An issue kept out of a closed one is rendered again once it is open.
+    pub(super) fn milestone(
+        &mut self,
+        origin: &Origin,
+        takes: &Takes,
+    ) -> Result<Option<String>, Error> {
+        let copy = self.store.copy(origin, self.id)?;
+        if let (Takes::Open { held }, Some(copy)) = (takes, &copy)
+            && copy.closed != Some(false)
+            && held.as_ref() != Some(&copy.key.key)
+        {
+            self.used(Dependency::OpenMilestone {
+                origin: origin.clone(),
+            })?;
+            return Ok(None);
+        }
+        let copy = self.copy(origin)?.map(|copy| copy.key.key);
+        Ok(copy.filter(|_| *takes != Takes::None))
     }
 
     /// Resolves what one span points at (ENG-43).

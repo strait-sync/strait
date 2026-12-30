@@ -692,6 +692,7 @@ mod tests {
                     rendering_version: 1,
                     rejection_stub: false,
                     header_alone: false,
+                    closed: None,
                     uses: &crate::store::Uses::default(),
                 },
             )
@@ -959,6 +960,7 @@ mod tests {
                     rendering_version: 1,
                     rejection_stub: false,
                     header_alone: false,
+                    closed: None,
                     uses: &crate::store::Uses::default(),
                 },
             )
