@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Milestones closed at the source, on a destination that ignores a closed milestone put on an
-//! issue, as GitLab does (ticket #134: GL-37, GIT-28, ENG-26, ENG-31, ENG-48): a milestone is
+//! issue, as GitLab before 19.8 (ticket #134: GL-37, GIT-28, ENG-26, ENG-31, ENG-48): a milestone is
 //! created open and closed after its issues, and an issue it comes to later names it on its
 //! fields line. A destination that takes closed ones, as Forgejo, keeps its order.
 
@@ -436,6 +436,37 @@ async fn a_milestone_reopened_takes_the_issues_that_named_it() {
     assert_eq!(shown(&world, 2), native("v1"));
     // Closing it writes none of its issues.
     assert_eq!(writes(&world, seen), ["PATCH milestone"]);
+}
+
+/// ENG-38, GL-37: an instance upgraded to a version that takes closed ones puts the issues that
+/// named one in it, and closes the one that waited for its issues.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_that_comes_to_take_closed_milestones_catches_up() {
+    let (world, v1) = closed().await;
+    issue(&world, "Two", v1);
+    clean(&world).await;
+    assert_eq!(shown(&world, 2), on_its_line("v1"));
+    let v2 = milestone(&world, "v2");
+    issue(&world, "Three", v2);
+    turn(&world, v2, CLOSED);
+    killed_at(&world, closing, false).await;
+    let both = |v2| vec![("v1".to_string(), CLOSED), ("v2".to_string(), v2)];
+    assert_eq!(milestones(&world), both(OPEN));
+
+    world.destination.set_closed_milestones_ignored(false);
+    clean(&world).await;
+    assert_eq!(milestones(&world), both(CLOSED));
+    assert_eq!(shown(&world, 1), native("v1"));
+    assert_eq!(shown(&world, 2), native("v1"));
+    assert_eq!(shown(&world, 3), native("v2"));
+    let seen = world.destination.requests().len();
+    clean(&world).await;
+    assert!(writes(&world, seen).is_empty());
+
+    // From then on, one that comes to a closed milestone is in it.
+    issue(&world, "Four", v1);
+    clean(&world).await;
+    assert_eq!(shown(&world, 4), native("v1"));
 }
 
 /// A milestone deleted at the source leaves the fields lines that named it.

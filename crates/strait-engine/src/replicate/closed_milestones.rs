@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Milestones closed at the source, on a destination that takes no issue in a closed one, as
-//! GitLab, which ignores it without a word (GL-37). There a milestone is created open, its issues
+//! GitLab before 19.8, which ignores it without a word (GL-37). There a milestone is created open, its issues
 //! are put in it, and it is closed after them (GIT-28): its copy stays queued meanwhile, so that a
 //! pass cut short in between leaves the closing to the next. An issue that comes to it once it is
 //! closed names it on its fields line (ENG-48), until the milestone is reopened.

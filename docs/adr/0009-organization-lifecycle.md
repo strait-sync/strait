@@ -141,7 +141,7 @@ On by default, each switchable per destination, like ADR 0002's protections:
 - **Order:**
   1. Create the repository (private, except on Codeberg, above), then its settings and protections, then signposting. _Amended by [ADR 0010](0010-running-strait.md): `refs/strait/replica` is pushed right after the repository is created._
   2. LFS objects, then refs, chunked if needed. _Amended by [ADR 0010](0010-running-strait.md): when the LFS allowance is spent, steps 3 to 6 go on, while refs, releases and the final widening wait._
-  3. Labels, then milestones. _Amended by [ADR 0014](0014-destination-rules.md#an-issue-in-a-closed-milestone-amendment): on a destination that takes no issue in a closed milestone, such as GitLab, one closed at the source is created open, and closed after step 4's issues._
+  3. Labels, then milestones. _Amended by [ADR 0014](0014-destination-rules.md#an-issue-in-a-closed-milestone-amendment): on a destination that takes no issue in a closed milestone, such as GitLab before 19.8, one closed at the source is created open, and closed after step 4's issues._
   4. Issues in source-number order, so GitLab can take the same numbers and Forgejo comes as close as gaps allow. Each issue's comments follow it, then relations.
   5. Releases, once their tags exist.
   6. Attachments, as the objects embedding them are written.

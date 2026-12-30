@@ -88,11 +88,11 @@ async fn probed_at(url: &str, rest: impl IntoIterator<Item = Response<Bytes>>) -
 const SELF_MANAGED: &str = "https://gitlab.example/";
 const GITLAB_COM: &str = "https://gitlab.com/";
 
-/// What GitLab holds at no version, whoever asks (GL-37).
-const AT_NONE: (&str, CapabilityLevel, CapabilityReason) = (
+/// What GitLab doesn't hold before 19.8, whoever asks (GL-37).
+const BEFORE_19_8: (&str, CapabilityLevel, CapabilityReason) = (
     "issue.closed_milestone",
     CapabilityLevel::NotHeld,
-    CapabilityReason::Forge,
+    CapabilityReason::Version,
 );
 
 /// What the probe found lower than full.
@@ -126,7 +126,7 @@ async fn an_owner_holds_everything_in_the_group() {
         (Some(true), Some(true))
     );
     assert_eq!(probe.lfs, Some(true));
-    assert_eq!(lower(&probe), [AT_NONE]);
+    assert_eq!(lower(&probe), [BEFORE_19_8]);
     assert_eq!(
         probe.visibilities,
         [
@@ -332,8 +332,9 @@ async fn the_limits_of_each_bucket_are_what_gitlab_states_and_its_free_plans() {
 }
 
 /// GL-10, SCOPE-11: asset bytes and attachments need the upload URL GitLab builds from the
-/// project's id, from 17.1 on; deleting and listing uploads, 17.2. What a version proves of the
-/// text is the techniques' (NEU-20), and lowers nothing here.
+/// project's id, from 17.1 on; deleting and listing uploads, 17.2; putting an issue in a closed
+/// milestone, 19.8 (GL-37). What a version proves of the text is the techniques' (NEU-20), and
+/// lowers nothing here.
 #[tokio::test]
 async fn what_depends_on_the_version_is_lower_below_it() {
     let at = |version: &str| {
@@ -363,7 +364,7 @@ async fn what_depends_on_the_version_is_lower_below_it() {
             CapabilityLevel::NotHeld,
             CapabilityReason::Version,
         ),
-        AT_NONE,
+        BEFORE_19_8,
     ];
     let mib = 1024 * 1024;
 
@@ -388,8 +389,11 @@ async fn what_depends_on_the_version_is_lower_below_it() {
         allowed_types: Vec::new(),
     };
     assert_eq!(probe.attachments, Some(writable));
-    for version in ["17.2.0", "19.6.0", "19.7.0-pre"] {
-        assert_eq!(lower(&at(version).await), [AT_NONE], "{version}");
+    for version in ["17.2.0", "19.6.0", "19.7.0-pre", "19.7.1-ee"] {
+        assert_eq!(lower(&at(version).await), [BEFORE_19_8], "{version}");
+    }
+    for version in ["19.8.0-pre", "19.8.0-ee", "20.0.0"] {
+        assert_eq!(lower(&at(version).await), [], "{version}");
     }
 }
 
@@ -474,7 +478,7 @@ async fn a_maintainer_creates_and_holds_none_of_what_takes_owner() {
             ("issue.number", CapabilityLevel::NotHeld, role),
             ("issue.created_at", CapabilityLevel::NotHeld, role),
             ("comment.created_at", CapabilityLevel::NotHeld, role),
-            AT_NONE,
+            BEFORE_19_8,
         ]
     );
     // A Developer, or a member of nothing, creates none: the engine refuses it.
