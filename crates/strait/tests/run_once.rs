@@ -13,6 +13,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::Duration;
 
 use strait_engine::sync_log::{Kind, SyncLog};
 use support::gitlab::{GITLAB_TOKEN, GitLab, MAINTAINER, OWNER, REPORTER};
@@ -1829,7 +1830,9 @@ async fn labels_and_milestones_reach_gitlab_as_the_projects_own() {
 async fn a_renamed_account_has_its_copies_header_alone_written_on_a_forgejo_and_a_gitlab() {
     let lab = GitLab::serve().await;
     let world = world_with(&lab).await;
-    // The accounts are checked at a quarter of it: at each run.
+    // The accounts are checked at a quarter of it: at each run that starts that long after the
+    // one before ended.
+    let checked_every = Duration::from_millis(250);
     let config = world.dir.join("strait.toml");
     let text = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, format!("attribution_bound = \"1s\"\n{text}")).unwrap();
@@ -1882,6 +1885,7 @@ async fn a_renamed_account_has_its_copies_header_alone_written_on_a_forgejo_and_
         lab.clear();
         world.github.clear();
         world.forgejo.clear();
+        tokio::time::sleep(checked_every).await;
         assert_success(&world.run_once().await);
         let read = world.github.requests();
         assert!(

@@ -44,7 +44,12 @@ async fn a_run_deletes_what_one_killed_midway_left_before_its_own_cases() {
     let fake = Fake::new();
     // Not the kit's, though someone else's: it stays.
     fake.forge.repository(ORGANIZATION, "strait-website");
-    killed_after(&fake, "a5", 300).await;
+    // Well before KIT-C12 takes a name without the prefix, at about the 300th: a run killed
+    // right then leaves it, and no later one could tell it from someone else's (KIT-16).
+    killed_after(&fake, "a5", 150).await;
+    let mut others = fake.forge.repositories_of(ORGANIZATION);
+    others.retain(|name| !name.starts_with(PREFIX));
+    assert_eq!(others, ["strait-website"], "killed too late: in KIT-C12");
     let left = held(&fake, &format!("{PREFIX}a5-"));
     assert!(left.len() > 1, "{left:?}");
 
