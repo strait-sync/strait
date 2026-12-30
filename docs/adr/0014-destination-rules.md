@@ -109,7 +109,7 @@ GitHub.com is the only source in the milestone, and the engine never writes a fi
 | `locked`, `lock_reason` | Rendered: "Locked as too heated", or "Locked" with no reason. With ADR 0002's lock protection on, the default, every copy is locked anyway. With it off, `locked` is also native | Same. Forgejo's lock call requires a reason. Under the lock protection, Strait's own lock carries a fixed signposting reason, "Replica: comment on the source". With the protection off and the source locked, it carries GitHub's reason. Strait never relocks to change a reason |
 | `assignees` | Rendered: header (ADR 0005) | Same |
 | `labels` | Native | Native |
-| `milestone` | Native. A milestone with no copy here is rendered: "Milestone: v1.0" | Same |
+| `milestone` | Native. A milestone with no copy here is rendered: "Milestone: v1.0". _Amended by [An issue in a closed milestone](#an-issue-in-a-closed-milestone-amendment): so is one already closed here when the issue comes to it._ | Native. A milestone with no copy here is rendered, as on GitLab |
 | `issue_type` | Rendered: "Type: Bug". Every copy is a plain issue | Same |
 | `reactions` | Rendered: footer | Same |
 
@@ -207,13 +207,29 @@ Each is a line in the header block's relations line, as ADR 0007 renders a relat
 | --- | --- | --- |
 | `number` | Not held: GitLab assigns it | Not held: Forgejo addresses milestones by id |
 | `title` | Native. A title an ancestor group's milestone already uses is a rejected object: [ADR 0015](0015-rejected-objects.md). _Decided in [ADR 0015](0015-rejected-objects.md): a `validation` rejection; issues are written without the milestone._ | Native |
-| `description`, `state` | Native | Native |
+| `description` | Native | Native |
+| `state` | Native. _Amended by [An issue in a closed milestone](#an-issue-in-a-closed-milestone-amendment): a milestone is created open, and closed once its issues are in it._ | Native |
 | `due` | Native | Native; a cleared due date is written as Forgejo's 9999-12-31 "no date" value (converted) |
 | `created_at` | Not held | Not held |
 | `updated_at` | Dropped | Dropped |
 | `closed_at` | Not held: GitLab has no closed date, and milestones have no Strait header | Degraded: Forgejo records the time Strait closes it |
 
 Milestones are created at project level on GitLab (ADR 0004).
+
+### An issue in a closed milestone (amendment)
+
+_Added after [#134](https://github.com/strait-sync/strait/issues/134)._ GitLab ignores a closed milestone put on an issue: it answers `200` or `201`, and leaves the issue in the milestone it had, or in none. Even the milestone an issue is in is lost that way, when it is taken off the issue and put back. An issue stays in a milestone that closes after it, and an edit that doesn't name the milestone leaves it there. Measured on GitLab CE 19.6.3; Forgejo 17.0.3 takes a closed milestone. Most issues of an old repository are in one, and each would lose it at the first copy. So, on a destination that takes no issue in a closed milestone:
+
+- **Its connector says so,** as the capability `issue.closed_milestone`, not held, for the reason `forge`: no version, role or setting would change it. The engine knows no forge by name, and a destination whose connector doesn't list it, as Forgejo's, keeps its order and its copies.
+- **A milestone closed at the source is created open and closed after its issues.** Its copy stays queued until it is closed, so a run stopped in between leaves the closing to the next one, which finds the issues where they are.
+- **The closing waits for the issues still to be written.** While some weren't read, any of them may belong to any milestone, so every closing waits: during a first copy that takes days, the milestones closed at the source are open on the replica. An issue whose write failed holds its own milestone alone. One the destination refused holds none (ADR 0015): it is tried again only when something changes, and may never land. Nor does one deleted at the source.
+- **An issue that comes to a milestone closed on the replica names it on the fields line,** "Milestone: v1.0", as for a milestone with no copy, and is in no other. So does one that someone took out of it on the replica: the correction can't put it back. Strait reads a copy before it decides, so an issue that is in the milestone stays in it.
+- **A milestone reopened at the source takes them back.** Once its copy is open, the issues that named it on their fields line are written again below every source change, as render dependencies are (ADR 0006), and are in it from then on. When it closes again before they were, the closing waits for them.
+- **Copies written before this rule** lost their milestone, and it is closed now: they name it on the fields line. Reopening each milestone on the replica for the time of a write would put them back in it, and show every reader of the replica a milestone that opens and closes, with an event for each.
+
+On every destination, **an update sends an issue's milestone only when it changed**, compared with the copy read just before the write (ADR 0002). The written fingerprint covers the milestone all the same.
+
+One case is left: a milestone open at the source that someone closed on a GitLab replica. Until Strait corrects it, an issue put in it stays out, with a `degraded` entry, and the issue's next change puts it in.
 
 ## Amendments to earlier ADRs
 
