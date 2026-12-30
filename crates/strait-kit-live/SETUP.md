@@ -72,6 +72,7 @@ GitLab keeps a deleted project for days, and the kit names its own anew at each 
 ## The repository
 
 - [ ] The label `kit-live`, which has a pull request run the live kit.
+- [ ] *Settings > Actions > Policies*: a policy whose *Restrict events* allows `pull_request_target` for `.github/workflows/kit-label.yml`, which takes that label off at each push. [GitHub blocks the event](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target) in public repositories by default, so that workflow ends in a startup failure. The rule lists all that is permitted: hold the policy to that file, or it stops the other workflows. Until then a pushed commit still runs nothing, since the kit runs only when the label is added, but the label has to be taken off by hand before it can be added again.
 - [ ] The environment `kit-live`: *Deployment branches and tags > Selected branches and tags*, with two **branch** rules, `main` and `refs/pull/*/merge`. No required reviewer: each night would wait for one.
 - [ ] In the environment, the variable `KIT_INSTANCES`: the whole of `instances.toml`, which holds no secret.
 - [ ] In the environment, not in the repository, the six secrets: `KIT_GITHUB_APP_KEY`, `KIT_GITHUB_TOKEN`, `KIT_GITHUB_HANDS_TOKEN`, `KIT_GITHUB_USER_TOKEN`, `KIT_GITHUB_USER_HANDS_TOKEN` and `KIT_GITLAB_COM_TOKEN`.
