@@ -12,10 +12,10 @@ use strait_sdk::protocol::{Namespace, NamespaceKind, Outcome, Probe, ReadCopy, R
 
 use crate::instances::Instances;
 
-/// Asks the forge with every credential of the subject `name`, and prints a line on each;
-/// whether all are as the file says. Changes nothing.
+/// Asks the forge with every credential of the subject `name`, and prints a line on each, all at
+/// once: other subjects' may be asked meanwhile. Whether all are as the file says. Changes nothing.
 pub async fn check(name: &str, instances: &Instances, subject: &Subject) -> bool {
-    println!("== {name}: its credentials ==");
+    let mut lines = vec![format!("== {name}: its credentials ==")];
     let described = &instances.subjects[name];
     let namespace = &subject.namespace;
     let mut held = vec![(&described.credential, &subject.main, namespace, true)];
@@ -37,10 +37,10 @@ pub async fn check(name: &str, instances: &Instances, subject: &Subject) -> bool
 
     let mut passed = true;
     let mut told = |credential: &str, wrong: &[String]| {
-        match wrong {
-            [] => println!("{credential}: as set up"),
-            wrong => println!("{credential}: FAIL: {}", wrong.join(", ")),
-        }
+        lines.push(match wrong {
+            [] => format!("{credential}: as set up"),
+            wrong => format!("{credential}: FAIL: {}", wrong.join(", ")),
+        });
         passed &= wrong.is_empty();
     };
     for (credential, party, namespace, owner) in held {
@@ -65,7 +65,7 @@ pub async fn check(name: &str, instances: &Instances, subject: &Subject) -> bool
             told(credential, &wrong);
         }
     }
-    println!();
+    println!("{}\n", lines.join("\n"));
     passed
 }
 

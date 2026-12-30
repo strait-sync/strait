@@ -23,7 +23,7 @@ use futures_util::future::join_all;
 use jiff::Timestamp;
 use serde::Deserialize;
 use strait_kit::table::tables;
-use strait_kit::{Recorded, Report, Subject};
+use strait_kit::{Recorded, Report};
 
 use instances::Instances;
 
@@ -170,19 +170,14 @@ fn over_the_wire_on(at: Timestamp) -> bool {
 async fn as_set_up(instances: &Instances) -> Result<bool, Error> {
     let connectors = start::Connectors::new(None).await?;
     let subjects = connectors.subjects(instances)?;
-    Ok(checked(instances, &subjects).await)
-}
-
-async fn checked(instances: &Instances, subjects: &[(String, Subject)]) -> bool {
-    let mut passed = true;
-    for (name, subject) in subjects {
-        passed &= check::check(name, instances, subject).await;
-    }
-    passed
+    let checks = subjects.iter();
+    let checks = checks.map(|(name, subject)| check::check(name, instances, subject));
+    Ok(join_all(checks).await.into_iter().all(|passed| passed))
 }
 
 /// Runs the kit on every subject at once, each on namespaces of its own, and gives each report as
-/// soon as its cases end: a subject that hangs costs the results of no other. Whether all passed.
+/// soon as its cases end: a subject that hangs costs the results of no other. Whether all passed,
+/// their credentials' checks included.
 async fn live(
     instances: &Instances,
     served_by: Option<&std::path::Path>,
@@ -205,15 +200,16 @@ async fn live(
     let connectors = start::Connectors::new(served_by).await?;
     let subjects = connectors.subjects(instances)?;
     let ran = subjects.iter().map(|(name, subject)| async move {
+        // A credential set up otherwise fails the run, and its cases may still say more.
+        let as_set_up = check::check(name, instances, subject).await;
         let report = strait_kit::run(subject, run).await;
         println!("== {name} ==\n{report}");
         if let Some(reports) = reports {
             write(&reports.join(format!("{name}.json")), &report)?;
         }
-        Ok::<_, Error>(report.passed())
+        Ok::<_, Error>(as_set_up && report.passed())
     });
-    // A credential set up otherwise fails the run, and its cases may still say more.
-    let mut passed = checked(instances, &subjects).await;
+    let mut passed = true;
     for ended in join_all(ran).await {
         passed &= ended?;
     }
@@ -265,13 +261,18 @@ mod tests {
         }
     }
 
-    /// A forge that stops answering costs the results of no other.
+    /// A forge that answers nothing, or stops at its first write, costs the results of no other.
     #[tokio::test]
     async fn a_report_is_written_as_soon_as_its_cases_end() {
         let gone = local::forge(|_| Some("404 Not Found")).await;
-        let silent = local::forge(|asked| (!asked.starts_with("POST")).then_some("404 Not Found"));
-        let silent = silent.await;
-        let forges = [("gone", "forgejo", &*gone), ("silent", "forgejo", &*silent)];
+        let silent = local::forge(|_| None).await;
+        let stops = local::forge(|asked| (!asked.starts_with("POST")).then_some("404 Not Found"));
+        let stops = stops.await;
+        let forges = [
+            ("a-silent", "forgejo", &*silent),
+            ("gone", "forgejo", &*gone),
+            ("stops", "forgejo", &*stops),
+        ];
         let (dir, file) = local::instances(&forges);
         let instances = Instances::load(&file, &[]).unwrap();
         let reports = dir.path().join("reports");
@@ -286,7 +287,9 @@ mod tests {
                 written.expect("the report of the forge that answered");
             }
         }
-        assert!(!reports.join("silent.json").exists());
+        for other in ["a-silent.json", "stops.json"] {
+            assert!(!reports.join(other).exists(), "{other}");
+        }
     }
 
     #[test]
