@@ -211,6 +211,25 @@ disagreeing! {
     collaborations_listed: 25, Plain, |forge| forge.disagree(CollaborationsListed);
 }
 
+/// KIT-C12: a forge that takes no more creates that day says nothing of its names.
+#[tokio::test]
+async fn a_forge_that_limits_creates_isnt_said_to_answer_otherwise_than_pinned() {
+    let fake = Fake::new();
+    announcing(&fake);
+    let names = |_: &_, _: &str, body: &str| body.contains("strait-kit-a1-name");
+    fake.forge.refuse_writes(429, names);
+    let report = run(&fake.subject(Flavour::Plain, Driven::InProcess), "a1").await;
+    fails_alone(12, &report);
+    let told = report.to_string();
+    assert!(
+        told.contains(
+            "a name the forge refuses: an operation the case makes failed: outcome rate_limited"
+        ),
+        "{told}"
+    );
+    assert!(!told.contains("no longer answers as pinned"), "{told}");
+}
+
 /// KIT-C20: a connector that pins bytes, of a forge that counts code points, would cut titles the
 /// forge keeps.
 #[tokio::test]
