@@ -52,7 +52,8 @@ impl Forge {
         milestone.updated_at = now;
     }
 
-    /// Makes the forge ignore a closed milestone put on an issue, as GitLab does, or take it.
+    /// Makes the forge ignore a closed milestone put on an issue, as GitLab before 19.8, or take
+    /// it.
     pub fn set_closed_milestones_ignored(&self, ignored: bool) {
         self.state().limits.closed_milestones_ignored = ignored;
     }

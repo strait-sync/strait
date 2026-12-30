@@ -44,8 +44,8 @@ pub(crate) const UPLOAD_DELETE: &str = "upload.delete";
 /// (SCOPE-11, ADR 0015). The kit pins its version and role (KIT-C15).
 pub(crate) const UPLOAD_LIST: &str = "upload.list";
 
-/// The capability of putting an issue in a closed milestone, which GitLab holds at no version: it
-/// answers as if it had, and leaves the issue as it was (GL-37).
+/// The capability of putting an issue in a closed milestone: an older version answers as if it
+/// had, and leaves the issue as it was (GL-37).
 pub(crate) const CLOSED_MILESTONE: &str = "issue.closed_milestone";
 
 /// The first version whose upload answers a URL built from the project's id: an older one
@@ -53,6 +53,9 @@ pub(crate) const CLOSED_MILESTONE: &str = "issue.closed_milestone";
 const UPLOAD_URL_BY_ID: Version = Version(17, 1);
 /// The first version that lists a project's uploads, and deletes one by its id.
 const UPLOADS_API: Version = Version(17, 2);
+/// The first version that puts an issue in a closed milestone
+/// (`Issuable::Callbacks::Milestone`, gitlab-org/gitlab!275294).
+const CLOSED_MILESTONES: Version = Version(19, 8);
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -240,9 +243,8 @@ impl Instance {
         })
     }
 
-    /// The capabilities its version makes lower than full (SCOPE-10, SCOPE-11), and the one no
-    /// version holds. A version that couldn't be read reaches none: a capability it has is held
-    /// once a probe reads it.
+    /// The capabilities its version makes lower than full (SCOPE-10, SCOPE-11). A version that
+    /// couldn't be read reaches none: a capability it has is held once a probe reads it.
     pub(crate) fn lower(&self) -> Vec<LowerCapability> {
         use CapabilityLevel::{Degraded, NotHeld};
         let below = CapabilityReason::Version;
@@ -257,7 +259,10 @@ impl Instance {
             ),
             (self.reaches(UPLOADS_API), (UPLOAD_DELETE, Degraded, below)),
             (self.reaches(UPLOADS_API), (UPLOAD_LIST, NotHeld, below)),
-            (false, (CLOSED_MILESTONE, NotHeld, CapabilityReason::Forge)),
+            (
+                self.reaches(CLOSED_MILESTONES),
+                (CLOSED_MILESTONE, NotHeld, below),
+            ),
         ]
         .into_iter()
         .filter(|(full, _)| !full)

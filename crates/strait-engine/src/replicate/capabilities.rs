@@ -47,8 +47,8 @@ pub(crate) const ARCHIVING: &str = "repository.archived";
 /// An issue's milestone, rendered on its fields line where the replica keeps none
 /// (ENG-48).
 pub(crate) const MILESTONE: &str = "issue.milestone";
-/// A closed milestone put on an issue, which GitLab ignores without a word: a milestone there is
-/// closed after its issues (GL-37).
+/// A closed milestone put on an issue, which GitLab ignores without a word before 19.8: a
+/// milestone there is closed after its issues (GL-37).
 pub(crate) const CLOSED_MILESTONE: &str = "issue.closed_milestone";
 
 /// An issue's number, which a copy takes from its source where the destination gives it to

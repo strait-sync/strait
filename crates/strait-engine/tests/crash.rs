@@ -185,7 +185,7 @@ struct Scenario {
     numbering: bool,
     /// Whether a first pass replicated the source, which then changed.
     changed: bool,
-    /// Whether the destination ignores a closed milestone put on an issue, as GitLab does.
+    /// Whether the destination ignores a closed milestone put on an issue, as GitLab before 19.8.
     open_only: bool,
 }
 
