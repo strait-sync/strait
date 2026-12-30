@@ -12,7 +12,8 @@ The names are examples, the ones of [`instances.example.toml`](instances.example
 
 - [ ] **The test user**, `example-kit-user`: a new account, with two-factor authentication on. GitHub's terms allow a person one free machine account beside their own. It is a member of nothing but the organization below, and a collaborator on nothing but the shared repository below: one of its tokens reaches all that it does.
 - [ ] In it, **one public repository** whose name doesn't start with `strait-kit-`, such as `keep`, with a README. It stays: the App's probe is refused where its installation reaches no repository, and the check below looks for it with the `HANDS` tokens.
-- [ ] **The test organization**, `example-kit`: on the Free plan, made by the test user, who is its only owner.
+- [ ] **The test organization**, `example-kit`: on the Free plan, made by the test user.
+- [ ] In the organization, **your own account as a second owner**: *People > Invite member*, with the role *Owner*, then accept as yourself. It makes the token Strait reads the organization with, which can't be the test user's: a user's own token passes for their account's whatever it was made for, and KIT-C25 checks that the organization's is refused there. Nobody else is in it.
 - [ ] In the organization, *Settings > Member privileges > Allow members to delete issues for this organization*: **on**. It is off by default, and KIT-C2 deletes one.
 - [ ] In the organization, one public repository to keep too, for the same reasons.
 - [ ] **The shared repository**, `example-owner/shared`: public, with a README, owned by any other account, yours for instance. A collaborator may write to it, so nothing else goes in it. Invite the test user to it as a collaborator, and accept as the test user. KIT-C25 sees that it isn't taken for one of the test user's own.
@@ -32,16 +33,16 @@ Signed in as the test user, *Settings > Developer settings > GitHub Apps > New G
 
 ### Tokens
 
-All four are made signed in as the test user, under *Settings > Developer settings > Personal access tokens*. Give each an expiration date, a year away at most. A date is needed on the two that Strait reads with, `KIT_GITHUB_TOKEN` and `KIT_GITHUB_USER_TOKEN`: the kit checks that it is read (KIT-6).
+The first is made signed in as yourself, the three others as the test user, under *Settings > Developer settings > Personal access tokens*. Give each an expiration date, a year away at most. A date is needed on the two that Strait reads with, `KIT_GITHUB_TOKEN` and `KIT_GITHUB_USER_TOKEN`: the kit checks that it is read (KIT-6).
 
-| Secret | Kind | Resource owner | Repositories | Permissions |
-|---|---|---|---|---|
-| `KIT_GITHUB_TOKEN` | fine-grained | the organization | all | Contents, Issues and Metadata: read-only |
-| `KIT_GITHUB_HANDS_TOKEN` | **classic** | none: all that the user reaches | | the scopes `repo` and `delete_repo` |
-| `KIT_GITHUB_USER_TOKEN` | fine-grained | the test user | all | Contents, Issues and Metadata: read-only |
-| `KIT_GITHUB_USER_HANDS_TOKEN` | fine-grained | the test user | all | Administration: read and write; Metadata: read-only |
+| Secret | Made by | Kind | Resource owner | Repositories | Permissions |
+|---|---|---|---|---|---|
+| `KIT_GITHUB_TOKEN` | **you** | fine-grained | the organization | all | Contents, Issues and Metadata: read-only |
+| `KIT_GITHUB_HANDS_TOKEN` | the test user | **classic** | none: all that the user reaches | | the scopes `repo` and `delete_repo` |
+| `KIT_GITHUB_USER_TOKEN` | the test user | fine-grained | the test user | all | Contents, Issues and Metadata: read-only |
+| `KIT_GITHUB_USER_HANDS_TOKEN` | the test user | fine-grained | the test user | all | Administration: read and write; Metadata: read-only |
 
-- [ ] `KIT_GITHUB_TOKEN`, what Strait reads the organization with.
+- [ ] `KIT_GITHUB_TOKEN`, what Strait reads the organization with. Its resource owner holds it to the organization: it reaches nothing of yours but what is public.
 - [ ] `KIT_GITHUB_HANDS_TOKEN`, which makes the changes a person would in the organization: it creates, pushes to, edits, transfers and deletes repositories, and what is in them. It is classic because KIT-C4 transfers a repository, which GitHub's documentation lists for no fine-grained personal token. Its scopes can't be held to one organization: it reaches all that the test user does, which is why that user is given nothing else ([ADR 0011](../../docs/adr/0011-connector-protocol.md#conformance-kit)).
 - [ ] `KIT_GITHUB_USER_TOKEN`, what Strait reads the test user's account with.
 - [ ] `KIT_GITHUB_USER_HANDS_TOKEN`, which creates, lists and deletes the test user's repositories, and changes nothing in them.
