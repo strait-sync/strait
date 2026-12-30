@@ -298,72 +298,30 @@ impl Stage for GitLab {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpListener;
-
     use super::*;
     use crate::instances::Instances;
+    use crate::local;
     use crate::start::Connectors;
 
     /// The stage of an instance that gives these answers, one a request, the last to every one
     /// after it; and the requests it was sent.
     async fn answering(answers: &[(u16, &str)]) -> (Arc<dyn Stage>, Arc<Mutex<Vec<String>>>) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let answers: Vec<_> = answers
             .iter()
-            .map(|(status, body)| (*status, body.to_string()))
+            .map(|(status, body)| (format!("{status} Kit"), body.to_string()))
             .collect();
         let sent: Arc<Mutex<Vec<String>>> = Arc::default();
         let kept = sent.clone();
-        tokio::spawn(async move {
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                let (mut first, mut length) = (String::new(), 0);
-                stream.read_line(&mut first).await.unwrap();
-                loop {
-                    let mut line = String::new();
-                    stream.read_line(&mut line).await.unwrap();
-                    let line = line.trim().to_ascii_lowercase();
-                    if let Some(size) = line.strip_prefix("content-length:") {
-                        length = size.trim().parse().unwrap();
-                    }
-                    if line.is_empty() {
-                        break;
-                    }
-                }
-                stream.read_exact(&mut vec![0; length]).await.unwrap();
-                let nth = kept.lock().unwrap().len().min(answers.len() - 1);
-                let (status, body) = &answers[nth];
-                let answer = format!(
-                    "HTTP/1.1 {status} Kit\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                kept.lock().unwrap().push(first.trim().to_string());
-                stream.write_all(answer.as_bytes()).await.unwrap();
-            }
+        let url = local::serving(move |asked| {
+            let mut kept = kept.lock().unwrap();
+            kept.push(asked.trim().to_string());
+            Some(answers[kept.len().min(answers.len()) - 1].clone())
         });
-        let dir = tempfile::tempdir().unwrap();
-        let token = dir.path().join("token");
-        std::fs::write(&token, "a-token-of-no-one").unwrap();
-        let file = dir.path().join("instances.toml");
-        let text = include_str!("../../forges/gitlab.toml");
-        std::fs::write(&file, one_of(text, &url, token.to_str().unwrap())).unwrap();
+        let (_dir, file) = local::instances(&[("gitlab", "gitlab", &url.await)]);
         let instances = Instances::load(&file, &[]).unwrap();
         let connectors = Connectors::new(None).await.unwrap();
         let (_, subject) = connectors.subjects(&instances).unwrap().remove(0);
         (subject.stage, sent)
-    }
-
-    /// The self-managed instance's file, for one at `url` whose tokens are all in one file.
-    fn one_of(text: &str, url: &str, token: &str) -> String {
-        let lines = text.lines().map(|line| match line.split_once(" = ") {
-            Some(("url", _)) => format!("url = {url:?}"),
-            Some(("token_env", _)) => format!("token_file = {token:?}"),
-            _ => line.to_string(),
-        });
-        lines.collect::<Vec<_>>().join("\n")
     }
 
     fn at() -> RepositoryPath {
