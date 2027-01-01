@@ -7,7 +7,7 @@ use strait_sdk::model::Visibility;
 use strait_sdk::pins::{Provocation, RefusedName};
 use strait_sdk::protocol::{Action, DerivePath, Outcome, ReplicaObject, ReplicaSettings};
 
-use super::{README, World, item, one, whole};
+use super::{README, World, item, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, ensure};
 use crate::stage::{Push, Runs, Tag};
 
@@ -153,7 +153,7 @@ impl World<'_> {
             signpost: None,
         });
         let settings = item(Action::Update, &replica, settings, &[]);
-        whole(one(self.main(), settings).await?)?;
+        whole(self.write(self.main(), settings).await?)?;
         self.push_workflow(&replica.path).await?;
         for (trigger, runs) in by_trigger(self.subject.stage.runs(&replica.path).await?) {
             let ran = ensure(runs == 0, "it runs");

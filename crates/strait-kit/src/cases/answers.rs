@@ -11,9 +11,9 @@ use strait_sdk::protocol::{
     ReplicaMilestone, ReplicaObject, WriteItem,
 };
 
-use super::{World, change, issue, item, named, one, repository, whole};
+use super::{World, issue, item, named, repository, unseen, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, ensure};
-use crate::stage::Change;
+use crate::stage::{Change, shown};
 use crate::subject::Party;
 
 /// A key and a number no object of a new repository has.
@@ -53,7 +53,7 @@ impl World<'_> {
             Ok(copy) => {
                 let action = strait_sdk::protocol::Action::Update;
                 let edit = item(action, replica, label("Shifted again"), &["description"]);
-                one(self.main(), WriteItem { copy, ..edit }).await
+                self.write(self.main(), WriteItem { copy, ..edit }).await
             }
             Err(_) => Err(Outcome::Unavailable),
         };
@@ -81,7 +81,7 @@ impl World<'_> {
         let object = ReplicaObject::Repository(object);
         let delete = item(strait_sdk::protocol::Action::Delete, replica, object, &[]);
         let mark = lesser.traffic.mark();
-        let refused = one(lesser, delete).await;
+        let refused = self.write(lesser, delete).await;
         self.answered(lesser, mark, &refused, pinned)
     }
 
@@ -92,7 +92,8 @@ impl World<'_> {
             archived: Some(true),
             ..repository(&replica.path.name, Visibility::Public)
         };
-        change(self.main(), replica, archive, &["archived"]).await?;
+        self.change(self.main(), replica, archive, &["archived"])
+            .await?;
         let mark = self.main().traffic.mark();
         let refused = self.comment(replica, &copy, "Too late.").await;
         self.answered(self.main(), mark, &refused, pinned)
@@ -115,7 +116,7 @@ impl World<'_> {
             parent: Some(on.clone()),
             ..create
         };
-        one(self.main(), create).await
+        self.write(self.main(), create).await
     }
 
     /// KIT-C4.
@@ -141,7 +142,7 @@ impl World<'_> {
             number: Some(NO_SUCH),
         };
         let mark = self.main().traffic.mark();
-        let read = self.copy(replica, None, kind, &none).await;
+        let read = self.copy_now(replica, None, kind, &none).await;
         let itself = ReadCopy {
             replica: replica.clone(),
             parent: None,
@@ -156,7 +157,12 @@ impl World<'_> {
         let replica = self.replica("missing", Visibility::Public).await?;
         let pinned = self.pinned(Provocation::MissingObject)?;
         // GitLab finds an issue in a listing, which is empty: a milestone is asked by its id.
-        let (mark, read, _) = self.missing_from(&replica, ObjectKind::Milestone).await;
+        // Whatever its replica answers is awaited, and what it holds none of never is (KIT-17).
+        let late = |(_, _, itself): &(usize, Result<(), Outcome>, Result<(), Outcome>)| {
+            itself.as_ref().is_err_and(unseen)
+        };
+        let ask = || self.missing_from(&replica, ObjectKind::Milestone);
+        let (mark, read, _) = shown(&*self.subject.stage, "a replica", late, ask).await;
         self.answered(self.main(), mark, &read, pinned)?;
         let (_, read, itself) = self.missing_from(&replica, ObjectKind::Issue).await;
         ensure(
@@ -332,7 +338,8 @@ impl World<'_> {
     ) -> Checked {
         let create = strait_sdk::protocol::Action::Create;
         let mark = self.main().traffic.mark();
-        let written = one(self.main(), item(create, replica, object.clone(), fields)).await;
+        let create = item(create, replica, object.clone(), fields);
+        let written = self.write(self.main(), create).await;
         match written {
             Ok(written) => {
                 let copy = named(&whole(written)?)?;
@@ -453,6 +460,7 @@ impl World<'_> {
         let mut fields = vec!["title", "body"];
         fields.extend(number.map(|_| "number"));
         let create = strait_sdk::protocol::Action::Create;
-        one(self.main(), item(create, replica, object, &fields)).await
+        self.write(self.main(), item(create, replica, object, &fields))
+            .await
     }
 }

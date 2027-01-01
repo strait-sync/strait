@@ -5,13 +5,14 @@
 
 use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::protocol::{
-    Action, Compose, ComposeText, CopyKey, Outcome, ProbeTechniques, ReplicaKey, ReplicaObject,
-    RepositoryPath, ScratchFailure, ScratchNamespace, Syntax, TextKind, Written,
+    Action, Compose, ComposeText, CopyKey, Outcome, ProbeTechniques, ProbedTechniques, ReplicaKey,
+    ReplicaObject, RepositoryPath, ScratchFailure, ScratchNamespace, Syntax, TextKind, Written,
 };
 use strait_sdk::techniques::{Evidence, Sample, Sheet, Shown, is_proof};
 
-use super::{World, issue, item, named, one, whole};
+use super::{World, issue, item, named, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, Proof, ensure};
+use crate::stage::shown;
 
 /// How many samples go in one title: as many as a forge's shortest limit has room for.
 const TITLED: usize = 3;
@@ -85,7 +86,22 @@ impl World<'_> {
             // is to prove, so it is told of none.
             version: Some("0.0.0".into()),
         };
-        let found = self.main().connector.probe_techniques(arguments).await?;
+        // Its own writes there meet what the forge shows late too (KIT-17). Each proof is of an
+        // issue of its own: that one is late says nothing of the next.
+        let late = |found: &Result<ProbedTechniques, Outcome>| {
+            let proof = found.as_ref().ok().and_then(|found| found.scratch.as_ref());
+            matches!(
+                proof.and_then(|proof| proof.failure),
+                Some(
+                    ScratchFailure::NotFound
+                        | ScratchFailure::NoAccess
+                        | ScratchFailure::Unreadable
+                )
+            )
+        };
+        let connector = &self.main().connector;
+        let prove = || connector.probe_techniques(arguments.clone());
+        let found = shown(&*self.subject.stage, "a proof", late, prove).await?;
         if found.techniques.is_empty() {
             return Err(Flaw::skipped("the connector declares no technique"));
         }
@@ -252,7 +268,7 @@ impl World<'_> {
         let told = |written: &Written| written.failed_escapes.iter().any(|field| field == "body");
         let new = ReplicaObject::Issue(issue("Kit issue", &body));
         let new = item(Action::Create, replica, new, &["title", "body"]);
-        let in_an_issue = match one(self.main(), new).await {
+        let in_an_issue = match self.write(self.main(), new).await {
             Ok(written) => {
                 let stored = self.issue_copy(replica, &named(&written)?).await?.body;
                 let ran = stored != body;

@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A GitLab instance, as a destination (KIT-7, KIT-8).
+//! A GitLab instance, as a destination (KIT-7, KIT-8). GitLab.com answers now and then that
+//! something it just made isn't there, so what this asks for is asked again for a while (KIT-17).
+
+use std::time::Duration;
 
 use async_trait::async_trait;
 use http::{Method, StatusCode};
@@ -9,14 +12,21 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use strait_gitlab::API;
-use strait_kit::{Change, Fetched, Made, Page, Push, Stage, StageError, Staged};
+use strait_kit::{Change, Fetched, Made, Page, Push, Stage, StageError, Staged, shown};
 use strait_sdk::protocol::{RepositoryPath, Side};
+use strait_sdk::transport::TransportError;
 use url::Url;
 
-use super::{Answer, Hand, Hands, POLL, POLLS, unanswered};
+use super::{Answer, Hand, Hands, TRIES, unanswered};
+
+/// How long GitLab is given to show what it made before it is asked again, and how many times.
+const LATE: Duration = Duration::from_secs(1);
+const ASKS: u32 = 15;
 
 /// Projects a page: the most GitLab gives.
 const PAGE: usize = 100;
+
+const PAGE_OF: &str = "an issue's page";
 
 /// An issue's texts as its page shows them.
 const SHOWN: &str = "query($project: ID!, $issue: String!) { \
@@ -89,8 +99,29 @@ impl GitLab {
         url: Url,
         body: Option<Value>,
     ) -> Staged<Answer> {
-        let answer = self.hands.main.ask(API, method, &url, body.as_ref()).await;
+        let ask = || {
+            self.hands
+                .main
+                .ask(API, method.clone(), &url, body.as_ref())
+        };
+        // What is to be deleted and isn't there is no one's to wait for.
+        let missing = |answer: &Result<Answer, TransportError>| {
+            let status = answer.as_ref().map(|answer| answer.status);
+            status.is_ok_and(|status| status == StatusCode::NOT_FOUND) && method != Method::DELETE
+        };
+        let answer = shown(self, what, missing, ask).await;
         answer.map_err(unanswered(what))
+    }
+
+    /// An issue as its page shows it; none while GitLab says there is no such issue.
+    async fn shown_issue(&self, repository: &RepositoryPath, number: u64) -> Staged<Option<Shown>> {
+        let url = self.hands.main.at(["api", "graphql"]);
+        let variables = json!({ "project": whole(repository), "issue": number.to_string() });
+        let query = json!({ "query": SHOWN, "variables": variables });
+        let answer = self.ask(PAGE_OF, Method::POST, url, Some(query)).await?;
+        let asked: Asked = answer.read(PAGE_OF)?;
+        let project = asked.data.and_then(|data| data.project);
+        Ok(project.and_then(|project| project.issue))
     }
 
     async fn listed<T: DeserializeOwned>(&self, what: &'static str, at: Url) -> Staged<Vec<T>> {
@@ -138,10 +169,24 @@ impl Stage for GitLab {
     }
 
     /// GitLab keeps a deleted project for days, under another path or its own (KIT-16).
+    /// Sent again where GitLab fails at it: no later run would know KIT-C12's own by their names
+    /// (KIT-16). GitLab renames a project it marks for deletion, so one it marked before it failed
+    /// has moved, or is found no more.
     async fn delete_repository(&self, repository: &RepositoryPath) -> Staged<()> {
         const WHAT: &str = "a project's deletion";
-        let url = self.under(repository, &[]);
-        let gone = self.ask(WHAT, Method::DELETE, url, None).await?;
+        let ask = || self.ask(WHAT, Method::DELETE, self.under(repository, &[]), None);
+        let mut gone = ask().await?;
+        for tries in 1..TRIES {
+            if !gone.status.is_server_error() {
+                break;
+            }
+            let status = gone.status.as_u16();
+            tracing::info!("GitLab answers {status} to {WHAT}: sent again ({tries})");
+            gone = ask().await?;
+            if [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED].contains(&gone.status) {
+                return Ok(());
+            }
+        }
         gone.succeeded(WHAT).map(drop)
     }
 
@@ -160,7 +205,18 @@ impl Stage for GitLab {
 
     async fn push(&self, repository: &RepositoryPath, push: Push<'_>) -> Staged<()> {
         let hand = self.hands.of(&repository.owner);
-        hand.push(repository, Side::Destination, &push).await
+        let send = || hand.push(repository, Side::Destination, &push);
+        let missing = |pushed: &Staged<()>| matches!(pushed, Err(StageError::Failed(_, 404)));
+        shown(self, "a push", missing, send).await
+    }
+
+    async fn shows_late(&self, what: &'static str, asked: u32) -> bool {
+        if asked > ASKS {
+            return false;
+        }
+        tracing::info!("GitLab says what was just made isn't there, {what}: asked again ({asked})");
+        tokio::time::sleep(LATE).await;
+        true
     }
 
     async fn change(&self, repository: &RepositoryPath, change: Change<'_>) -> Staged<Made> {
@@ -181,20 +237,15 @@ impl Stage for GitLab {
                 let body = Some(json!({ "namespace": to }));
                 let moved = self.ask(WHAT, Method::PUT, url, body).await?;
                 moved.succeeded(WHAT)?;
-                // For a second or two, GitLab answers `404` for the project's new path.
+                // For a second or two, GitLab answers `404` for the project's new path, which
+                // is waited for as what it shows late.
                 let there = RepositoryPath {
                     owner: to.to_string(),
                     name: repository.name.clone(),
                 };
                 let there = self.under(&there, &[]);
-                for _ in 0..POLLS {
-                    let asked = self.ask(WHAT, Method::GET, there.clone(), None).await?;
-                    if asked.status != StatusCode::NOT_FOUND {
-                        return asked.succeeded(WHAT).map(|_| Made::default());
-                    }
-                    tokio::time::sleep(POLL).await;
-                }
-                Err(StageError::Failed(WHAT, StatusCode::NOT_FOUND.as_u16()))
+                let there = self.ask(WHAT, Method::GET, there, None).await?;
+                there.succeeded(WHAT).map(|_| Made::default())
             }
             _ => Err(StageError::Unsupported("a person's change on GitLab")),
         }
@@ -212,7 +263,10 @@ impl Stage for GitLab {
     ) -> Staged<String> {
         const WHAT: &str = "a release's file";
         let url = self.under(repository, &["releases", tag, "assets", "links"]);
-        let links: Vec<Link> = self.listed(WHAT, url).await?;
+        let list = || self.listed::<Link>(WHAT, url.clone());
+        let named = |links: &Vec<Link>| links.iter().any(|link| link.name == name);
+        let missing = |links: &Staged<Vec<Link>>| links.as_ref().is_ok_and(|links| !named(links));
+        let links = shown(self, WHAT, missing, list).await?;
         let link = links.into_iter().find(|link| link.name == name);
         let link = link.ok_or(StageError::Failed(WHAT, StatusCode::OK.as_u16()))?;
         Ok(link.url)
@@ -228,17 +282,10 @@ impl Stage for GitLab {
     }
 
     async fn page(&self, repository: &RepositoryPath, number: u64) -> Staged<Page> {
-        const WHAT: &str = "an issue's page";
-        let url = self.hands.main.at(["api", "graphql"]);
-        let variables = json!({ "project": whole(repository), "issue": number.to_string() });
-        let query = json!({ "query": SHOWN, "variables": variables });
-        let asked: Asked = self
-            .ask(WHAT, Method::POST, url, Some(query))
-            .await?
-            .read(WHAT)?;
-        let project = asked.data.and_then(|data| data.project);
-        let shown = project.and_then(|project| project.issue);
-        let shown = shown.ok_or(StageError::Failed(WHAT, 200))?;
+        let ask = || self.shown_issue(repository, number);
+        let missing = |issue: &Staged<Option<Shown>>| matches!(issue, Ok(None));
+        let issue = shown(self, PAGE_OF, missing, ask).await?;
+        let shown = issue.ok_or(StageError::Failed(PAGE_OF, 200))?;
         // An issue's HTML has a line's end escaped and its links relative, unlike the endpoint's.
         let root = self.hands.main.at([""; 0]);
         let root = root.as_str().trim_end_matches('/');
@@ -258,5 +305,102 @@ impl Stage for GitLab {
         url.set_query(Some("include_ancestor_groups=false"));
         let labels: Vec<Label> = self.listed("a project's labels", url).await?;
         Ok(labels.into_iter().map(|label| label.name).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::instances::Instances;
+    use crate::local;
+    use crate::start::Connectors;
+
+    /// The stage of an instance that gives these answers, one a request, the last to every one
+    /// after it; and the requests it was sent.
+    async fn answering(answers: &[(u16, &str)]) -> (Arc<dyn Stage>, Arc<Mutex<Vec<String>>>) {
+        let answers: Vec<_> = answers
+            .iter()
+            .map(|(status, body)| (format!("{status} Kit"), body.to_string()))
+            .collect();
+        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = sent.clone();
+        let url = local::serving(move |asked| {
+            let mut kept = kept.lock().unwrap();
+            kept.push(asked.trim().to_string());
+            Some(answers[kept.len().min(answers.len()) - 1].clone())
+        });
+        let (_dir, file) = local::instances(&[("gitlab", "gitlab", &url.await)]);
+        let instances = Instances::load(&file, &[]).unwrap();
+        let connectors = Connectors::new(None).await.unwrap();
+        let (_, subject) = connectors.subjects(&instances).unwrap().remove(0);
+        (subject.stage, sent)
+    }
+
+    fn at() -> RepositoryPath {
+        RepositoryPath {
+            owner: "kit".into(),
+            name: "widgets".into(),
+        }
+    }
+
+    /// KIT-17, as GitLab.com answered for an issue it had just made.
+    #[tokio::test]
+    async fn an_issue_gitlab_shows_late_is_asked_for_again() {
+        const NONE: &str = r#"{"data":{"project":{"issue":null}}}"#;
+        const ISSUE: &str = r#"{"data":{"project":{"issue":{
+            "titleHtml":"Kit","descriptionHtml":"<p>shown</p>"}}}}"#;
+        let (stage, sent) = answering(&[(200, NONE), (404, "{}"), (200, ISSUE)]).await;
+        let page = stage.page(&at(), 1).await.unwrap();
+        assert_eq!(page.body, "<p>shown</p>");
+        assert_eq!(sent.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_files_link_gitlab_lists_late_is_asked_for_again() {
+        const LINK: &str = r#"[{"name":"kit.txt","url":"https://gitlab.example/kit.txt"}]"#;
+        let (stage, _) = answering(&[(200, "[]"), (200, LINK)]).await;
+        let link = stage.asset_link(&at(), "v1", "kit.txt").await.unwrap();
+        assert_eq!(link, "https://gitlab.example/kit.txt");
+    }
+
+    /// KIT-C12's own projects have names no later run would know them by: a `500` may leave one.
+    /// GitLab renames what it marks, so one it did mark has moved, or is found no more.
+    #[tokio::test]
+    async fn a_deletion_gitlab_fails_at_is_sent_again() {
+        for done in [202, 404, 405] {
+            let (stage, sent) = answering(&[(500, "{}"), (done, "{}")]).await;
+            stage.delete_repository(&at()).await.unwrap();
+            assert_eq!(sent.lock().unwrap().len(), 2, "{done}");
+        }
+        for (refused, times) in [(500, TRIES), (403, 1), (404, 1)] {
+            let (stage, sent) = answering(&[(refused, "{}")]).await;
+            let deleted = stage.delete_repository(&at()).await;
+            let failed = StageError::Failed("a project's deletion", refused);
+            assert_eq!(deleted, Err(failed));
+            assert_eq!(sent.lock().unwrap().len(), times, "{refused}");
+        }
+    }
+
+    /// Git's own words of each, as the engine keeps them: one is waited for, the other told.
+    #[tokio::test]
+    async fn a_push_to_a_project_gitlab_shows_late_is_sent_again() {
+        let (stage, sent) = answering(&[(404, ""), (403, "")]).await;
+        let push = Push {
+            files: &[("README.md", "Kit\n")],
+            ..Push::default()
+        };
+        let refused = stage.push(&at(), push).await;
+        assert_eq!(refused, Err(StageError::Failed("a push", 403)));
+        assert_eq!(sent.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_project_gone_before_its_deletion_is_waited_for_by_no_one() {
+        let (stage, sent) = answering(&[(404, "{}")]).await;
+        let gone = stage.delete_repository(&at()).await;
+        assert_eq!(gone, Err(StageError::Failed("a project's deletion", 404)));
+        assert_eq!(sent.lock().unwrap().len(), 1);
     }
 }

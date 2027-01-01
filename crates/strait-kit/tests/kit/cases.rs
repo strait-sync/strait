@@ -97,6 +97,59 @@ async fn milestones_a_forge_lists_late_are_waited_for() {
     assert!(dates.parts.iter().all(|part| part.passed()), "{report}");
 }
 
+/// KIT-A6: a forge that answers for a moment that what it just made isn't there, as GitLab.com.
+#[tokio::test]
+async fn what_a_forge_shows_late_is_waited_for() {
+    for driven in [Driven::InProcess, Driven::OverTheWire] {
+        let fake = Fake::new();
+        announcing(&fake);
+        fake.show_late(1);
+        let mut subject = fake.subject(Flavour::Numbering, driven);
+        subject.source = false;
+        let report = run(&subject, "a1").await;
+        assert!(report.passed(), "{report}");
+        assert!(fake.waits() > 0);
+    }
+}
+
+/// KIT-A6: what never shows fails its case, and a case that expects something missing takes the
+/// forge's first answer for it.
+#[tokio::test]
+async fn what_a_forge_never_shows_still_fails() {
+    let fake = Fake::new();
+    announcing(&fake);
+    fake.show_late(u32::MAX);
+    let mut subject = fake.subject(Flavour::Numbering, Driven::InProcess);
+    subject.source = false;
+    let report = run(&subject, "a1").await;
+    let writes = report.case(CaseId::new(1)).unwrap();
+    assert!(!writes.parts.iter().all(|part| part.passed()), "{report}");
+
+    let prompt = Fake::new();
+    announcing(&prompt);
+    let report = run(&prompt.subject(Flavour::Plain, Driven::InProcess), "a1").await;
+    assert!(report.passed(), "{report}");
+    assert_eq!(
+        prompt.waits(),
+        0,
+        "nothing was missing that a case doesn't expect"
+    );
+}
+
+/// KIT-A6: an object left unfinished is finished by another write only where the stage has the
+/// kit wait. Elsewhere it is the failure it was.
+#[tokio::test]
+async fn what_a_forge_isnt_said_to_show_late_fails_at_once() {
+    let fake = Fake::new();
+    announcing(&fake);
+    fake.show_late_untold(1);
+    let mut subject = fake.subject(Flavour::Numbering, Driven::InProcess);
+    subject.source = false;
+    let report = run(&subject, "a1").await;
+    let unfinished = "a write was left unfinished: outcome not_found";
+    assert!(report.to_string().contains(unfinished), "{report}");
+}
+
 fn fails_alone(case: u8, report: &Report) {
     let failed = report.ended(CaseResult::Fail);
     assert_eq!(failed, [CaseId::new(case)], "{report}");

@@ -40,7 +40,7 @@ pub use report::{
 };
 pub use run::{PREFIX, names_a_run, run};
 pub use stage::{
-    Change, Fetched, KnownAccount, Made, Page, Push, Runs, Stage, StageError, Staged, Tag,
+    Change, Fetched, KnownAccount, Made, Page, Push, Runs, Stage, StageError, Staged, Tag, shown,
 };
 pub use subject::{Party, Personal, Subject};
 pub use traffic::{Exchange, Traffic};

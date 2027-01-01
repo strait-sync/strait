@@ -9,7 +9,7 @@ use strait_sdk::protocol::{
     Action, Known, Namespace, Outcome, ReplicaKey, ReplicaObject, ReplicaRepository, RepositoryPath,
 };
 
-use super::{World, change, item, one, repository, whole};
+use super::{World, item, repository, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, ensure};
 use crate::stage::Made;
 use crate::subject::{Party, Personal};
@@ -51,7 +51,7 @@ impl World<'_> {
             ("archived", to(Some(true), Visibility::Private)),
         ];
         for (field, repository) in changes {
-            key = change(party, &key, repository, &[field]).await?;
+            key = self.change(party, &key, repository, &[field]).await?;
         }
         let stored = self.replica_of(personal, &key).await?;
         ensure(
@@ -61,7 +61,10 @@ impl World<'_> {
             "a change of a replica of the user's isn't kept",
         )?;
         let delete = ReplicaObject::Repository(stored);
-        whole(one(party, item(Action::Delete, &key, delete, &[])).await?)?;
+        whole(
+            self.write(party, item(Action::Delete, &key, delete, &[]))
+                .await?,
+        )?;
         let gone = self.replica_of(personal, &key).await.is_err();
         ensure(gone, "a deleted replica is still read")
     }

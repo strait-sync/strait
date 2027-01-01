@@ -10,10 +10,11 @@ use strait_sdk::protocol::{
     ReplicaObject, ReplicaRelease, RepositoryPath, WriteItem, Written,
 };
 
-use super::{World, change, item, mask, named, one, repository, whole};
+use super::{World, item, mask, named, repository, whole};
 use crate::report::{Checked, Flaw, Parts, ensure};
-use crate::stage::Change;
+use crate::stage::{Change, Fetched, Staged, shown};
 use crate::subject::Party;
+use crate::traffic::Exchange;
 
 /// What the files the kit uploads hold.
 const CONTENT: &[u8] = b"Made by Strait's conformance kit.\n";
@@ -41,7 +42,7 @@ impl World<'_> {
             replica: replica.clone(),
             resume,
         };
-        whole(party.upload(upload).await?)
+        whole(self.upload(party, upload).await?)
     }
 
     /// KIT-C15.
@@ -73,16 +74,12 @@ impl World<'_> {
             let Some(role) = party.role else {
                 continue;
             };
-            let resume = PendingUpload {
-                accounts: Vec::new(),
-                since: jiff::Timestamp::UNIX_EPOCH,
-                taken: Vec::new(),
+            let missing = |answer: &Option<Exchange>| {
+                let answer = answer.as_ref();
+                answer.is_some_and(|answer| answer.status == 404)
             };
-            let mark = party.traffic.mark();
-            // Whatever the upload makes of the refusal, the listing's own answer is the fact.
-            let _ = self.attach(party, replica, &copy, Some(resume)).await;
-            let asked = party.traffic.since(mark);
-            let answer = asked.iter().find(|one| one.is(listed.listing));
+            let list = || self.uploads_listing(party, replica, &copy, listed);
+            let answer = shown(&*self.subject.stage, "a listing", missing, list).await;
             let answer =
                 answer.ok_or_else(|| Flaw::failed("the connector doesn't ask for the listing"))?;
             let allowed = rank(role) >= least;
@@ -100,6 +97,26 @@ impl World<'_> {
         }
     }
 
+    /// What the listing answers a credential that resumes an upload.
+    async fn uploads_listing(
+        &self,
+        party: &Party,
+        replica: &ReplicaKey,
+        on: &CopyKey,
+        listed: &ListedFor,
+    ) -> Option<Exchange> {
+        let resume = PendingUpload {
+            accounts: Vec::new(),
+            since: jiff::Timestamp::UNIX_EPOCH,
+            taken: Vec::new(),
+        };
+        let mark = party.traffic.mark();
+        // Whatever the upload makes of the refusal, the listing's own answer is the fact.
+        let _ = self.attach(party, replica, on, Some(resume)).await;
+        let asked = party.traffic.since(mark);
+        asked.into_iter().rfind(|one| one.is(listed.listing))
+    }
+
     async fn deleted_by_id(&self, replica: &ReplicaKey, listed: &ListedFor) -> Checked {
         let (_, copy) = self.issue(replica, "Kit issue", "Holds a file.").await?;
         let mut parties = std::iter::once(self.main()).chain(&self.subject.others);
@@ -115,7 +132,7 @@ impl World<'_> {
             copy: Some(named(&written)?),
             ..delete
         };
-        whole(one(party, delete).await?)?;
+        whole(self.write(party, delete).await?)?;
         ensure(
             !self.served(&link, false).await?,
             "an upload is there after its deletion",
@@ -162,7 +179,7 @@ impl World<'_> {
             replica: replica.clone(),
             resume: None,
         };
-        whole(self.main().upload(upload).await?)?;
+        whole(self.upload(self.main(), upload).await?)?;
         self.serves_the_asset(&replica.path).await?;
         let moved = self.links_after_moves(&replica, uploads, &attached).await;
         parts.add("the links once the replica moved", moved);
@@ -177,8 +194,12 @@ impl World<'_> {
     }
 
     async fn serves(&self, link: &str) -> Checked {
+        let stage = &*self.subject.stage;
+        let missing =
+            |served: &Staged<Fetched>| matches!(served, Ok(served) if served.status == 404);
+        let served = shown(stage, "a link", missing, || stage.fetch(link, false)).await?;
         ensure(
-            self.served(link, false).await?,
+            holds_the_file(&served),
             "a link doesn't serve the file without a credential",
         )
     }
@@ -186,7 +207,7 @@ impl World<'_> {
     /// Whether a link serves the file the kit uploaded.
     async fn served(&self, link: &str, with_credential: bool) -> Result<bool, Flaw> {
         let served = self.subject.stage.fetch(link, with_credential).await?;
-        Ok((200..300).contains(&served.status) && served.content == CONTENT)
+        Ok(holds_the_file(&served))
     }
 
     async fn links_after_moves(
@@ -202,7 +223,9 @@ impl World<'_> {
         }
         let name = self.name("links-renamed");
         let renamed = repository(&name, Visibility::Public);
-        let key = change(self.main(), replica, renamed, &["name"]).await?;
+        let key = self
+            .change(self.main(), replica, renamed, &["name"])
+            .await?;
         self.serves(attached).await?;
         let second = self.subject.second.as_ref();
         let second = second.ok_or_else(|| Flaw::skipped("the kit has no second namespace"))?;
@@ -250,6 +273,10 @@ impl World<'_> {
             "the forge serves it now: the limit the README states is gone",
         )
     }
+}
+
+fn holds_the_file(served: &Fetched) -> bool {
+    (200..300).contains(&served.status) && served.content == CONTENT
 }
 
 /// What the kit says of a file it uploads for an issue.
