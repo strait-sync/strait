@@ -247,8 +247,9 @@ impl FakeForge {
     /// the cursor was read, or whose issue count is neither the engine's nor the one a
     /// complete read explained, has its issues reported changed; one whose label or
     /// milestone count or newest update moved, or whose newest came at or after that time,
-    /// has its labels or milestones reported changed. At the relation-probe cadence, the
-    /// issues whose relations changed are reported too.
+    /// has its labels or milestones reported changed, one past the first 100 labels only at the
+    /// collection-listing cadence. At the relation-probe cadence, the issues whose relations
+    /// changed are reported too.
     pub(crate) async fn sweep(
         &self,
         namespace: &Namespace,
@@ -281,6 +282,16 @@ impl FakeForge {
                         kind: RepositoryEventKind::Vanished,
                     }),
             );
+        }
+        // The labels past a repository's first 100 are compared at the collection-listing
+        // cadence alone, as GitHub's are.
+        let listing = known.collections_due.unwrap_or(false);
+        if listing {
+            let newest = listed.repositories.iter();
+            let newest = newest.filter_map(|of| Some((of.id, of.labels_updated_beyond?)));
+            next.list_beyond(newest.collect());
+        } else {
+            next.keep_beyond(&previous);
         }
         for repository in &listed.repositories {
             // The issues of a repository these marks don't know are read whole after them, with
@@ -334,7 +345,10 @@ impl FakeForge {
                 }
                 let labels = (repository.label_count, repository.labels_updated_at);
                 let milestones = (repository.milestone_count, repository.milestones_updated_at);
-                if previous.labels_moved(repository.id, labels) {
+                let beyond = repository.labels_updated_beyond;
+                if previous.labels_moved(repository.id, labels)
+                    || listing && previous.labels_edited_beyond(repository.id, beyond)
+                {
                     changed.push(Changed {
                         repository: key.clone(),
                         kind: ObjectKind::Label,

@@ -39,6 +39,8 @@ pub(crate) struct Marks {
     /// The same of its releases.
     #[serde(default)]
     releases: BTreeMap<u64, Collection>,
+    #[serde(default)]
+    beyond: Beyond,
     /// The newest relation change read of each repository.
     #[serde(default)]
     relations: BTreeMap<u64, u64>,
@@ -46,6 +48,14 @@ pub(crate) struct Marks {
     /// written before it was kept report no rename, archiving or visibility change.
     #[serde(default)]
     standing: BTreeMap<u64, Standing>,
+}
+
+/// The last collection listing: the newest update to a label past each repository's first 100,
+/// and the forge's time when it was read.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Beyond {
+    labels: BTreeMap<u64, Timestamp>,
+    window_start: Option<Timestamp>,
 }
 
 /// A collection's count and the newest update to one of its items, as `detect` read them.
@@ -81,6 +91,7 @@ impl Default for Marks {
             labels: BTreeMap::new(),
             milestones: BTreeMap::new(),
             releases: BTreeMap::new(),
+            beyond: Beyond::default(),
             relations: BTreeMap::new(),
             standing: BTreeMap::new(),
         }
@@ -117,10 +128,7 @@ impl Marks {
     /// Whether a repository's newest issue update passed these marks, or came at or after
     /// the time they were read.
     pub(crate) fn issues_moved(&self, id: u64, updated_at: Option<Timestamp>) -> bool {
-        updated_at.is_some_and(|updated_at| {
-            self.issues.get(&id) < Some(&updated_at)
-                || self.window_start.is_some_and(|start| updated_at >= start)
-        })
+        passed(self.issues.get(&id), self.window_start, updated_at)
     }
 
     /// Whether a repository's labels may have changed since these marks: their count or
@@ -138,6 +146,30 @@ impl Marks {
     /// The same for releases, which a change of an asset is one of.
     pub(crate) fn releases_moved(&self, id: u64, now: Collection) -> bool {
         self.collection_moved(self.releases.get(&id), now)
+    }
+
+    /// Whether a label past a repository's first 100 changed since the last listing of them,
+    /// or at or after the time it was read.
+    pub(crate) fn labels_edited_beyond(&self, id: u64, newest: Option<Timestamp>) -> bool {
+        let Beyond {
+            labels,
+            window_start,
+        } = &self.beyond;
+        passed(labels.get(&id), *window_start, newest)
+    }
+
+    /// Records a listing of the labels past each repository's first 100, with the newest update
+    /// to one, which these marks' `detect` made.
+    pub(crate) fn list_beyond(&mut self, labels: BTreeMap<u64, Timestamp>) {
+        self.beyond = Beyond {
+            labels,
+            window_start: self.window_start,
+        };
+    }
+
+    /// Keeps what the last such listing read, which these marks' `detect` didn't make again.
+    pub(crate) fn keep_beyond(&mut self, previous: &Marks) {
+        self.beyond = previous.beyond.clone();
     }
 
     fn collection_moved(&self, previous: Option<&Collection>, now: Collection) -> bool {
@@ -227,6 +259,12 @@ impl Marks {
             self.issues.insert(id, updated_at);
         }
     }
+}
+
+/// Whether the newest update passed the one last `seen`, or came at or after the `start` of the
+/// window it was seen in.
+fn passed(seen: Option<&Timestamp>, start: Option<Timestamp>, newest: Option<Timestamp>) -> bool {
+    newest.is_some_and(|newest| seen < Some(&newest) || start.is_some_and(|start| newest >= start))
 }
 
 /// Where a repository's next delta read of issues starts: the forge's time when the last one

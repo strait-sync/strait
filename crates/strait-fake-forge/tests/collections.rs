@@ -12,7 +12,7 @@ use jiff::civil::Date;
 use strait_fake_forge::{FakeForge, Forge};
 use strait_sdk::model::{MilestoneState, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Action, Carrier, CarrierKind, Carriers, CopyKey, KindFields, Known, List, Namespace,
+    Action, Carrier, CarrierKind, Carriers, CopyKey, Cursor, KindFields, Known, List, Namespace,
     NamespaceKind, Outcome, ReadCopy, ReplicaIssue, ReplicaKey, ReplicaLabel, ReplicaMilestone,
     ReplicaObject, RepositoryPath, WriteItem,
 };
@@ -181,6 +181,58 @@ async fn labels_and_milestones_are_flagged_by_their_count_and_newest_update() {
         flagged(&changed),
         [ObjectKind::Label, ObjectKind::Milestone]
     );
+}
+
+/// As on GitHub, an edit to a label past a repository's first 100 is flagged by the collection
+/// listing alone, when the engine has one due: one made in the second of the last listing is
+/// flagged by the next.
+#[tokio::test]
+async fn a_label_past_the_first_100_is_flagged_by_the_listing_alone() {
+    let world = World::new();
+    let connector = world.connector();
+    let labels: Vec<u64> = (1..=101)
+        .map(|n| {
+            let name = format!("label-{n:03}");
+            world
+                .forge
+                .create_label("acme", "widgets", &name, "#d73a4a")
+        })
+        .collect();
+    let recolour = |label: u64, color: &str| {
+        world
+            .forge
+            .edit_label("acme", "widgets", label, |label| label.color = color.into())
+    };
+    let detect = async |cursor: Option<&Cursor>, listing: bool| {
+        let known = Known {
+            collections_due: Some(listing),
+            ..Known::default()
+        };
+        let found = connector.detect(&acme(), cursor, &known).await.unwrap();
+        let kinds: Vec<ObjectKind> = found.changed.iter().map(|changed| changed.kind).collect();
+        (kinds, found.cursor)
+    };
+    world.set_time("2026-12-01T10:00:00Z");
+    let (flagged, cursor) = detect(None, true).await;
+    assert_eq!(flagged, [ObjectKind::Label]);
+
+    recolour(labels[100], "#000000");
+    world.set_time("2026-12-01T10:05:00Z");
+    let (flagged, cursor) = detect(Some(&cursor), false).await;
+    assert_eq!(flagged, []);
+    world.set_time("2026-12-01T11:00:00Z");
+    let (flagged, cursor) = detect(Some(&cursor), true).await;
+    assert_eq!(flagged, [ObjectKind::Label]);
+
+    world.set_time("2026-12-01T12:00:00Z");
+    let (flagged, cursor) = detect(Some(&cursor), true).await;
+    assert_eq!(flagged, []);
+
+    world.set_time("2026-12-01T12:01:00Z");
+    recolour(labels[99], "#000000");
+    world.set_time("2026-12-01T12:05:00Z");
+    let (flagged, _) = detect(Some(&cursor), false).await;
+    assert_eq!(flagged, [ObjectKind::Label]);
 }
 
 #[tokio::test]
