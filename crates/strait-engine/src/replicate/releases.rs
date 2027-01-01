@@ -623,8 +623,9 @@ impl Run<'_> {
     }
 
     /// A release's copy as the destination gets it: published, named after its tag where the
-    /// source gives it no name, with its body behind the header block (ENG-45). What the
-    /// destination has no field for goes on the fields line (ENG-48).
+    /// source gives it no name, its title cut to what the destination keeps (FJ-21, GL-23), with
+    /// its body behind the header block (ENG-45). What the destination has no field for goes on
+    /// the fields line, with the title it cut whole (ENG-48).
     async fn render_release(
         &self,
         into: ReleaseDrain<'_>,
@@ -641,11 +642,14 @@ impl Run<'_> {
             })
             .await?;
         let shown = ReleaseFields {
+            title_limit: destination.title_limit,
             prerelease: destination.renders(ObjectKind::Release, "prerelease"),
             labels: destination.renders(ObjectKind::Asset, "label"),
         };
-        let body = render::release(
+        let name = release.name.as_deref().filter(|name| !name.is_empty());
+        let texts = render::release(
             release,
+            name.unwrap_or(tag),
             &render::Source {
                 forge: &forge,
                 url: &url,
@@ -653,13 +657,12 @@ impl Run<'_> {
             resolved,
             shown,
         );
-        let [body] = self.compose(destination, [body], command_ran).await?;
-        let name = release.name.as_deref().filter(|name| !name.is_empty());
+        let [body] = self.compose(destination, [texts.body], command_ran).await?;
         let degraded = degraded_body(&body);
         Ok(Rendered {
             object: ReplicaRelease {
                 tag: tag.to_string(),
-                name: name.unwrap_or(tag).to_string(),
+                name: texts.title,
                 body: body.text,
                 prerelease: release.prerelease,
                 published_at: release.published_at.map(second),

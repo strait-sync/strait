@@ -11,9 +11,15 @@ use strait_sdk::protocol::TextLimit;
 pub struct Limits {
     /// The largest repository it takes, in bytes, if it has a limit.
     pub repository_size: Option<u64>,
-    /// The longest issue title it takes, if it has a limit. A longer one is refused with `422`.
+    /// The longest title of an issue or a release it takes, if it has a limit, as GitLab has one
+    /// for both. A longer one is refused with `422`, and a release's with a [`Refusal`] naming
+    /// [`TITLE_TOO_LONG`].
     #[serde(default)]
     pub title: Option<TextLimit>,
+    /// Whether it keeps a longer title cut instead, its ellipsis included, and answers as for any
+    /// other, as Forgejo does.
+    #[serde(default)]
+    pub titles_cut: bool,
     /// The longest milestone title, label name and label description its database takes, in
     /// characters, if it has a limit, as Forgejo's on PostgreSQL: a longer one is answered a bare
     /// `500`.
@@ -105,6 +111,9 @@ pub const TOKEN_SCOPES: [&str; 4] = [
 
 /// The reason a create past [`Limits::repositories`] is refused with.
 pub const NAMESPACE_FULL: &str = "namespace_full";
+
+/// The reason a release whose title is past [`Limits::title`] is refused with.
+pub const TITLE_TOO_LONG: &str = "title_too_long";
 
 /// The reason an asset of a type the forge refuses is refused with, as Forgejo's
 /// `[repository.release] ALLOWED_TYPES`, which no endpoint tells.

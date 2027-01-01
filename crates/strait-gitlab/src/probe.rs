@@ -63,7 +63,8 @@ pub(crate) const TAKING_OWNER: [(&str, CapabilityLevel); 6] = [
 /// states no closing date (GL-37).
 const MILESTONE_LOSSES: [&str; 3] = ["number", "created_at", "closed_at"];
 
-/// The longest title GitLab takes: it refuses a longer one (GL-23).
+/// The longest title GitLab takes, an issue's or a release's: it refuses a longer one (GL-23,
+/// GL-29).
 pub(crate) const TITLE_LIMIT: TextLimit = TextLimit {
     max: NonZeroU64::new(255).unwrap(),
     unit: TextUnit::CodePoints,

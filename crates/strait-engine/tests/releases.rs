@@ -15,6 +15,7 @@ use jiff::SignedDuration;
 use strait_engine::Report;
 use strait_engine::sync_log::Kind;
 use strait_fake_forge::api::Release;
+use strait_sdk::protocol::{TextLimit, TextUnit};
 use support::{World, numbering_registry, refs, sh};
 
 const BINARY: &[u8] = b"\x7fELF, and the rest of a program\n";
@@ -222,6 +223,174 @@ async fn the_changes_of_a_release_and_its_assets_reach_the_copies() {
 
     let report = next(&world).await;
     assert_eq!(written(&report), NOTHING, "{report:?}");
+}
+
+/// What a destination's titles are held to.
+const TITLE_LIMIT: Option<TextLimit> = Some(TextLimit {
+    max: std::num::NonZeroU64::new(16).unwrap(),
+    unit: TextUnit::CodePoints,
+});
+
+fn rename(world: &World, id: u64, name: &str) {
+    world.source.edit_release("acme", "widgets", id, |release| {
+        release.name = Some(name.into());
+    });
+}
+
+/// Has the one row of a table of the state that is a release's say rendering version 10, the last
+/// that left its title as it was.
+fn rendered_by_version_10(world: &World, table: &str) {
+    let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
+    let change = format!("UPDATE {table} SET rendering_version = 10 WHERE kind = 'release'");
+    assert_eq!(state.execute(&change, []).unwrap(), 1, "{change}");
+}
+
+/// #138, ENG-48: GitLab refuses a longer title. Strait cuts it first, and puts the whole on the
+/// fields line, before the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_title_past_the_destinations_limit_is_cut_and_whole_on_the_fields_line() {
+    let world = World::new().await;
+    world.destination.set_title_limit(TITLE_LIMIT);
+    let id = release_v1(&world);
+    let rename = |name: &str| rename(&world, id, name);
+    rename("Widgets that no longer break");
+
+    let report = world.run_once().await;
+    assert_eq!((report.failures, report.rejected), (0, 0), "{report:?}");
+    assert_eq!(written(&report), [(1, 0, 0), (1, 0, 0)], "{report:?}");
+    let held = || copies(&world).remove(0);
+    let copy = held();
+    assert_eq!(copy.name.as_deref(), Some("Widgets that no…"));
+    let body = copy.body.unwrap();
+    let fields = "\nTitle: Widgets that no longer break · Assets: widgets.bin (Linux build)\n";
+    assert!(body.contains(fields), "{body}");
+    assert_eq!(copy.assets.len(), 1);
+
+    // One that fits is written whole, and said once.
+    world.clock.advance(SignedDuration::from_mins(5));
+    rename("Widgets, at last");
+    let report = next(&world).await;
+    assert_eq!(written(&report), [(0, 1, 0), (0, 0, 0)], "{report:?}");
+    let copy = held();
+    assert_eq!(copy.name.as_deref(), Some("Widgets, at last"));
+    let body = copy.body.unwrap();
+    assert!(!body.contains("Title: "), "{body}");
+
+    // Nothing is left to write.
+    let report = next(&world).await;
+    assert_eq!(written(&report), NOTHING, "{report:?}");
+}
+
+/// #138, ENG-39: a forge that keeps a longer title cut, as Forgejo, keeps the one Strait cut as it
+/// was sent: a documented rendering, and no loss to log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_title_strait_cut_is_no_loss_where_the_forge_cuts_them() {
+    let world = World::new().await;
+    world.destination.set_title_limit(TITLE_LIMIT);
+    world.destination.cut_titles();
+    let id = release_v1(&world);
+    rename(&world, id, "Widgets that no longer break");
+
+    let report = world.run_once().await;
+    assert_eq!(written(&report), [(1, 0, 0), (1, 0, 0)], "{report:?}");
+    assert_eq!(copies(&world)[0].name.as_deref(), Some("Widgets that no…"));
+    assert_eq!(degraded(&world, "name"), 0);
+}
+
+/// #138, ENG-53: a title an earlier Strait had Forgejo cut itself, its end lost, is written again
+/// with nothing changed at the source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_whose_title_an_earlier_strait_let_the_forge_cut_is_written_again() {
+    let world = World::new().await;
+    let id = release_v1(&world);
+    rename(&world, id, "Widgets that no longer break");
+    let report = world.run_once().await;
+    assert_eq!(written(&report), [(1, 0, 0), (1, 0, 0)], "{report:?}");
+    // The whole title written, the fields line without it, and what the forge kept.
+    let copy = copies(&world)[0].id;
+    let cut = Some("Widgets that no…".to_string());
+    world
+        .destination
+        .edit_release("replicas", "widgets", copy, |release| {
+            release.name = cut.clone();
+        });
+    world.destination.set_title_limit(TITLE_LIMIT);
+    let report = next(&world).await;
+    assert_eq!(written(&report), NOTHING, "{report:?}");
+
+    rendered_by_version_10(&world, "copies");
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(written(&report), [(0, 1, 0), (0, 0, 0)], "{report:?}");
+    let copy = copies(&world).remove(0);
+    assert_eq!(copy.name, cut);
+    let body = copy.body.unwrap();
+    let whole = "\nTitle: Widgets that no longer break · ";
+    assert!(body.contains(whole), "{body}");
+}
+
+/// #138, ADR 0015: one GitLab refused for its title is created with its assets, with nothing
+/// changed at the source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_refused_for_its_title_is_created_once_strait_cuts_it() {
+    let world = World::new().await;
+    world.destination.set_title_limit(TITLE_LIMIT);
+    let id = release_v1(&world);
+    rename(&world, id, "Widgets that no longer break");
+    world
+        .destination
+        .refuse_writes(422, |_, path, _| path.ends_with("/releases"));
+    let report = world.run_once().await;
+    assert_eq!((report.rejected, report.failures), (1, 0), "{report:?}");
+    world.destination.accept_writes();
+    let report = next(&world).await;
+    assert_eq!(written(&report), NOTHING, "{report:?}");
+
+    rendered_by_version_10(&world, "rejections");
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(written(&report), [(1, 0, 0), (1, 0, 0)], "{report:?}");
+    let copy = copies(&world).remove(0);
+    assert_eq!(copy.name.as_deref(), Some("Widgets that no…"));
+    assert_eq!(copy.assets.len(), 1);
+}
+
+/// #138, ADR 0015: an edit GitLab refused whole for its title, its text with it, reaches the copy
+/// too.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_refused_for_its_title_is_written_once_strait_cuts_it() {
+    let world = World::new().await;
+    world.destination.set_title_limit(TITLE_LIMIT);
+    let id = release_v1(&world);
+    let report = world.run_once().await;
+    assert_eq!(written(&report), [(1, 0, 0), (1, 0, 0)], "{report:?}");
+    world.clock.advance(SignedDuration::from_mins(5));
+    rename(&world, id, "Widgets that no longer break");
+    world.source.edit_release("acme", "widgets", id, |release| {
+        release.body = Some("The last widgets.".into());
+    });
+    world
+        .destination
+        .refuse_writes(422, |_, path, _| path.contains("/releases/"));
+    let report = next(&world).await;
+    assert_eq!((report.rejected, report.failures), (1, 0), "{report:?}");
+    world.destination.accept_writes();
+    let report = next(&world).await;
+    assert_eq!(written(&report), NOTHING, "{report:?}");
+    assert_eq!(copies(&world)[0].name.as_deref(), Some("Widgets 1"));
+
+    rendered_by_version_10(&world, "rejections");
+    let report = next(&world).await;
+    assert_eq!(report.failures, 0, "{report:?}");
+    assert_eq!(written(&report), [(0, 1, 0), (0, 0, 0)], "{report:?}");
+    let copy = copies(&world).remove(0);
+    assert_eq!(copy.name.as_deref(), Some("Widgets that no…"));
+    let body = copy.body.unwrap();
+    assert!(
+        body.contains("\nTitle: Widgets that no longer break · "),
+        "{body}"
+    );
+    assert!(body.ends_with("The last widgets."), "{body}");
 }
 
 /// ENG-A17 (part), ENG-76, FJ-A5 (part): a draft never published stays at the source; a

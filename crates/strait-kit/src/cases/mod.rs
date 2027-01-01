@@ -105,6 +105,9 @@ pub(crate) struct World<'a> {
     notes: Mutex<Notes>,
 }
 
+/// A title as the forge keeps it, or the outcome of the create it refused.
+type Kept = Result<Result<String, Outcome>, Flaw>;
+
 /// Every field of an issue's copy the kit writes.
 const ISSUE_FIELDS: [&str; 4] = ["title", "body", "state", "created_at"];
 

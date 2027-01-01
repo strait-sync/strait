@@ -25,7 +25,7 @@ pub struct Pins {
     pub line: Option<fn(&str) -> Option<String>>,
     /// The statuses it classifies, each by what provokes it.
     pub answers: &'static [Answer],
-    /// The longest issue title the forge keeps whole, in the unit it counts.
+    /// The longest title the forge keeps whole, an issue's or a release's, in the unit it counts.
     pub title_limit: Option<TextLimit>,
     /// The longest topic the forge keeps, in characters.
     pub topic_limit: Option<usize>,

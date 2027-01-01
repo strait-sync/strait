@@ -220,7 +220,9 @@ async fn a_comment_and_a_release_have_their_author_written_again() {
 
     let mut release: Release = releases::published();
     release.published_at = None;
+    // Its full title, which the line below the attribution holds, stays as it is.
     let shown = ReleaseFields {
+        title_limit: Some(points(4)),
         prerelease: true,
         labels: true,
     };

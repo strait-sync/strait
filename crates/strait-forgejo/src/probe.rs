@@ -371,9 +371,10 @@ fn attachment_limits(settings: GeneralAttachmentSettings) -> Option<AttachmentLi
     })
 }
 
-/// The longest issue title Forgejo stores whole: it cuts a longer one there, at a create and at
-/// an edit, and answers as if it hadn't (`util.SplitStringAtByteN(issue.Title, 255)`). Forgejo
-/// publishes no limit, so the kit pins it on each release (FJ-21).
+/// The longest title Forgejo stores whole, an issue's or a release's: it cuts a longer one
+/// there, at a create and at an edit, and answers as if it hadn't
+/// (`util.SplitStringAtByteN(issue.Title, 255)`). Forgejo publishes no limit, so the kit pins it
+/// on each of its versions (FJ-21, FJ-27).
 pub(crate) const TITLE_LIMIT: TextLimit = TextLimit {
     max: std::num::NonZeroU64::new(255).unwrap(),
     unit: TextUnit::Bytes,

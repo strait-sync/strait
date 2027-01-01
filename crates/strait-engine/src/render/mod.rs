@@ -30,7 +30,7 @@ use url::Url;
 
 pub(crate) use header::{Header, header_again};
 use header::{attribution, people};
-use layout::{After, Layout, fixed, text_span};
+use layout::{After, Layout, Part, fixed, text_span};
 pub(crate) use relations::{Shown, ShownRelation};
 pub(crate) use releases::{ReleaseFields, release, release_parse_texts};
 
@@ -45,6 +45,7 @@ pub(crate) use releases::{ReleaseFields, release, release_parse_texts};
 /// (ST-10). Version 8 links the attachments a body embeds to their copies (ENG-43).
 /// Version 9 neutralises what a wiki link holds in a title on Forgejo (NEU-13).
 /// Version 10 cuts a title in the unit its destination counts, between two characters (FJ-21).
+/// Version 11 cuts a release's title as an issue's (FJ-27, GL-29).
 ///
 /// A technique proven on an instance needs none: it renders the copies there again by itself
 /// (NEU-20).
@@ -52,7 +53,7 @@ pub(crate) use releases::{ReleaseFields, release, release_parse_texts};
 /// The relations line (ENG-49) needs none: no state holds a relation before the release that
 /// renders it, and a copy that shows other relations than its issue has is behind by that
 /// alone.
-pub(crate) const RENDERING_VERSION: u64 = 10;
+pub(crate) const RENDERING_VERSION: u64 = 11;
 
 /// What the attribution line names of the source.
 pub(crate) struct Source<'a> {
@@ -303,10 +304,10 @@ pub(crate) fn too_long(title: &str, limit: Option<TextLimit>) -> bool {
     limit.is_some_and(|limit| !limit.holds(title))
 }
 
-/// A composed title cut to the destination's limit, its ellipsis included, in the unit the limit
-/// counts (FJ-21). It keeps or leaves out whole what a reader sees as one character, a grapheme
-/// cluster: an emoji of several joined ones, or a letter and its combining accents. A limit too
-/// short for the ellipsis has none.
+/// A title cut to the destination's limit, its ellipsis included, in the unit the limit counts
+/// (FJ-21): an issue's once composed, a release's as it is. It keeps or leaves out whole what a
+/// reader sees as one character, a grapheme cluster: an emoji of several joined ones, or a letter
+/// and its combining accents. A limit too short for the ellipsis has none.
 fn cut_title(title: &str, limit: TextLimit) -> String {
     const ELLIPSIS: &str = "…";
     if limit.holds(title) {
@@ -328,12 +329,17 @@ fn cut_title(title: &str, limit: TextLimit) -> String {
     format!("{}{ELLIPSIS}", &title[..kept])
 }
 
+/// The fields line's item for a title the destination holds cut: the whole of it (ENG-48).
+fn full_title(title: &str) -> Vec<Part> {
+    vec![fixed("Title: "), text_span(title)]
+}
+
 /// The fields line, in ADR 0014's order: the full title when cut, type, close reason, lock,
 /// and the milestone with no copy (ENG-48).
 fn fields(header: &mut Layout, issue: &Issue, cut: bool) {
     let mut items = Vec::new();
     if cut {
-        items.push(vec![fixed("Title: "), text_span(&issue.title)]);
+        items.push(full_title(&issue.title));
     }
     if let Some(kind) = &issue.issue_type {
         items.push(vec![fixed("Type: "), text_span(kind)]);

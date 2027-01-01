@@ -71,6 +71,8 @@ pub enum Disagreement {
     ShorterTitles,
     /// The longest title is counted in bytes, whatever the forge says it counts.
     TitlesInBytes,
+    /// A release's title has no limit, whatever an issue's has.
+    ReleaseTitlesUnlimited,
     /// The longest topic is a character shorter.
     ShorterTopics,
     /// An issue is locked without a reason.

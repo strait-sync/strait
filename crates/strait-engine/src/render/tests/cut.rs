@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A title cut to the destination's limit, in the unit it counts (FJ-21, GL-23, ENG-48).
+//! The title of an issue or a release cut to the destination's limit, in the unit it counts
+//! (FJ-21, GL-23, ENG-48).
 
+use strait_sdk::model::Release;
+
+use super::releases::{published, rendered};
 use super::*;
 
 /// The family: three people joined into one emoji, five code points and 18 bytes.
@@ -25,6 +29,25 @@ async fn cut(
     (title, whole.map(str::to_string))
 }
 
+/// The same of a release's (#138).
+async fn cut_release(
+    destination: &dyn Connector,
+    (character, count): (&str, usize),
+    limit: TextLimit,
+) -> (String, Option<String>) {
+    let release = Release {
+        name: Some(character.repeat(count)),
+        ..published()
+    };
+    let shown = ReleaseFields {
+        title_limit: Some(limit),
+        ..ReleaseFields::default()
+    };
+    let (title, body) = rendered(destination, &release, shown).await;
+    let whole = body.lines().find_map(|line| line.strip_prefix("Title: "));
+    (title, whole.map(str::to_string))
+}
+
 /// Forgejo's limit: each is what 255 bytes hold with the ellipsis, which takes 3 of them.
 #[tokio::test]
 async fn forgejo_gets_a_title_cut_in_bytes_and_whole_on_the_fields_line() {
@@ -38,35 +61,47 @@ async fn forgejo_gets_a_title_cut_in_bytes_and_whole_on_the_fields_line() {
         (FAMILY, 15, 14),
         (FLAG, 32, 31),
     ] {
-        let (title, whole) = cut(&*forgejo(), (character, count), bytes(255)).await;
-        assert_eq!(title, format!("{}…", character.repeat(kept)));
-        assert!(title.len() <= 255, "{title}");
-        assert_eq!(whole, Some(character.repeat(count)));
+        let of = (character, count);
+        for (title, whole) in [
+            cut(&*forgejo(), of, bytes(255)).await,
+            cut_release(&*forgejo(), of, bytes(255)).await,
+        ] {
+            assert_eq!(title, format!("{}…", character.repeat(kept)));
+            assert!(title.len() <= 255, "{title}");
+            assert_eq!(whole, Some(character.repeat(count)));
+        }
     }
 }
 
 #[tokio::test]
 async fn forgejo_gets_a_title_at_its_limit_whole() {
     for (character, count) in [("a", 255), ("\u{e9}", 127), ("\u{1f600}", 63), (FAMILY, 14)] {
-        let (title, whole) = cut(&*forgejo(), (character, count), bytes(255)).await;
-        assert_eq!((title, whole), (character.repeat(count), None));
+        let (of, kept) = ((character, count), (character.repeat(count), None));
+        assert_eq!(cut(&*forgejo(), of, bytes(255)).await, kept);
+        assert_eq!(cut_release(&*forgejo(), of, bytes(255)).await, kept);
     }
 }
 
 /// GitLab's limit: 255 emoji are 1,020 bytes, and it keeps them.
 #[tokio::test]
 async fn gitlab_gets_a_title_cut_in_code_points() {
-    let (title, whole) = cut(&*gitlab(), ("\u{1f600}", 255), points(255)).await;
-    assert_eq!((title, whole), ("\u{1f600}".repeat(255), None));
+    let (of, kept) = (("\u{1f600}", 255), ("\u{1f600}".repeat(255), None));
+    assert_eq!(cut(&*gitlab(), of, points(255)).await, kept);
+    assert_eq!(cut_release(&*gitlab(), of, points(255)).await, kept);
     for (character, count, kept) in [
         ("\u{1f600}", 256, 254),
         ("\u{e9}", 256, 254),
         (COMBINED, 128, 127),
         (FAMILY, 52, 50),
     ] {
-        let (title, whole) = cut(&*gitlab(), (character, count), points(255)).await;
-        assert_eq!(title, format!("{}…", character.repeat(kept)));
-        assert_eq!(whole, Some(character.repeat(count)));
+        let of = (character, count);
+        for (title, whole) in [
+            cut(&*gitlab(), of, points(255)).await,
+            cut_release(&*gitlab(), of, points(255)).await,
+        ] {
+            assert_eq!(title, format!("{}…", character.repeat(kept)));
+            assert_eq!(whole, Some(character.repeat(count)));
+        }
     }
 }
 

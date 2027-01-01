@@ -110,7 +110,7 @@ With **`lfs = false`** on a destination, Strait copies no LFS object: the replic
 
 ## Releases
 
-Strait copies each published release once the replica holds its tag: its name, or the tag's where it has none, its text behind the [header block](#how-a-copy-reads), whether it is a pre-release, and its assets. A release whose tag waits, such as for [LFS objects](#git-lfs), or was [refused](#what-forgejo-refuses), waits with it, and so does a change to one already copied, its assets included.
+Strait copies each published release once the replica holds its tag: its name, or the tag's where it has none, [cut as an issue's title is](#how-a-copy-reads) where the destination keeps none that long, its text behind the [header block](#how-a-copy-reads), whether it is a pre-release, and its assets. A release whose tag waits, such as for [LFS objects](#git-lfs), or was [refused](#what-forgejo-refuses), waits with it, and so does a change to one already copied, its assets included.
 
 - **Drafts aren't copied,** and Strait never creates one on a replica.
 - **A release turned back into a draft goes from the replica,** with its assets, and its tag stays. GitHub shows a draft only to a token that can push, and [Strait's](credentials.md#a-github-organization) can only read: to it the release is gone, as if [deleted](#when-something-else-is-deleted). Published again, it gets a new copy.
@@ -234,7 +234,7 @@ Neither Forgejo nor GitLab can post as someone else, so every issue, comment and
 
 - the author's GitHub login, as text, never a link to a profile there, "on GitHub", a link to the original, and its date;
 - when set, who it is assigned to and who closed it;
-- a line of fields the destination has no place for: the full title when the destination's limit cut it (255 bytes on Forgejo, where an accented letter takes two or three and an emoji three or more; 255 characters on GitLab, where an emoji joined from several counts as several), the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy, or [was already closed on GitLab](#on-gitlab); for a [release](#releases), its assets' labels on Forgejo and that it is a pre-release on GitLab;
+- a line of fields the destination has no place for: the full title when the destination's limit cut it (255 bytes on Forgejo, where an accented letter takes two or three and an emoji three or more; 255 characters on GitLab, where an emoji joined from several counts as several), the issue type, why it was closed, why it was locked, and its milestone when that milestone has no copy, or [was already closed on GitLab](#on-gitlab); for a [release](#releases), its full title when it was cut in the same way, that it is a pre-release on GitLab, and its assets' labels on Forgejo;
 - its [relations to other issues](#relations-between-issues).
 
 These renderings stand for fields the replica can't hold natively. The source's own text follows the header, as written. What it refers to is [resolved for the replica](#references-mentions-and-links). What the replica's forge alone would link, or run, is [written so that it doesn't](#what-only-the-replica-would-link). Turning `signposting` off later doesn't remove that tracker: remove it on GitLab yourself, or an `ABC-12` written from then on links to it. A comment hidden on GitHub is folded away ("Hidden on the source as off-topic"). Reactions are counted in a footer, `👍 3 · 🎉 1`.
