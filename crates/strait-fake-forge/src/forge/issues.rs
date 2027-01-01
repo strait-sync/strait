@@ -335,8 +335,9 @@ pub(super) async fn create_issue(
     let mut state = forge.state();
     let ignored = |id: &u64| state.ignores_milestone(repository, *id);
     create.milestone = create.milestone.filter(|id| !ignored(id));
-    if !state.fits(&create.title) {
-        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    match state.kept_title(create.title) {
+        Some(title) => create.title = title,
+        None => return StatusCode::UNPROCESSABLE_ENTITY.into_response(),
     }
     if state.capabilities.fails_new_issue(create.body.as_deref()) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -431,8 +432,11 @@ pub(super) async fn edit_issue(
     let mut state = forge.state();
     let ignored = |id: &u64| state.ignores_milestone(repository, *id);
     edit.milestone = edit.milestone.filter(|id| !ignored(id));
-    if edit.title.as_ref().is_some_and(|title| !state.fits(title)) {
-        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    if let Some(title) = edit.title.take() {
+        edit.title = state.kept_title(title);
+        if edit.title.is_none() {
+            return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+        }
     }
     let edited = edit
         .body
@@ -471,6 +475,24 @@ pub(super) async fn edit_issue(
 }
 
 impl ForgeState {
+    /// An issue's or a release's title as the forge keeps it, and none for one it refuses.
+    pub(super) fn kept_title(&self, title: String) -> Option<String> {
+        if self.fits(&title) {
+            return Some(title);
+        }
+        if !self.limits.titles_cut {
+            return None;
+        }
+        let mut kept = title;
+        loop {
+            kept.pop()?;
+            let cut = format!("{kept}…");
+            if self.fits(&cut) {
+                return Some(cut);
+            }
+        }
+    }
+
     /// Whether a title is within the forge's limit.
     fn fits(&self, title: &str) -> bool {
         let less = u64::from(self.disagrees(Disagreement::ShorterTitles));

@@ -523,9 +523,14 @@ impl Forge {
             .size = bytes;
     }
 
-    /// Sets the longest issue title the forge takes; a longer one is refused.
+    /// Sets the longest title of an issue or a release the forge takes; a longer one is refused.
     pub fn set_title_limit(&self, limit: Option<TextLimit>) {
         self.state().limits.title = limit;
+    }
+
+    /// Keeps a title longer than that cut from now on, saying nothing of it, as Forgejo does.
+    pub fn cut_titles(&self) {
+        self.state().limits.titles_cut = true;
     }
 
     /// Sets the longest milestone title, label name and label description the forge's database

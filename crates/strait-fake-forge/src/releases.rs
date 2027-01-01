@@ -18,6 +18,7 @@ use strait_sdk::protocol::{
 use strait_sdk::transport::sent_twice;
 use url::Url;
 
+use crate::assets::refused_for;
 use crate::issues::id;
 use crate::{FakeForge, answered, api};
 
@@ -97,6 +98,9 @@ impl FakeForge {
             let url = url.clone();
             let created = self.exchange(Method::POST, url, Some(&create)).await?;
             match created.status() {
+                StatusCode::UNPROCESSABLE_ENTITY if refused_for(&created, api::TITLE_TOO_LONG) => {
+                    Err(refused("name"))
+                }
                 StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => Err(refused("tag")),
                 _ => answered::<api::Release>(&created),
             }

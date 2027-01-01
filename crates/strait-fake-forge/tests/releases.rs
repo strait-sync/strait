@@ -15,7 +15,7 @@ use strait_sdk::model::{AssetKind, ObjectKind, Origin, Release, Snapshot};
 use strait_sdk::protocol::{
     Action, BlobSource, BlobUpload, CapabilityReason, CopyKey, KindFields, Known, List, Namespace,
     NamespaceKind, Outcome, ReadCopy, ReplicaAsset, ReplicaKey, ReplicaObject, ReplicaRelease,
-    RepositoryPath, WriteItem, Written,
+    RepositoryPath, TextLimit, TextUnit, WriteItem, Written,
 };
 use strait_sdk::testing::{start, start_here};
 use strait_sdk::transport::send;
@@ -317,6 +317,50 @@ async fn an_asset_is_downloaded_from_another_origin_which_refuses_the_forges_cre
     assert_ne!(world.forge.storage_url().host(), world.forge.url().host());
     assert_eq!(get(signed, None).await.body(), &b"bytes"[..]);
     assert_eq!(get(signed, Some("Bearer leaked")).await.status(), 400);
+}
+
+/// As GitLab refuses one, and by the limit an issue's title has (#138).
+#[tokio::test]
+async fn a_release_title_past_the_forges_limit_is_refused_or_kept_cut() {
+    let world = World::new();
+    world.forge.set_title_limit(Some(TextLimit {
+        max: 4.try_into().unwrap(),
+        unit: TextUnit::CodePoints,
+    }));
+    let connector = world.connector();
+    let titled = |action, name: &str| {
+        let object = ReplicaObject::Release(ReplicaRelease {
+            name: name.into(),
+            ..release()
+        });
+        world.item(action, object, &["name"])
+    };
+    let past = world.write(
+        &connector,
+        titled(Action::Create, "\u{1f600}\u{1f600}\u{1f600}\u{1f600}!"),
+    );
+    assert_eq!(past.await, Err(refused("name")));
+    assert_eq!(world.forge.releases("acme", "widgets"), []);
+
+    let whole = "\u{1f600}\u{1f600}\u{1f600}\u{1f600}";
+    let written = world.write(&connector, titled(Action::Create, whole));
+    let copy = written.await.unwrap().copy;
+    let edit = WriteItem {
+        copy,
+        ..titled(Action::Update, "Fiver")
+    };
+    assert!(matches!(
+        world.write(&connector, edit.clone()).await,
+        Err(Outcome::Validation { .. })
+    ));
+    let held = || world.forge.releases("acme", "widgets").remove(0).name;
+    assert_eq!(held().as_deref(), Some(whole));
+
+    // As Forgejo keeps one: cut, which only the read back tells.
+    world.forge.cut_titles();
+    let written = world.write(&connector, edit).await.unwrap();
+    assert_eq!(written.degraded, ["name"]);
+    assert_eq!(held().as_deref(), Some("Fiv…"));
 }
 
 #[tokio::test]

@@ -49,9 +49,9 @@
 //! | `GET /api/repositories/{owner}/{name}/milestones/{id}` | the [`Milestone`], or `404` |
 //! | `PATCH /api/repositories/{owner}/{name}/milestones/{id}` | [`EditMilestone`] → `200` [`Milestone`]; a milestone closed takes the forge's time as its `closed_at`, as on Forgejo |
 //! | `GET /api/repositories/{owner}/{name}/releases` | every [`Release`] with its assets, newest first; drafts to an account with `push` alone, as on GitHub |
-//! | `POST /api/repositories/{owner}/{name}/releases` | [`CreateRelease`] → `201` [`Release`], by the token's account; `409` a tag another release has, `422` a tag the repository doesn't hold |
+//! | `POST /api/repositories/{owner}/{name}/releases` | [`CreateRelease`] → `201` [`Release`], by the token's account; `409` a tag another release has, `422` a tag the repository doesn't hold, or with a [`Refusal`] naming [`TITLE_TOO_LONG`] a name over [`Limits::title`] |
 //! | `GET /api/repositories/{owner}/{name}/releases/{id}` | the [`Release`], or `404` |
-//! | `PATCH /api/repositories/{owner}/{name}/releases/{id}` | [`EditRelease`] → `200` [`Release`] |
+//! | `PATCH /api/repositories/{owner}/{name}/releases/{id}` | [`EditRelease`] → `200` [`Release`]; `422` as at a create for a name too long |
 //! | `DELETE /api/repositories/{owner}/{name}/releases/{id}` | `204`: the release deleted with its assets, its tag kept |
 //! | `POST /api/repositories/{owner}/{name}/releases/{id}/assets?name=…&label=…` | the asset's bytes, or `url=…` and none → `201` [`Asset`]; `413` over [`Limits::asset_size`], `409` a name another asset of the release has, `422` with a [`Refusal`] naming [`ASSET_TYPE`] a type it refuses, or bytes to a forge that takes links alone |
 //! | `GET /api/repositories/{owner}/{name}/releases/{id}/assets/{asset}` | the [`Asset`], or `404` |
@@ -83,7 +83,8 @@ mod search;
 
 pub use attachments::{Attachment, CreateAttachment, SignedAttachment};
 pub use limits::{
-    ASSET_TYPE, ATTACHMENT_TYPE, Limits, MISSING_SCOPE, NAMESPACE_FULL, Refusal, TOKEN_SCOPES,
+    ASSET_TYPE, ATTACHMENT_TYPE, Limits, MISSING_SCOPE, NAMESPACE_FULL, Refusal, TITLE_TOO_LONG,
+    TOKEN_SCOPES,
 };
 pub use search::{Commit, Found};
 

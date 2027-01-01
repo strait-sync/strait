@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 
+use super::assets::refusal;
 use super::issues::issues_of;
 use super::{Disagreement, Forge, ForgeState};
 use crate::api;
@@ -116,6 +117,22 @@ impl ForgeState {
         self.releases.get_mut(&repository)?.get_mut(&id)
     }
 
+    /// A release's title as the forge keeps it, by the limit an issue's has, or the answer that
+    /// refuses it.
+    fn release_title(&self, title: Option<String>) -> Result<Option<String>, Response> {
+        let limited = !self.disagrees(Disagreement::ReleaseTitlesUnlimited);
+        match title {
+            Some(title) if limited => match self.kept_title(title) {
+                Some(kept) => Ok(Some(kept)),
+                None => Err(refusal(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    api::TITLE_TOO_LONG,
+                )),
+            },
+            title => Ok(title),
+        }
+    }
+
     /// A repository's releases as the API serves them, newest first, each saying whether it is
     /// the latest.
     fn served_releases(&self, repository: u64) -> Vec<api::Release> {
@@ -203,6 +220,10 @@ pub(super) async fn create_release(
         create.published_at = forge.tag_date(&owner, &name, &create.tag);
     }
     let mut state = forge.state();
+    create.name = match state.release_title(create.name) {
+        Ok(title) => title,
+        Err(refused) => return refused,
+    };
     let taken = |releases: &std::collections::BTreeMap<u64, api::Release>| {
         releases.values().any(|release| release.tag == create.tag)
     };
@@ -247,10 +268,14 @@ pub(super) async fn edit_release(
     };
     let now = forge.now();
     let mut state = forge.state();
+    let title = match state.release_title(edit.name) {
+        Ok(title) => title,
+        Err(refused) => return refused,
+    };
     let Some(release) = state.release(repository, id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Some(name) = edit.name {
+    if let Some(name) = title {
         release.name = Some(name).filter(|text| !text.is_empty());
     }
     if let Some(body) = edit.body {
