@@ -36,8 +36,6 @@ impl<'a> Run<'a> {
     ) -> Result<(), Error> {
         let front = until.front(self.clock.now(), self.config);
         let mut sweeps = Vec::new();
-        // The namespaces whose collection listing a sweep carries this cycle: one sweep does.
-        let mut carried = BTreeSet::new();
         for &key in order {
             if self.stopping() {
                 break;
@@ -53,7 +51,7 @@ impl<'a> Run<'a> {
             }
             let pending = pending.entry(key.to_string()).or_default();
             let busy = queues.busy().clone();
-            let swept = self.sweep(key, pending, &mut carried, (&busy, front));
+            let swept = self.sweep(key, pending, (&busy, front));
             match queues.beside(swept).await {
                 Ok(sweep) => sweeps.push(sweep),
                 // Before any write of the cycle, whatever the sync (CLI-14).

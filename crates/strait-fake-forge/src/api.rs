@@ -333,11 +333,14 @@ pub struct Repository {
     pub issue_count: u64,
     #[serde(default)]
     pub issues_updated_at: Option<Timestamp>,
-    /// How many labels and milestones it holds, and when the newest update to one was.
+    /// How many labels and milestones it holds, and when the newest update to one was; of the
+    /// labels past the first 100, apart.
     #[serde(default)]
     pub label_count: u64,
     #[serde(default)]
     pub labels_updated_at: Option<Timestamp>,
+    #[serde(default)]
+    pub labels_updated_beyond: Option<Timestamp>,
     #[serde(default)]
     pub milestone_count: u64,
     #[serde(default)]

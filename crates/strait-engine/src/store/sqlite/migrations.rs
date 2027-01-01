@@ -9,9 +9,9 @@ mod first;
 use first::*;
 
 /// Each version's step, in order: a file at version `n` has run the first `n` (ST-1).
-pub(super) const MIGRATIONS: [&str; 32] = [
+pub(super) const MIGRATIONS: [&str; 33] = [
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33,
 ];
 
 /// Capabilities at finer scopes (ADR 0014, ADR 0016): each row's token scopes, for a
@@ -505,18 +505,46 @@ CREATE INDEX render_dependencies_milestone ON render_dependencies (target_instan
  WHERE target IN ('milestone', 'open_milestone');
 ";
 
+/// How far each sync's detection read its source namespace, by its login, and when its relation
+/// probe and its collection listing are next due (ENG-10, ENG-19, ST-14, ST-18). The syncs of a
+/// namespace shared one of each before, and every one goes on from there. Each sync gets those
+/// of every namespace: the instance and the login the state has for it may be stale, 0.0.3
+/// having kept the first ones its file named, and what is under another's is never read.
+pub(super) const V33: &str = "
+CREATE TABLE detection_cursors (
+    sync TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    login TEXT NOT NULL,
+    blob BLOB NOT NULL,
+    PRIMARY KEY (sync, instance, login)
+);
+INSERT INTO detection_cursors (sync, instance, login, blob)
+SELECT config_syncs.key, cursors.instance, cursors.scope, cursors.blob
+  FROM cursors CROSS JOIN config_syncs
+ WHERE cursors.kind = 'repository';
+DELETE FROM cursors WHERE kind = 'repository';
+INSERT INTO schedule (instance, scope, slot, due)
+SELECT schedule.instance, config_syncs.key || '/' || schedule.scope, schedule.slot, schedule.due
+  FROM schedule CROSS JOIN config_syncs
+ WHERE schedule.slot IN ('relation_probe', 'collection_listing');
+DELETE FROM schedule
+ WHERE slot IN ('relation_probe', 'collection_listing')
+   AND instr(scope, '/') = 0;
+";
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
     use rusqlite::Connection;
-    use strait_sdk::model::{Actor, ActorKind};
+    use strait_sdk::model::{Actor, ActorKind, ObjectKind};
+    use strait_sdk::protocol::Cursor;
 
     use super::*;
     use crate::store::sqlite::Sqlite;
     use crate::store::sqlite::fixtures::*;
     use crate::store::{
-        ActorStore, ConfigStore, NamespaceOf, PacingStore, RefStore, ReferenceStore, Refs,
-        RepositoryStore, TombstoneStore,
+        ActorStore, ConfigStore, NamespaceOf, ObjectStore, PacingStore, RefStore, ReferenceStore,
+        Refs, RepositoryStore, ScheduleStore, TombstoneStore,
     };
 
     #[test]
@@ -910,6 +938,81 @@ mod tests {
         assert_eq!(syncs, ["main"]);
         let destinations: Vec<_> = known.destinations.iter().map(|(id, ..)| id).collect();
         assert_eq!(destinations, [&destination()]);
+    }
+
+    /// ENG-19, ST-14: the syncs of one namespace shared its cursor, its relation probe and its
+    /// collection listing. Each goes on from there with its own, and reads nothing whole again;
+    /// a repository's own cursor and the Actor checks are every sync's still.
+    #[test]
+    fn each_sync_goes_on_from_where_its_namespace_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite");
+        {
+            let connection = Connection::open(&path).unwrap();
+            for step in &MIGRATIONS[..32] {
+                connection.execute_batch(step).unwrap();
+            }
+            connection
+                .execute_batch(
+                    "INSERT INTO config_syncs (key, source_instance, source_login, source_id)
+                     VALUES ('main', 'github', 'acme', 1), ('second', 'github', 'acme', 1),
+                            ('personal', 'github', 'ada', 2), ('mirror', 'forgejo', 'acme', 1),
+                            ('corrected', 'home', 'acme', NULL),
+                            ('renamed', 'github', 'initech', 3);
+                     INSERT INTO cursors (instance, scope, kind, blob)
+                     VALUES ('github', 'acme', 'repository', CAST('of acme' AS BLOB)),
+                            ('github', 'ada', 'repository', CAST('of ada' AS BLOB)),
+                            ('github', 'initech', 'repository', CAST('before' AS BLOB)),
+                            ('github', 'initrode', 'repository', CAST('since' AS BLOB)),
+                            ('github', '4242', 'issue', CAST('of widgets' AS BLOB));
+                     INSERT INTO schedule (instance, scope, slot, due)
+                     VALUES ('github', 'acme', 'relation_probe', '2027-01-01T10:00:00Z'),
+                            ('github', 'acme', 'collection_listing', '2027-01-01T11:00:00Z'),
+                            ('github', 'initrode', 'relation_probe', '2027-01-01T14:00:00Z'),
+                            ('github', 'main/4242', 'reconciliation.issue',
+                             '2027-01-01T12:00:00Z'),
+                            ('github', '', 'actor_check', '2027-01-01T13:00:00Z');
+                     PRAGMA user_version = 32;",
+                )
+                .unwrap();
+        }
+        let store = Sqlite::open(&path).unwrap();
+        let detected = |sync, instance, login| {
+            let cursor = store.detection_cursor(sync, instance, login).unwrap();
+            cursor.map(|Cursor(blob)| blob)
+        };
+        for sync in ["main", "second", "corrected"] {
+            assert_eq!(detected(sync, "github", "acme").as_deref(), Some("of acme"));
+        }
+        assert_eq!(
+            detected("personal", "github", "ada").as_deref(),
+            Some("of ada")
+        );
+        // 0.0.3 kept the login a sync was first probed at, and its cursor under the one its
+        // file names since.
+        assert_eq!(
+            detected("renamed", "github", "initrode").as_deref(),
+            Some("since")
+        );
+        assert_eq!(detected("mirror", "forgejo", "acme"), None);
+        let issues = store.cursor("github", "4242", ObjectKind::Issue).unwrap();
+        assert_eq!(issues, Some(Cursor("of widgets".into())));
+
+        let due = |scope, slot| {
+            let due = store.due("github", scope, slot).unwrap();
+            due.map(|due| due.to_string())
+        };
+        for (scope, slot, at) in [
+            ("main/acme", "relation_probe", "2027-01-01T10:00:00Z"),
+            ("second/acme", "relation_probe", "2027-01-01T10:00:00Z"),
+            ("main/acme", "collection_listing", "2027-01-01T11:00:00Z"),
+            ("second/acme", "collection_listing", "2027-01-01T11:00:00Z"),
+            ("renamed/initrode", "relation_probe", "2027-01-01T14:00:00Z"),
+            ("main/4242", "reconciliation.issue", "2027-01-01T12:00:00Z"),
+            ("", "actor_check", "2027-01-01T13:00:00Z"),
+        ] {
+            assert_eq!(due(scope, slot).as_deref(), Some(at), "{scope} {slot}");
+        }
     }
 
     #[test]

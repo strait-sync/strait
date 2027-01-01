@@ -72,11 +72,11 @@ pub(crate) struct Pending {
     /// The cursors of the sweeps the state doesn't hold yet, oldest first, each with when
     /// its changes were queued.
     detections: Vec<(Timestamp, Cursor)>,
-    /// A collection listing whose reads still wait: it isn't run again meanwhile, and its
-    /// cadence moves on once they landed (ENG-10).
-    pub(super) listing: Option<CadenceRun>,
-    /// A relation probe whose reads still wait, alike.
-    pub(super) probing: Option<CadenceRun>,
+    /// When the sweep started that carried a collection listing whose reads still wait: it
+    /// isn't run again meanwhile, and its cadence moves on once they landed (ENG-10).
+    pub(super) listing: Option<Timestamp>,
+    /// The same of a relation probe.
+    pub(super) probing: Option<Timestamp>,
     /// The repositories whose reconciliation pass found changes that still wait to be read,
     /// each with when it started: its cadence moves on once they are, so that a restart finds
     /// them again (ENG-10).
@@ -94,15 +94,6 @@ pub(crate) struct Pending {
     /// backlog until they land, and aren't queued again meanwhile. The state's `unread`
     /// marker queues them again after a restart (ENG-59).
     pub(super) catching_up: BTreeSet<String>,
-}
-
-/// A run of a cadence a sweep carries: a collection listing or a relation probe.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct CadenceRun {
-    /// The next-due time that let the sweep carry it.
-    pub(super) due: Option<Timestamp>,
-    /// When the sweep started.
-    pub(super) started: Timestamp,
 }
 
 impl Pending {

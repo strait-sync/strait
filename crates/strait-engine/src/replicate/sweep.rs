@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use strait_sdk::model::ObjectKind;
 use strait_sdk::protocol::{Detection, Known, Outcome, Pass, Swept};
 
-use super::backlog::{CadenceRun, Pending, Reads, Until, Work, spent_since};
+use super::backlog::{Pending, Reads, Until, Work, spent_since};
 use super::connect::Reach;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
@@ -31,9 +31,10 @@ pub(super) struct Sweep {
     pub(super) scope: String,
     pub(super) destinations: Vec<Destination>,
     pub(super) detection: Detection,
-    /// The collection listing and the relation probe the sweep carried, where due (ENG-10).
-    pub(super) listing: Option<CadenceRun>,
-    pub(super) probing: Option<CadenceRun>,
+    /// When the sweep started, if it carried the collection listing, and the relation probe,
+    /// each where due (ENG-10).
+    pub(super) listing: Option<Timestamp>,
+    pub(super) probing: Option<Timestamp>,
     /// What the sweep costs, as the ledger corrects its estimate: what each budget holds
     /// back for the sweeps to come (ENG-9).
     pub(super) keep: Costs,
@@ -71,7 +72,6 @@ impl Run<'_> {
         &mut self,
         key: &str,
         pending: &mut Pending,
-        carried: &mut BTreeSet<(String, String)>,
         (busy, front): (&BTreeSet<QueueKey>, Option<Timestamp>),
     ) -> Result<Sweep, Error> {
         let sync = &self.config.syncs[key];
@@ -98,23 +98,19 @@ impl Run<'_> {
         let scope = &scope;
         let cursor = match pending.cursor() {
             Some(cursor) => Some(cursor.clone()),
-            None => self
-                .store
-                .cursor(&source.instance, scope, ObjectKind::Repository)?,
+            None => self.store.detection_cursor(key, &source.instance, scope)?,
         };
         // Collections past their first 100 items are listed, and relation changes probed for,
         // each at its own cadence, and not again while what the last one found waits (ENG-10).
-        // One sweep of the namespace lists the collections. Every sync probes: what one finds
-        // in a repository only another selects would be lost, its cursor past it.
+        // Every sync of a namespace does both: what one finds in a repository only another
+        // selects moves no cursor but its own.
         let listing = match pending.listing {
             Some(_) => None,
-            None => self
-                .due_run(&source, Slot::CollectionListing, scope)?
-                .filter(|_| carried.insert((source.instance.clone(), scope.clone()))),
+            None => self.start_if_due((key, &source), Slot::CollectionListing, scope)?,
         };
         let probing = match pending.probing {
             Some(_) => None,
-            None => self.due_run(&source, Slot::RelationProbe, scope)?,
+            None => self.start_if_due((key, &source), Slot::RelationProbe, scope)?,
         };
         let known = Known {
             counts: self.store.known(&source.instance)?,
@@ -229,32 +225,18 @@ impl Run<'_> {
         })
     }
 
-    /// The run of a cadence the sweep of `scope` would carry, if it is due.
-    fn due_run(
+    /// The start, now, of a cadence's run for a sync's sweep of `scope` to carry; none where it
+    /// isn't due yet.
+    fn start_if_due(
         &self,
-        source: &Connected,
+        (sync, source): (&str, &Connected),
         slot: Slot,
         scope: &str,
-    ) -> Result<Option<CadenceRun>, Error> {
+    ) -> Result<Option<Timestamp>, Error> {
         let started = self.clock.now();
-        let due = self.store.due(&source.instance, scope, &slot.name())?;
-        let is_due = due.is_none_or(|due| due <= started);
-        Ok(is_due.then_some(CadenceRun { due, started }))
-    }
-
-    /// Records that a cadence a sweep carried ran, once what it found is read; once only, when
-    /// another sync of the namespace moved it on meanwhile.
-    fn landed(
-        &mut self,
-        source: &Connected,
-        slot: Slot,
-        scope: &str,
-        run: CadenceRun,
-    ) -> Result<(), Error> {
-        if self.store.due(&source.instance, scope, &slot.name())? == run.due {
-            self.ran(source, slot, scope, run.started)?;
-        }
-        Ok(())
+        let kept = slot.kept_under(sync, scope);
+        let due = self.store.due(&source.instance, &kept, &slot.name())?;
+        Ok(due.is_none_or(|due| due <= started).then_some(started))
     }
 
     /// Works a sync's backlog as far as `until` lets it go, past what `keep` holds back on
@@ -309,19 +291,20 @@ impl Run<'_> {
         // finds again what the backlog lost (ENG-10).
         if let Some(cursor) = pending.settled() {
             self.store
-                .set_cursor(&source.instance, scope, ObjectKind::Repository, &cursor)?;
+                .set_detection_cursor(&sweep.key, &source.instance, scope, &cursor)?;
         }
         pending.listing = sweep.listing.take().or(pending.listing);
         pending.probing = sweep.probing.take().or(pending.probing);
+        let of = (sweep.key.as_str(), &*source);
         if !pending.collections_wait()
-            && let Some(listing) = pending.listing.take()
+            && let Some(started) = pending.listing.take()
         {
-            self.landed(source, Slot::CollectionListing, scope, listing)?;
+            self.fire(of, Slot::CollectionListing, scope, started)?;
         }
         if !pending.relations_wait()
-            && let Some(probing) = pending.probing.take()
+            && let Some(started) = pending.probing.take()
         {
-            self.landed(source, Slot::RelationProbe, scope, probing)?;
+            self.fire(of, Slot::RelationProbe, scope, started)?;
         }
         // A repository whose issues still wait to be read gets no new copies before
         // them, so that copies keep the source's order (FJ-20).

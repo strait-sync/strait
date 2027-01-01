@@ -4,6 +4,7 @@
 //! Repositories: what a test adds, renames, transfers, deletes, restores and pushes to,
 //! and the API's repository routes.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use axum::Json;
@@ -15,6 +16,10 @@ use strait_sdk::protocol::NamespaceKind;
 
 use super::{Disagreement, Forge, ForgeState, authenticated};
 use crate::api;
+
+/// How many of a repository's labels, from its oldest, a listing of the namespace reads the
+/// updates of together: those past them are apart.
+const FIRST_LABELS: usize = 100;
 
 impl Forge {
     /// Adds an empty public repository of `owner`, never pushed to, with `main` as its
@@ -353,6 +358,7 @@ impl Forge {
             issues_updated_at: None,
             label_count: 0,
             labels_updated_at: None,
+            labels_updated_beyond: None,
             milestone_count: 0,
             milestones_updated_at: None,
             release_count: 0,
@@ -373,13 +379,17 @@ impl ForgeState {
         let labels = self.labels.get(&repository.id);
         let milestones = self.milestones.get(&repository.id);
         let releases = self.releases.get(&repository.id);
+        let label_updates = || {
+            let labels = labels.into_iter().flat_map(BTreeMap::values);
+            labels.map(|label| label.updated_at)
+        };
         api::Repository {
             release_count: releases.map_or(0, |releases| releases.len() as u64),
             releases_updated_at: releases
                 .and_then(|releases| releases.values().map(|release| release.updated_at).max()),
             label_count: labels.map_or(0, |labels| labels.len() as u64),
-            labels_updated_at: labels
-                .and_then(|labels| labels.values().map(|label| label.updated_at).max()),
+            labels_updated_at: label_updates().take(FIRST_LABELS).max(),
+            labels_updated_beyond: label_updates().skip(FIRST_LABELS).max(),
             milestone_count: milestones.map_or(0, |milestones| milestones.len() as u64),
             milestones_updated_at: milestones.and_then(|milestones| {
                 milestones

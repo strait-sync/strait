@@ -126,6 +126,16 @@ pub(crate) trait ObjectStore {
         kind: ObjectKind,
         cursor: &Cursor,
     ) -> Result<()>;
+    /// The cursor of a sync's detection over a source namespace, by its login. Each sync has
+    /// its own: what another read says nothing of what this one has yet to (ENG-19, ST-14).
+    fn detection_cursor(&self, sync: &str, instance: &str, login: &str) -> Result<Option<Cursor>>;
+    fn set_detection_cursor(
+        &mut self,
+        sync: &str,
+        instance: &str,
+        login: &str,
+        cursor: &Cursor,
+    ) -> Result<()>;
 
     /// How many objects of each kind the state holds as its source's per repository of a source
     /// instance, no tombstone nor anything withdrawn among them: what `detect` compares the
