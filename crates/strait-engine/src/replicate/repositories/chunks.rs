@@ -8,7 +8,7 @@
 //! reports goes so ahead of the rest; one a push refused for its size goes so after it,
 //! in a step half as big after each refusal. A single commit can't be cut: refused, it is
 //! reported refused, and tried again next cycle. A drift correction goes the same way, its
-//! first chunk under the lease of the drifted tip (GIT-13).
+//! first chunk under the lease of the drifted tip, which it may leave (GIT-13).
 //!
 //! Each chunk is recorded as the ref's intent before it is pushed, and as pushed once it
 //! landed (GIT-12): a crash between chunks leaves the replica at a value the state knows,
@@ -35,6 +35,17 @@ pub(super) enum TooBig {
     Refused,
 }
 
+/// What branches are pushed for, which says what their chunks may leave behind.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Purpose<'a> {
+    /// The source changed: a branch moving forward never leaves the tip it had.
+    Update,
+    /// Drift is corrected (GIT-13): the tip the branch has is someone else's, kept already,
+    /// and a chunk may leave it, even where the source merged it since. The replica is known
+    /// to hold the refs `held`, besides the leases.
+    Correction { held: &'a Refs },
+}
+
 /// What a branch's push in chunks did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Chunked {
@@ -55,15 +66,14 @@ pub(super) fn outcomes(
 }
 
 impl Run<'_> {
-    /// Pushes in chunks each branch of `updates` too big for one push, for `why`, given the
-    /// refs the replica is known to hold besides their leases, `held`. What each such push
-    /// did; the other updates are left to the push of the rest.
+    /// Pushes in chunks each branch of `updates` too big for one push, for `why`. What
+    /// each such push did; the other updates are left to the push of the rest.
     pub(super) async fn push_in_chunks(
         &mut self,
         destination: &Destination,
         (origin, replica): (&Origin, &Replica),
         cache: &Path,
-        held: &Refs,
+        purpose: Purpose<'_>,
         updates: &[RefUpdate],
         why: TooBig,
     ) -> Result<BTreeMap<String, Chunked>, Error> {
@@ -74,8 +84,10 @@ impl Run<'_> {
             return Ok(results);
         }
         // What the replica holds, and every branch pushed whole so far.
-        let leases = updates.iter().filter_map(|update| update.lease.as_ref());
-        let mut held: Vec<String> = held.values().chain(leases).cloned().collect();
+        let mut held: Vec<String> = updates.iter().filter_map(|u| u.lease.clone()).collect();
+        if let Purpose::Correction { held: refs } = purpose {
+            held.extend(refs.values().cloned());
+        }
         for update in updates {
             let Some(tip) = update.new.as_deref() else {
                 continue;
@@ -94,7 +106,8 @@ impl Run<'_> {
             let mut commits = self.git.first_parents(cache, tip, &excluded).await?;
             // A branch moving forward moves only forward: no chunk short of its tip leaves
             // the line through the replica's tip, as a merge's first parent can.
-            if let Some(lease) = update.lease.as_deref()
+            if let Purpose::Update = purpose
+                && let Some(lease) = update.lease.as_deref()
                 && self.git.has_object(cache, lease).await?
                 && self.git.is_ancestor(cache, lease, tip).await?
             {

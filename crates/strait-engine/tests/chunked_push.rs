@@ -528,3 +528,29 @@ async fn a_correction_counts_on_nothing_an_earlier_one_overwrote() {
         assert_eq!(world.log().len(), 2, "hidden {hidden}");
     }
 }
+
+/// GIT-13, GIT-27: a correction may leave the drifted tip, which is kept. The source merged
+/// what someone pushed to the replica into a line too big for one push: the restore goes
+/// along that line in chunks, though none short of the merge holds the drifted tip.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_to_a_merge_of_the_drifted_tip_goes_in_chunks() {
+    for hidden in [false, true] {
+        let world = World::new().await;
+        let drifted = drift_main_past_the_push_limit(&world, hidden).await;
+        world.push(&format!(
+            "git checkout -q main && git merge -q --no-ff -m merge {drifted}
+             git push -q {widgets} main",
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+
+        let report = world.run_once().await;
+        assert_eq!(
+            (report.failures, report.refs_refused, report.corrections),
+            (0, 0, 1),
+            "hidden {hidden}: {report:?}"
+        );
+        assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
+        assert_eq!(kept_overwritten_main(&world), [drifted.as_str()]);
+        assert_eq!(world.log().len(), 1, "hidden {hidden}");
+    }
+}

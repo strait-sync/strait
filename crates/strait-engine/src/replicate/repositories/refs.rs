@@ -12,7 +12,7 @@ use strait_sdk::marker;
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Outcome, Swept};
 
-use super::chunks::{self, TooBig};
+use super::chunks::{self, Purpose, TooBig};
 use super::copy_of;
 use super::kept_tips::keeps_rewritten;
 use super::lfs::LfsWait;
@@ -202,8 +202,15 @@ impl Run<'_> {
         let mut results = std::collections::BTreeMap::new();
         for updates in std::iter::once(together.as_slice()).chain(alone.chunks(1)) {
             let place = (destination, origin, replica);
-            self.push_all(place, &cache, &Refs::new(), &backups, updates, &mut results)
-                .await?;
+            self.push_all(
+                place,
+                &cache,
+                Purpose::Update,
+                &backups,
+                updates,
+                &mut results,
+            )
+            .await?;
         }
         for backup in &backups {
             if results.get(&backup.name) != Some(&Pushed::Done) {
@@ -299,7 +306,7 @@ impl Run<'_> {
                 .push_all(
                     (destination, origin, replica),
                     &cache,
-                    &held,
+                    Purpose::Correction { held: &held },
                     &[],
                     std::slice::from_ref(&restore),
                     &mut results,
@@ -368,13 +375,12 @@ impl Run<'_> {
     /// destination refused to keep is never cut, so as not to move without it (GIT-17):
     /// pushed whole, it lands or is refused as it would be without chunks. What each push
     /// did goes in `results`; a rewritten tip already there was pushed, and isn't again.
-    /// The replica is known to hold the refs `held`, besides the leases. Returns the
-    /// branches a chunk moved, whether or not their tip landed.
+    /// Returns the branches a chunk moved, whether or not their tip landed.
     async fn push_all(
         &mut self,
         (destination, origin, replica): (&Destination, &Origin, &Replica),
         cache: &Path,
-        held: &Refs,
+        purpose: Purpose<'_>,
         kept: &[RefUpdate],
         updates: &[RefUpdate],
         results: &mut std::collections::BTreeMap<String, Pushed>,
@@ -394,7 +400,7 @@ impl Run<'_> {
                     destination,
                     (origin, replica),
                     cache,
-                    held,
+                    purpose,
                     &cut,
                     TooBig::OverLimit,
                 )
@@ -426,7 +432,7 @@ impl Run<'_> {
                     destination,
                     (origin, replica),
                     cache,
-                    held,
+                    purpose,
                     &refused,
                     TooBig::Refused,
                 )
