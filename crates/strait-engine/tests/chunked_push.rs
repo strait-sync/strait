@@ -4,13 +4,16 @@
 //! A first push bigger than the destination's push limit, cut into chunks of a branch's
 //! successive commits (ticket #17: GIT-27; GIT-A9 in part): ahead of the rest when the
 //! destination's probe reports its limit, and in a smaller step after a push it refused
-//! for its size.
+//! for its size. A drift correction bigger than the limit is cut the same way (ticket #100:
+//! GIT-13, GIT-27).
 
 #[allow(dead_code)]
 mod support;
 
 use std::collections::BTreeMap;
 
+use strait_engine::sync_log::Kind;
+use strait_fake_forge::PushFault;
 use support::{World, refs};
 
 /// Six commits on the source's `main`, each adding 100 KB nobody can compress.
@@ -270,5 +273,258 @@ async fn a_fast_forward_is_never_cut_into_chunks_that_arent() {
             before,
             "hidden {hidden}"
         );
+    }
+}
+
+/// A replica whose `main` someone moved, while the source's advanced by six big commits, past
+/// a 250 KB push limit the probe reports or leaves out. Returns the drifted tip.
+async fn drift_main_past_the_push_limit(world: &World, hidden: bool) -> String {
+    world.run_once().await;
+    let drifted = world.drift("main", "native");
+    six_big_commits(world);
+    world.destination.set_push_size_limit(Some(250_000));
+    world.destination.hide_push_size_limit(hidden);
+    drifted
+}
+
+/// What the replica keeps of the tips corrections overwrote on `main`.
+fn kept_overwritten_main(world: &World) -> Vec<String> {
+    refs(&world.replica())
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("refs/strait/overwritten/heads/main/"))
+        .map(|(_, value)| value)
+        .collect()
+}
+
+/// GIT-13, GIT-27: a drifted branch whose source tip is too big for one push is corrected in
+/// chunks, whether the probe reports the limit or the destination refuses the whole restore:
+/// the drifted tip is kept once, one correction is logged, and nothing is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_over_the_push_limit_lands_in_chunks() {
+    for hidden in [false, true] {
+        let world = World::new().await;
+        let drifted = drift_main_past_the_push_limit(&world, hidden).await;
+
+        let report = world.run_once().await;
+        assert_eq!(
+            (report.failures, report.refs_refused, report.corrections),
+            (0, 0, 1),
+            "hidden {hidden}: {report:?}"
+        );
+        assert_eq!(
+            tracked(&world.replica()),
+            tracked(&world.source.path("acme", "widgets")),
+            "hidden {hidden}"
+        );
+        assert_eq!(kept_overwritten_main(&world), [drifted.as_str()]);
+        assert_eq!(unsettled(&world), 0);
+
+        let log = world.log();
+        assert_eq!(log.len(), 1, "hidden {hidden}: {log:#?}");
+        let entry = &log[0].entry;
+        assert_eq!(entry.kind, Kind::Correction);
+        assert_eq!(entry.before.as_deref(), Some(drifted.as_str()));
+        assert_eq!(
+            entry.after.as_ref(),
+            Some(&tracked(&world.replica())["refs/heads/main"]),
+            "the source's tip, not a chunk's"
+        );
+        assert!(!entry.after_crash);
+    }
+}
+
+/// GIT-12, GIT-13, GIT-27: a crash on either side of a correction's second chunk leaves the
+/// branch at a value the state knows. The next run goes on from it as an update, with no
+/// second correction nor second kept tip.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_between_two_chunks_of_a_correction_logs_no_second_one() {
+    // The pushes before the second chunk: the kept tip and the first chunk; and with the
+    // limit hidden, the whole restore and a first chunk refused for their size too.
+    for (hidden, before) in [(false, 2), (true, 4)] {
+        for fault in [PushFault::Before, PushFault::After] {
+            let world = World::new().await;
+            let at = format!("hidden {hidden}, {fault:?}");
+            let drifted = drift_main_past_the_push_limit(&world, hidden).await;
+            world.destination.fail_pushes(
+                "replicas",
+                "widgets",
+                std::iter::repeat_n(PushFault::Pass, before).chain([fault]),
+            );
+
+            assert_eq!(world.run_once().await.failures, 1, "{at}");
+            let source = tracked(&world.source.path("acme", "widgets"));
+            // `main` is partway: on the source's line, past the drift and short of the tip.
+            let left = support::sh(
+                &world.cache(),
+                &format!(
+                    "git merge-base --is-ancestor {main} main
+                     git rev-list --count {main}..main",
+                    main = tracked(&world.replica())["refs/heads/main"]
+                ),
+            );
+            assert!(
+                (1..6).contains(&left.trim().parse().unwrap()),
+                "{at}: {left}"
+            );
+
+            let report = world.run_once().await;
+            assert_eq!(
+                (report.failures, report.refs_refused, report.corrections),
+                (0, 0, 0),
+                "{at}: {report:?}"
+            );
+            assert_eq!(tracked(&world.replica()), source, "{at}");
+            assert_eq!(kept_overwritten_main(&world), [drifted.as_str()], "{at}");
+            assert_eq!(unsettled(&world), 0, "{at}");
+            let log = world.log();
+            assert_eq!(log.len(), 1, "{at}: {log:#?}");
+            assert!(!log[0].entry.after_crash, "{at}");
+        }
+    }
+}
+
+/// GIT-13, GIT-27: a correction whose chunks stop at a commit too big to push leaves the
+/// branch at the last that landed, refused as an update is. The drift is corrected all the
+/// same, and counted once: the next runs only push on from there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_stops_at_a_commit_bigger_than_the_push_limit() {
+    for hidden in [false, true] {
+        let world = World::new().await;
+        world.run_once().await;
+        let drifted = world.drift("main", "native");
+        world.push(&format!(
+            "git checkout -q main
+             for n in 1 2 3; do
+                 head -c 10000 /dev/urandom > small$n && git add small$n && git commit -qm small$n
+             done
+             head -c 400000 /dev/urandom > huge && git add huge && git commit -qm huge
+             git push -q {widgets} main",
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+        world.destination.set_push_size_limit(Some(250_000));
+        world.destination.hide_push_size_limit(hidden);
+
+        for corrections in [1, 0] {
+            let report = world.run_once().await;
+            assert_eq!(
+                (report.failures, report.refs_refused, report.corrections),
+                (0, 1, corrections),
+                "hidden {hidden}: {report:?}"
+            );
+            let before_huge = support::sh(&world.cache(), "git rev-parse main~1");
+            assert_eq!(
+                tracked(&world.replica())["refs/heads/main"],
+                before_huge.trim(),
+                "hidden {hidden}"
+            );
+            assert_eq!(kept_overwritten_main(&world), [drifted.as_str()]);
+            assert_eq!(unsettled(&world), 0);
+            assert_eq!(world.log().len(), 1, "hidden {hidden}");
+        }
+
+        world.destination.set_push_size_limit(Some(1_000_000));
+        let report = world.run_once().await;
+        assert_eq!(
+            (report.refs_refused, report.refs_pushed, report.corrections),
+            (0, 1, 0),
+            "hidden {hidden}: {report:?}"
+        );
+        assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
+    }
+}
+
+/// GIT-13, GIT-27: a correction is measured by what the replica lacks, which its other refs
+/// say where the cache doesn't hold the drifted tip, as with no tip kept. A small one goes in
+/// one push, never cut from the branch's first commit on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_correction_of_a_big_branch_isnt_cut() {
+    let world = World::with("keep_overwritten_tips = 0").await;
+    six_big_commits(&world);
+    world.push(&format!(
+        "git push -q {widgets} main:release",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+    world.run_once().await;
+    world.drift("main", "native");
+    world.commit_on_source("two");
+    world.destination.set_push_size_limit(Some(250_000));
+    let before = pushes(&world);
+
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.failures, report.refs_refused, report.corrections),
+        (0, 0, 1),
+        "{report:?}"
+    );
+    assert_eq!(pushes(&world) - before, 1);
+    assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
+}
+
+/// GIT-13, GIT-17, GIT-27: what a correction overwrites is the drifted tip, kept in the cache
+/// where the destination refuses `refs/strait/*`. That it refused to keep the tip a source
+/// rewrite replaced too doesn't leave the drift there: the restore goes in chunks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_goes_in_chunks_with_its_rewritten_tip_refused() {
+    for hidden in [false, true] {
+        let world = World::with("keep_rewritten_tips = true").await;
+        let before = rewrite_main_past_the_push_limit(&world, hidden).await;
+        world.work(&format!(
+            "git checkout -q --detach {before} && echo native >> f && git commit -qam native
+             git push -q -f {replica} HEAD:refs/heads/main && git checkout -q main",
+            replica = world.replica().display()
+        ));
+        let drifted = tracked(&world.replica())["refs/heads/main"].clone();
+        assert_ne!(drifted, before);
+        support::sh(
+            &world.replica(),
+            "printf '#!/bin/sh\\ncase \"$1\" in refs/strait/*) exit 1;; esac\\n' > hooks/update
+             chmod +x hooks/update",
+        );
+
+        let report = world.run_once().await;
+        assert_eq!(
+            (report.failures, report.refs_refused, report.corrections),
+            (0, 0, 1),
+            "hidden {hidden}: {report:?}"
+        );
+        assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
+        assert!(
+            refs(&world.cache())
+                .iter()
+                .any(|(name, tip)| name.contains("/overwritten/heads/main/") && *tip == drifted),
+            "hidden {hidden}"
+        );
+        assert_eq!(world.log().len(), 1, "hidden {hidden}");
+    }
+}
+
+/// GIT-13, GIT-27: each of several drifted branches is measured by what the replica holds
+/// when it is restored. `feature`, moved to the source's new `main`, is restored first, and
+/// takes the only ref to those commits with it: `main` then goes in chunks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_counts_on_nothing_an_earlier_one_overwrote() {
+    for hidden in [false, true] {
+        let world = World::with("keep_overwritten_tips = 0").await;
+        world.run_once().await;
+        world.drift("main", "native");
+        six_big_commits(&world);
+        world.push(&format!(
+            "git push -q -f {replica} main:refs/heads/feature
+             git checkout -q feature && git commit -q --allow-empty -m more
+             git push -q {widgets} feature && git checkout -q main",
+            replica = world.replica().display(),
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+        world.destination.set_push_size_limit(Some(250_000));
+        world.destination.hide_push_size_limit(hidden);
+
+        let report = world.run_once().await;
+        assert_eq!(
+            (report.failures, report.refs_refused, report.corrections),
+            (0, 0, 2),
+            "hidden {hidden}: {report:?}"
+        );
+        assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
+        assert_eq!(world.log().len(), 2, "hidden {hidden}");
     }
 }

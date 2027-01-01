@@ -12,7 +12,7 @@ use strait_sdk::marker;
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Outcome, Swept};
 
-use super::chunks::TooBig;
+use super::chunks::{self, TooBig};
 use super::copy_of;
 use super::kept_tips::keeps_rewritten;
 use super::lfs::LfsWait;
@@ -202,7 +202,7 @@ impl Run<'_> {
         let mut results = std::collections::BTreeMap::new();
         for updates in std::iter::once(together.as_slice()).chain(alone.chunks(1)) {
             let place = (destination, origin, replica);
-            self.push_all(place, &cache, &backups, updates, &mut results)
+            self.push_all(place, &cache, &Refs::new(), &backups, updates, &mut results)
                 .await?;
         }
         for backup in &backups {
@@ -244,7 +244,10 @@ impl Run<'_> {
     /// logged first (ENG-86), marked "after a crash" when it follows an interrupted push;
     /// the destination's tip is kept under `refs/strait/overwritten/<ref>/<timestamp>`
     /// unless a kept tip of that ref already points at it; then the ref is force-updated to
-    /// the source's tip under a lease naming the tip it overwrites.
+    /// the source's tip under a lease naming the tip it overwrites. A branch too big for one
+    /// push goes in chunks (GIT-27), the first of them under that lease, whether or not the
+    /// destination kept the tip a source rewrite replaced: what the restore replaces is the
+    /// drifted one.
     async fn correct(
         &mut self,
         destination: &Destination,
@@ -254,6 +257,10 @@ impl Run<'_> {
         interrupted: &BTreeSet<String>,
     ) -> Result<(), Error> {
         let found = self.list_replica(destination, replica).await?;
+        // The cache may lack a drifted tip, as when none is kept: a restore is measured by
+        // what the replica's other refs hold too, as Git sends it. What a restore overwrote
+        // may be gone from the replica by the next.
+        let mut held = found.clone();
         let cache = self.cache(origin);
         for update in stale {
             let holds = found.get(&update.name).cloned();
@@ -287,23 +294,41 @@ impl Run<'_> {
                 &destination.id,
                 &[(&restore.name, restore.new.as_deref())],
             )?;
-            let results = self
-                .push(destination, &cache, replica, std::slice::from_ref(&restore))
+            let mut results = std::collections::BTreeMap::new();
+            let moved = self
+                .push_all(
+                    (destination, origin, replica),
+                    &cache,
+                    &held,
+                    &[],
+                    std::slice::from_ref(&restore),
+                    &mut results,
+                )
                 .await?;
-            match &results[&restore.name] {
-                Pushed::Done => {
-                    self.ref_landed(destination, origin, &restore)?;
-                    self.report.corrections += 1;
-                    tracing::warn!(
-                        repository = %origin.key,
-                        destination = %destination.id.destination,
-                        r#ref = %restore.name,
-                        "drift on the replica: the ref was moved by someone else, and restored"
-                    );
-                }
+            let result = &results[&restore.name];
+            let whole = *result == Pushed::Done;
+            held.remove(&restore.name);
+            if let (true, Some(tip)) = (whole, &restore.new) {
+                held.insert(restore.name.clone(), tip.clone());
+            }
+            // A chunk that landed overwrote the drift, even where a later one didn't land: no
+            // later run finds that drift to count it.
+            if whole || moved.contains(&restore.name) {
+                self.report.corrections += 1;
+                tracing::warn!(
+                    repository = %origin.key,
+                    destination = %destination.id.destination,
+                    r#ref = %restore.name,
+                    "drift on the replica: the ref was moved by someone else, and restored{}",
+                    if whole { "" } else { " as far as its last chunk that landed" }
+                );
+            }
+            match result {
+                Pushed::Done => self.ref_landed(destination, origin, &restore)?,
                 Pushed::Stale => {
-                    // Moved again meanwhile: a lease that fails is never sent, so nothing
-                    // was written, and no crash. The next run finds the drift by its lease.
+                    // Moved again meanwhile: a lease that fails is never sent, so the push
+                    // that met it wrote nothing, and no crash. The next run finds the drift
+                    // by its lease.
                     self.store
                         .clear_intent(origin, &destination.id, &restore.name)?;
                     tracing::warn!(
@@ -314,7 +339,7 @@ impl Run<'_> {
                     );
                     self.failure();
                 }
-                // The drift stays, as the restore was refused.
+                // The ref stays on the drifted tip, or on the last chunk that landed.
                 Pushed::Refused(why) => {
                     self.ref_refused(destination, (origin, replica), &restore, why)
                         .await?;
@@ -343,14 +368,17 @@ impl Run<'_> {
     /// destination refused to keep is never cut, so as not to move without it (GIT-17):
     /// pushed whole, it lands or is refused as it would be without chunks. What each push
     /// did goes in `results`; a rewritten tip already there was pushed, and isn't again.
+    /// The replica is known to hold the refs `held`, besides the leases. Returns the
+    /// branches a chunk moved, whether or not their tip landed.
     async fn push_all(
         &mut self,
         (destination, origin, replica): (&Destination, &Origin, &Replica),
         cache: &Path,
+        held: &Refs,
         kept: &[RefUpdate],
         updates: &[RefUpdate],
         results: &mut std::collections::BTreeMap<String, Pushed>,
-    ) -> Result<(), Error> {
+    ) -> Result<BTreeSet<String>, Error> {
         let mut chunked = std::collections::BTreeMap::new();
         if destination.push_limit.is_some() {
             if kept.iter().any(|tip| !results.contains_key(&tip.name)) {
@@ -366,11 +394,12 @@ impl Run<'_> {
                     destination,
                     (origin, replica),
                     cache,
+                    held,
                     &cut,
                     TooBig::OverLimit,
                 )
                 .await?;
-            results.extend(chunked.clone());
+            results.extend(chunks::outcomes(&chunked));
         }
         let rest: Vec<RefUpdate> = kept
             .iter()
@@ -392,18 +421,24 @@ impl Run<'_> {
             .cloned()
             .collect();
         if !refused.is_empty() {
-            let chunked = self
+            let again = self
                 .push_in_chunks(
                     destination,
                     (origin, replica),
                     cache,
+                    held,
                     &refused,
                     TooBig::Refused,
                 )
                 .await?;
-            results.extend(chunked);
+            results.extend(chunks::outcomes(&again));
+            chunked.extend(again);
         }
-        Ok(())
+        Ok(chunked
+            .into_iter()
+            .filter(|(_, branch)| branch.moved)
+            .map(|(name, _)| name)
+            .collect())
     }
 
     /// Pushes `updates` to the replica where it is now, or nothing (GIT-34), unarchived first if
