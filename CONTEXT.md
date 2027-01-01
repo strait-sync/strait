@@ -189,7 +189,7 @@ A fact about a part of a deployment (the deployment itself, a sync, a destinatio
 _Avoid_: Issue (a forge object), alert, incident
 
 **Cursor**:
-How far Strait has read one kind of object from one source scope, owned by that source's connector; the engine only stores it. It holds positions only, never anyone's text.
+How far Strait has read one kind of object from one source scope, owned by that source's connector; the engine only stores it. Each sync has its own over its source namespace, for what changed there. It holds positions only, never anyone's text.
 _Avoid_: Checkpoint (one moment a cursor is saved), offset, bookmark
 
 **Hint**:

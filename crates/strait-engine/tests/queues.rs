@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use http::Method;
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::Connection;
 use strait_engine::clock::{Clock, FakeClock, Sleep};
 use strait_engine::pacing::Pacing;
 use strait_engine::sync_log::Kind;
@@ -183,18 +182,6 @@ impl Two {
     }
 }
 
-/// The source's detection cursor as the state holds it.
-fn detection_cursor(world: &World) -> Option<Vec<u8>> {
-    Connection::open(world.dir.join("data/state.sqlite"))
-        .unwrap()
-        .query_row(
-            "SELECT blob FROM cursors WHERE scope = 'acme' AND kind = 'repository'",
-            [],
-            |row| row.get(0),
-        )
-        .ok()
-}
-
 /// The fake clock, but for its deadlines: once a request hangs, one passes two seconds of
 /// real time later, which leaves the others time to land, and the clock moves to it.
 struct Impatient {
@@ -246,7 +233,7 @@ async fn a_destination_down_for_a_day_holds_back_neither_the_other_nor_the_sourc
     two.spare.set_down(true);
     let outage = world.now();
     let mut titles = vec!["before".to_string()];
-    let mut cursor = detection_cursor(world).expect("a cursor");
+    let mut cursor = world.detection_cursor().expect("a cursor");
     let mut tip = String::new();
     let mut cycles = 0;
     while world.now() < outage + SignedDuration::from_hours(24) {
@@ -265,7 +252,7 @@ async fn a_destination_down_for_a_day_holds_back_neither_the_other_nor_the_sourc
         assert_eq!(two.home_titles(), titles, "at {start}");
         assert!(world.now() <= start + CYCLE + SignedDuration::from_mins(1));
         if (cycles - 1) % 12 == 0 {
-            let moved = detection_cursor(world).expect("a cursor");
+            let moved = world.detection_cursor().expect("a cursor");
             assert_ne!(moved, cursor, "the source cursor stood still at {start}");
             cursor = moved;
         }

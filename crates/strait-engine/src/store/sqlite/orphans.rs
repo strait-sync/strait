@@ -283,10 +283,9 @@ impl OrphanStore for Sqlite {
                     of_repository,
                 )?;
             }
-            // A repository's own cursors, by its key: never the namespace's detection
-            // cursor, whose scope is a login.
+            // A repository's own cursors, by its key.
             transaction.execute(
-                "DELETE FROM cursors WHERE instance = ?1 AND scope = ?2 AND kind <> 'repository'",
+                "DELETE FROM cursors WHERE instance = ?1 AND scope = ?2",
                 of_repository,
             )?;
         }

@@ -51,11 +51,11 @@ pub(crate) const LS_REMOTE_INTERVAL: SignedDuration = SignedDuration::from_hours
 /// A cadence and the scope it runs over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Slot {
-    /// The relation probe, per source namespace, which the sweep carries out when told it is
-    /// due.
+    /// The relation probe, per sync and its source namespace, which the sweep carries out when
+    /// told it is due.
     RelationProbe,
-    /// Collection listings past their first 100 items, per source namespace, which the
-    /// sweep carries out alike.
+    /// Collection listings past their first 100 items, per sync and its source namespace,
+    /// which the sweep carries out alike.
     CollectionListing,
     /// Actor checks, per source instance, at a quarter of the attribution bound.
     ActorCheck,
@@ -93,12 +93,15 @@ impl Slot {
     }
 
     /// What the next-due time of a sync's work over `scope` is kept under. Each sync runs a
-    /// reconciliation pass of its own, as the relations it shows are those it read (ENG-58);
-    /// what the other cadences find is every sync's.
+    /// reconciliation pass of its own, as the relations it shows are those it read (ENG-58),
+    /// and a probe and a listing of its own, as what they find moves its own cursor alone
+    /// (ENG-19); what an Actor check finds is every sync's.
     pub(crate) fn kept_under(self, sync: &str, scope: &str) -> String {
         match self {
-            Slot::Reconciliation(_) => format!("{sync}/{scope}"),
-            _ => scope.to_string(),
+            Slot::RelationProbe | Slot::CollectionListing | Slot::Reconciliation(_) => {
+                format!("{sync}/{scope}")
+            }
+            Slot::ActorCheck => scope.to_string(),
         }
     }
 

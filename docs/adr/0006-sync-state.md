@@ -67,7 +67,7 @@ The Actor id, plus the origins the redaction resolved to when it was made (ADR 0
 
 ### Cursors
 
-- **One per (source instance, scope, object kind)**, Actors included, for renames and ghostings.
+- **One per (source instance, scope, object kind)**, Actors included, for renames and ghostings. _Amended after [the milestone spec](../spec/README.md): but for detection's, of which each sync has its own over its source namespace. With one for every sync of a namespace, a sync whose reads all landed moved it past changes another sync still had to read, which only that sync's memory held: a failed read and a restart lost them. The cursors of a repository's issues and of the Actors stay shared: each advances once what it covers is in the sync state, which every sync reads._
 - **An opaque, versioned blob owned by the source connector.** The engine stores it and never reads it. What goes in it is for [ADR 0008](0008-change-detection.md).
 - **Positions only:** ETags, timestamps, counts, ids. Never logins or text, which only the engine can purge.
 - **Advanced only after every object it covers has been applied**, so a crash replays instead of skipping, as GitLab's importer writes the last applied `updated_at` last. _Amended by [ADR 0008](0008-change-detection.md): applied means the object's source fingerprint is recorded in the sync state; destination writes no longer gate the cursor._

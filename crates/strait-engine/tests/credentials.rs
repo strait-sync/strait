@@ -11,7 +11,7 @@ mod support;
 use strait_engine::budget::Account;
 use strait_engine::config::Config;
 use strait_engine::{Daemon, Error, Stop, credential, run_once};
-use support::{DESTINATION_TOKEN, SOURCE_TOKEN, World, refs};
+use support::{DESTINATION_TOKEN, SOURCE_TOKEN, TO_VERSION_32, World, refs};
 
 /// Another user's token, on either forge.
 const OTHER_TOKEN: &str = "fake-SENTINEL-other-token";
@@ -134,12 +134,13 @@ async fn a_token_replaced_along_with_an_upgrade_stops_the_run() {
     run(&world).await.unwrap();
     let state = rusqlite::Connection::open(world.dir.join("data/state.sqlite")).unwrap();
     state
-        .execute_batch(
-            "DROP TABLE credential_accounts; DROP TABLE written_as;
+        .execute_batch(&format!(
+            "{TO_VERSION_32}
+             DROP TABLE credential_accounts; DROP TABLE written_as;
              DROP INDEX render_dependencies_milestone;
              ALTER TABLE copies DROP COLUMN closed;
-             PRAGMA user_version = 29;",
-        )
+             PRAGMA user_version = 29;"
+        ))
         .unwrap();
     drop(state);
     let other = world.source.user("eve", OTHER_TOKEN);

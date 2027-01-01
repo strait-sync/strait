@@ -17,7 +17,7 @@ use strait_engine::pacing::Pacing;
 use strait_engine::{Daemon, Error, Stop, run_once};
 use strait_fake_forge::Answer;
 use strait_sdk::model::Visibility;
-use support::{World, main_sync, sh};
+use support::{TO_VERSION_32, World, main_sync, sh};
 
 /// Another user's token, on either forge.
 const OTHER_TOKEN: &str = "fake-SENTINEL-other-token";
@@ -312,6 +312,7 @@ fn at_version_30(world: &World, sql: &str) {
     state
         .execute_batch(&format!(
             "{sql};
+             {TO_VERSION_32}
              DROP INDEX render_dependencies_milestone;
              ALTER TABLE copies DROP COLUMN closed;
              PRAGMA user_version = 30;"

@@ -42,18 +42,6 @@ fn issue_listings(world: &World, name: &str) -> usize {
         .count()
 }
 
-/// The source's detection cursor as the state holds it.
-fn detection_cursor(world: &World) -> Option<Vec<u8>> {
-    Connection::open(world.dir.join("data/state.sqlite"))
-        .unwrap()
-        .query_row(
-            "SELECT blob FROM cursors WHERE scope = 'acme' AND kind = 'repository'",
-            [],
-            |row| row.get(0),
-        )
-        .ok()
-}
-
 /// A world whose source budget holds `limit` requests per 5 minutes, with `busy-01` to
 /// `busy-14` beside `widgets`, each with a commit and an issue. `extra` ends its configuration.
 async fn overloaded(limit: u64, extra: &str) -> (World, Vec<String>) {
@@ -287,7 +275,7 @@ async fn a_backlog_larger_than_a_cycle_drains_and_reads_each_change_once() {
 
     let import = drain(&mut daemon, 12).await;
     assert!(import.len() > 1, "the import fit one cycle");
-    let imported = detection_cursor(&world).expect("the cursor never advanced");
+    let imported = world.detection_cursor().expect("the cursor never advanced");
 
     let listed: Vec<usize> = names
         .iter()
@@ -312,7 +300,7 @@ async fn a_backlog_larger_than_a_cycle_drains_and_reads_each_change_once() {
         let copy = &world.destination.issues("replicas", name)[0];
         assert_eq!(copy.title, format!("edited {name}"));
     }
-    assert_ne!(detection_cursor(&world), Some(imported));
+    assert_ne!(world.detection_cursor(), Some(imported));
 }
 
 /// ENG-7: a copy that only renders otherwise reads its source again only once no source change

@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Objects other than repositories: `cursors`, their `objects` rows, `actors`,
-//! `object_actors` and `copies` (ST-5 to ST-7, ST-14).
+//! Objects other than repositories: `cursors` and `detection_cursors`, their `objects` rows,
+//! `actors`, `object_actors` and `copies` (ST-5 to ST-7, ST-14).
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::{CopyKey, Cursor, KnownCount, RepositoryPath};
 
@@ -30,6 +30,32 @@ impl ObjectStore for Sqlite {
         cursor: &Cursor,
     ) -> Result<()> {
         set_cursor(&self.connection, instance, scope, kind.as_str(), cursor)
+    }
+
+    fn detection_cursor(&self, sync: &str, instance: &str, login: &str) -> Result<Option<Cursor>> {
+        self.connection
+            .query_row(
+                "SELECT blob FROM detection_cursors
+                 WHERE sync = ?1 AND instance = ?2 AND login = ?3",
+                params![sync, instance, login],
+                read_cursor,
+            )
+            .optional()
+    }
+
+    fn set_detection_cursor(
+        &mut self,
+        sync: &str,
+        instance: &str,
+        login: &str,
+        cursor: &Cursor,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO detection_cursors (sync, instance, login, blob) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (sync, instance, login) DO UPDATE SET blob = excluded.blob",
+            params![sync, instance, login, cursor.0.as_bytes()],
+        )?;
+        Ok(())
     }
 
     fn known(&self, instance: &str) -> Result<Vec<KnownCount>> {
@@ -495,19 +521,17 @@ pub(super) fn cursor(
         .query_row(
             "SELECT blob FROM cursors WHERE instance = ?1 AND scope = ?2 AND kind = ?3",
             params![instance, scope, kind],
-            |row| {
-                // Kept as a blob of the cursor's UTF-8 bytes.
-                let blob = row.get::<_, Vec<u8>>(0)?;
-                String::from_utf8(blob).map(Cursor).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        0,
-                        rusqlite::types::Type::Blob,
-                        Box::new(error),
-                    )
-                })
-            },
+            read_cursor,
         )
         .optional()
+}
+
+/// A cursor as the state keeps it, a blob of its UTF-8 bytes.
+fn read_cursor(row: &Row<'_>) -> Result<Cursor> {
+    let blob = row.get::<_, Vec<u8>>(0)?;
+    String::from_utf8(blob).map(Cursor).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(error))
+    })
 }
 
 pub(super) fn set_cursor(
@@ -874,23 +898,31 @@ mod tests {
     fn a_cursor_round_trips_byte_for_byte() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = open(&dir);
-        assert_eq!(
-            store
-                .cursor("github", "acme", ObjectKind::Repository)
-                .unwrap(),
-            None
-        );
+        let issues = |store: &Sqlite| store.cursor("github", "4242", ObjectKind::Issue).unwrap();
+        assert_eq!(issues(&store), None);
         let blob = Cursor("{\"version\":1}\n\u{0}é\u{10FFFF}".to_string());
         store
-            .set_cursor("github", "acme", ObjectKind::Repository, &blob)
+            .set_cursor("github", "4242", ObjectKind::Issue, &blob)
             .unwrap();
         drop(store);
-        let store = open(&dir);
-        assert_eq!(
+        assert_eq!(issues(&open(&dir)), Some(blob));
+    }
+
+    /// ENG-19: one sync's detection moves no other's cursor, of the same namespace too.
+    #[test]
+    fn each_sync_has_a_detection_cursor_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(&dir);
+        let blob = Cursor("{\"version\":1}\n\u{0}é\u{10FFFF}".to_string());
+        for cursor in [&Cursor("first".into()), &blob] {
             store
-                .cursor("github", "acme", ObjectKind::Repository)
-                .unwrap(),
-            Some(blob)
-        );
+                .set_detection_cursor("main", "github", "acme", cursor)
+                .unwrap();
+        }
+        drop(store);
+        let store = open(&dir);
+        let detected = |sync| store.detection_cursor(sync, "github", "acme").unwrap();
+        assert_eq!(detected("main"), Some(blob));
+        assert_eq!(detected("second"), None);
     }
 }

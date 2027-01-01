@@ -23,6 +23,16 @@ use strait_sdk::{Connector, testing};
 pub const SOURCE_TOKEN: &str = "fake-SENTINEL-source-token";
 pub const DESTINATION_TOKEN: &str = "fake-SENTINEL-destination-token";
 
+/// Takes a state back to version 32, whose syncs shared their namespace's detection cursor,
+/// its relation probe and its collection listing.
+pub const TO_VERSION_32: &str = "
+    INSERT OR REPLACE INTO cursors (instance, scope, kind, blob)
+    SELECT instance, login, 'repository', blob FROM detection_cursors;
+    DROP TABLE detection_cursors;
+    UPDATE OR REPLACE schedule SET scope = substr(scope, instr(scope, '/') + 1)
+     WHERE slot IN ('relation_probe', 'collection_listing');
+    PRAGMA user_version = 32;";
+
 /// The engine's clock at the first run.
 pub const T0: Timestamp = Timestamp::constant(1_780_000_000, 0);
 
@@ -346,6 +356,18 @@ impl World {
             .unwrap();
         let statuses = statuses.query_map([kind], |row| row.get(0)).unwrap();
         statuses.map(Result::unwrap).collect()
+    }
+
+    /// The detection cursor of the sync `main` as the state holds it.
+    pub fn detection_cursor(&self) -> Option<Vec<u8>> {
+        rusqlite::Connection::open(self.dir.join("data/state.sqlite"))
+            .unwrap()
+            .query_row(
+                "SELECT blob FROM detection_cursors WHERE sync = 'main' AND login = 'acme'",
+                [],
+                |row| row.get(0),
+            )
+            .ok()
     }
 
     /// The origin of the source repository `acme/<name>`.
