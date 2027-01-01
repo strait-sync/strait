@@ -204,6 +204,7 @@ disagreeing! {
     schedules_run_anyway: 19, Plain, |forge| forge.disagree(SchedulesRunAnyway);
     shorter_titles: 20, Plain, |forge| forge.disagree(ShorterTitles);
     titles_counted_in_bytes: 20, Plain, |forge| forge.disagree(TitlesInBytes);
+    release_titles_of_any_length: 20, Plain, |forge| forge.disagree(ReleaseTitlesUnlimited);
     shorter_topics: 20, Plain, |forge| forge.disagree(ShorterTopics);
     locks_without_a_reason: 21, Plain, |forge| forge.disagree(LocksWithoutReason);
     releases_dated_by_their_tag: 22, Plain, |forge| forge.disagree(ReleasesDatedByTag);
@@ -243,6 +244,17 @@ async fn a_limit_pinned_in_another_unit_than_the_forges_fails_its_case_alone() {
     });
     let subject = fake.pinned(pins, Flavour::Plain, Driven::InProcess);
     fails_alone(20, &run(&subject, "a1").await);
+}
+
+/// KIT-C20: a forge that keeps a longer title cut, as Forgejo, holds to its limit as one that
+/// refuses it.
+#[tokio::test]
+async fn a_forge_that_cuts_longer_titles_holds_to_its_limit() {
+    let fake = Fake::new();
+    announcing(&fake);
+    fake.forge.cut_titles();
+    let report = run(&fake.subject(Flavour::Plain, Driven::InProcess), "a1").await;
+    assert!(report.passed(), "{report}");
 }
 
 /// KIT-C6: the forge stops announcing what it was to announce.

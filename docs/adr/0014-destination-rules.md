@@ -160,7 +160,7 @@ Each is a line in the header block's relations line, as ADR 0007 renders a relat
 | Field | GitLab | Forgejo |
 | --- | --- | --- |
 | `tag` | Native, through the Git sync (ADR 0009) | Same |
-| `name`, `body` | Native; body rendered (ADR 0007) | Same |
+| `name`, `body` | Native; body rendered (ADR 0007). _Amended after [#138](https://github.com/strait-sync/strait/issues/138): a name longer than GitLab accepts is cut as an issue's `title` is, and the full one is the first item on the fields line: rendered._ | Same, at Forgejo's limit |
 | `author` | Rendered: header (ADR 0005) | Same |
 | `draft` (fail-closed) | No draft reaches a replica (ADR 0004) | Same |
 | `prerelease` | Rendered: "Pre-release" | Native |
@@ -168,7 +168,8 @@ Each is a line in the header block's relations line, as ADR 0007 renders a relat
 | `published_at` | Native (ADR 0004) | Degraded; the header carries it (ADR 0004) |
 | `assets` | Below | Below |
 
-- **Fields line order:** pre-release, then asset labels on Forgejo.
+- **Fields line order:** full title, pre-release, then asset labels on Forgejo. _Amended after [#138](https://github.com/strait-sync/strait/issues/138): the full title comes first, as on an issue's._
+- **Why a name is cut:** _Added after [#138](https://github.com/strait-sync/strait/issues/138)._ GitLab refuses a release whose name is longer than 255 code points, and its assets are lost with it; Forgejo answers `201` and stores the name cut at 255 bytes, with nothing on the replica to say so. Both are the limits they hold an issue's title to, measured on GitLab CE 19.6.3 and Forgejo 17.0.3.
 - **Why not a name suffix for `prerelease`:** the name stays the source's. GitLab may then make a newer prerelease its latest, which GitHub never does; `latest` reports it.
 
 ### Assets

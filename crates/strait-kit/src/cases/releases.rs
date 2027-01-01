@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! KIT-C22: the date of a release on a forge that takes none, in the cases of
-//! <https://github.com/strait-sync/strait/issues/2>.
+//! What a forge keeps of a release: its title, for KIT-C20, and KIT-C22, its date on a forge
+//! that takes none, in the cases of <https://github.com/strait-sync/strait/issues/2>.
 
 use jiff::{SignedDuration, Timestamp};
 use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::pins::ReleaseDates;
-use strait_sdk::protocol::{ReplicaKey, ReplicaObject, ReplicaRelease};
+use strait_sdk::protocol::{Action, ReplicaKey, ReplicaObject, ReplicaRelease};
 
-use super::{README, World, named};
+use super::{Kept, README, World, item, named, whole};
 use crate::report::{Checked, Flaw, Parts, ensure};
 use crate::stage::{Push, Tag};
 
@@ -43,6 +43,26 @@ impl World<'_> {
         parts.add("a tag that moves after its release", moved);
     }
 
+    /// A release's title as the forge keeps it, on a tag of its own.
+    pub(super) async fn release_title_kept(&self, replica: &ReplicaKey, title: &str) -> Kept {
+        // No two titles of the case are as long in both units.
+        let tag = format!("title-{}-{}", title.len(), title.chars().count());
+        self.tag(replica, &tag, COMMITTED, None).await?;
+        let release = release(&tag, title, None);
+        let create = item(Action::Create, replica, release, &["name", "body"]);
+        let written = match self.write(self.main(), create).await {
+            Ok(written) => named(&whole(written)?)?,
+            Err(outcome) => return Ok(Err(outcome)),
+        };
+        match self
+            .copy(replica, None, ObjectKind::Release, &written)
+            .await?
+        {
+            ReplicaObject::Release(release) => Ok(Ok(release.name)),
+            _ => Err(Flaw::failed("a release reads back as another kind")),
+        }
+    }
+
     async fn told_degraded(&self) -> Checked {
         let probe = self.main().probe(&self.subject.namespace).await?;
         let mut degraded = probe.degraded.iter();
@@ -64,14 +84,7 @@ impl World<'_> {
     ) -> Checked {
         let before = Timestamp::now();
         self.tag(replica, tag, COMMITTED, tagged_at).await?;
-        let release = ReplicaObject::Release(ReplicaRelease {
-            tag: tag.into(),
-            name: "Kit release".into(),
-            body: "What the kit writes.".into(),
-            prerelease: false,
-            latest: None,
-            published_at: Some(PUBLISHED),
-        });
+        let release = release(tag, "Kit release", Some(PUBLISHED));
         let written = self.make(replica, None, release, &["name", "body"]).await?;
         self.subject.stage.settle().await;
         let read = self.published(replica, &named(&written)?).await?;
@@ -81,14 +94,7 @@ impl World<'_> {
     async fn moved_tag(&self, replica: &ReplicaKey, dated: ReleaseDates) -> Checked {
         let before = Timestamp::now();
         self.tag(replica, "moving", COMMITTED, None).await?;
-        let release = ReplicaObject::Release(ReplicaRelease {
-            tag: "moving".into(),
-            name: "Kit release".into(),
-            body: "What the kit writes.".into(),
-            prerelease: false,
-            latest: None,
-            published_at: None,
-        });
+        let release = release("moving", "Kit release", None);
         let written = self.make(replica, None, release, &["name", "body"]).await?;
         let copy = named(&written)?;
         self.tag(replica, "moving", TAGGED, None).await?;
@@ -122,6 +128,17 @@ impl World<'_> {
             _ => Err(Flaw::failed("a release reads back as another kind")),
         }
     }
+}
+
+fn release(tag: &str, title: &str, published_at: Option<Timestamp>) -> ReplicaObject {
+    ReplicaObject::Release(ReplicaRelease {
+        tag: tag.into(),
+        name: title.into(),
+        body: "What the kit writes.".into(),
+        prerelease: false,
+        latest: None,
+        published_at,
+    })
 }
 
 /// Whether a release has the date its forge gives it, as the connector pins it.

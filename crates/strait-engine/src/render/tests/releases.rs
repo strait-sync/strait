@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A release's body on each destination (ENG-45, ENG-48, FJ-28, FJ-29).
+//! A release's title and body on each destination (ENG-45, ENG-48, FJ-21, FJ-27 to FJ-29, GL-23,
+//! GL-29).
 
 use strait_sdk::model::{Asset, AssetKind, Release};
 
@@ -57,6 +58,15 @@ pub(super) async fn body(
     release: &Release,
     shown: ReleaseFields,
 ) -> String {
+    rendered(destination, release, shown).await.1
+}
+
+/// The title and the body the replica gets, as `run` makes them.
+pub(super) async fn rendered(
+    destination: &dyn Connector,
+    release: &Release,
+    shown: ReleaseFields,
+) -> (String, String) {
     let github = github();
     let (resolved, _) = State::empty()
         .resolve(
@@ -77,23 +87,25 @@ pub(super) async fn body(
         forge: "GitHub",
         url: &url,
     };
+    let title = release.name.as_deref().unwrap_or("v1.0");
+    let texts = super::super::release(release, title, &source, &resolved, shown);
     let composed = destination
         .compose(Compose {
-            texts: vec![super::super::release(release, &source, &resolved, shown)],
+            texts: vec![texts.body],
             external_tracker: None,
             command_ran: None,
             techniques: Vec::new(),
         })
         .await
         .unwrap();
-    composed.into_iter().next().unwrap().text
+    (texts.title, composed.into_iter().next().unwrap().text)
 }
 
 #[tokio::test]
 async fn a_release_is_dated_by_its_publication_with_its_asset_labels_on_forgejo() {
     let shown = ReleaseFields {
-        prerelease: false,
         labels: true,
+        ..ReleaseFields::default()
     };
     assert_eq!(
         body(&*forgejo(), &published(), shown).await,
@@ -111,7 +123,7 @@ async fn a_release_is_dated_by_its_publication_with_its_asset_labels_on_forgejo(
 async fn a_prerelease_is_said_on_gitlab() {
     let shown = ReleaseFields {
         prerelease: true,
-        labels: false,
+        ..ReleaseFields::default()
     };
     assert_eq!(
         body(&*gitlab(), &published(), shown).await,
@@ -137,6 +149,7 @@ async fn a_release_with_nothing_to_add_has_the_attribution_alone() {
     let shown = ReleaseFields {
         prerelease: true,
         labels: true,
+        ..ReleaseFields::default()
     };
     assert_eq!(
         body(&*forgejo(), &release, shown).await,
@@ -145,5 +158,27 @@ async fn a_release_with_nothing_to_add_has_the_attribution_alone() {
          octocat on GitHub · [source](https://github.com/acme/widgets/releases/tag/v1.0) \
          · 2026-11-02\n\
          <!-- /strait -->\n"
+    );
+}
+
+/// ADR 0014's order, and the title as text: its `#5` is no reference on the replica.
+#[tokio::test]
+async fn a_full_title_comes_first_on_the_fields_line() {
+    let release = Release {
+        name: Some("Fixes #5 for good".into()),
+        ..published()
+    };
+    let shown = ReleaseFields {
+        title_limit: Some(points(9)),
+        prerelease: true,
+        labels: true,
+    };
+    let (title, body) = rendered(&*gitlab(), &release, shown).await;
+    assert_eq!(title, "Fixes #5…");
+    let fields = body.lines().nth(3).unwrap();
+    assert_eq!(
+        fields,
+        "Title: `Fixes #5 for good` · Pre-release · \
+         Assets: app-linux.tar.gz (Linux build), app.zip (\\*Windows\\* build)"
     );
 }

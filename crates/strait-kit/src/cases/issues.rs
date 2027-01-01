@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: The Strait contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a forge keeps of an issue: KIT-C8, KIT-C14, KIT-C20 and KIT-C21.
+//! What a forge keeps of an issue: KIT-C8, KIT-C14, KIT-C20, with the title of a release, and
+//! KIT-C21.
 
 use strait_sdk::model::{ObjectKind, Visibility};
 use strait_sdk::pins::ScopedLabels;
@@ -10,7 +11,7 @@ use strait_sdk::protocol::{
     TextLimit, WriteItem,
 };
 
-use super::{World, issue, item, named, repository, whole};
+use super::{Kept, World, issue, item, named, repository, whole};
 use crate::report::{Checked, Fact, Flaw, Parts, ensure};
 use crate::stage::Change;
 
@@ -151,13 +152,27 @@ impl World<'_> {
         if let Some(limit) = pins.title_limit {
             // One byte a character, then two, then four: in ASCII alone, a limit in bytes and
             // one in code points are the same.
-            for (name, character) in [
-                ("an issue's title", "k"),
-                ("an issue's title in accents", "\u{e9}"),
-                ("an issue's title in emoji", "\u{1f600}"),
+            for (of_issue, of_release, character) in [
+                ("an issue's title", "a release's title", "k"),
+                (
+                    "an issue's title in accents",
+                    "a release's title in accents",
+                    "\u{e9}",
+                ),
+                (
+                    "an issue's title in emoji",
+                    "a release's title in emoji",
+                    "\u{1f600}",
+                ),
             ] {
-                let held = self.title_limit(&replica, limit, character).await;
-                parts.add(name, held);
+                let held = title_limit(limit, character, async |title| {
+                    self.title_kept(&replica, title).await
+                });
+                parts.add(of_issue, held.await);
+                let held = title_limit(limit, character, async |title| {
+                    self.release_title_kept(&replica, title).await
+                });
+                parts.add(of_release, held.await);
             }
         }
         if let Some(limit) = pins.topic_limit {
@@ -166,36 +181,15 @@ impl World<'_> {
         }
     }
 
-    /// Whether a title of `character` is kept whole at the limit, and isn't one past it.
-    async fn title_limit(
-        &self,
-        replica: &ReplicaKey,
-        limit: TextLimit,
-        character: &str,
-    ) -> Checked {
-        self.titled_whole(replica, &longest(limit, character))
-            .await?;
-        let past = past(limit, character);
-        match self.titled(replica, &past, None).await {
-            Err(Outcome::Validation { .. }) => Ok(()),
-            Err(outcome) => Err(Flaw::failed("a title past the limit is refused otherwise")
-                .with(Fact::Outcome(outcome.name()))),
-            // Forgejo cuts one rather than refuse it.
+    /// An issue's title as the forge keeps it.
+    async fn title_kept(&self, replica: &ReplicaKey, title: &str) -> Kept {
+        match self.titled(replica, title, None).await {
             Ok(written) => {
                 let stored = self.issue_copy(replica, &named(&whole(written)?)?).await?;
-                ensure(stored.title != past, "a title past the limit is kept")
+                Ok(Ok(stored.title))
             }
+            Err(outcome) => Ok(Err(outcome)),
         }
-    }
-
-    /// Writes an issue with a title at the limit, and reads it back whole.
-    async fn titled_whole(&self, replica: &ReplicaKey, title: &str) -> Checked {
-        let written = self.titled(replica, title, None).await;
-        let written = written.map_err(|outcome| {
-            Flaw::failed("a title at the limit is refused").with(Fact::Outcome(outcome.name()))
-        })?;
-        let stored = self.issue_copy(replica, &named(&whole(written)?)?).await?;
-        ensure(stored.title == title, "a title at the limit isn't kept")
     }
 
     async fn topic_limit(&self, replica: &ReplicaKey, limit: usize) -> Checked {
@@ -273,6 +267,28 @@ impl World<'_> {
             shown.as_deref() == Some(LOCK_SIGNPOST),
             "the reason isn't shown on the issue",
         )
+    }
+}
+
+/// Whether a title of `character` is kept whole at the limit, and isn't one past it. `keep`
+/// creates an object with the title it is given.
+async fn title_limit(
+    limit: TextLimit,
+    character: &str,
+    keep: impl AsyncFn(&str) -> Kept,
+) -> Checked {
+    let longest = longest(limit, character);
+    let kept = keep(&longest).await?.map_err(|outcome| {
+        Flaw::failed("a title at the limit is refused").with(Fact::Outcome(outcome.name()))
+    })?;
+    ensure(kept == longest, "a title at the limit isn't kept")?;
+    let past = past(limit, character);
+    match keep(&past).await? {
+        Err(Outcome::Validation { .. }) => Ok(()),
+        Err(outcome) => Err(Flaw::failed("a title past the limit is refused otherwise")
+            .with(Fact::Outcome(outcome.name()))),
+        // Forgejo cuts one rather than refuse it.
+        Ok(kept) => ensure(kept != past, "a title past the limit is kept"),
     }
 }
 

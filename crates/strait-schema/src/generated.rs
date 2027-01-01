@@ -2886,7 +2886,7 @@ pub mod types {
         ///On a destination, the plan or licence the namespace runs under, by the forge's own name for it, from the connector's list (GL-6, GL-13). Absent when the forge has none, or doesn't tell it to this account: that is an answer, and a probe whose request for it got none fails instead (ENG-38).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub tier: ::std::option::Option<::std::string::String>,
-        ///On a destination, the longest issue title it keeps whole; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).
+        ///On a destination, the longest title it keeps whole, an issue's or a release's; absent when it sets none. A longer title is cut with an ellipsis and its full text goes on the fields line (ENG-48, FJ-21).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub title_limit: ::std::option::Option<TextLimit>,
         ///On a destination, the instance's version as it reports it (FJ-6, SCOPE-10). Another version than the last probe's probes every replica again (ENG-36).
@@ -3443,7 +3443,7 @@ pub mod types {
         ///In what a `read` answers alone: whether the destination shows it as the replica's latest release, which no write sets (FJ-27, ADR 0014).
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub latest: ::std::option::Option<bool>,
-        ///Its tag's name when the source's release has none.
+        ///Its tag's name when the source's release has none, cut to the destination's `title_limit` (FJ-27, GL-29).
         pub name: ::std::string::String,
         pub prerelease: bool,
         ///In whole seconds (GL-29).
