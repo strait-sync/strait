@@ -66,7 +66,7 @@ pub fn instances(forges: &[(&str, &str, &str)]) -> (TempDir, PathBuf) {
     std::fs::write(&token, "a-token-of-no-one").unwrap();
     let forges = forges.iter().map(|(name, kind, url)| {
         format!(
-            "[instances.{name}]\nkind = {kind:?}\nurl = {url:?}\n\
+            "[instances.{name}]\nkind = {kind:?}\nurl = {url:?}\nbackoff = {{ initial = \"1s\", max = \"1s\" }}\n\
              [credentials.{name}]\ninstance = {name:?}\nkind = \"token\"\ntoken_file = {token:?}\n\
              [subjects.{name}]\ncredential = {name:?}\nnamespace = \"kit\"\n"
         )

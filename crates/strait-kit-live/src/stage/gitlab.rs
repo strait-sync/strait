@@ -17,7 +17,7 @@ use strait_sdk::protocol::{RepositoryPath, Side};
 use strait_sdk::transport::TransportError;
 use url::Url;
 
-use super::{Answer, Hand, Hands, unanswered};
+use super::{Answer, Hand, Hands, TRIES, unanswered};
 
 /// How long GitLab is given to show what it made before it is asked again, and how many times.
 const LATE: Duration = Duration::from_secs(1);
@@ -169,10 +169,24 @@ impl Stage for GitLab {
     }
 
     /// GitLab keeps a deleted project for days, under another path or its own (KIT-16).
+    /// Sent again where GitLab fails at it: no later run would know KIT-C12's own by their names
+    /// (KIT-16). GitLab renames a project it marks for deletion, so one it marked before it failed
+    /// has moved, or is found no more.
     async fn delete_repository(&self, repository: &RepositoryPath) -> Staged<()> {
         const WHAT: &str = "a project's deletion";
-        let url = self.under(repository, &[]);
-        let gone = self.ask(WHAT, Method::DELETE, url, None).await?;
+        let ask = || self.ask(WHAT, Method::DELETE, self.under(repository, &[]), None);
+        let mut gone = ask().await?;
+        for tries in 1..TRIES {
+            if !gone.status.is_server_error() {
+                break;
+            }
+            let status = gone.status.as_u16();
+            tracing::info!("GitLab answers {status} to {WHAT}: sent again ({tries})");
+            gone = ask().await?;
+            if [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED].contains(&gone.status) {
+                return Ok(());
+            }
+        }
         gone.succeeded(WHAT).map(drop)
     }
 
@@ -349,6 +363,24 @@ mod tests {
         let (stage, _) = answering(&[(200, "[]"), (200, LINK)]).await;
         let link = stage.asset_link(&at(), "v1", "kit.txt").await.unwrap();
         assert_eq!(link, "https://gitlab.example/kit.txt");
+    }
+
+    /// KIT-C12's own projects have names no later run would know them by: a `500` may leave one.
+    /// GitLab renames what it marks, so one it did mark has moved, or is found no more.
+    #[tokio::test]
+    async fn a_deletion_gitlab_fails_at_is_sent_again() {
+        for done in [202, 404, 405] {
+            let (stage, sent) = answering(&[(500, "{}"), (done, "{}")]).await;
+            stage.delete_repository(&at()).await.unwrap();
+            assert_eq!(sent.lock().unwrap().len(), 2, "{done}");
+        }
+        for (refused, times) in [(500, TRIES), (403, 1), (404, 1)] {
+            let (stage, sent) = answering(&[(refused, "{}")]).await;
+            let deleted = stage.delete_repository(&at()).await;
+            let failed = StageError::Failed("a project's deletion", refused);
+            assert_eq!(deleted, Err(failed));
+            assert_eq!(sent.lock().unwrap().len(), times, "{refused}");
+        }
     }
 
     /// Git's own words of each, as the engine keeps them: one is waited for, the other told.
