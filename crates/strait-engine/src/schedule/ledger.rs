@@ -30,6 +30,8 @@ pub(crate) enum PassKind {
     Sweep,
     /// A `list` of one kind.
     List(ObjectKind),
+    /// The `read` of one object of a kind on its own, an issue's with its comments.
+    Read(ObjectKind),
     /// The `keys` of one kind, and the reads that confirm what they lack.
     Keys(ObjectKind),
     /// The `keys` of one kind with their stamps, and issues' relations, for the reconciliation
@@ -48,6 +50,7 @@ impl PassKind {
         match self {
             PassKind::Sweep => "sweep".into(),
             PassKind::List(kind) => format!("list {}", kind.as_str()),
+            PassKind::Read(kind) => format!("read {}", kind.as_str()),
             PassKind::Keys(kind) => format!("keys {}", kind.as_str()),
             PassKind::Reconciliation(kind) => format!("reconciliation {}", kind.as_str()),
             PassKind::Refs => "refs".into(),
@@ -61,7 +64,8 @@ impl PassKind {
 /// actually cost, per bucket (ENG-6).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassCost {
-    /// `sweep`, `list issue`, `keys issue`, `reconciliation issue`, `refs`, `actors` and so on.
+    /// `sweep`, `list issue`, `read issue`, `keys issue`, `reconciliation issue`, `refs`,
+    /// `actors` and so on.
     pub kind: String,
     /// The namespace or repository it ran over, by its login or key, or the instance.
     pub scope: String,

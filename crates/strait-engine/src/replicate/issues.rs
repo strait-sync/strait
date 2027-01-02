@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use strait_sdk::fingerprint;
 use strait_sdk::model::{Actor, Comment, Issue, LockReason, ObjectKind, Origin, Snapshot};
 use strait_sdk::protocol::{
-    Cursor, CursorNow, EmbeddedIn, List, ObjectPath, Outcome, Parsed, Read, ReadObject,
-    ReplicaIssue, ReplicaObject, RepositoryPath, Swept,
+    Cursor, CursorNow, EmbeddedIn, IncompleteObject, IssueRelations, List, ObjectPath, Outcome,
+    Parsed, Read, ReadObject, ReplicaIssue, ReplicaObject, RepositoryPath, Swept,
 };
 
 use super::attachments::Embedding;
@@ -219,15 +219,7 @@ impl Run<'_> {
             self.record_comment(&comment, issue.number)?;
             comments.insert(comment.origin.key.clone(), comment);
         }
-        for incomplete in &listed.incomplete {
-            tracing::warn!(
-                object = %incomplete.origin.key,
-                kind = %incomplete.origin.kind,
-                fields = %incomplete.fields.join(", "),
-                "an object the source couldn't read whole isn't synced: {}",
-                incomplete.reason
-            );
-        }
+        warn_incomplete(&listed.incomplete);
         if !unplaced {
             self.withdraw_unlisted_comments(&issues, &comments, &listed.incomplete)?;
         }
@@ -543,10 +535,33 @@ impl Run<'_> {
         swept: &Swept,
         (issue, number): (&Origin, Option<u64>),
     ) -> Result<Fetched<Issue>, Error> {
+        let read = self.fetch_issue(source, swept, (issue, number), false);
+        Ok(match read.await? {
+            Fetched::Found(read) => {
+                if let Some(relations) = &read.relations {
+                    self.record_relations(ConnectorOperation::Read, sync, relations)?;
+                }
+                Fetched::Found(read.issue)
+            }
+            Fetched::Gone => Fetched::Gone,
+            Fetched::Unread => Fetched::Unread,
+        })
+    }
+
+    /// One issue as its source reads it by its number, with its relations, and its comments
+    /// where they are asked for. What became of one the source no longer has is recorded
+    /// (ENG-20), and nothing else.
+    pub(super) async fn fetch_issue(
+        &mut self,
+        source: &Connected,
+        swept: &Swept,
+        (issue, number): (&Origin, Option<u64>),
+        comments: bool,
+    ) -> Result<Fetched<ReadIssue>, Error> {
         let read = source
             .connector
             .read(Read {
-                comments: None,
+                comments: comments.then_some(true),
                 origin: issue.clone(),
                 repository: Some(swept.repository.origin.clone()),
                 path: path_of(&swept.repository),
@@ -558,13 +573,14 @@ impl Run<'_> {
             Ok(ReadObject {
                 snapshot: Snapshot::Issue(issue),
                 relations,
-                ..
-            }) => {
-                if let Some(relations) = &relations {
-                    self.record_relations(ConnectorOperation::Read, sync, relations)?;
-                }
-                Ok(Fetched::Found(issue))
-            }
+                comments,
+                incomplete,
+            }) => Ok(Fetched::Found(ReadIssue {
+                issue,
+                relations,
+                comments,
+                incomplete,
+            })),
             Ok(_) => Err(outcome_error(
                 ConnectorOperation::Read,
                 Outcome::ProtocolError {
@@ -644,6 +660,29 @@ impl Run<'_> {
             },
             degraded: fallbacks,
         })
+    }
+}
+
+/// What a source `read` of one issue found.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ReadIssue {
+    pub(super) issue: Issue,
+    pub(super) relations: Option<IssueRelations>,
+    /// Its comments, where they were asked for, and those the source couldn't read whole.
+    pub(super) comments: Vec<Comment>,
+    pub(super) incomplete: Vec<IncompleteObject>,
+}
+
+/// Says which objects a source couldn't read whole, and why.
+pub(super) fn warn_incomplete(objects: &[IncompleteObject]) {
+    for incomplete in objects {
+        tracing::warn!(
+            object = %incomplete.origin.key,
+            kind = %incomplete.origin.kind,
+            fields = %incomplete.fields.join(", "),
+            "an object the source couldn't read whole isn't synced: {}",
+            incomplete.reason
+        );
     }
 }
 

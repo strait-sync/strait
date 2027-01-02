@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
 use strait_engine::config::Rule;
-use strait_engine::{Daemon, Report, Stop};
+use strait_engine::{Costs, Daemon, Report, Stop};
 use strait_fake_forge::Answer;
 use strait_fake_forge::api::Issue;
 use strait_sdk::model::RelationKind;
@@ -45,6 +45,18 @@ async fn copied(world: World, titles: &[&str]) -> World {
     assert_eq!(copies(&world).len(), titles.len());
     after(&world, DAY).await;
     world
+}
+
+/// The listing a pass makes.
+const KEYS: &str = "/api/repositories/acme/widgets/keys?kind=issue";
+
+/// What was asked of the source about the issues of `widgets`, past the first `seen` requests.
+fn issue_requests(world: &World, seen: usize) -> Vec<String> {
+    world.source.requests()[seen..]
+        .iter()
+        .map(|request| request.path.clone())
+        .filter(|path| path.contains("/widgets/issue") || path.contains("/widgets/keys"))
+        .collect()
 }
 
 fn copies(world: &World) -> Vec<Issue> {
@@ -121,6 +133,309 @@ async fn an_edit_and_an_issue_no_sweep_shows_are_read_after_the_pass() {
     assert_eq!(titles(&world), ["Renamed", "Two", "Three"]);
 }
 
+/// The same change at the source, dated a minute ago: one its listings showed late.
+fn a_minute_ago(world: &World, change: impl FnOnce()) {
+    let minute = SignedDuration::from_mins(1);
+    world.clock.advance(-minute);
+    change();
+    world.clock.advance(minute);
+}
+
+/// #119: a delta read lists what was updated since the last one started, and so neither an edit
+/// nor an issue the source showed late. Each is read on its own after it, with its comments,
+/// and the next pass finds nothing left to read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_dated_before_the_issue_cursor_is_read_on_its_own_after_the_pass() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    let source = &world.source;
+    source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "Read since".into();
+    });
+    after(&world, CYCLE).await;
+    source.hide_issue_changes("acme", "widgets", true);
+    a_minute_ago(&world, || {
+        source.edit_issue("acme", "widgets", 2, |issue| {
+            issue.title = "Renamed".into();
+        });
+        source.comment("acme", "widgets", 2, "ada", "On the second.");
+        source.open_issue("acme", "widgets", "ada", "Three", None);
+        source.comment("acme", "widgets", 3, "ada", "On the third.");
+        let at = |number| ("acme", "widgets", number);
+        source.relate(RelationKind::Blocks, at(1), at(3));
+    });
+    let changed = world.now();
+    after(&world, CYCLE).await;
+    assert_eq!(titles(&world), ["Read since", "Two"]);
+
+    next_pass(&world, changed).await;
+    assert_eq!(titles(&world), ["Read since", "Renamed", "Three"]);
+    for (number, text) in [(2, "On the second."), (3, "On the third.")] {
+        let comments = world.destination.comments("replicas", "widgets", number);
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        let body = comments[0].body.as_deref().unwrap();
+        assert!(body.contains(text), "{body}");
+    }
+    let body = copies(&world)[2].body.clone().unwrap();
+    assert!(body.contains("Blocked by #1"), "{body}");
+
+    // The sweeps count the third at last, and a read since the cursor still lists neither.
+    source.hide_issue_changes("acme", "widgets", false);
+    after(&world, CYCLE).await;
+    let seen = source.requests().len();
+    next_pass(&world, world.now()).await;
+    assert_eq!(issue_requests(&world, seen), [KEYS]);
+}
+
+/// `widgets` with three issues copied, its sweeps hiding what follows, and its third issue, then
+/// its second, renamed a minute before a read since the cursor would list them.
+async fn renamed_before_the_cursor() -> World {
+    let world = copied(World::new().await, &["One", "Two", "Three"]).await;
+    let rename = |number, title: &str| {
+        world.source.edit_issue("acme", "widgets", number, |issue| {
+            issue.title = title.into();
+        });
+    };
+    rename(1, "Read since");
+    after(&world, CYCLE).await;
+    world.source.hide_issue_changes("acme", "widgets", true);
+    a_minute_ago(&world, || {
+        rename(2, "Renamed");
+        rename(3, "Renamed too");
+    });
+    world
+}
+
+/// The reads of issues on their own among the passes of a report, as they ended.
+fn own_reads(report: &Report) -> Vec<(u64, u64, bool)> {
+    let passes = report.passes.iter();
+    let reads = passes.filter(|pass| pass.kind == "read issue");
+    let cost = |costs: &Costs| costs.values().sum();
+    reads
+        .map(|pass| (cost(&pass.estimated), cost(&pass.actual), pass.failed))
+        .collect()
+}
+
+/// ENG-10, ENG-19: each is a pass of its own, estimated and recorded. One that fails doesn't
+/// hold back the others, and keeps the reconciliation pass due, so that a restart, as each run
+/// here is, finds it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_whose_own_read_fails_holds_back_no_other_and_is_found_again() {
+    let world = renamed_before_the_cursor().await;
+    let forge = world.source.clone();
+    let failed = AtomicBool::new(false);
+    world.source.on_api_request(move |_, path| {
+        if path.ends_with("/widgets/issues/2") && !failed.swap(true, Ordering::Relaxed) {
+            forge.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    let start = world.now();
+    let report = loop {
+        world.clock.advance(HOUR);
+        let report = world.run_once().await;
+        assert!(world.now().duration_since(start) <= DAY, "no pass in a day");
+        if report.failures > 0 {
+            break report;
+        }
+    };
+    // With a request kept for its comments, which neither has.
+    assert_eq!(own_reads(&report), [(2, 1, true), (2, 1, false)]);
+    assert_eq!(report.slots.get(PASS), None, "{report:?}");
+    assert_eq!(titles(&world), ["Read since", "Two", "Renamed too"]);
+
+    let report = after(&world, CYCLE).await;
+    assert_eq!(report.slots.get(PASS), Some(&1), "{report:?}");
+    assert_eq!(titles(&world), ["Read since", "Renamed", "Renamed too"]);
+}
+
+/// Opens a daemon over a world, for as long as the test runs.
+macro_rules! daemon {
+    ($world:ident, $daemon:ident) => {
+        let registry = support::registry();
+        let (config, data, stop) = (&$world.config, &$world.data, Stop::default());
+        let mut $daemon = Daemon::open(config, data, &registry, &$world.pacing, &stop)
+            .await
+            .unwrap();
+    };
+}
+
+/// ADR 0008, FJ-20: one that fails holds back nothing else where its issue has its copy: an
+/// issue opened meanwhile is created. Nor does it hold the sync's detection cursor, which
+/// doesn't cover it (ENG-19): a restart doesn't read again what was read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_whose_own_read_keeps_failing_holds_back_nothing_else() {
+    let world = renamed_before_the_cursor().await;
+    let forge = world.source.clone();
+    world.source.on_api_request(move |_, path| {
+        if path.ends_with("/widgets/issues/2") {
+            forge.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    let due = scheduled(&world).pop().unwrap();
+    world.clock.advance(due.duration_since(world.now()));
+    daemon!(world, daemon);
+    let report = daemon.next_cycle().await.unwrap();
+    assert_eq!((report.failures, report.backlog), (1, 1), "{report:?}");
+
+    let source = &world.source;
+    source.hide_issue_changes("acme", "widgets", false);
+    source.open_issue("acme", "widgets", "ada", "Four", None);
+    for _ in 0..3 {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!((report.failures, report.backlog), (1, 1), "{report:?}");
+    }
+    assert_eq!(titles(&world), ["Read since", "Two", "Renamed too", "Four"]);
+
+    drop(daemon);
+    let seen = source.requests().len();
+    world.clock.advance(CYCLE);
+    world.run_once().await;
+    let requests = issue_requests(&world, seen);
+    // The pass found the one that fails again, and nothing else asked for a listing.
+    let first = requests.iter().take(2).collect::<Vec<_>>();
+    assert!(
+        first[0] == KEYS && first[1].contains("/widgets/issues?"),
+        "{requests:?}"
+    );
+}
+
+/// FJ-20, GH-36: an issue the state doesn't hold, which the source can't read whole, has no
+/// place in the order of the copies yet: no later one is created before it, over a restart too,
+/// as each run here is.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_issue_is_created_before_one_found_that_can_t_be_read_yet() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    let source = &world.source;
+    source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "Read since".into();
+    });
+    after(&world, CYCLE).await;
+    source.hide_issue_changes("acme", "widgets", true);
+    a_minute_ago(&world, || {
+        source.open_issue("acme", "widgets", "ada", "Three", None);
+    });
+    source.set_issue_unreadable("acme", "widgets", 3, true);
+    let due = scheduled(&world).pop().unwrap();
+    let report = after(&world, due.duration_since(world.now())).await;
+    assert_eq!(own_reads(&report), [(2, 1, true)], "{report:?}");
+    assert_eq!(report.slots.get(PASS), None, "{report:?}");
+
+    source.hide_issue_changes("acme", "widgets", false);
+    source.open_issue("acme", "widgets", "ada", "Four", None);
+    for _ in 0..3 {
+        after(&world, CYCLE).await;
+        assert_eq!(titles(&world), ["Read since", "Two"]);
+    }
+    source.set_issue_unreadable("acme", "widgets", 3, false);
+    let report = after(&world, CYCLE).await;
+    assert_eq!(report.slots.get(PASS), Some(&1), "{report:?}");
+    assert_eq!(titles(&world), ["Read since", "Two", "Three", "Four"]);
+}
+
+/// FJ-20, GH-36: one the source reads without one of its comments is read again each cycle, and
+/// gets no new comment meanwhile, so that its copy keeps their order, over a restart too; the
+/// pass is done all the same, and its keys aren't listed again for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_read_on_its_own_without_one_of_its_comments_gets_them_all_in_order() {
+    for held in [true, false] {
+        let world = copied(World::new().await, &["One", "Two"]).await;
+        let source = &world.source;
+        source.edit_issue("acme", "widgets", 1, |issue| {
+            issue.title = "Read since".into();
+        });
+        after(&world, CYCLE).await;
+        source.hide_issue_changes("acme", "widgets", true);
+        let number = if held { 2 } else { 3 };
+        a_minute_ago(&world, || {
+            if !held {
+                source.open_issue("acme", "widgets", "ada", "Three", None);
+            }
+            let comment = |text| source.comment("acme", "widgets", number, "ada", text);
+            source.set_comment_unreadable(comment("Unread at first."), true);
+            world.clock.advance(SignedDuration::from_secs(1));
+            comment("After it.");
+        });
+        let unread = source.comments("acme", "widgets", number)[0].id;
+        let comments = || world.destination.comments("replicas", "widgets", number);
+        let due = scheduled(&world).pop().unwrap();
+        world.clock.advance(due.duration_since(world.now()));
+        daemon!(world, daemon);
+        for passes in [Some(1), None, None] {
+            let report = daemon.next_cycle().await.unwrap();
+            assert_eq!(own_reads(&report), [(2, 2, true)], "{report:?}");
+            assert_eq!(report.slots.get(PASS).copied(), passes, "{report:?}");
+            assert_eq!(comments(), []);
+        }
+        assert_eq!(
+            copies(&world).len() as u64,
+            number,
+            "the issue has its copy"
+        );
+        drop(daemon);
+        let report = after(&world, CYCLE).await;
+        assert_eq!(own_reads(&report), [], "{report:?}");
+        assert_eq!(comments(), []);
+
+        source.set_comment_unreadable(unread, false);
+        next_pass(&world, world.now()).await;
+        let bodies: Vec<_> = comments()
+            .into_iter()
+            .map(|comment| comment.body.unwrap())
+            .collect();
+        assert_eq!(bodies.len(), 2, "held: {held}");
+        assert!(bodies[0].contains("Unread at first.") && bodies[1].contains("After it."));
+    }
+}
+
+/// ENG-20: an issue the state never held may be gone by the time it is read: nothing of it is
+/// copied, and nothing is left to read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_gone_before_its_own_read_leaves_nothing() {
+    let world = copied(World::new().await, &["One", "Two"]).await;
+    let source = &world.source;
+    source.edit_issue("acme", "widgets", 1, |issue| {
+        issue.title = "Read since".into();
+    });
+    after(&world, CYCLE).await;
+    source.hide_issue_changes("acme", "widgets", true);
+    a_minute_ago(&world, || {
+        source.open_issue("acme", "widgets", "ada", "Three", None);
+    });
+    let (forge, deleted) = (source.clone(), AtomicBool::new(false));
+    source.on_api_request(move |_, path| {
+        if path.ends_with("/widgets/issues/3") && !deleted.swap(true, Ordering::Relaxed) {
+            forge.delete_issue("acme", "widgets", 3);
+        }
+    });
+    let report = next_pass(&world, world.now()).await;
+    assert_eq!(own_reads(&report), [(2, 1, false)], "{report:?}");
+    assert_eq!(titles(&world), ["Read since", "Two"]);
+}
+
+/// An issue that waits for its own read is dropped once its repository has its issues off.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_waiting_for_its_own_read_is_dropped_with_its_repository_s_issues() {
+    let world = renamed_before_the_cursor().await;
+    let due = scheduled(&world).pop().unwrap();
+    world.clock.advance(due.duration_since(world.now()));
+    let forge = world.source.clone();
+    world.source.on_api_request(move |_, path| {
+        if path.ends_with("/widgets/issues/2") {
+            forge.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    daemon!(world, daemon);
+    for _ in 0..2 {
+        let report = daemon.next_cycle().await.unwrap();
+        assert_eq!((report.failures, report.backlog), (1, 1), "{report:?}");
+    }
+    let source = &world.source;
+    source.update_repository("acme", "widgets", |repository| {
+        repository.features_off = true;
+    });
+    let report = daemon.next_cycle().await.unwrap();
+    assert_eq!((report.failures, report.backlog), (0, 0), "{report:?}");
+}
+
 /// ENG-11, GH-24: relations have no stamp of their own and move no issue's, so the pass lists
 /// them. An issue whose relations the source can't serve keeps those the state holds.
 #[tokio::test(flavor = "multi_thread")]
@@ -192,12 +507,7 @@ async fn a_pass_that_finds_nothing_only_lists_keys() {
             break;
         }
     }
-    let issues: Vec<_> = world.source.requests()[seen..]
-        .iter()
-        .map(|request| request.path.clone())
-        .filter(|path| path.contains("/widgets/issue") || path.contains("/widgets/keys"))
-        .collect();
-    assert_eq!(issues, ["/api/repositories/acme/widgets/keys?kind=issue"]);
+    assert_eq!(issue_requests(&world, seen), [KEYS]);
 }
 
 /// ENG-A3 (part), FJ-A2 (part): where the instance tolerates no repeated full listing and its
