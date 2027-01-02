@@ -46,13 +46,13 @@ pub(super) enum Purpose<'a> {
     Correction { held: &'a Refs },
 }
 
-/// What a branch's push in chunks did.
+/// What pushing a ref did, in chunks or whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Chunked {
     /// What the push of its tip did, or why a chunk before it didn't land.
     pub(super) pushed: Pushed,
-    /// Whether a chunk landed: the replica's branch no longer holds what it did, even where
-    /// its tip didn't land.
+    /// Whether it landed, or a chunk of it did: the replica's ref no longer holds what it did,
+    /// even where its tip didn't land.
     pub(super) moved: bool,
 }
 

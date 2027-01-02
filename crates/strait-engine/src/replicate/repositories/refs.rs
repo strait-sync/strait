@@ -12,7 +12,7 @@ use strait_sdk::marker;
 use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Outcome, Swept};
 
-use super::chunks::{self, Purpose, TooBig};
+use super::chunks::{self, Chunked, Purpose, TooBig};
 use super::copy_of;
 use super::kept_tips::keeps_rewritten;
 use super::lfs::LfsWait;
@@ -254,7 +254,7 @@ impl Run<'_> {
     /// the source's tip under a lease naming the tip it overwrites. A branch too big for one
     /// push goes in chunks (GIT-27), the first of them under that lease, whether or not the
     /// destination kept the tip a source rewrite replaced: what the restore replaces is the
-    /// drifted one.
+    /// drifted one. Where none of it can land for its size, see `put_back`.
     async fn correct(
         &mut self,
         destination: &Destination,
@@ -295,42 +295,35 @@ impl Run<'_> {
                 new: update.new.clone(),
                 lease: holds,
             };
-            // The intent is the restore's own: a chunk refused as stale left its own value.
-            self.store.record_intents(
-                origin,
-                &destination.id,
-                &[(&restore.name, restore.new.as_deref())],
-            )?;
-            let mut results = std::collections::BTreeMap::new();
-            let moved = self
-                .push_all(
-                    (destination, origin, replica),
-                    &cache,
-                    Purpose::Correction { held: &held },
-                    &[],
-                    std::slice::from_ref(&restore),
-                    &mut results,
-                )
-                .await?;
-            let result = &results[&restore.name];
-            let whole = *result == Pushed::Done;
+            let place = (destination, origin, replica);
+            let mut done = self.push_correction(place, &cache, &held, &restore).await?;
+            let whole = done.pushed == Pushed::Done;
+            if !done.moved && refused_for_size(&done.pushed) {
+                done = self
+                    .put_back(place, &cache, &held, &restore, done.pushed)
+                    .await?;
+            }
             held.remove(&restore.name);
             if let (true, Some(tip)) = (whole, &restore.new) {
                 held.insert(restore.name.clone(), tip.clone());
             }
-            // A chunk that landed overwrote the drift, even where a later one didn't land: no
-            // later run finds that drift to count it.
-            if whole || moved.contains(&restore.name) {
+            // A chunk that landed overwrote the drift, even where a later one didn't land, and
+            // so did a put-back: no later run finds that drift to count it.
+            if done.moved {
                 self.report.corrections += 1;
                 tracing::warn!(
                     repository = %origin.key,
                     destination = %destination.id.destination,
                     r#ref = %restore.name,
                     "drift on the replica: the ref was moved by someone else, and restored{}",
-                    if whole { "" } else { " as far as its last chunk that landed" }
+                    if whole {
+                        ""
+                    } else {
+                        " as far as the destination takes, short of the source's"
+                    }
                 );
             }
-            match result {
+            match done.pushed {
                 Pushed::Done => self.ref_landed(destination, origin, &restore)?,
                 Pushed::Stale => {
                     // Moved again meanwhile: a lease that fails is never sent, so the push
@@ -346,14 +339,113 @@ impl Run<'_> {
                     );
                     self.failure();
                 }
-                // The ref stays on the drifted tip, or on the last chunk that landed.
+                // The ref stays on the last chunk that landed, on the value it was put back
+                // to, or where it was moved.
                 Pushed::Refused(why) => {
-                    self.ref_refused(destination, (origin, replica), &restore, why)
+                    self.ref_refused(destination, (origin, replica), &restore, &why)
                         .await?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Puts a drifted branch back to the value Strait last pushed there (GIT-13), where the
+    /// destination `refused` the source's tip for its size and no chunk of it landed: it is
+    /// then where an update refused for its size leaves it, behind the source with no drift
+    /// left. Only a branch that moved forward at the source is: a commit the source rewrote
+    /// away, as to remove a secret, is never pushed again. Any other ref, and a branch the
+    /// destination keeps from being put back, stays where it was moved, and the next lease
+    /// names that value: the drift is logged already, and isn't each cycle.
+    async fn put_back(
+        &mut self,
+        place: (&Destination, &Origin, &Replica),
+        cache: &Path,
+        held: &Refs,
+        restore: &RefUpdate,
+        refused: Pushed,
+    ) -> Result<Chunked, Error> {
+        let (destination, origin, _) = place;
+        let mut moved = false;
+        let last = self
+            .store
+            .pushed_refs(origin, &destination.id)?
+            .remove(&restore.name);
+        if let (Some(last), Some(tip)) = (last, &restore.new)
+            && restore.name.starts_with("refs/heads/")
+            && self.git.has_object(cache, &last).await?
+            && self.git.is_ancestor(cache, &last, tip).await?
+        {
+            let back = RefUpdate {
+                new: Some(last),
+                ..restore.clone()
+            };
+            let done = self.push_correction(place, cache, held, &back).await?;
+            match done.pushed {
+                Pushed::Done => self.store.record_push(
+                    origin,
+                    &destination.id,
+                    &back.name,
+                    back.new.as_deref(),
+                )?,
+                // Moved again meanwhile: the next run finds that drift.
+                Pushed::Stale => return Ok(done),
+                Pushed::Refused(_) => {}
+            }
+            moved = done.moved;
+        }
+        if !moved {
+            self.store.record_push(
+                origin,
+                &destination.id,
+                &restore.name,
+                restore.lease.as_deref(),
+            )?;
+            tracing::warn!(
+                repository = %origin.key,
+                destination = %destination.id.destination,
+                r#ref = %restore.name,
+                "drift on the replica: the ref was moved by someone else, and stays there until \
+                 the destination takes the source's, which is too big to push"
+            );
+        }
+        Ok(Chunked {
+            pushed: refused,
+            moved,
+        })
+    }
+
+    /// Pushes one ref to correct its drift, in chunks if it must, and returns what that did.
+    /// The value is the ref's intent first (GIT-12): a push refused before left its own.
+    async fn push_correction(
+        &mut self,
+        place: (&Destination, &Origin, &Replica),
+        cache: &Path,
+        held: &Refs,
+        update: &RefUpdate,
+    ) -> Result<Chunked, Error> {
+        let (destination, origin, _) = place;
+        self.store.record_intents(
+            origin,
+            &destination.id,
+            &[(&update.name, update.new.as_deref())],
+        )?;
+        let mut results = std::collections::BTreeMap::new();
+        let chunked = self
+            .push_all(
+                place,
+                cache,
+                Purpose::Correction { held },
+                &[],
+                std::slice::from_ref(update),
+                &mut results,
+            )
+            .await?;
+        let pushed = results[&update.name].clone();
+        Ok(Chunked {
+            moved: pushed == Pushed::Done || chunked.contains(&update.name),
+            pushed,
+        })
     }
 
     /// Every ref the replica holds, Strait's own included, wherever it is now (GIT-34).

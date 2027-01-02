@@ -56,7 +56,8 @@ pub(crate) trait RefStore {
     /// Records an `ls-remote` that found the refs unchanged.
     fn mark_source_checked(&mut self, repository: &Origin, checked_at: Timestamp) -> Result<()>;
 
-    /// The value of each ref Strait last pushed to a replica, which its lease names.
+    /// The value of each ref Strait last pushed to a replica, or found there when a correction
+    /// too big to push left it (GIT-13), which its lease names.
     fn pushed_refs(&self, repository: &Origin, destination: &DestinationId) -> Result<Refs>;
     /// Whether Strait pushed the ref `name` to a replica, which holds it still.
     fn is_pushed(

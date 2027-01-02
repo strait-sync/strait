@@ -94,8 +94,9 @@ impl Run<'_> {
 
     /// The kept tips that keep what a source force push or deletion replaces, when the
     /// destination opts in (GIT-17): one per ref whose update isn't a fast forward, unless a
-    /// rewritten tip of that ref already points at the same commit. A tip whose objects the
-    /// cache no longer holds can't be pushed, and isn't kept.
+    /// kept tip of that ref already points at the same commit, be it an overwritten one, there
+    /// or in the cache: a correction that couldn't land leaves the ref on the drifted tip
+    /// (GIT-13). A tip whose objects the cache doesn't hold can't be pushed, and isn't kept.
     pub(crate) async fn rewritten_backups(
         &mut self,
         destination: &Destination,
@@ -109,12 +110,15 @@ impl Run<'_> {
         let mut rewritten = Vec::new();
         for update in updates {
             let Some(old) = &update.lease else { continue };
+            if !self.git.has_object(cache, old).await? {
+                continue;
+            }
             let fast_forward = match &update.new {
                 None => false,
                 Some(_) if update.name.starts_with("refs/tags/") => false,
                 Some(new) => self.git.is_ancestor(cache, old, new).await?,
             };
-            if !fast_forward && self.git.has_object(cache, old).await? {
+            if !fast_forward {
                 rewritten.push((update.name.as_str(), old.clone()));
             }
         }
@@ -123,20 +127,28 @@ impl Run<'_> {
         }
         let found = self.list_replica(destination, replica).await?;
         let at = stamp(self.clock.now());
-        Ok(rewritten
-            .into_iter()
-            .filter_map(|(name, old)| {
-                let prefix = kept_prefix(KeptKind::Rewritten, name);
-                let kept = found
-                    .iter()
-                    .any(|(kept, value)| kept.starts_with(&prefix) && *value == old);
-                (!kept).then(|| RefUpdate {
+        let mut backups = Vec::new();
+        for (name, old) in rewritten {
+            let prefix = kept_prefix(KeptKind::Rewritten, name);
+            let overwritten = kept_prefix(KeptKind::Overwritten, name);
+            let in_cache = self
+                .git
+                .refs_under(cache, &in_cache(&destination.id, &overwritten))
+                .await?;
+            let kept = found
+                .iter()
+                .filter(|(kept, _)| kept.starts_with(&prefix) || kept.starts_with(&overwritten))
+                .chain(&in_cache)
+                .any(|(_, value)| *value == old);
+            if !kept {
+                backups.push(RefUpdate {
                     name: format!("{prefix}{at}"),
                     new: Some(old),
                     lease: None,
-                })
-            })
-            .collect())
+                });
+            }
+        }
+        Ok(backups)
     }
 
     /// Before a push could take a replica past the destination's size limit, prunes the
