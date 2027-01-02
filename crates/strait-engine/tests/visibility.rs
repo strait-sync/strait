@@ -794,3 +794,30 @@ async fn a_replica_is_widened_only_once_its_sources_reads_landed() {
     assert_eq!((report.labels_created, report.widened), (1, 1));
     assert_eq!(replica_visibility(&world), Visibility::Public);
 }
+
+/// GIT-26: a `replicating` replica past the size limit falls behind, and is widened with its
+/// source all the same: its refs hold back the widening of a provisioning one alone (GIT-28).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_whose_refs_fall_behind_is_widened_with_its_source() {
+    let world = World::with("ceiling = \"public\"").await;
+    narrow_source(&world);
+    world.run_once().await;
+    let before = row(&world);
+    assert_eq!(
+        (before.state.as_str(), before.visibility.as_str()),
+        ("replicating", "private")
+    );
+
+    world.commit_on_source("more");
+    world.destination.set_repository_size_limit(Some(1));
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| {
+            widgets.visibility = Visibility::Public;
+        });
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.refs_behind, report.widened), (1, 1), "{report:?}");
+    assert_eq!(replica_visibility(&world), Visibility::Public);
+    assert_eq!(row(&world).state, "replicating");
+}

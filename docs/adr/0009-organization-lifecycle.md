@@ -110,7 +110,7 @@ Two kinds, kept apart because they carry different risks:
   - a path that is taken, or that collides (Paths, below);
   - _added by [ADR 0010](0010-running-strait.md):_ LFS objects, on a Forgejo destination without an LFS server, unless the destination has `lfs = false`;
   - _added by [ADR 0017](0017-personal-namespaces.md):_ a destination namespace that is full (`namespace_full`), such as Codeberg's 100 repositories per account or organization, found from the create outcome.
-- **A replica that grows past the limit** stays `replicating`. Its Git refs fall behind, and this is reported. Issues and other objects keep syncing; a release waits for its tag.
+- **A replica that grows past the limit** stays `replicating`. Its Git refs fall behind, and this is reported. Issues and other objects keep syncing; a release waits for its tag. _Amended after [the milestone spec](../spec/README.md): one still provisioning stays in `provisioning` ([Provisioning](#provisioning))._
 - **A release asset over a destination's file limit** (512 MB on Codeberg) is not copied and is reported as degraded. The rest of the release syncs. _Amended by [ADR 0014](0014-destination-rules.md): on GitLab the limit is 100 MiB, for project uploads._
 - **Bigger first pushes** are cut into chunks under the destination's push limit (GitLab.com: 5 GiB) (research note, private).
 
@@ -148,7 +148,7 @@ On by default, each switchable per destination, like ADR 0002's protections:
   7. Visibility widened to its final value.
 - **Within each destination's budget** (ADR 0008), resumable from pending rows (ADR 0006), so a copy cut off by the budget, a `429` or a restart continues without creating anything twice.
 - **Cursors are taken before the first read,** so changes made at the source during provisioning are caught afterwards.
-- **`replicating` once every step completes.**
+- **`replicating` once every step completes.** _Amended after [the milestone spec](../spec/README.md): step 2 completes once every ref landed. A ref held back for the destination's size limit, stopped at a commit too big to push, or refused by anything but a hook holds back the releases on it, the final widening and the end of provisioning, as one waiting on LFS objects does, while steps 3 to 6 go on. A ref a hook refused holds back neither the widening nor the end of provisioning ([ADR 0015](0015-rejected-objects.md#refused-refs-amends-adr-0009))._
 - **REST only, on both destinations.** Forgejo's migration (`POST /repos/migrate`) is not used in the milestone (Considered options).
 
 ## Issue transfers inside the source organization
@@ -185,6 +185,7 @@ ADR 0004 records a moved issue as a tombstone that names its successor. On each 
 
 ## Considered options
 
+- _Added after [the milestone spec](../spec/README.md)._ **Ending provisioning with refs missing:** the replica would open, and count as `replicating`, half-built. Waiting has a cost: a commit too big for any push keeps the replica at its creation visibility until a person raises the limit or takes the commit out of the branch.
 - **Explicit repository lists:** every new repository would wait for a person, against the milestone's "whole organization".
 - **A deterministic visibility "min" across forges:** visibility isn't ordered the same way on every forge; GitHub `internal` and GitLab `internal` are different audiences.
 - **Deleting replicas when the source is deleted:** it destroys the backup and exit-plan use case, and spreads an accidental deletion.

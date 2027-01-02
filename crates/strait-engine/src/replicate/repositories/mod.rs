@@ -42,7 +42,6 @@ use crate::{ConnectorOperation, Error};
 use settings::settings_of;
 use unanswered::{Unanswered, may_be_untold};
 
-pub(crate) use lfs::LfsWait;
 pub(crate) use refs::tracked;
 pub(crate) use settings::Takes;
 pub(crate) use whereabouts::moved;
@@ -68,11 +67,28 @@ struct Created {
 /// How far a drain brought a replica's repository.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Drained {
-    /// Its refs, settings and fields are all written.
+    /// Its source's refs are read, none waits on LFS objects, and its settings and fields are
+    /// written. Any other ref it is owed is in `left` alone: a replica falls behind for those.
     pub(super) done: bool,
-    /// Some of its refs wait on LFS objects: everything else goes on, and a provisioning
-    /// replica stays so, at its creation visibility (GIT-29).
-    pub(super) lfs: LfsWait,
+    /// The refs that haven't landed: everything else goes on, and a provisioning replica stays
+    /// so, at its creation visibility (GIT-28, GIT-29).
+    pub(super) left: RefsLeft,
+}
+
+/// Whether pushing a replica's refs left some for the next cycle.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct RefsLeft {
+    /// Some wait on LFS objects (GIT-23).
+    pub(super) lfs: bool,
+    /// Some are owed for another reason: held back for the destination's size limit, refused by
+    /// anything but a hook, or moved again by someone while they were restored.
+    pub(super) owed: bool,
+}
+
+impl RefsLeft {
+    pub(super) fn any(self) -> bool {
+        self.lfs || self.owed
+    }
 }
 
 impl Run<'_> {
@@ -155,7 +171,7 @@ impl Run<'_> {
     /// unless `refs_current` says the sweep saw the source's refs move since they were
     /// read: what the cache holds may then be what the source rewrote or deleted; and
     /// writes its description, topics and default branch, refs pushed or not. Whether the
-    /// replica's repository is up to date, and whether refs wait on LFS objects.
+    /// replica's repository is up to date, and the refs it is still owed.
     /// Provisioning completes once the issues are written too.
     pub(super) async fn drain_repository(
         &mut self,
@@ -243,11 +259,14 @@ impl Run<'_> {
                 Err(_) => {}
             }
         }
-        let mut lfs = LfsWait::default();
+        let mut left = RefsLeft::default();
         if refs_current {
-            lfs = self
+            left = self
                 .push_refs((source, swept), destination, &replica, &interrupted)
                 .await?;
+            if left.any() {
+                self.left_owed();
+            }
             self.expire_tips(destination, origin, &replica).await?;
         }
         // Within the cycle whether or not the refs were: a default branch is set only once
@@ -273,8 +292,8 @@ impl Run<'_> {
         }
         let own = matches!(own, Ok(()) | Err(Sorted::Rejected));
         Ok(Drained {
-            done: refs_current && own && !lfs.any(),
-            lfs,
+            done: refs_current && own && !left.lfs,
+            left,
         })
     }
 

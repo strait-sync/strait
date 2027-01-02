@@ -38,8 +38,8 @@ pub(crate) struct Batch {
     /// Whether that unarchive failed, or the replica refuses every write: nothing more is
     /// written to it this cycle.
     refused: bool,
-    /// Whether the destination refused a write of the batch that the next cycle tries
-    /// again, such as a ref push: the replica's first archiving waits for it.
+    /// Whether the replica is still owed refs, which the next cycle pushes: its first archiving
+    /// waits for them.
     owed: bool,
     /// The key of the replica, while the last read or write of it in this batch answered where
     /// it is and no Git command ran since: what is created in it goes there, with no lookup of
@@ -236,8 +236,8 @@ impl Run<'_> {
         }
     }
 
-    /// Records that the destination refused a write of the open batch, which the next cycle
-    /// tries again: until it lands, the replica isn't archived for the first time (ENG-62).
+    /// Records that the open batch's replica is still owed some of its refs, which the next
+    /// cycle pushes: until they land, it isn't archived for the first time (ENG-62).
     pub(super) fn left_owed(&mut self) {
         if let Some(batch) = &mut self.batch {
             batch.owed = true;

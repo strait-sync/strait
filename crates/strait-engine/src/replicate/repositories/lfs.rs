@@ -59,16 +59,16 @@ struct Plan {
 
 /// What the LFS step left for a replica's refs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct LfsWait {
+pub(super) struct LfsWait {
     /// Some of its refs wait for the allowance of a coming month.
-    pub(crate) allowance: bool,
+    allowance: bool,
     /// Some of its refs wait on objects the source didn't serve, or the replica didn't
     /// take.
-    pub(crate) missing: bool,
+    missing: bool,
 }
 
 impl LfsWait {
-    pub(crate) fn any(self) -> bool {
+    pub(super) fn any(self) -> bool {
         self.allowance || self.missing
     }
 }
@@ -160,8 +160,6 @@ impl Run<'_> {
             if wait.missing {
                 self.report.lfs_missing += 1;
             }
-            // Tried again by the next cycle: the source's tips still differ.
-            self.left_owed();
         }
         updates.retain(|update| update.new.is_none() || ready.contains(&update.name));
         Ok(wait)

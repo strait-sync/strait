@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use jiff::SignedDuration;
 use strait_engine::sync_log::Kind;
 use strait_fake_forge::{Forge, PushFault};
-use support::World;
+use support::{World, sh};
 
 /// Each API request the destination received: its method and path, and whether the replica
 /// of acme's widgets, wherever it is, was archived as it arrived.
@@ -342,6 +342,33 @@ async fn archiving_finishes_the_pending_writes_then_archives() {
     let report = next_cycle(&world).await;
     assert_eq!((report.failures, report.archived), (0, 0));
     assert!(edits(&seen, "widgets").is_empty(), "{seen:#?}");
+}
+
+/// ENG-62, GIT-13: a branch someone moves again while Strait restores it is a pending write:
+/// the replica is archived once the next cycle restored it.
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_waits_for_a_branch_moved_while_it_is_restored() {
+    let world = World::new().await;
+    world.run_once().await;
+    world.drift("main", "native");
+    sh(
+        &world.replica(),
+        "cat > hooks/post-receive <<'HOOK'
+#!/bin/sh
+grep -q refs/strait/overwritten/ || exit 0
+git update-ref refs/heads/main refs/heads/feature
+rm hooks/post-receive
+HOOK
+         chmod +x hooks/post-receive",
+    );
+    world.commit_on_source("last");
+    archive_source(&world, true);
+    let report = world.run_once().await;
+    assert_eq!((report.failures, report.archived), (1, 0), "{report:?}");
+
+    world.clock.advance(SignedDuration::from_mins(5));
+    let report = world.run_once().await;
+    assert_eq!((report.corrections, report.archived), (1, 1), "{report:?}");
 }
 
 /// ENG-62: a replica isn't archived while a write it is owed failed: the next cycle

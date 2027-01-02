@@ -35,7 +35,7 @@ pub struct Report {
     pub tips_pruned: usize,
     /// Replicas whose refs fall behind their source's, each logged: pushing them would take
     /// the replica past its destination's size limit even with every kept tip pruned. The
-    /// replica stays `replicating` (GIT-26).
+    /// replica stays `replicating`, or `provisioning` if it still was (GIT-26, GIT-28).
     pub refs_behind: usize,
     /// Replicas whose refs wait for a coming month's LFS allowance, each logged (GIT-23).
     pub lfs_waiting: usize,
