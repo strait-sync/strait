@@ -11,8 +11,8 @@ use crate::{FakeForge, api};
 
 impl FakeForge {
     /// The keys of a repository's issues, in one request: alone, or, for the reconciliation
-    /// pass, with their stamps and relations. An issue whose relations the forge can't serve
-    /// is incomplete, and listed all the same.
+    /// pass, with their stamps, numbers and relations. An issue whose relations the forge can't
+    /// serve is incomplete, and listed all the same.
     pub(crate) async fn issue_keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
         if arguments.kind != ObjectKind::Issue {
             return Err(Outcome::refused(format!("the keys of {}", arguments.kind)));
@@ -29,6 +29,7 @@ impl FakeForge {
             found.keys.extend(ids.into_iter().map(|id| ObjectKey {
                 key: id.to_string(),
                 updated_at: None,
+                number: None,
             }));
             return Ok(found);
         }
@@ -37,7 +38,10 @@ impl FakeForge {
                 Ok(relations) => found.relations.push(relations),
                 Err(incomplete) => found.incomplete.push(incomplete),
             }
-            found.keys.push(stamped(key.id, key.updated_at));
+            found.keys.push(ObjectKey {
+                number: key.number,
+                ..stamped(key.id, key.updated_at)
+            });
         }
         Ok(found)
     }
@@ -81,5 +85,6 @@ fn stamped(id: u64, updated_at: jiff::Timestamp) -> ObjectKey {
     ObjectKey {
         key: id.to_string(),
         updated_at: Some(updated_at),
+        number: None,
     }
 }

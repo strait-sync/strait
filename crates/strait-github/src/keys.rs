@@ -6,7 +6,8 @@
 //!
 //! The fast path, which the engine asks for once GitHub counts fewer issues than it knows
 //! (ENG-20), lists ids alone, 1 point per 100 issues. The reconciliation pass lists each issue
-//! with its update stamp and its relations, about 2 points per 100 (ADR 0008).
+//! with its update stamp, its number, which a read of it takes, and its relations, about 2
+//! points per 100 (ADR 0008).
 
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -43,11 +44,14 @@ macro_rules! listing {
 /// which issue ids have outgrown.
 const KEYS_QUERY: &str = listing!("IssueKeys", "fullDatabaseId");
 
-const RECONCILING_QUERY: &str =
-    listing!("IssueKeysAndRelations", "id updatedAt", relation_fields!());
+const RECONCILING_QUERY: &str = listing!(
+    "IssueKeysAndRelations",
+    "id number updatedAt",
+    relation_fields!()
+);
 
-/// Every issue's key, with its stamp and its relations for the reconciliation pass. An issue
-/// whose relations weren't read whole is listed and `incomplete`.
+/// Every issue's key, with its stamp, its number and its relations for the reconciliation pass.
+/// An issue whose relations weren't read whole is listed and `incomplete`.
 pub(crate) async fn list(
     client: &Client,
     endpoints: &Endpoints,
@@ -67,6 +71,7 @@ pub(crate) async fn list(
         found.keys.extend(issues.into_iter().map(|issue| ObjectKey {
             key: issue.node.full_database_id,
             updated_at: None,
+            number: None,
         }));
         return Ok(found);
     }
@@ -76,6 +81,7 @@ pub(crate) async fn list(
         found.keys.push(ObjectKey {
             key: issue.key.clone(),
             updated_at: Some(node.updated_at),
+            number: Some(node.number),
         });
         let reason = if incomplete {
             relations::UNREAD.to_string()
@@ -206,6 +212,7 @@ struct Issue {
 #[serde(rename_all = "camelCase")]
 struct Stamped {
     id: String,
+    number: u64,
     updated_at: Timestamp,
     #[serde(flatten)]
     relations: IssueNode,

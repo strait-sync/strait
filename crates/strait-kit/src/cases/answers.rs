@@ -199,6 +199,7 @@ impl World<'_> {
         stage.change(&path, transfer).await?;
         let swept = self.subject.main.connector.manifest().id;
         let read = Read {
+            comments: None,
             number: None,
             parent: None,
             repository: None,
@@ -267,6 +268,7 @@ impl World<'_> {
             key,
         };
         let read = Read {
+            comments: None,
             number: Some(number),
             parent: None,
             repository: Some(origin(ObjectKind::Repository, made.key)),

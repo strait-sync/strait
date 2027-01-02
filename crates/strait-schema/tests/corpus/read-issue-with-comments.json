@@ -1,0 +1,24 @@
+{
+  "type": "Read",
+  "about": "an issue read on its own, with its comments",
+  "value": {
+    "origin": {
+      "instance": "github",
+      "kind": "issue",
+      "key": "900001"
+    },
+    "repository": {
+      "instance": "github",
+      "kind": "repository",
+      "key": "4242"
+    },
+    "path": {
+      "owner": "acme",
+      "name": "widgets"
+    },
+    "number": 7,
+    "comments": true
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

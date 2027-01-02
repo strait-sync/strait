@@ -121,11 +121,19 @@ fn key(id: u64, updated_at: &str) -> ObjectKey {
     ObjectKey {
         key: id.to_string(),
         updated_at: Some(updated_at.parse().unwrap()),
+        number: None,
+    }
+}
+
+fn numbered(number: u64, key: ObjectKey) -> ObjectKey {
+    ObjectKey {
+        number: Some(number),
+        ..key
     }
 }
 
 #[tokio::test]
-async fn the_reconciliation_pass_lists_each_issue_with_its_stamp_and_its_relations() {
+async fn the_reconciliation_pass_lists_each_issue_with_its_stamp_its_number_and_its_relations() {
     let world = World::new();
     let ids = world.issue_ids();
     let at = |number| ("acme", "widgets", number);
@@ -136,9 +144,9 @@ async fn the_reconciliation_pass_lists_each_issue_with_its_stamp_and_its_relatio
     assert_eq!(
         found.keys,
         [
-            key(ids[0], "2026-12-01T10:01:00Z"),
-            key(ids[1], "2026-12-01T10:02:00Z"),
-            key(ids[2], "2026-12-01T10:03:00Z"),
+            numbered(1, key(ids[0], "2026-12-01T10:01:00Z")),
+            numbered(2, key(ids[1], "2026-12-01T10:02:00Z")),
+            numbered(3, key(ids[2], "2026-12-01T10:03:00Z")),
         ]
     );
     let issue = |index: usize| world.origin(ObjectKind::Issue, ids[index]);

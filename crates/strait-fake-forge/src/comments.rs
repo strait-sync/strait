@@ -19,20 +19,32 @@ use crate::releases::deleted;
 use crate::{FakeForge, answered, api, pins};
 
 impl FakeForge {
-    /// Every comment on one issue, oldest first, each a snapshot or what keeps it from being
-    /// one.
+    /// Every comment on one issue, oldest first, and those the forge served in part. Comments
+    /// that couldn't be listed make their issue `incomplete`, unless the whole read is to be
+    /// tried again.
     pub(crate) async fn issue_comments(
         &self,
         repository: &Origin,
         path: &RepositoryPath,
         issue: &Origin,
         number: u64,
-    ) -> Result<Vec<Result<Comment, IncompleteObject>>, Outcome> {
-        let comments: Vec<api::Comment> = self.get(self.issue_comments_url(path, number)).await?;
-        Ok(comments
-            .into_iter()
-            .map(|comment| self.comment(repository, issue, comment))
-            .collect())
+    ) -> Result<(Vec<Comment>, Vec<IncompleteObject>), Outcome> {
+        let listed = self.get(self.issue_comments_url(path, number)).await;
+        let comments: Vec<api::Comment> = listed.map_err(|outcome| match outcome {
+            Outcome::RateLimited { .. } | Outcome::Unavailable => outcome,
+            outcome => Outcome::Incomplete {
+                reason: outcome.to_string(),
+                fields: vec!["comments".into()],
+            },
+        })?;
+        let (mut whole, mut incomplete) = (Vec::new(), Vec::new());
+        for comment in comments {
+            match self.comment(repository, issue, comment) {
+                Ok(comment) => whole.push(comment),
+                Err(unread) => incomplete.push(unread),
+            }
+        }
+        Ok((whole, incomplete))
     }
 
     /// One comment, by its id, on the issue the engine records it on; on another issue it

@@ -44,6 +44,7 @@ fn key(key: &str) -> ObjectKey {
     ObjectKey {
         key: key.into(),
         updated_at: Some(STAMP.parse().unwrap()),
+        number: None,
     }
 }
 

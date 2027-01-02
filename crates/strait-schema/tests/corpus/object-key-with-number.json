@@ -1,0 +1,11 @@
+{
+  "type": "ObjectKey",
+  "about": "an issue listed for the reconciliation pass, with the number a read of it takes",
+  "value": {
+    "key": "900001",
+    "updated_at": "2026-07-01T09:00:00Z",
+    "number": 7
+  },
+  "validator": "accept",
+  "serde": "accept"
+}

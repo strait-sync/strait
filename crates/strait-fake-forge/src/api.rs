@@ -479,10 +479,13 @@ pub struct IssueRelations {
     pub relations: Option<Vec<IssueRelation>>,
 }
 
-/// An object by its key, with nothing else of it than when it was last updated.
+/// An object by its key, with nothing else of it than when it was last updated, and an issue's
+/// number and relations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
     pub id: u64,
+    /// An issue's number; none for an object of another kind.
+    pub number: Option<u64>,
     pub updated_at: Timestamp,
     /// An issue's relations from its side; none for one a test made unreadable, nor for an
     /// object of another kind.

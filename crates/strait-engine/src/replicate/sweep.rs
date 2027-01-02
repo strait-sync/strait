@@ -309,9 +309,14 @@ impl Run<'_> {
         // A repository whose issues still wait to be read gets no new copies before
         // them, so that copies keep the source's order (FJ-20).
         for work in pending.backlog.keys() {
-            if let Work::Read(repository, ObjectKind::Issue) = work {
-                reads.issues.held.insert(repository.clone());
-            }
+            let held = match work {
+                Work::Read(repository, ObjectKind::Issue) => Some(repository),
+                Work::Issue {
+                    repository, key, ..
+                } if self.holds_creates(source, key)? => Some(repository),
+                _ => None,
+            };
+            reads.issues.held.extend(held.cloned());
         }
         *refs_waiting = pending.refs_waiting();
         *reads_waiting = pending.reads_waiting();

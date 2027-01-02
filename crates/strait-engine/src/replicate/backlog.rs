@@ -19,7 +19,7 @@ use super::connect::GIT_BUCKET;
 use super::issues::IssuesRead;
 use super::labels::LabelsRead;
 use super::milestones::MilestonesRead;
-use super::reconciliation::Reconciled;
+use super::reconciliation::{Findings, Reconciled};
 use super::releases::ReleasesRead;
 use super::repositories::Selected;
 use super::spending::Spending;
@@ -38,6 +38,13 @@ pub(crate) enum Work {
     Refs(String),
     /// A repository's objects of one kind, read since its cursor (ENG-16).
     Read(String, ObjectKind),
+    /// One issue of a repository read on its own, by its key and its number, with its comments:
+    /// one the reconciliation pass found and the read since the cursor left behind (ENG-11).
+    Issue {
+        repository: String,
+        key: String,
+        number: u64,
+    },
     /// A repository's issues the state knows and its source no longer counts, each to be
     /// found and confirmed (ENG-20).
     Missing(String),
@@ -53,9 +60,21 @@ impl Work {
         match self {
             Work::Refs(repository)
             | Work::Read(repository, _)
+            | Work::Issue { repository, .. }
             | Work::Missing(repository)
             | Work::Slot(Slot::Reconciliation(_), repository) => Some(repository),
             Work::Slot(..) | Work::Actor(_) => None,
+        }
+    }
+
+    /// The repository it reads from its source: its refs, one kind of its objects or one of
+    /// its issues.
+    fn reads(&self) -> Option<&String> {
+        match self {
+            Work::Refs(repository) | Work::Read(repository, _) | Work::Issue { repository, .. } => {
+                Some(repository)
+            }
+            Work::Missing(_) | Work::Slot(..) | Work::Actor(_) => None,
         }
     }
 }
@@ -78,9 +97,9 @@ pub(crate) struct Pending {
     /// The same of a relation probe.
     pub(super) probing: Option<Timestamp>,
     /// The repositories whose reconciliation pass found changes that still wait to be read,
-    /// each with when it started: its cadence moves on once they are, so that a restart finds
+    /// each with what it found: its cadence moves on once they are, so that a restart finds
     /// them again (ENG-10).
-    pub(super) reconciling: BTreeMap<String, Timestamp>,
+    pub(super) reconciling: BTreeMap<String, Findings>,
     /// Per repository, the issues whose relations wait to be read, by the references detection
     /// gave them.
     relations: BTreeMap<String, BTreeSet<String>>,
@@ -166,7 +185,7 @@ impl Pending {
             Work::Read(repository, ObjectKind::Relation) => {
                 self.relations.remove(repository);
             }
-            Work::Read(repository, ObjectKind::Issue) => {
+            Work::Read(repository, ObjectKind::Issue) | Work::Issue { repository, .. } => {
                 self.reconciling.remove(repository);
             }
             _ => {}
@@ -192,10 +211,8 @@ impl Pending {
     pub(super) fn reads_waiting(&self) -> BTreeSet<String> {
         self.backlog
             .keys()
-            .filter_map(|work| match work {
-                Work::Refs(waiting) | Work::Read(waiting, _) => Some(waiting.clone()),
-                Work::Missing(_) | Work::Slot(..) | Work::Actor(_) => None,
-            })
+            .filter_map(Work::reads)
+            .cloned()
             .collect()
     }
 
@@ -210,10 +227,8 @@ impl Pending {
     /// Whether any of a repository's source reads waits: its refs, or one kind of its
     /// objects. A catch-up is done once none does (ENG-59).
     pub(super) fn waits_for(&self, repository: &str) -> bool {
-        self.backlog.keys().any(|work| match work {
-            Work::Refs(waiting) | Work::Read(waiting, _) => waiting == repository,
-            Work::Missing(_) | Work::Slot(..) | Work::Actor(_) => false,
-        })
+        let mut reads = self.backlog.keys().filter_map(Work::reads);
+        reads.any(|waiting| waiting == repository)
     }
 
     /// The issues of a repository whose relations wait to be read.
@@ -324,8 +339,8 @@ impl Run<'_> {
     /// fell due (ENG-10). Only the repositories a destination of the sync selects are read
     /// (ENG-58): one it didn't read for a while has its refs and every kind of its objects
     /// read again, catching up on what the source did meanwhile. Work for a repository the
-    /// sweep no longer reports, or that no destination selects, is dropped, and so is the
-    /// reconciliation pass where it can't run (ENG-11).
+    /// sweep no longer reports, or that no destination selects, is dropped, and so are the
+    /// reconciliation pass and the issues it found where it can't run (ENG-11).
     pub(super) fn queue(
         &mut self,
         (sync, source): (&str, &Connected),
@@ -359,8 +374,10 @@ impl Run<'_> {
                 work.repository().is_some_and(|key| {
                     !swept.contains(key)
                         || !selected.read.contains(key)
-                        || matches!(work, Work::Slot(Slot::Reconciliation(_), _))
-                            && !reconciled.contains(key)
+                        || matches!(
+                            work,
+                            Work::Slot(Slot::Reconciliation(_), _) | Work::Issue { .. }
+                        ) && !reconciled.contains(key)
                 })
             })
             .cloned()
@@ -536,6 +553,14 @@ impl Run<'_> {
                     };
                     self.estimate(source, pass).await
                 }
+                Work::Issue { .. } => {
+                    let pass = Pass::Read {
+                        object_kind: ObjectKind::Issue,
+                        repository: swept.repository.origin.clone(),
+                        comments: Some(true),
+                    };
+                    self.estimate(source, pass).await
+                }
                 Work::Missing(_) => {
                     let pass = self.missing_pass(swept)?;
                     self.estimate(source, pass).await
@@ -569,14 +594,18 @@ impl Run<'_> {
                         order.push_back(Work::Missing(key.clone()));
                     }
                     // An issue it couldn't read whole keeps its stamp, so that the next pass
-                    // finds it again: this one is done all the same.
-                    if listed.is_some()
-                        && let Some(started) = pending.reconciling.remove(key)
-                    {
-                        let slot = Slot::Reconciliation(ObjectKind::Issue);
-                        self.fire((sync, source), slot, key, started)?;
+                    // finds it again: it landed all the same.
+                    if listed.is_some() {
+                        let landed = &reads.issues.issues;
+                        let left = self.queue_left_behind((sync, source), swept, pending, landed);
+                        order.extend(left?);
                     }
                     read
+                }
+                Work::Issue { key, number, .. } => {
+                    let (issue, issues) = ((key.as_str(), *number), &mut reads.issues);
+                    self.read_behind((sync, source), swept, pending, issue, issues)
+                        .await?
                 }
                 Work::Read(_, ObjectKind::Label) => {
                     self.read_labels(source, swept, &reads.labels).await
@@ -600,24 +629,25 @@ impl Run<'_> {
                 Work::Missing(_) => self.confirm_missing((sync, source), swept).await,
                 Work::Slot(slot @ Slot::Reconciliation(_), key) => {
                     let started = self.clock.now();
-                    let reconciled = self.reconcile((sync, source), swept).await;
-                    match reconciled {
+                    match self.reconcile((sync, source), swept).await {
                         Reconciled::Done => {
                             self.fire((sync, source), *slot, key, started)?;
+                            true
                         }
                         // What changed is read as any other change is, and in this cycle.
-                        Reconciled::Changed => {
-                            pending.reconciling.insert(key.clone(), started);
+                        Reconciled::Changed(issues) => {
+                            let findings = Findings::new(started, issues);
+                            pending.reconciling.insert(key.clone(), findings);
                             let read = Work::Read(key.clone(), ObjectKind::Issue);
                             if pending.backlog.get(&read).is_none() {
                                 let (class, now) = (Class::SourceChange, self.clock.now());
                                 pending.backlog.push(read.clone(), class, now, None);
                                 order.push_back(read);
                             }
+                            true
                         }
-                        Reconciled::Unfinished => {}
+                        Reconciled::Unfinished => false,
                     }
-                    reconciled != Reconciled::Unfinished
                 }
                 Work::Read(..) | Work::Slot(..) | Work::Actor(_) => true,
                 Work::Refs(_) => {
@@ -731,6 +761,7 @@ fn pass_kind(work: &Work) -> Option<PassKind> {
     match work {
         Work::Refs(_) => Some(PassKind::Refs),
         Work::Read(_, kind) => Some(PassKind::List(*kind)),
+        Work::Issue { .. } => Some(PassKind::Read(ObjectKind::Issue)),
         Work::Missing(_) => Some(PassKind::Keys(ObjectKind::Issue)),
         Work::Slot(Slot::Reconciliation(kind), _) => Some(PassKind::Reconciliation(*kind)),
         Work::Slot(Slot::ActorCheck, _) => Some(PassKind::Actors),

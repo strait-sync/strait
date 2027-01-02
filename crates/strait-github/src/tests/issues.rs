@@ -568,6 +568,7 @@ async fn an_issue_without_its_comment_count_or_reactions_is_incomplete_and_names
 
 fn read_arguments(key: &str, number: u64) -> Read {
     Read {
+        comments: None,
         origin: Origin {
             instance: "gh".into(),
             kind: ObjectKind::Issue,
@@ -599,6 +600,84 @@ async fn a_read_gets_one_issue_by_its_recorded_number() {
     );
     let (_, uri, _, _) = replay.requests().remove(0);
     assert_eq!(uri, "https://api.github.com/repos/acme/widgets/issues/8");
+}
+
+/// Issue #3 as its own GET answers it, which a listing's item is enough of.
+fn issue_3() -> String {
+    let page: serde_json::Value = serde_json::from_str(ISSUES_1).unwrap();
+    assert_eq!(page[0]["number"], 3);
+    page[0].to_string()
+}
+
+fn with_comments(read: Read) -> Read {
+    Read {
+        comments: Some(true),
+        ..read
+    }
+}
+
+/// GH-18: what a listing reads of the issue, in the same calls.
+#[tokio::test]
+async fn a_read_gets_an_issue_with_its_comments_where_they_are_asked_for() {
+    let replay = Replay::new([ok(&issue_3()), no_relations(&[900003]), ok(COMMENTS_3)]);
+    let read = connector(&replay, "https://github.com")
+        .read(with_comments(read_arguments("900003", 3)))
+        .await
+        .unwrap();
+    let keys: Vec<_> = read.comments.iter().map(|read| &*read.origin.key).collect();
+    assert_eq!(keys, ["1300001", "1300002"]);
+    assert!(read.comments.iter().all(|read| read.issue.key == "900003"));
+    assert_eq!(read.incomplete, []);
+    let (_, uri, bucket, _) = replay.requests().remove(2);
+    assert_eq!(
+        (uri.as_str(), bucket),
+        (
+            "https://api.github.com/repos/acme/widgets/issues/3/comments?per_page=100",
+            Some(REST)
+        )
+    );
+
+    // One with none takes no call.
+    let replay = Replay::new([ok(ISSUE_8), no_relations(&[900008])]);
+    let read = connector(&replay, "https://github.com")
+        .read(with_comments(read_arguments("900008", 8)))
+        .await
+        .unwrap();
+    assert_eq!(read.comments, []);
+}
+
+/// GH-36: a comment read in part is named, and the issue is read all the same; an issue whose
+/// comments weren't all listed isn't.
+#[tokio::test]
+async fn a_read_never_gets_fewer_comments_than_an_issue_has_without_saying_so() {
+    let mut comments: serde_json::Value = serde_json::from_str(COMMENTS_3).unwrap();
+    comments[1].as_object_mut().unwrap().remove("user");
+    let read = async |last: Vec<Response<Bytes>>| {
+        let first = [ok(&issue_3()), no_relations(&[900003])];
+        let replay = Replay::new(first.into_iter().chain(last));
+        let github = connector(&replay, "https://github.com");
+        github
+            .read(with_comments(read_arguments("900003", 3)))
+            .await
+    };
+    let partly = read(vec![ok(&comments.to_string())]).await.unwrap();
+    assert_eq!(partly.comments.len(), 1);
+    assert_eq!(partly.incomplete.len(), 1);
+    assert_eq!(partly.incomplete[0].origin.key, "1300002");
+    assert_eq!(partly.incomplete[0].fields, ["author"]);
+
+    let next = r#"<https://api.github.com/repositories/4242/issues/3/comments?page=2>; rel="next""#;
+    let gone = || status(StatusCode::NOT_FOUND);
+    for cut_off in [vec![with_link(COMMENTS_3, next), gone()], vec![gone()]] {
+        let outcome = read(cut_off).await.unwrap_err();
+        assert!(
+            matches!(&outcome, Outcome::Incomplete { fields, .. } if *fields == ["comments"]),
+            "{outcome:?}"
+        );
+    }
+    // A transient answer stays transient, for the engine to back off.
+    let outcome = read(vec![with_link(COMMENTS_3, next)]).await.unwrap_err();
+    assert_eq!(outcome, Outcome::Unavailable);
 }
 
 #[tokio::test]

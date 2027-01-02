@@ -73,6 +73,7 @@ impl World {
             key,
         };
         Read {
+            comments: None,
             origin: origin(ObjectKind::Issue, id.into()),
             repository: Some(origin(ObjectKind::Repository, self.id("widgets"))),
             path: path("widgets"),

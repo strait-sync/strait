@@ -59,13 +59,13 @@ Core connectors are crates of the Strait workspace, compiled into the engine. Pl
 | Session | `handshake` | Exchanges the connector's manifest and the engine's own capabilities; settles versions (ADR 0012) |
 | Session | `probe(instance, credential)` | What is actually available there (Capabilities, below) |
 | Destination | `probe_techniques(version, replica, scratch namespace)` | The neutralisation technique in use per syntax, and how each was proven (Proving neutralisation, below). _Added after [the milestone spec](../spec/README.md): the part of the probe that takes a replica to render in, and the one part that may write, in the scratch namespace alone._ |
-| Source | `read(kind, origin)` | One object, or an outcome |
+| Source | `read(kind, origin)` | One object, or an outcome. _Amended after [#119](https://github.com/strait-sync/strait/issues/119): an issue comes with its comments where the engine asks for them_ |
 | Source | `list(kind, scope, cursor)` | Objects changed since the cursor, and the new cursor; no cursor means a full read |
 | Source | `cursor_now(kind, scope)` | A cursor at the present, before a provisioning read (ADR 0009) |
 | Source | `detect(organization, cursor, known)` | The (repository, kind) pairs that changed, repository events (moved, archived, visibility), facts outside the model (`pushedAt`, size), the new cursor |
 | Source | `actors(ids)` | For each id: the Actor, deleted, or unchanged. _Amended after [the milestone spec](../spec/README.md): it takes a cursor and answers the next batch of the ids, saying whether more are left and whether the connector takes a request for each_ |
 | Source | `estimate(pass)` | Cost per bucket before a pass (ADR 0008) |
-| Both | `keys(kind, scope)` | Keys and update stamps, never content: the reconciliation pass, resuming from `halted`, native objects |
+| Both | `keys(kind, scope)` | Keys and update stamps, never content: the reconciliation pass, resuming from `halted`, native objects. _Amended after [#119](https://github.com/strait-sync/strait/issues/119): and, for the reconciliation pass, each issue's number_ |
 | Destination | `read(kind, key)` | One object as stored, or an outcome; read before write (ADR 0002) |
 | Destination | `write(batch)` | Writes below |
 | Destination | `find(kind, scope, filter)` | Candidates under a closed set of filters: `created_by_self_since(T)`, `origin_marker(m)`, `activity_since(T)`, `path(p)`. _Amended after [the milestone spec](../spec/README.md): each candidate names its replica, its copy and the origin its marker holds, checked exactly by the connector, or for a label or a milestone its fields as stored; a repository that may be a replica and that nothing proves Strait created comes apart, for a person to confirm. The scope is the namespace, or one replica of it, and the engine passes the accounts Strait has written as_ |

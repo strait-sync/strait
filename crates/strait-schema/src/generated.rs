@@ -1949,7 +1949,7 @@ pub mod types {
         pub kind: ObjectKind,
         ///The repository's path on the source, as the last sweep read it.
         pub path: RepositoryPath,
-        ///For the reconciliation pass: each key comes with its update stamp, and each issue with its relations, by the keys at their ends (GH-24, ADR 0008). Absent is false: the keys alone.
+        ///For the reconciliation pass: each key comes with its update stamp, and each issue with its number and its relations, by the keys at their ends (GH-24, ADR 0008). Absent is false: the keys alone.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub reconciling: ::std::option::Option<bool>,
         ///The repository's origin.
@@ -2446,6 +2446,9 @@ pub mod types {
     pub struct ObjectKey {
         ///Its native key.
         pub key: ::std::string::String,
+        ///For an issue of a source listed for the reconciliation pass, its number: what a `read` of it takes, where the sync state doesn't hold it (GH-24). Absent otherwise.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub number: ::std::option::Option<u64>,
         ///Its update stamp: absent where only the keys were asked for, or where the forge gives the kind none.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub updated_at: ::std::option::Option<::jiff::Timestamp>,
@@ -2750,6 +2753,9 @@ pub mod types {
         ///The `read` of one object on its own, such as the one that tells what became of an Actor whose account is gone (ENG-6, GH-25).
         #[serde(rename = "read")]
         Read {
+            ///Whether an issue is read with its comments, as `read` will be told. Absent is false.
+            #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+            comments: ::std::option::Option<bool>,
             object_kind: ObjectKind,
             ///The origin of the repository that holds the object.
             repository: Origin,
@@ -3043,10 +3049,13 @@ pub mod types {
         pub count: ::std::num::NonZeroU64,
         pub emoji: ::std::string::String,
     }
-    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63). An issue transferred to another repository is `moved`, with its successor; one the source no longer has is `deleted`, or `not_found` where the source can't say more while its repository can be read, and `no_access` when the repository can't either (GH-22, ENG-20).
+    ///The arguments of a source `read`: one object, by its origin and, for an issue, the repository, and the number the sync state recorded for it (ST-6) or `keys` listed (GH-24); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63). An issue transferred to another repository is `moved`, with its successor; one the source no longer has is `deleted`, or `not_found` where the source can't say more while its repository can be read, and `no_access` when the repository can't either (GH-22, ENG-20).
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct Read {
+        ///For an issue: whether it is read with its comments, as `list` reads one (GH-18, ADR 0008). Absent is false.
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        pub comments: ::std::option::Option<bool>,
         ///For an issue, its number; for a comment, its issue's.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub number: ::std::option::Option<u64>,
@@ -3110,10 +3119,24 @@ pub mod types {
         pub parent: ::std::option::Option<CopyKey>,
         pub replica: ReplicaKey,
     }
-    ///What a source `read` found: the object, and for an issue its relations.
+    ///What a source `read` found: the object, and for an issue its relations, and its comments where they were asked for.
     #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
     #[serde(deny_unknown_fields)]
     pub struct ReadObject {
+        ///For an issue read with its comments, every one it has, in the order the source created them: one the state holds that is neither here nor in `incomplete` is deleted at the source (ENG-73). Where they weren't all listed, the read itself is `incomplete`.
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub comments: ::std::vec::Vec<Comment>,
+        ///For an issue read with its comments, those that couldn't be read whole: never propagated (GH-36).
+        #[serde(
+            default,
+            skip_serializing_if = "::std::vec::Vec::is_empty",
+            deserialize_with = "crate::values::null_as_empty"
+        )]
+        pub incomplete: ::std::vec::Vec<IncompleteObject>,
         ///For an issue, its relations, read with it (GH-19). Absent for every other kind.
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         pub relations: ::std::option::Option<IssueRelations>,
@@ -4698,7 +4721,7 @@ pub mod protocol {
     /// The surface's version, apart from the other surfaces' (PROTO-4).
     pub const VERSION: crate::Version = crate::Version {
         major: 0,
-        minor: 35,
+        minor: 36,
         patch: 0,
     };
     pub use super::types::{

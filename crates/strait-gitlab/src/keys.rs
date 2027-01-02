@@ -117,6 +117,7 @@ pub(crate) async fn list(client: &Client, arguments: KeysIn) -> Result<KeysFound
             keys.extend(releases.into_iter().map(|release| ObjectKey {
                 key: format!("{project}/{}", release.tag_name),
                 updated_at: None,
+                number: None,
             }));
         }
         kind => return Err(Outcome::refused(format!("the keys of {kind}"))),
@@ -239,6 +240,7 @@ impl Stamped {
         Ok(ObjectKey {
             key: id.to_string(),
             updated_at: Some(self.updated_at),
+            number: None,
         })
     }
 }

@@ -164,6 +164,7 @@ impl Run<'_> {
         };
         if object_kind != ObjectKind::Release {
             return Ok(Pass::Read {
+                comments: None,
                 object_kind,
                 repository,
             });

@@ -81,11 +81,13 @@ impl Relation {
 }
 
 impl From<Snapshot> for ReadObject {
-    /// An object read with no relation to report.
+    /// An object read with nothing else to report: no relation, and no comment.
     fn from(snapshot: Snapshot) -> Self {
         ReadObject {
             snapshot,
             relations: None,
+            comments: Vec::new(),
+            incomplete: Vec::new(),
         }
     }
 }

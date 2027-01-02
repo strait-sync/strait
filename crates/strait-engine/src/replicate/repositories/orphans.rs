@@ -133,6 +133,7 @@ impl Run<'_> {
             return Ok(None);
         };
         let read = Read {
+            comments: None,
             origin: origin.clone(),
             repository: None,
             path: RepositoryPath {

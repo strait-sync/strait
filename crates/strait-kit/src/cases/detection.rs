@@ -6,8 +6,8 @@
 use strait_sdk::model::{ObjectKind, Origin, Relation, RelationKind, Snapshot};
 use strait_sdk::protocol::{
     Cursor, CursorNow, Detection, IssueRelations, Keys, Known, KnownCount, List, Listed, Namespace,
-    Outcome, Parse, Read, ReadObject, RelationEnd, RepositoryEventKind, RepositoryPath, SourceText,
-    Target, TextKind,
+    ObjectKey, Outcome, Parse, Read, ReadObject, RelationEnd, RepositoryEventKind, RepositoryPath,
+    SourceText, Target, TextKind,
 };
 
 use super::{README, World};
@@ -205,8 +205,14 @@ impl World<'_> {
         origin: Origin,
         issue: Option<&SourceIssue>,
     ) -> Result<ReadObject, Outcome> {
+        let read = self.read_of(watched, origin, issue);
+        self.main().connector.read(read).await
+    }
+
+    fn read_of(&self, watched: &Watched, origin: Origin, issue: Option<&SourceIssue>) -> Read {
         let of_comment = origin.kind == ObjectKind::Comment;
-        let read = Read {
+        Read {
+            comments: None,
             number: issue.map(|issue| issue.number),
             parent: issue
                 .map(|issue| issue.origin.clone())
@@ -214,8 +220,7 @@ impl World<'_> {
             path: watched.path.clone(),
             repository: Some(watched.repository.clone()),
             origin,
-        };
-        self.main().connector.read(read).await
+        }
     }
 
     async fn read_issue(
@@ -226,15 +231,22 @@ impl World<'_> {
         self.read(watched, issue.origin.clone(), Some(issue)).await
     }
 
-    async fn holds_key(&self, watched: &Watched, key: &str) -> Result<bool, Flaw> {
+    /// An issue's key as the repository's are listed, alone or as the reconciliation pass has
+    /// them.
+    async fn issue_key(
+        &self,
+        watched: &Watched,
+        key: &str,
+        reconciling: bool,
+    ) -> Result<Option<ObjectKey>, Flaw> {
         let keys = Keys {
             kind: ObjectKind::Issue,
             path: watched.path.clone(),
-            reconciling: None,
+            reconciling: Some(reconciling),
             repository: watched.repository.clone(),
         };
         let found = self.main().connector.keys(keys).await?;
-        Ok(found.keys.iter().any(|held| held.key == key))
+        Ok(found.keys.into_iter().find(|held| held.key == key))
     }
 
     /// Issues, comments, an attachment and a relation: one issue stays, with its number.
@@ -282,8 +294,15 @@ impl World<'_> {
         let read = self.read_issue(watched, &issue).await?;
         let same = matches!(read.snapshot, Snapshot::Issue(read) if read.origin == issue.origin);
         ensure(same, "a read returns another object")?;
-        let held = self.holds_key(watched, &issue.origin.key).await?;
-        ensure(held, "its key isn't listed")?;
+        let held = self.issue_key(watched, &issue.origin.key, false).await?;
+        ensure(held.is_some(), "its key isn't listed")?;
+        let held = self.issue_key(watched, &issue.origin.key, true).await?;
+        let held = held.ok_or_else(|| Flaw::failed("the pass doesn't list its key"))?;
+        let stamped = held.number == Some(issue.number) && held.updated_at.is_some();
+        ensure(
+            stamped,
+            "the pass lists its key with another number or no stamp",
+        )?;
         Ok(issue)
     }
 
@@ -309,8 +328,20 @@ impl World<'_> {
         let made = self
             .flagged(watched, comment, Flagged::Changed(ObjectKind::Issue))
             .await?;
-        self.comment_body(watched, &made, issue).await?;
-        Ok(())
+        let body = self.comment_body(watched, &made, issue).await?;
+        let with_comments = Read {
+            comments: Some(true),
+            ..self.read_of(watched, issue.origin.clone(), Some(issue))
+        };
+        let read = self.main().connector.read(with_comments).await?;
+        let found = read.comments.iter().any(|comment| {
+            let text = comment.body.as_ref().map(|body| body.text.as_str());
+            comment.origin.key == made.key && text == Some(body.as_str())
+        });
+        ensure(
+            found,
+            "a read of its issue with its comments doesn't return it",
+        )
     }
 
     /// A comment's body, as the listing and a read of it both return it.
@@ -526,8 +557,8 @@ impl World<'_> {
         };
         self.flagged(watched, delete, Flagged::Changed(ObjectKind::Issue))
             .await?;
-        let held = self.holds_key(watched, &gone.origin.key).await?;
-        ensure(!held, "a deleted issue's key is listed")?;
+        let held = self.issue_key(watched, &gone.origin.key, false).await?;
+        ensure(held.is_none(), "a deleted issue's key is listed")?;
         let read = self.read_issue(watched, &gone).await;
         let gone = matches!(read, Err(Outcome::NotFound | Outcome::Deleted));
         ensure(gone, "a deleted issue is still read")

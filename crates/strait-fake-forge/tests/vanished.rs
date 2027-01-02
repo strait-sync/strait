@@ -60,6 +60,7 @@ impl World {
 /// The source read of a repository by its id and the path the state last knew.
 fn read(key: &str, owner: &str, name: &str) -> Read {
     Read {
+        comments: None,
         origin: Origin {
             instance: "fake".into(),
             kind: ObjectKind::Repository,

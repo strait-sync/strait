@@ -46,7 +46,7 @@ impl Run<'_> {
             let waits = pending
                 .reconciling
                 .get(&slot_scope)
-                .is_some_and(|started| now < *started + interval);
+                .is_some_and(|findings| now < findings.started + interval);
             if due <= now && !waits {
                 let deadline = slot.deadline(due, interval);
                 let work = Work::Slot(slot, slot_scope);
