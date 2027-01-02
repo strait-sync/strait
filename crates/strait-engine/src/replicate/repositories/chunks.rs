@@ -7,7 +7,8 @@
 //! tip it had, so that no chunk takes it back. A branch whose new objects are over the push limit its probe
 //! reports goes so ahead of the rest; one a push refused for its size goes so after it,
 //! in a step half as big after each refusal. A single commit can't be cut: refused, it is
-//! reported refused, and tried again next cycle.
+//! reported refused, and tried again next cycle. A drift correction goes the same way, its
+//! first chunk under the lease of the drifted tip, which it may leave (GIT-13).
 //!
 //! Each chunk is recorded as the ref's intent before it is pushed, and as pushed once it
 //! landed (GIT-12): a crash between chunks leaves the replica at a value the state knows,
@@ -21,7 +22,7 @@ use strait_sdk::model::Origin;
 use crate::Error;
 use crate::git::{Pushed, RefUpdate, refused_for_size};
 use crate::replicate::{Destination, Run};
-use crate::store::{RefStore, Replica};
+use crate::store::{RefStore, Refs, Replica};
 
 /// Why branches go in chunks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,36 @@ pub(super) enum TooBig {
     Refused,
 }
 
+/// What branches are pushed for, which says what their chunks may leave behind.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Purpose<'a> {
+    /// The source changed: a branch moving forward never leaves the tip it had.
+    Update,
+    /// Drift is corrected (GIT-13): the tip the branch has is someone else's, kept already,
+    /// and a chunk may leave it, even where the source merged it since. The replica is known
+    /// to hold the refs `held`, besides the leases.
+    Correction { held: &'a Refs },
+}
+
+/// What a branch's push in chunks did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Chunked {
+    /// What the push of its tip did, or why a chunk before it didn't land.
+    pub(super) pushed: Pushed,
+    /// Whether a chunk landed: the replica's branch no longer holds what it did, even where
+    /// its tip didn't land.
+    pub(super) moved: bool,
+}
+
+/// What the push of each branch's tip did, as a whole push reports it.
+pub(super) fn outcomes(
+    chunked: &BTreeMap<String, Chunked>,
+) -> impl Iterator<Item = (String, Pushed)> + '_ {
+    chunked
+        .iter()
+        .map(|(name, branch)| (name.clone(), branch.pushed.clone()))
+}
+
 impl Run<'_> {
     /// Pushes in chunks each branch of `updates` too big for one push, for `why`. What
     /// each such push did; the other updates are left to the push of the rest.
@@ -42,9 +73,10 @@ impl Run<'_> {
         destination: &Destination,
         (origin, replica): (&Origin, &Replica),
         cache: &Path,
+        purpose: Purpose<'_>,
         updates: &[RefUpdate],
         why: TooBig,
-    ) -> Result<BTreeMap<String, Pushed>, Error> {
+    ) -> Result<BTreeMap<String, Chunked>, Error> {
         let limit = destination.push_limit;
         let refused = why == TooBig::Refused;
         let mut results = BTreeMap::new();
@@ -53,6 +85,9 @@ impl Run<'_> {
         }
         // What the replica holds, and every branch pushed whole so far.
         let mut held: Vec<String> = updates.iter().filter_map(|u| u.lease.clone()).collect();
+        if let Purpose::Correction { held: refs } = purpose {
+            held.extend(refs.values().cloned());
+        }
         for update in updates {
             let Some(tip) = update.new.as_deref() else {
                 continue;
@@ -71,7 +106,8 @@ impl Run<'_> {
             let mut commits = self.git.first_parents(cache, tip, &excluded).await?;
             // A branch moving forward moves only forward: no chunk short of its tip leaves
             // the line through the replica's tip, as a merge's first parent can.
-            if let Some(lease) = update.lease.as_deref()
+            if let Purpose::Update = purpose
+                && let Some(lease) = update.lease.as_deref()
                 && self.git.has_object(cache, lease).await?
                 && self.git.is_ancestor(cache, lease, tip).await?
             {
@@ -92,7 +128,7 @@ impl Run<'_> {
                     pieces,
                 )
                 .await?;
-            if result == Pushed::Done {
+            if result.pushed == Pushed::Done {
                 held.push(tip.to_string());
             }
             results.insert(update.name.clone(), result);
@@ -101,8 +137,7 @@ impl Run<'_> {
     }
 
     /// Pushes `update`'s branch along `commits`, oldest first and its tip last, in about
-    /// `pieces` chunks, halving the step after each refusal for size. What the push of its
-    /// tip did, or why a chunk before it didn't land.
+    /// `pieces` chunks, halving the step after each refusal for size.
     async fn push_branch(
         &mut self,
         destination: &Destination,
@@ -111,7 +146,7 @@ impl Run<'_> {
         update: &RefUpdate,
         commits: &[String],
         pieces: usize,
-    ) -> Result<Pushed, Error> {
+    ) -> Result<Chunked, Error> {
         let mut step = commits.len().div_ceil(pieces).max(1);
         let mut lease = update.lease.clone();
         let (mut at, mut chunks) = (0, 0);
@@ -140,7 +175,10 @@ impl Run<'_> {
                         pushes = chunks,
                         "pushed in chunks: the push was bigger than the destination takes"
                     );
-                    return Ok(Pushed::Done);
+                    return Ok(Chunked {
+                        pushed: Pushed::Done,
+                        moved: true,
+                    });
                 }
                 Pushed::Done => {
                     self.store
@@ -149,7 +187,12 @@ impl Run<'_> {
                     at = end;
                 }
                 refused if refused_for_size(&refused) && step > 1 => step /= 2,
-                other => return Ok(other),
+                other => {
+                    return Ok(Chunked {
+                        pushed: other,
+                        moved: at > 0,
+                    });
+                }
             }
         }
     }
