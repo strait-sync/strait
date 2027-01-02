@@ -5,7 +5,8 @@
 //! successive commits (ticket #17: GIT-27; GIT-A9 in part): ahead of the rest when the
 //! destination's probe reports its limit, and in a smaller step after a push it refused
 //! for its size. A drift correction bigger than the limit is cut the same way (ticket #100:
-//! GIT-13, GIT-27).
+//! GIT-13, GIT-27), and logged once where not one chunk of it can land (ticket #154: GIT-12,
+//! GIT-13).
 
 #[allow(dead_code)]
 mod support;
@@ -103,13 +104,7 @@ async fn a_push_refused_for_its_size_goes_again_in_smaller_chunks() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_bigger_than_the_push_limit_is_refused_on_its_own() {
     let world = World::new().await;
-    world.push(&format!(
-        "git checkout -q main && head -c 400000 /dev/urandom > huge
-         git add huge && git commit -qm huge
-         git push -q {widgets} main",
-        widgets = world.source.path("acme", "widgets").display()
-    ));
-    world.destination.set_push_size_limit(Some(250_000));
+    a_commit_past_the_push_limit(&world, false);
 
     let report = world.run_once().await;
     assert_eq!(
@@ -552,5 +547,259 @@ async fn a_correction_to_a_merge_of_the_drifted_tip_goes_in_chunks() {
         assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
         assert_eq!(kept_overwritten_main(&world), [drifted.as_str()]);
         assert_eq!(world.log().len(), 1, "hidden {hidden}");
+    }
+}
+
+/// One commit on the source's `main` that is more than a 250 KB push limit by itself, which
+/// the probe reports or leaves out.
+fn a_commit_past_the_push_limit(world: &World, hidden: bool) {
+    world.push(&format!(
+        "git checkout -q main && head -c 400000 /dev/urandom > huge
+         git add huge && git commit -qm huge
+         git push -q -f {widgets} main",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+    world.destination.set_push_size_limit(Some(250_000));
+    world.destination.hide_push_size_limit(hidden);
+}
+
+/// GIT-13, GIT-27: a correction none of which can land, the source's first new commit being
+/// too big to push, puts the branch back to the value Strait last pushed there. The drift is
+/// gone and logged once; the next runs are refused as an update is, until the limit allows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correction_too_big_to_push_is_logged_once() {
+    for hidden in [false, true] {
+        let world = World::new().await;
+        world.run_once().await;
+        let pushed = tracked(&world.replica())["refs/heads/main"].clone();
+        let drifted = world.drift("main", "native");
+        a_commit_past_the_push_limit(&world, hidden);
+
+        for corrections in [1, 0, 0, 0] {
+            let report = world.run_once().await;
+            assert_eq!(
+                (report.failures, report.refs_refused, report.corrections),
+                (0, 1, corrections),
+                "hidden {hidden}: {report:?}"
+            );
+            assert_eq!(
+                tracked(&world.replica())["refs/heads/main"],
+                pushed,
+                "hidden {hidden}"
+            );
+            assert_eq!(kept_overwritten_main(&world), [drifted.as_str()]);
+            assert_eq!(unsettled(&world), 0, "hidden {hidden}");
+            assert_eq!(world.log().len(), 1, "hidden {hidden}");
+        }
+
+        world.destination.set_push_size_limit(Some(1_000_000));
+        let report = world.run_once().await;
+        assert_eq!(
+            (report.refs_refused, report.refs_pushed, report.corrections),
+            (0, 1, 0),
+            "hidden {hidden}: {report:?}"
+        );
+        assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
+        assert_eq!(world.log().len(), 1, "hidden {hidden}");
+    }
+}
+
+/// Runs once per value of `left`, which `name` is at after that run, with a correction of it
+/// that can't land: the ref is refused each time, and the correction logged once. Once the
+/// limit allows it, the source's lands with no second one.
+async fn logged_once(world: &World, name: &str, left: &[&str], at: &str) {
+    for (run, left) in left.iter().enumerate() {
+        let report = world.run_once().await;
+        assert_eq!(
+            (report.failures, report.refs_refused, report.corrections),
+            (0, 1, 0),
+            "{at}, run {run}: {report:?}"
+        );
+        assert_eq!(&tracked(&world.replica())[name], left, "{at}, run {run}");
+        assert_eq!(unsettled(world), 0, "{at}, run {run}");
+        assert_eq!(world.log().len(), 1, "{at}, run {run}");
+    }
+
+    support::sh(&world.replica(), "rm -f hooks/update");
+    world.destination.set_push_size_limit(Some(1_000_000));
+    let report = world.run_once().await;
+    assert_eq!(
+        (report.failures, report.refs_refused, report.refs_pushed),
+        (0, 0, 1),
+        "{at}: {report:?}"
+    );
+    assert_eq!(tracked(&world.replica()), tracked(&world.cache()), "{at}");
+    assert_eq!(world.log().len(), 1, "{at}");
+}
+
+/// GIT-13: a commit the source rewrote away, as to remove a secret, is never put back, whether
+/// or not the cache holds it still: the branch stays on the drifted tip, logged once. Where
+/// that tip isn't kept, the cache lacks it: the next run doesn't fail for it (GIT-17), and
+/// pushes the source's commits before the big one over it, as an update.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_the_source_rewrote_away_isnt_put_back() {
+    for hidden in [false, true] {
+        for lost in [false, true] {
+            for kept in [false, true] {
+                let at = format!("hidden {hidden}, cache lost {lost}, tip kept {kept}");
+                let world = World::with(&format!(
+                    "keep_overwritten_tips = {kept}\nkeep_rewritten_tips = true"
+                ))
+                .await;
+                world.commit_on_source("secret");
+                world.run_once().await;
+                let drifted = world.drift("main", "native");
+                world.work("git checkout -q main && git reset -q --hard main~1");
+                a_commit_past_the_push_limit(&world, hidden);
+                if lost {
+                    std::fs::remove_dir_all(world.cache()).unwrap();
+                }
+                let source = world.source.path("acme", "widgets");
+                let before_huge = support::sh(&source, "git rev-parse main~1");
+                let next = if kept { &drifted } else { before_huge.trim() };
+                logged_once(&world, "refs/heads/main", &[&drifted, next, next], &at).await;
+            }
+        }
+    }
+}
+
+/// GIT-13, GIT-33: a put-back the destination's hook refuses leaves the branch on the drifted
+/// tip, logged once. The hook never saw the source's tip, which is tried every cycle. The
+/// drifted tip is kept as the overwritten one it is, not as a rewritten one too (GIT-17).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_put_back_a_hook_refuses_is_logged_once() {
+    for hidden in [false, true] {
+        let world = World::with("keep_rewritten_tips = true").await;
+        world.run_once().await;
+        let drifted = world.drift("main", "native");
+        a_commit_past_the_push_limit(&world, hidden);
+        support::sh(
+            &world.replica(),
+            "printf '#!/bin/sh\\n[ \"$1\" != refs/heads/main ]\\n' > hooks/update
+             chmod +x hooks/update",
+        );
+
+        let at = format!("hidden {hidden}");
+        logged_once(&world, "refs/heads/main", &[drifted.as_str(); 4], &at).await;
+        assert_eq!(kept_overwritten_main(&world), [drifted.as_str()], "{at}");
+        assert!(kept_rewritten_main(&world, &drifted).is_empty(), "{at}");
+    }
+}
+
+/// GIT-13: a tag has no value behind the source's to be put back to. Moved by someone on the
+/// replica and then at the source, to a commit too big to push, it stays, logged once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_tag_too_big_to_push_is_logged_once() {
+    for hidden in [false, true] {
+        let world = World::new().await;
+        world.run_once().await;
+        world.work(&format!(
+            "git push -q -f {replica} feature:refs/tags/v1",
+            replica = world.replica().display()
+        ));
+        let drifted = tracked(&world.replica())["refs/tags/v1"].clone();
+        a_commit_past_the_push_limit(&world, hidden);
+        world.push(&format!(
+            "git push -q -f {widgets} main:refs/tags/v1 main~1:main",
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+        let at = format!("hidden {hidden}");
+        logged_once(&world, "refs/tags/v1", &[drifted.as_str(); 4], &at).await;
+    }
+}
+
+/// GIT-12, GIT-13: where Strait never pushed the branch, there is nothing to put back.
+/// Someone made `topic` on the replica before the source did: it stays until the source's
+/// next push, which goes over it as an update, up to the commit too big. It is logged once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_strait_never_pushed_isnt_deleted() {
+    for hidden in [false, true] {
+        let world = World::with("keep_overwritten_tips = 0").await;
+        world.run_once().await;
+        let before_huge = tracked(&world.replica())["refs/heads/main"].clone();
+        world.work("git branch topic main");
+        let native = world.drift("topic", "native");
+        a_commit_past_the_push_limit(&world, hidden);
+        world.push(&format!(
+            "git push -q {widgets} main:topic && git push -q -f {widgets} main~1:main",
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+
+        let at = format!("hidden {hidden}");
+        let left = [&*native, &before_huge, &before_huge];
+        logged_once(&world, "refs/heads/topic", &left, &at).await;
+    }
+}
+
+/// GIT-13, GIT-27: a branch someone deleted on the replica is put back there too. `release`
+/// holds its commits still, so the one commit to push is the one too big.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_branch_too_big_to_push_is_put_back() {
+    for hidden in [false, true] {
+        let world = World::new().await;
+        world.push(&format!(
+            "git push -q {widgets} main:release",
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+        world.run_once().await;
+        let pushed = tracked(&world.replica())["refs/heads/main"].clone();
+        support::sh(&world.replica(), "git update-ref -d refs/heads/main");
+        a_commit_past_the_push_limit(&world, hidden);
+
+        for corrections in [1, 0] {
+            let report = world.run_once().await;
+            assert_eq!(
+                (report.failures, report.refs_refused, report.corrections),
+                (0, 1, corrections),
+                "hidden {hidden}: {report:?}"
+            );
+            assert_eq!(
+                tracked(&world.replica()).get("refs/heads/main"),
+                Some(&pushed),
+                "hidden {hidden}"
+            );
+            assert_eq!(world.log().len(), 1, "hidden {hidden}");
+        }
+        assert_eq!(world.log()[0].entry.before, None);
+    }
+}
+
+/// GIT-12, GIT-13: a put-back is the branch's intent before its push. One that landed before
+/// a crash is Strait's own write, with no second correction; one that didn't is made by the
+/// next run, whose correction is marked "after a crash". The drifted tip is kept once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_around_a_put_back_leaves_no_drift_unmarked() {
+    for hidden in [false, true] {
+        for (fault, corrections, crashes) in [
+            (PushFault::After, 0, vec![false]),
+            (PushFault::Before, 1, vec![false, true]),
+        ] {
+            let world = World::new().await;
+            let at = format!("hidden {hidden}, {fault:?}");
+            world.run_once().await;
+            let pushed = tracked(&world.replica())["refs/heads/main"].clone();
+            let drifted = world.drift("main", "native");
+            a_commit_past_the_push_limit(&world, hidden);
+            // The kept tip and the refused restore go before the put-back.
+            world.destination.fail_pushes(
+                "replicas",
+                "widgets",
+                [PushFault::Pass, PushFault::Pass, fault],
+            );
+            assert_eq!(world.run_once().await.failures, 1, "{at}");
+
+            let report = world.run_once().await;
+            assert_eq!(
+                (report.failures, report.refs_refused, report.corrections),
+                (0, 1, corrections),
+                "{at}: {report:?}"
+            );
+            assert_eq!(tracked(&world.replica())["refs/heads/main"], pushed, "{at}");
+            assert_eq!(kept_overwritten_main(&world), [drifted.as_str()], "{at}");
+            assert_eq!(unsettled(&world), 0, "{at}");
+            let log = world.log();
+            let marked: Vec<bool> = log.iter().map(|logged| logged.entry.after_crash).collect();
+            assert_eq!(marked, crashes, "{at}: {log:#?}");
+        }
     }
 }
