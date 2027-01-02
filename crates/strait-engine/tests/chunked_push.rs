@@ -686,6 +686,40 @@ async fn a_put_back_a_hook_refuses_is_logged_once() {
     }
 }
 
+/// GIT-13, GIT-17, GIT-27: a drifted tip left in place, and kept in the cache since the
+/// destination refuses `refs/strait/*`, is kept already: that it can't be kept there as a
+/// rewritten one doesn't stop its branch from going in chunks, once the limit allows each
+/// commit but not all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tip_kept_in_the_cache_doesnt_hold_back_the_chunks() {
+    for hidden in [false, true] {
+        let world = World::with("keep_rewritten_tips = true").await;
+        world.commit_on_source("secret");
+        world.run_once().await;
+        let drifted = world.drift("main", "native");
+        world.work("git checkout -q main && git reset -q --hard main~1");
+        a_commit_past_the_push_limit(&world, hidden);
+        six_big_commits(&world);
+        support::sh(
+            &world.replica(),
+            "printf '#!/bin/sh\\ncase \"$1\" in refs/strait/*) exit 1;; esac\\n' > hooks/update
+             chmod +x hooks/update",
+        );
+        world.run_once().await;
+        assert_eq!(tracked(&world.replica())["refs/heads/main"], drifted);
+
+        world.destination.set_push_size_limit(Some(500_000));
+        let report = world.run_once().await;
+        assert_eq!(
+            (report.failures, report.refs_refused, report.refs_pushed),
+            (0, 0, 1),
+            "hidden {hidden}: {report:?}"
+        );
+        assert_eq!(tracked(&world.replica()), tracked(&world.cache()));
+        assert_eq!(world.log().len(), 1, "hidden {hidden}");
+    }
+}
+
 /// GIT-13: a tag has no value behind the source's to be put back to. Moved by someone on the
 /// replica and then at the source, to a commit too big to push, it stays, logged once.
 #[tokio::test(flavor = "multi_thread")]
