@@ -26,6 +26,8 @@ pub enum Disagreement {
     RelationsUnlisted,
     /// Those are listed with the number after its own for the issue at the other end.
     RelationsMisnumbered,
+    /// The keys of a repository's issues are listed each with the number after its own.
+    KeysMisnumbered,
     /// The old path of a repository transferred to another owner serves it, and says nothing.
     MovesAreSilent,
     /// An object that isn't there answers `410`, not `404`.

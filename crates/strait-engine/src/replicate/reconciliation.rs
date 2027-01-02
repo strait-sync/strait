@@ -163,6 +163,7 @@ mod tests {
                 .map(|(key, updated_at)| ObjectKey {
                     key: key.into(),
                     updated_at,
+                    number: None,
                 })
                 .to_vec(),
             relations: Vec::new(),

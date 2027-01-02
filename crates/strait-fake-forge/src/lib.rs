@@ -563,7 +563,9 @@ impl Connector for FakeForge {
                 object_kind: ObjectKind::Issue,
                 ..
             } => 2,
-            Pass::List { .. } | Pass::Read { .. } => 1,
+            Pass::List { .. } => 1,
+            // And an issue's comments, where it is read with them.
+            Pass::Read { comments, .. } => 1 + u64::from(comments.unwrap_or(false)),
             Pass::Actors { known, cursor } => actors::requests(known, cursor.as_ref())?,
         };
         Ok(Estimate {
@@ -587,10 +589,10 @@ impl Connector for FakeForge {
         }
     }
 
-    /// One issue with its relations, by its number, or one comment, by its id on its issue;
-    /// another issue at that number, or a comment on another issue, is `not_found`, and an
-    /// issue transferred to another repository is `moved`, naming its successor. A repository the
-    /// sweep no longer finds, wherever it is now.
+    /// One issue with its relations, and its comments where they are asked for, by its number;
+    /// or one comment, by its id on its issue. Another issue at that number, or a comment on
+    /// another issue, is `not_found`, and an issue transferred to another repository is `moved`,
+    /// naming its successor. A repository the sweep no longer finds, wherever it is now.
     async fn read(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         match arguments.origin.kind {
             ObjectKind::Repository => self

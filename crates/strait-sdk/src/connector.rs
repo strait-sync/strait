@@ -105,8 +105,8 @@ pub trait Connector: Send + Sync {
     /// Source: the keys of a repository's objects of one kind, every one of them, and never
     /// their content (ADR 0011): what the engine compares with the objects it knows, to find
     /// those the source no longer has (ENG-20). For the reconciliation pass, each comes with its
-    /// update stamp, and each issue with its relations (ENG-11, GH-24). A listing cut off is
-    /// `incomplete`.
+    /// update stamp, and each issue with its number, which a `read` of it takes, and its
+    /// relations (ENG-11, GH-24). A listing cut off is `incomplete`.
     async fn keys(&self, arguments: Keys) -> Result<KeysFound, Outcome> {
         let _ = arguments;
         Err(not_in_role("keys"))
@@ -130,9 +130,10 @@ pub trait Connector: Send + Sync {
     }
 
     /// Source: one object, as a canonical snapshot (ADR 0011), an issue with its relations
-    /// (GH-19). An issue transferred is `moved`, with its successor; one gone is `not_found`
-    /// or `deleted` only once its repository was found readable, and `no_access` otherwise
-    /// (ENG-20).
+    /// (GH-19), and every comment it has where they are asked for: one not read whole is named
+    /// as incomplete, and comments not all listed make the read `incomplete` (GH-36). An issue
+    /// transferred is `moved`, with its successor; one gone is `not_found` or `deleted` only
+    /// once its repository was found readable, and `no_access` otherwise (ENG-20).
     async fn read(&self, arguments: Read) -> Result<ReadObject, Outcome> {
         let _ = arguments;
         Err(not_in_role("read"))

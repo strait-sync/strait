@@ -546,6 +546,7 @@ impl Run<'_> {
         let read = source
             .connector
             .read(Read {
+                comments: None,
                 origin: issue.clone(),
                 repository: Some(swept.repository.origin.clone()),
                 path: path_of(&swept.repository),
@@ -557,6 +558,7 @@ impl Run<'_> {
             Ok(ReadObject {
                 snapshot: Snapshot::Issue(issue),
                 relations,
+                ..
             }) => {
                 if let Some(relations) = &relations {
                     self.record_relations(ConnectorOperation::Read, sync, relations)?;

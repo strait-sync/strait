@@ -32,15 +32,17 @@ pub(crate) struct OfIssue<'a> {
     pub(crate) number: u64,
 }
 
-/// Every comment of one issue, each a snapshot or the fields that keep it from being one.
-/// A listing cut off mid-pagination is `incomplete`, naming `comments`, never a shorter
-/// list (GH-36).
+/// Every comment of one issue, in the order GitHub created them, and those with fields that
+/// keep them from being read whole.
+/// A listing that isn't whole is `incomplete`, naming `comments`, never a shorter list
+/// (GH-36): so is one answered `404`, which says nothing of the issue, just read. An answer
+/// the whole read fails on stays what it is.
 pub(crate) async fn of_issue(
     client: &Client,
     endpoints: &Endpoints,
     instance: &str,
     of: OfIssue<'_>,
-) -> Result<Vec<Result<Comment, IncompleteObject>>, Outcome> {
+) -> Result<(Vec<Comment>, Vec<IncompleteObject>), Outcome> {
     let mut url = url_with_segments(
         &endpoints.api,
         [
@@ -53,13 +55,25 @@ pub(crate) async fn of_issue(
         ],
     );
     url = with_query(url, "per_page", PER_PAGE);
-    let listing: rest::Listing<RestComment> =
-        rest::all_pages(client, url.as_str(), "comments").await?;
-    Ok(listing
-        .items
-        .into_iter()
-        .map(|item| item.into_comment(client, instance, of.repository, of.issue))
-        .collect())
+    let listing: rest::Listing<RestComment> = rest::all_pages(client, url.as_str(), "comments")
+        .await
+        .map_err(|outcome| match outcome {
+            Outcome::RateLimited { .. }
+            | Outcome::Unavailable
+            | Outcome::UnreadableResponse { .. } => outcome,
+            outcome => Outcome::Incomplete {
+                reason: outcome.to_string(),
+                fields: vec!["comments".into()],
+            },
+        })?;
+    let (mut comments, mut incomplete) = (Vec::new(), Vec::new());
+    for item in listing.items {
+        match item.into_comment(client, instance, of.repository, of.issue) {
+            Ok(comment) => comments.push(comment),
+            Err(unread) => incomplete.push(unread),
+        }
+    }
+    Ok((comments, incomplete))
 }
 
 /// One comment, by its key, on the issue the sync state records it on. A comment that

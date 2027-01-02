@@ -140,6 +140,7 @@ fn issue(number: u64) -> Value {
     json!({
         "id": format!("I_{number}"),
         "fullDatabaseId": (900_000 + number).to_string(),
+        "number": number,
         "updatedAt": format!("2026-12-01T10:{number:02}:00Z"),
         "parent": null,
         "duplicateOf": null,
@@ -159,6 +160,7 @@ fn key(number: u64) -> ObjectKey {
     ObjectKey {
         key: (900_000 + number).to_string(),
         updated_at: Some(format!("2026-12-01T10:{number:02}:00Z").parse().unwrap()),
+        number: Some(number),
     }
 }
 
@@ -196,7 +198,7 @@ fn related(found: &KeysFound) -> Vec<(u64, RelationKind, u64, u64)> {
     relations.collect()
 }
 
-/// GH-A8: issue and relation keys with stamps, and no titles or bodies.
+/// GH-A8: issue and relation keys with stamps and the issues' numbers, and no titles or bodies.
 #[tokio::test]
 async fn the_reconciliation_pass_lists_keys_stamps_and_relations_and_no_content() {
     let mut second = issue(2);
@@ -229,6 +231,7 @@ async fn the_reconciliation_pass_lists_keys_stamps_and_relations_and_no_content(
     assert_eq!(asked.len(), 2);
     for asked in &asked {
         let query = asked["query"].as_str().unwrap();
+        assert!(query.contains(" number updatedAt "), "{query}");
         for content in ["title", "body", "author", "comments", "labels"] {
             assert!(!query.contains(content), "asks for no {content}: {query}");
         }

@@ -870,6 +870,7 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
 
     let read = connector
         .read(strait_sdk::protocol::Read {
+            comments: None,
             origin: one.origin.clone(),
             repository: Some(widgets_origin(&world)),
             path: widgets_path(),
@@ -882,6 +883,7 @@ async fn issues_are_listed_since_the_window_and_read_by_number() {
     assert_eq!(read.relations.unwrap(), listed.relations[0]);
     let another = connector
         .read(strait_sdk::protocol::Read {
+            comments: None,
             origin: one.origin.clone(),
             repository: Some(widgets_origin(&world)),
             path: widgets_path(),
@@ -1232,6 +1234,7 @@ async fn an_unreadable_issue_is_incomplete_never_an_issue_with_no_author() {
 
     let outcome = connector
         .read(strait_sdk::protocol::Read {
+            comments: None,
             origin: listed.incomplete[0].origin.clone(),
             repository: Some(widgets_origin(&world)),
             path: widgets_path(),
@@ -1386,6 +1389,7 @@ async fn an_issues_comments_follow_it_in_a_listing_and_read_alone() {
 
     let read = connector
         .read(strait_sdk::protocol::Read {
+            comments: None,
             origin: comment.origin.clone(),
             repository: Some(widgets_origin(&world)),
             path: widgets_path(),
@@ -1395,6 +1399,48 @@ async fn an_issues_comments_follow_it_in_a_listing_and_read_alone() {
         .await
         .unwrap();
     assert_eq!(read.snapshot, listed.snapshots[1]);
+}
+
+/// An issue read with its comments is what a listing reads of it, and one of them the forge
+/// can't serve whole is incomplete.
+#[tokio::test]
+async fn an_issue_is_read_with_its_comments_where_they_are_asked_for() {
+    let world = World::new();
+    let connector = world.connector(ADA_TOKEN);
+    let number = world
+        .forge
+        .open_issue("acme", "widgets", "ada", "One", None);
+    let comment = |text| {
+        let forge = &world.forge;
+        forge.comment("acme", "widgets", number, "ada", text)
+    };
+    let (first, second) = (comment("Same here"), comment("And here"));
+    world.forge.set_comment_unreadable(second, true);
+    use strait_sdk::model::Snapshot;
+    let listed = connector.list(list_widgets(&world, None)).await.unwrap();
+    let [Snapshot::Issue(issue), Snapshot::Comment(whole)] = &listed.snapshots[..] else {
+        panic!("{:?}", listed.snapshots);
+    };
+    assert_eq!(whole.origin.key, first.to_string());
+
+    let read = |comments| {
+        connector.read(strait_sdk::protocol::Read {
+            comments,
+            origin: issue.origin.clone(),
+            repository: Some(widgets_origin(&world)),
+            path: widgets_path(),
+            number: Some(number),
+            parent: None,
+        })
+    };
+    let with = read(Some(true)).await.unwrap();
+    assert_eq!(with.snapshot, listed.snapshots[0]);
+    assert_eq!(with.relations.as_ref(), listed.relations.first());
+    assert_eq!(with.comments, std::slice::from_ref(whole));
+    assert_eq!(with.incomplete, listed.incomplete);
+    assert_eq!(with.incomplete[0].origin.key, second.to_string());
+    let without = read(None).await.unwrap();
+    assert_eq!((without.comments, without.incomplete), (vec![], vec![]));
 }
 
 #[tokio::test]

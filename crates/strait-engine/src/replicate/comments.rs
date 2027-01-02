@@ -369,6 +369,7 @@ impl Run<'_> {
         let read = source
             .connector
             .read(Read {
+                comments: None,
                 origin: comment.clone(),
                 repository: Some(swept.repository.origin.clone()),
                 path: path_of(&swept.repository),

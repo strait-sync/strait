@@ -176,35 +176,28 @@ pub(crate) async fn list(
             )
             .await;
             match read {
-                Ok(read) => {
-                    for comment in read {
-                        match comment {
-                            Ok(comment) => read_comments.push(Snapshot::Comment(comment)),
-                            Err(incomplete) => listed.incomplete.push(incomplete),
-                        }
-                    }
+                Ok((comments, incomplete)) => {
+                    read_comments = comments;
+                    listed.incomplete.extend(incomplete);
                 }
-                Err(
-                    outcome @ (Outcome::RateLimited { .. }
-                    | Outcome::Unavailable
-                    | Outcome::UnreadableResponse { .. }),
-                ) => return Err(outcome),
-                Err(outcome) => {
-                    // An issue whose comments weren't all read isn't propagated, and the
-                    // cursor stays before it (GH-36).
+                // An issue whose comments weren't all read isn't propagated, and the
+                // cursor stays before it (GH-36).
+                Err(Outcome::Incomplete { reason, fields }) => {
                     listed.incomplete.push(IncompleteObject {
                         origin: issue.origin,
-                        fields: vec!["comments".into()],
-                        reason: outcome.to_string(),
+                        fields,
+                        reason,
                     });
                     continue;
                 }
+                Err(outcome) => return Err(outcome),
             }
         }
         // The issue, then its comments in the order GitHub created them.
         listed.snapshots.push(Snapshot::Issue(issue));
         listed.relations.push(relations);
-        listed.snapshots.extend(read_comments);
+        let comments = read_comments.into_iter().map(Snapshot::Comment);
+        listed.snapshots.extend(comments);
         for label in carried.into_iter().flatten() {
             labels.entry(label.id).or_insert(label);
         }
@@ -238,9 +231,10 @@ pub(crate) async fn cursor_now(
     .encode())
 }
 
-/// One issue and its relations, by the number the sync state recorded for it, or what became
-/// of it (GH-22): `moved` with its successor, `deleted`, or `not_found` once its repository
-/// was read. Another issue at that number, or a pull request, isn't this one.
+/// One issue and its relations, with its comments where they are asked for, by the number the
+/// sync state recorded for it or the reconciliation pass listed (GH-24), or what became of it
+/// (GH-22): `moved` with its successor, `deleted`, or `not_found` once its repository was read.
+/// Another issue at that number, or a pull request, isn't this one.
 pub(crate) async fn read(
     client: &Client,
     endpoints: &Endpoints,
@@ -301,19 +295,34 @@ pub(crate) async fn read(
         .await?
         .remove(&item.id)
         .unwrap_or(Err("no node id".into()));
-    relations
+    let commented = item.comments.is_some_and(|comments| comments > 0);
+    let (issue, relations) = relations
         .map_err(|reason| without_relations(instance, item.id, reason))
         .and_then(|relations| {
             let issue = item.into_issue(client, instance, repository, closed_by)?;
-            Ok(ReadObject {
-                snapshot: Snapshot::Issue(issue),
-                relations: Some(relations),
-            })
+            Ok((issue, relations))
         })
         .map_err(|incomplete| Outcome::Incomplete {
             reason: incomplete.reason,
             fields: incomplete.fields,
-        })
+        })?;
+    let (comments, incomplete) = if commented && arguments.comments.unwrap_or(false) {
+        let of = OfIssue {
+            repository,
+            path: &arguments.path,
+            issue: &issue.origin,
+            number: issue.number,
+        };
+        comments::of_issue(client, endpoints, instance, of).await?
+    } else {
+        Default::default()
+    };
+    Ok(ReadObject {
+        snapshot: Snapshot::Issue(issue),
+        relations: Some(relations),
+        comments,
+        incomplete,
+    })
 }
 
 /// The relations of each of these issues, by its id, or why they weren't read (GH-19). An

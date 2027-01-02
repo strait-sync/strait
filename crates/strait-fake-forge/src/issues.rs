@@ -243,7 +243,7 @@ impl FakeForge {
                 }
             };
             // Each issue's comments in one call, after it; an issue with none takes none.
-            let comments = if commented {
+            let (comments, incomplete) = if commented {
                 match self
                     .issue_comments(
                         &arguments.repository,
@@ -253,30 +253,25 @@ impl FakeForge {
                     )
                     .await
                 {
-                    Ok(comments) => comments,
-                    Err(outcome @ (Outcome::RateLimited { .. } | Outcome::Unavailable)) => {
-                        return Err(outcome);
-                    }
-                    Err(outcome) => {
+                    Ok(read) => read,
+                    Err(Outcome::Incomplete { reason, fields }) => {
                         listed.incomplete.push(IncompleteObject {
                             origin: issue.origin,
-                            fields: vec!["comments".into()],
-                            reason: outcome.to_string(),
+                            fields,
+                            reason,
                         });
                         continue;
                     }
+                    Err(outcome) => return Err(outcome),
                 }
             } else {
-                Vec::new()
+                Default::default()
             };
             listed.snapshots.push(Snapshot::Issue(issue));
             listed.relations.push(relations);
-            for comment in comments {
-                match comment {
-                    Ok(comment) => listed.snapshots.push(Snapshot::Comment(comment)),
-                    Err(incomplete) => listed.incomplete.push(incomplete),
-                }
-            }
+            let comments = comments.into_iter().map(Snapshot::Comment);
+            listed.snapshots.extend(comments);
+            listed.incomplete.extend(incomplete);
         }
         Ok(listed)
     }
@@ -307,17 +302,26 @@ impl FakeForge {
                 None => Outcome::NotFound,
             });
         }
+        let commented = issue.comments > 0;
         let relations = self.issue_relations(issue.id, std::mem::take(&mut issue.relations));
-        match self.issue(repository, issue) {
-            Ok(issue) => Ok(ReadObject {
-                snapshot: Snapshot::Issue(issue),
-                relations: Some(relations),
-            }),
-            Err(incomplete) => Err(Outcome::Incomplete {
+        let issue = self
+            .issue(repository, issue)
+            .map_err(|incomplete| Outcome::Incomplete {
                 reason: incomplete.reason,
                 fields: incomplete.fields,
-            }),
-        }
+            })?;
+        let (comments, incomplete) = if commented && arguments.comments.unwrap_or(false) {
+            self.issue_comments(repository, &arguments.path, &issue.origin, number)
+                .await?
+        } else {
+            Default::default()
+        };
+        Ok(ReadObject {
+            snapshot: Snapshot::Issue(issue),
+            relations: Some(relations),
+            comments,
+            incomplete,
+        })
     }
 
     /// `moved`, naming as the successor the issue a redirect led to, at `url`:

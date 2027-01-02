@@ -2752,7 +2752,7 @@
           "description": "The repository's path on the source, as the last sweep read it."
         },
         "reconciling": {
-          "description": "For the reconciliation pass: each key comes with its update stamp, and each issue with its relations, by the keys at their ends (GH-24, ADR 0008). Absent is false: the keys alone.",
+          "description": "For the reconciliation pass: each key comes with its update stamp, and each issue with its number and its relations, by the keys at their ends (GH-24, ADR 0008). Absent is false: the keys alone.",
           "type": "boolean"
         },
         "repository": {
@@ -3321,6 +3321,11 @@
         "key": {
           "description": "Its native key.",
           "type": "string"
+        },
+        "number": {
+          "description": "For an issue of a source listed for the reconciliation pass, its number: what a `read` of it takes, where the sync state doesn't hold it (GH-24). Absent otherwise.",
+          "minimum": 0,
+          "type": "integer"
         },
         "updated_at": {
           "$ref": "#/$defs/Timestamp",
@@ -4061,6 +4066,10 @@
           "additionalProperties": false,
           "description": "The `read` of one object on its own, such as the one that tells what became of an Actor whose account is gone (ENG-6, GH-25).",
           "properties": {
+            "comments": {
+              "description": "Whether an issue is read with its comments, as `read` will be told. Absent is false.",
+              "type": "boolean"
+            },
             "kind": {
               "const": "read"
             },
@@ -4619,8 +4628,12 @@
     },
     "Read": {
       "additionalProperties": false,
-      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository and number the sync state recorded for it (ST-6); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63). An issue transferred to another repository is `moved`, with its successor; one the source no longer has is `deleted`, or `not_found` where the source can't say more while its repository can be read, and `no_access` when the repository can't either (GH-22, ENG-20).",
+      "description": "The arguments of a source `read`: one object, by its origin and, for an issue, the repository, and the number the sync state recorded for it (ST-6) or `keys` listed (GH-24); for a comment, the repository, and its issue with that issue's recorded number; for a repository the sweep no longer finds, its path as the sync state last knew it. A repository is answered wherever it is now, a redirect followed, its namespace telling a transfer out from a rename; one that can't be read is `not_found` while its namespace can be, deleted or out of the credential's reach, and `no_access` when the namespace can't be read either (GH-23, ENG-63). An issue transferred to another repository is `moved`, with its successor; one the source no longer has is `deleted`, or `not_found` where the source can't say more while its repository can be read, and `no_access` when the repository can't either (GH-22, ENG-20).",
       "properties": {
+        "comments": {
+          "description": "For an issue: whether it is read with its comments, as `list` reads one (GH-18, ADR 0008). Absent is false.",
+          "type": "boolean"
+        },
         "number": {
           "description": "For an issue, its number; for a comment, its issue's.",
           "minimum": 0,
@@ -4748,8 +4761,36 @@
     },
     "ReadObject": {
       "additionalProperties": false,
-      "description": "What a source `read` found: the object, and for an issue its relations.",
+      "description": "What a source `read` found: the object, and for an issue its relations, and its comments where they were asked for.",
       "properties": {
+        "comments": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Comment"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an issue read with its comments, every one it has, in the order the source created them: one the state holds that is neither here nor in `incomplete` is deleted at the source (ENG-73). Where they weren't all listed, the read itself is `incomplete`."
+        },
+        "incomplete": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/IncompleteObject"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an issue read with its comments, those that couldn't be read whole: never propagated (GH-36)."
+        },
         "relations": {
           "$ref": "#/$defs/IssueRelations",
           "description": "For an issue, its relations, read with it (GH-19). Absent for every other kind."

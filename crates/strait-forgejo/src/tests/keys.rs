@@ -50,6 +50,7 @@ fn key(id: &str, updated_at: Option<&str>) -> ObjectKey {
     ObjectKey {
         key: id.into(),
         updated_at: updated_at.map(|at| at.parse().unwrap()),
+        number: None,
     }
 }
 

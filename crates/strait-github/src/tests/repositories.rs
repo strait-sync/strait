@@ -18,6 +18,7 @@ const ACME: &str = include_str!("../../tests/fixtures/user-acme.json");
 /// The read the engine asks for: widgets (4242), where the sweep last saw it.
 fn read() -> Read {
     Read {
+        comments: None,
         origin: Origin {
             instance: "github".into(),
             kind: ObjectKind::Repository,

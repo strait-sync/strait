@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use strait_sdk::model::ObjectKind;
 
 use super::issues::issues_of;
-use super::{Forge, ForgeState};
+use super::{Disagreement, Forge, ForgeState};
 use crate::api;
 
 /// What the listing of repositories says of one's issues.
@@ -68,24 +68,27 @@ impl ForgeState {
                 .flatten()
                 .map(|(id, object)| api::Key {
                     id: *id,
+                    number: None,
                     updated_at: stamp(object),
                     relations: None,
                 })
                 .collect()
         }
         Some(match kind {
-            ObjectKind::Issue => self
-                .issues
-                .get(&repository)
-                .into_iter()
-                .flat_map(|issues| issues.values())
-                .map(|issue| api::Key {
-                    id: issue.id,
-                    updated_at: issue.updated_at,
-                    relations: (!self.unreadable_issues.contains(&(repository, issue.number)))
-                        .then(|| self.relations_of(issue.id)),
-                })
-                .collect(),
+            ObjectKind::Issue => {
+                let past = u64::from(self.disagrees(Disagreement::KeysMisnumbered));
+                let issues = self.issues.get(&repository).into_iter();
+                issues
+                    .flat_map(|issues| issues.values())
+                    .map(|issue| api::Key {
+                        id: issue.id,
+                        number: Some(issue.number + past),
+                        updated_at: issue.updated_at,
+                        relations: (!self.unreadable_issues.contains(&(repository, issue.number)))
+                            .then(|| self.relations_of(issue.id)),
+                    })
+                    .collect()
+            }
             ObjectKind::Comment => {
                 keys(self.comments.get(&repository), |comment: &api::Comment| {
                     comment.updated_at
@@ -114,7 +117,7 @@ pub(super) struct Of {
 }
 
 /// The keys of a repository's objects of one kind, with nothing else of them than their
-/// stamps, and an issue's relations.
+/// stamps, and an issue's number and relations.
 pub(super) async fn list_keys(
     State(forge): State<Forge>,
     Segments((owner, name)): Segments<(String, String)>,

@@ -53,8 +53,15 @@ pub(crate) fn estimate(pass: &Pass) -> Estimate {
         ],
         // One that is gone takes a request more, for its repository (GH-22), corrected from
         // actuals.
-        Pass::Read { object_kind, .. } => match object_kind {
-            ObjectKind::Issue => vec![(REST.0, 1), (GRAPHQL.0, relation_points(1))],
+        Pass::Read {
+            object_kind,
+            comments,
+            ..
+        } => match object_kind {
+            ObjectKind::Issue => vec![
+                (REST.0, 1 + u64::from(comments.unwrap_or(false))),
+                (GRAPHQL.0, relation_points(1)),
+            ],
             _ => vec![(REST.0, 1)],
         },
         // A request each, one by one (GH-26). Together, a bot takes one besides the query, free
@@ -181,7 +188,8 @@ mod tests {
 
     #[test]
     fn an_object_read_on_its_own_costs_a_request_and_an_issue_its_relations_too() {
-        let read = |object_kind| Pass::Read {
+        let read = |object_kind, comments| Pass::Read {
+            comments,
             object_kind,
             repository: Origin {
                 instance: "github".into(),
@@ -189,9 +197,14 @@ mod tests {
                 key: "4242".into(),
             },
         };
-        let issue = [("rest", 1), ("graphql", 2)].map(|(bucket, cost)| (bucket.to_string(), cost));
-        assert_eq!(costs(read(ObjectKind::Issue)), issue);
-        assert_eq!(costs(read(ObjectKind::Comment)), [("rest".to_string(), 1)]);
+        let issue = |requests| {
+            [("rest", requests), ("graphql", 2)].map(|(bucket, cost)| (bucket.to_string(), cost))
+        };
+        assert_eq!(costs(read(ObjectKind::Issue, None)), issue(1));
+        // And a page of its comments, where it is read with them.
+        assert_eq!(costs(read(ObjectKind::Issue, Some(true))), issue(2));
+        let comment = [("rest".to_string(), 1)];
+        assert_eq!(costs(read(ObjectKind::Comment, None)), comment);
     }
 
     #[test]

@@ -35,6 +35,7 @@ fn read() -> Read {
         key: key.into(),
     };
     Read {
+        comments: None,
         origin: origin(ObjectKind::Issue, "900008"),
         repository: Some(origin(ObjectKind::Repository, "4242")),
         path: RepositoryPath {

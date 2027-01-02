@@ -28,6 +28,7 @@ pub(crate) async fn list(
         keys.push(ObjectKey {
             key: key.to_string(),
             updated_at: updated_at.and_then(instant),
+            number: None,
         });
         Ok(())
     };
