@@ -8,9 +8,12 @@
 #[allow(dead_code)]
 mod support;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use http::Method;
 use jiff::SignedDuration;
 use strait_engine::sync_log::Kind;
+use strait_fake_forge::Answer;
 use support::{World, refs, sh};
 
 const MODEL: &[u8] = b"the weights of a model, which Git LFS keeps out of the history\n";
@@ -299,6 +302,49 @@ async fn with_the_allowance_spent_during_provisioning_the_replica_stays_provisio
     assert!(refs(&world.replica()).contains_key("refs/heads/main"));
     let replica = world.destination.get("replicas", "widgets").unwrap();
     assert_eq!(replica.visibility, strait_sdk::model::Visibility::Public);
+}
+
+/// GIT-29: while refs wait on LFS objects, a write of the replica's own fields that fails
+/// holds back no issue, and a replica Strait lost access to and regained isn't widened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_waiting_on_lfs_objects_stays_closed_and_gets_its_issues() {
+    let mut world = World::with("ceiling = \"public\"").await;
+    world.config.syncs.get_mut("main").unwrap().lfs_allowance = 0;
+    commit_lfs(&world, "main", "model.bin", MODEL);
+    world.run_once().await;
+    assert_eq!(authority(&world).as_deref(), Some("provisioning"));
+
+    // The second edit of the replica: its settings go first, then its fields.
+    let (destination, seen) = (world.destination.clone(), AtomicUsize::new(0));
+    world.destination.on_api_request(move |method, path| {
+        if method == Method::PATCH
+            && path == "/api/repositories/replicas/widgets"
+            && seen.fetch_add(1, Ordering::SeqCst) == 1
+        {
+            destination.answer_api([Answer::Unavailable(503)]);
+        }
+    });
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| {
+            widgets.description = Some("Widgets".into());
+        });
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "An issue", Some("text"));
+    let report = next_cycle(&world).await;
+    assert_eq!((report.lfs_waiting, report.issues_created), (1, 1));
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(replica.description, None, "the fields failed: {report:?}");
+
+    rusqlite::Connection::open(world.dir.join("data/state.sqlite"))
+        .unwrap()
+        .execute("UPDATE authority SET state = 'disconnected'", [])
+        .unwrap();
+    let report = next_cycle(&world).await;
+    assert_eq!((report.lfs_waiting, report.widened), (1, 0), "{report:?}");
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    assert_eq!(replica.visibility, strait_sdk::model::Visibility::Private);
 }
 
 /// GIT-A8 (part), GIT-24, ENG-67: `lfs = false` copies no LFS object, turns LFS off on the

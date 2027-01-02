@@ -13,9 +13,8 @@ use strait_sdk::model::Origin;
 use strait_sdk::protocol::{Outcome, Swept};
 
 use super::chunks::{self, Chunked, Purpose, TooBig};
-use super::copy_of;
 use super::kept_tips::keeps_rewritten;
-use super::lfs::LfsWait;
+use super::{RefsLeft, copy_of};
 use crate::git::{MARKER_REF, Pushed, RefUpdate, refused_for_size};
 use crate::replicate::{Connected, Destination, Run, outcome_error};
 use crate::store::{RefStore, Refs, Replica};
@@ -114,16 +113,16 @@ impl Run<'_> {
     /// recording what each is about to hold (GIT-12). Only refs Strait tracks are touched
     /// (GIT-10). A ref whose lease fails is drift, corrected (GIT-13); so is one a crash
     /// left `interrupted` holding a value of someone else's. A ref goes once the replica
-    /// holds the LFS objects it needs, which are uploaded first (GIT-21): what waits on
-    /// them is returned. A ref a hook refused before goes after the others, in a push of its
-    /// own, once something changed for it (GIT-33).
+    /// holds the LFS objects it needs, which are uploaded first (GIT-21). A ref a hook refused
+    /// before goes after the others, in a push of its own, once something changed for it
+    /// (GIT-33). Returns what is left for the next cycle to push.
     pub(super) async fn push_refs(
         &mut self,
         (source_connected, swept): (&Connected, &Swept),
         destination: &Destination,
         replica: &Replica,
         interrupted: &BTreeSet<String>,
-    ) -> Result<LfsWait, Error> {
+    ) -> Result<RefsLeft, Error> {
         let origin = &swept.repository.origin;
         let source = self
             .store
@@ -142,16 +141,17 @@ impl Run<'_> {
             }
         }
         let apart = self.set_refused_apart(destination, origin, interrupted, &mut updates)?;
+        let mut left = RefsLeft::default();
         if updates.is_empty() {
-            return Ok(LfsWait::default());
+            return Ok(left);
         }
         let cache = self.cache(origin);
         if !self
             .prune_for_size(destination, replica, &cache, &source)
             .await?
         {
-            // Past the limit, the replica stays `replicating` and its refs fall behind:
-            // only deletions, which never grow it, are pushed (GIT-26).
+            // Past the limit, the replica's refs fall behind: only deletions, which never
+            // grow it, are pushed (GIT-26).
             let held = updates.iter().filter(|update| update.new.is_some()).count();
             tracing::warn!(
                 repository = %origin.key,
@@ -162,14 +162,14 @@ impl Run<'_> {
             );
             if held > 0 {
                 self.report.refs_behind += 1;
-                self.left_owed();
+                left.owed = true;
             }
             updates.retain(|update| update.new.is_none());
             if updates.is_empty() {
-                return Ok(LfsWait::default());
+                return Ok(left);
             }
         }
-        let lfs = self
+        left.lfs = self
             .copy_lfs(
                 (source_connected, swept),
                 destination,
@@ -177,14 +177,15 @@ impl Run<'_> {
                 &pushed,
                 &mut updates,
             )
-            .await?;
+            .await?
+            .any();
         if updates.is_empty() {
-            return Ok(lfs);
+            return Ok(left);
         }
         // An archived replica takes no push: what it is owed waits (ENG-25).
         if !self.ready(destination).await? {
-            self.left_owed();
-            return Ok(lfs);
+            left.owed = true;
+            return Ok(left);
         }
         let backups = self
             .rewritten_backups(destination, replica, &cache, &updates)
@@ -235,16 +236,18 @@ impl Run<'_> {
                 }
                 Pushed::Stale => stale.push(update),
                 Pushed::Refused(why) => {
-                    self.ref_refused(destination, (origin, replica), &update, why)
+                    left.owed |= self
+                        .ref_refused(destination, (origin, replica), &update, why)
                         .await?;
                 }
             }
         }
         if !stale.is_empty() {
-            self.correct(destination, origin, replica, &stale, interrupted)
+            left.owed |= self
+                .correct(destination, origin, replica, &stale, interrupted)
                 .await?;
         }
-        Ok(lfs)
+        Ok(left)
     }
 
     /// Corrects drift on the refs whose lease failed (GIT-13). For each, the correction is
@@ -254,7 +257,8 @@ impl Run<'_> {
     /// the source's tip under a lease naming the tip it overwrites. A branch too big for one
     /// push goes in chunks (GIT-27), the first of them under that lease, whether or not the
     /// destination kept the tip a source rewrite replaced: what the restore replaces is the
-    /// drifted one. Where none of it can land for its size, see `put_back`.
+    /// drifted one. Where none of it can land for its size, see `put_back`. Whether the
+    /// replica is still owed some of them.
     async fn correct(
         &mut self,
         destination: &Destination,
@@ -262,7 +266,8 @@ impl Run<'_> {
         replica: &Replica,
         stale: &[RefUpdate],
         interrupted: &BTreeSet<String>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
+        let mut owed = false;
         let found = self.list_replica(destination, replica).await?;
         // The cache may lack a drifted tip, as when none is kept: a restore is measured by
         // what the replica's other refs hold too, as Git sends it. What a restore overwrote
@@ -338,16 +343,18 @@ impl Run<'_> {
                         "drift on the replica: the ref moved again while being restored"
                     );
                     self.failure();
+                    owed = true;
                 }
                 // The ref stays on the last chunk that landed, on the value it was put back
                 // to, or where it was moved.
                 Pushed::Refused(why) => {
-                    self.ref_refused(destination, (origin, replica), &restore, &why)
+                    owed |= self
+                        .ref_refused(destination, (origin, replica), &restore, &why)
                         .await?;
                 }
             }
         }
-        Ok(())
+        Ok(owed)
     }
 
     /// Puts a drifted branch back to the value Strait last pushed there (GIT-13), where the

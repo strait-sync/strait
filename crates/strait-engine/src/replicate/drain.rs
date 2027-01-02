@@ -12,7 +12,7 @@ use strait_sdk::model::{ObjectKind, Origin};
 use strait_sdk::protocol::Swept;
 
 use super::closed_milestones::Awaited;
-use super::repositories::Standing;
+use super::repositories::{Drained, Standing};
 use super::sweep::Sweep;
 use super::{Connected, Destination, Run};
 use crate::Error;
@@ -186,10 +186,10 @@ impl Run<'_> {
 
     /// Brings one repository's replica on one destination up to date, in the order a new
     /// replica is provisioned in (GIT-28): the repository, then its labels and milestones,
-    /// its issues and their comments, its releases, then its widening. Refs waiting on LFS
-    /// objects hold back the releases on them, the widening and the end of provisioning
-    /// (GIT-14, GIT-29). Whether nothing is left pending for it: everything written, and no
-    /// read of its source waiting.
+    /// its issues and their comments, its releases, then its widening. Refs it is still owed
+    /// hold back the releases on them (GIT-14) and, while it is provisioning, the widening and
+    /// the end of that (GIT-28, GIT-29). Whether nothing that holds those back is left pending
+    /// for it: everything written, and no read of its source waiting.
     async fn drain_replica(
         &mut self,
         source: &Connected,
@@ -205,10 +205,7 @@ impl Run<'_> {
         let drained = self
             .drain_repository(source, destination, (swept, swept_too), refs_current)
             .await;
-        let (done, lfs_waits) = match &drained {
-            Ok(drained) => (drained.done, drained.lfs.any()),
-            Err(_) => (false, false),
-        };
+        let Drained { done, left } = *drained.as_ref().unwrap_or(&Drained::default());
         if let Err(error) = drained {
             tracing::warn!(
                 repository = %swept.repository.origin.key,
@@ -218,17 +215,14 @@ impl Run<'_> {
             );
             self.failure();
         }
-        if !done && !lfs_waits {
-            // A replica still provisioning gets no issue before its repository's
-            // own steps landed (GIT-28), unless only refs waiting on LFS objects are left:
-            // those wait, everything else goes on (GIT-29).
-            if self
-                .store
-                .replica(&swept.repository.origin, &destination.id)?
-                .is_none_or(|replica| replica.authority == Authority::Provisioning)
-            {
-                return Ok(false);
-            }
+        let provisioning = self
+            .store
+            .replica(&swept.repository.origin, &destination.id)?
+            .is_none_or(|replica| replica.authority == Authority::Provisioning);
+        // A replica still provisioning gets no issue before its repository's own steps landed
+        // (GIT-28). Refs it is owed wait, and everything else goes on (GIT-29).
+        if !done && !left.lfs && provisioning {
+            return Ok(false);
         }
         self.taking_content
             .insert((repository.clone(), destination.id.clone()));
@@ -236,6 +230,16 @@ impl Run<'_> {
         done &= self
             .drain_kinds(source, sweep, destination, swept, Work::Changes)
             .await?;
+        // A replica past the size limit that is replicating falls behind instead, and follows
+        // its source's visibility all the same (GIT-26).
+        if provisioning && left.any() {
+            tracing::info!(
+                repository = %swept.repository.origin.key,
+                destination = %destination.id.destination,
+                "the replica stays in provisioning, and isn't widened, until its refs land"
+            );
+            done = false;
+        }
         // A replica is widened last, once everything else landed, its source's reads
         // included; its provisioning ends with that widening (GIT-28). Past the cycle's end
         // a later sweep may know the source as private: the next drain widens it (ENG-61).

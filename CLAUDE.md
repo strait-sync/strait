@@ -7,6 +7,7 @@
 - Every source file starts with an SPDX licence header matching its crate's licence. Crates take `Apache-2.0` or `AGPL-3.0-or-later` by role ([spec README](docs/spec/README.md), [ADR 0001](docs/adr/0001-licence-split-and-dco.md#the-rule)).
 - Where the spec and an ADR disagree, the ADR is right. Stop and flag the conflict; don't pick one silently.
 - Tickets, commits and PRs cite the spec requirement ids they implement (for example `ENG-12`).
+- A new ticket joins the `v0.1` milestone only if v0.1 can't ship without it. Otherwise it stays out, and the ticket says why it can wait.
 - English everywhere: code, comments, docs, tickets, commits and PRs.
 - Keep source files under about 800 lines, tests excluded. Engine,
   connectors and the fake forge each have one module per object kind;

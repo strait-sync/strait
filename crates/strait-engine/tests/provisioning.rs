@@ -4,7 +4,9 @@
 //! Provisioning and cursors from a fake-forge source to a fake-forge destination: writes in
 //! the order of GIT-28, the replica `replicating` only once its issues are written, cursors
 //! at the source's own time, and a cycle replayed after a crash at any point (ticket #21:
-//! ENG-18, ENG-19, GIT-28, GH-27, GH-41; GIT-A10, GH-A10, ENG-A5 and ST-A4 in part).
+//! ENG-18, ENG-19, GIT-28, GH-27, GH-41; GIT-A10, GH-A10, ENG-A5 and ST-A4 in part). Refs
+//! that haven't landed hold its end, and its widening (ticket #101: GIT-26 to GIT-28, GIT-32,
+//! GIT-33).
 
 #[allow(dead_code)]
 mod support;
@@ -14,8 +16,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use http::Method;
 use jiff::SignedDuration;
+use strait_engine::Report;
 use strait_fake_forge::{Answer, Forge};
-use support::{T0, World};
+use strait_sdk::model::Visibility;
+use support::{T0, World, refs, sh};
 
 fn titles(world: &World) -> Vec<String> {
     world
@@ -419,4 +423,217 @@ async fn a_protection_switched_on_reaches_an_existing_replica() {
     let before = edits(&world);
     world.run_once().await;
     assert_eq!(edits(&world), before, "written once");
+}
+
+/// A world under a `public` ceiling, its source with one issue, whose replica is created and
+/// marked, and holds nothing else yet: its settings failed once.
+async fn created_alone() -> World {
+    let world = World::with("ceiling = \"public\"").await;
+    world
+        .source
+        .open_issue("acme", "widgets", "ada", "One", Some("text"));
+    fail_once(&world, |method, path| {
+        method == Method::PATCH && path == "/api/repositories/replicas/widgets"
+    });
+    let report = world.run_once().await;
+    assert_eq!((report.provisioned, report.refs_pushed), (1, 0));
+    world
+}
+
+/// Runs the next cycle, five minutes later.
+async fn next(world: &World) -> Report {
+    world.clock.advance(SignedDuration::from_mins(5));
+    world.run_once().await
+}
+
+fn visibility(world: &World) -> Visibility {
+    let replica = world.destination.get("replicas", "widgets").unwrap();
+    replica.visibility
+}
+
+/// The replica waits for its refs: still `provisioning`, private as it was created, with its
+/// issues written all the same.
+fn assert_held(world: &World, report: &Report) {
+    assert_eq!((report.failures, report.widened), (0, 0), "{report:?}");
+    assert_eq!(authority(world).as_deref(), Some("provisioning"));
+    assert_eq!(visibility(world), Visibility::Private);
+    assert_eq!(titles(world), ["One"]);
+}
+
+/// The replica's provisioning is over: every step landed, its widening last.
+fn assert_provisioned(world: &World, report: &Report) {
+    assert_eq!((report.failures, report.widened), (0, 1), "{report:?}");
+    assert_eq!(authority(world).as_deref(), Some("replicating"));
+    assert_eq!(visibility(world), Visibility::Public);
+}
+
+/// GIT-26, GIT-28: a replica whose source outgrows the destination's size limit before its
+/// refs are pushed stays `provisioning`, private, and is reported each cycle; its issues go
+/// on. Once the destination has room, its refs land, and it is widened last.
+#[tokio::test(flavor = "multi_thread")]
+async fn refs_held_back_for_size_hold_the_end_of_provisioning() {
+    let world = created_alone().await;
+    world.push(&format!(
+        "git checkout -q main && head -c 400000 /dev/urandom > big
+         git add big && git commit -qm big
+         git push -q {widgets} main",
+        widgets = world.source.path("acme", "widgets").display()
+    ));
+    world.destination.set_repository_size_limit(Some(300_000));
+
+    for _ in 0..2 {
+        let report = next(&world).await;
+        assert_eq!((report.refs_behind, report.refs_pushed), (1, 0));
+        assert_held(&world, &report);
+    }
+
+    world.destination.set_repository_size_limit(Some(2_000_000));
+    let report = next(&world).await;
+    assert_eq!((report.refs_behind, report.refs_pushed), (0, 4));
+    assert_provisioned(&world, &report);
+    assert!(refs(&world.replica()).contains_key("refs/heads/main"));
+}
+
+/// GIT-27, GIT-28: a branch stopped at a commit too big for any push holds the end of
+/// provisioning, whether or not the probe reports the limit, until the limit allows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_stopped_at_a_chunk_holds_the_end_of_provisioning() {
+    for hidden in [false, true] {
+        let world = World::with("ceiling = \"public\"").await;
+        world
+            .source
+            .open_issue("acme", "widgets", "ada", "One", Some("text"));
+        world.push(&format!(
+            "git checkout -q main && head -c 400000 /dev/urandom > huge
+             git add huge && git commit -qm huge
+             git push -q {widgets} main",
+            widgets = world.source.path("acme", "widgets").display()
+        ));
+        world.destination.set_push_size_limit(Some(250_000));
+        world.destination.hide_push_size_limit(hidden);
+
+        let report = world.run_once().await;
+        assert_eq!((report.refs_refused, report.refs_pushed), (1, 3));
+        assert_held(&world, &report);
+        let report = next(&world).await;
+        assert_eq!((report.refs_refused, report.refs_pushed), (1, 0));
+        assert_held(&world, &report);
+
+        world.destination.set_push_size_limit(Some(1_000_000));
+        let report = next(&world).await;
+        assert_eq!((report.refs_refused, report.refs_pushed), (0, 1));
+        assert_provisioned(&world, &report);
+    }
+}
+
+/// GIT-28, GIT-32: a ref the destination refuses for anything but its hook, here a name a
+/// native branch of the replica holds, holds the end of provisioning until it lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_refused_for_its_name_holds_the_end_of_provisioning() {
+    let world = created_alone().await;
+    let native = "refs/heads/feature/native";
+    sh(
+        &world.replica(),
+        &format!("git update-ref {native} $(git rev-parse refs/strait/replica)"),
+    );
+    let report = next(&world).await;
+    assert_eq!((report.refs_refused, report.refs_pushed), (1, 3));
+    assert_held(&world, &report);
+
+    sh(&world.replica(), &format!("git update-ref -d {native}"));
+    let report = next(&world).await;
+    assert_eq!((report.refs_refused, report.refs_pushed), (0, 1));
+    assert_provisioned(&world, &report);
+}
+
+/// GIT-33: a ref a hook of the destination refuses is remembered, and holds back neither the
+/// widening nor the end of provisioning.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_a_hook_refuses_doesnt_hold_the_end_of_provisioning() {
+    let world = created_alone().await;
+    sh(
+        &world.replica(),
+        "printf '#!/bin/sh\\n[ \"$1\" != refs/heads/feature ]\\n' > hooks/update
+         chmod +x hooks/update",
+    );
+    let report = next(&world).await;
+    assert_eq!((report.refs_refused, report.refs_pushed), (1, 3));
+    assert_provisioned(&world, &report);
+    assert!(!refs(&world.replica()).contains_key("refs/heads/feature"));
+}
+
+/// GIT-13, GIT-28: a branch someone moves again while Strait restores it hasn't landed: it
+/// holds the end of provisioning until the next cycle restores it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_moved_while_it_is_restored_holds_the_end_of_provisioning() {
+    let world = created_alone().await;
+    // Someone made `main` on the replica, and moves it once more as its first tip is kept.
+    sh(
+        &world.replica(),
+        "marker=$(git rev-parse refs/strait/replica)
+         git update-ref refs/heads/main $marker
+         git update-ref refs/native/other \
+             $(git -c user.name=n -c user.email=n@n commit-tree -p $marker -m other $marker^{tree})
+         cat > hooks/post-receive <<'HOOK'
+#!/bin/sh
+grep -q refs/strait/overwritten/ || exit 0
+git update-ref refs/heads/main refs/native/other
+rm hooks/post-receive
+HOOK
+         chmod +x hooks/post-receive",
+    );
+    let report = next(&world).await;
+    assert_eq!((report.failures, report.widened), (1, 0), "{report:?}");
+    assert_eq!(authority(&world).as_deref(), Some("provisioning"));
+    assert_eq!(visibility(&world), Visibility::Private);
+
+    let report = next(&world).await;
+    assert_eq!(report.corrections, 1, "{report:?}");
+    assert_provisioned(&world, &report);
+    assert_eq!(
+        refs(&world.replica())["refs/heads/main"],
+        refs(&world.cache())["refs/heads/main"]
+    );
+}
+
+/// GIT-33: nor does the deletion of the replica's default branch, which its hook refuses
+/// until the new default lands, and the hook refuses that one too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_default_branch_a_hook_keeps_doesnt_hold_the_end_of_provisioning() {
+    let world = created_alone().await;
+    // Held once, by a name clash, with `main` on the replica.
+    let native = "refs/heads/feature/native";
+    sh(
+        &world.replica(),
+        &format!("git update-ref {native} $(git rev-parse refs/strait/replica)"),
+    );
+    let report = next(&world).await;
+    assert_held(&world, &report);
+
+    sh(
+        &world.replica(),
+        &format!(
+            "git update-ref -d {native}
+             cat > hooks/pre-receive <<'HOOK'
+#!/bin/sh
+while read -r old new name; do
+    case \"$name\" in */main|*/trunk) exit 1;; esac
+done
+HOOK
+             chmod +x hooks/pre-receive"
+        ),
+    );
+    let widgets = world.source.path("acme", "widgets").display().to_string();
+    world.push(&format!(
+        "git branch -m main trunk && git push -q {widgets} trunk
+         git -C {widgets} symbolic-ref HEAD refs/heads/trunk && git push -q {widgets} :main"
+    ));
+    world
+        .source
+        .update_repository("acme", "widgets", |widgets| {
+            widgets.default_branch = Some("trunk".into());
+        });
+    let report = next(&world).await;
+    assert_eq!((report.refs_refused, report.refs_pushed), (2, 1));
+    assert_provisioned(&world, &report);
 }

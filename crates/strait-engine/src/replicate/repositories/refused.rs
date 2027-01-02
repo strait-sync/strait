@@ -67,16 +67,17 @@ impl Run<'_> {
             .forget_refused_ref(origin, &destination.id, &update.name)?)
     }
 
-    /// Reports a ref push the destination refused, by name, and settles its intent. One a
-    /// hook refused is remembered, and holds nothing back; any other is owed to the next
-    /// cycle.
+    /// Reports a ref push the destination refused, by name, and settles its intent. Whether
+    /// the replica is owed it: one a hook refused holds nothing back, and is remembered, unless
+    /// it deletes the branch that is still the default. That one is pushed again next cycle, as
+    /// one refused for anything else is, and only a first archiving waits for it (ENG-62).
     pub(super) async fn ref_refused(
         &mut self,
         destination: &Destination,
         (origin, replica): (&Origin, &Replica),
         update: &RefUpdate,
         why: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         self.store
             .clear_intent(origin, &destination.id, &update.name)?;
         // A ref name is the organization's, never a person's text (ADR 0016).
@@ -88,9 +89,12 @@ impl Run<'_> {
             summary(why)
         );
         self.report.refs_refused += 1;
-        if !refused_by_hook(why) || self.still_default(destination, replica, update).await? {
+        if !refused_by_hook(why) {
+            return Ok(true);
+        }
+        if self.still_default(destination, replica, update).await? {
             self.left_owed();
-            return Ok(());
+            return Ok(false);
         }
         let earlier = self
             .store
@@ -103,9 +107,9 @@ impl Run<'_> {
             first: earlier.map_or(now, |earlier| earlier.first),
             last: now,
         };
-        Ok(self
-            .store
-            .record_refused_ref(origin, &destination.id, &update.name, &refused)?)
+        self.store
+            .record_refused_ref(origin, &destination.id, &update.name, &refused)?;
+        Ok(false)
     }
 
     /// Whether `update` deletes the branch the replica has as its default, or may: a replica
